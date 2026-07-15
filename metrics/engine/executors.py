@@ -376,6 +376,96 @@ _VALUATION = {
 EXECUTORS.update({mid: (lambda e=expr, m=mid: _valuation(m, e)) for mid, expr in _VALUATION.items()})
 
 
+# --- Stability / consistency (dispersion over a trailing 20-quarter window) ---
+_W20 = "PARTITION BY symbol ORDER BY period_end ROWS BETWEEN 19 PRECEDING AND CURRENT ROW"
+_MINP = 12  # need >= 12 usable periods
+
+# Reusable YoY-revenue-growth series (per quarter), for the growth-based metrics.
+_YOY_SERIES = (
+    "    SELECT symbol, period_end,\n"
+    "        if(full AND prev > 0, (cur / prev - 1) * 100, NULL) AS g\n"
+    "    FROM (\n"
+    "        SELECT symbol, period_end, cur, full,\n"
+    f"            lagInFrame(cur, 4) OVER ({_ORD}) AS prev\n"
+    "        FROM (\n"
+    f"            SELECT symbol, period_end, {ttm('revenue')} AS cur, ({ENOUGH}) AS full\n"
+    f"            FROM financials_q WINDOW w4 AS ({W4})\n"
+    "        )\n"
+    "    )"
+)
+
+
+def _stability_direct(metric_id: str, value_expr: str, damped: bool = True) -> str:
+    avg = "avg(m) OVER w20"
+    denom = f"(1 + abs({avg}))" if damped else avg
+    return (
+        f"-- {metric_id}: 1 - dispersion (CV) over trailing 20q (>= {_MINP} periods)\n"
+        f"SELECT symbol, period_end,\n"
+        f"    if(count(m) OVER w20 >= {_MINP},\n"
+        f"       greatest(least(1 - stddevPop(m) OVER w20 / nullIf({denom}, 0), 1), 0),\n"
+        f"       NULL) AS {metric_id}\n"
+        f"FROM (\n"
+        f"    SELECT symbol, period_end, ({value_expr}) AS m FROM financials_q\n"
+        f") s\n"
+        f"WINDOW w20 AS ({_W20})\n"
+        f"ORDER BY symbol, period_end"
+    )
+
+
+def margin_stability() -> str:
+    return _stability_direct(
+        "margin_stability", "operating_income / nullIf(revenue, 0) * 100", damped=False
+    )
+
+
+def fcf_stability() -> str:
+    return _stability_direct(
+        "fcf_stability", "(operating_cash_flow - capex) / nullIf(revenue, 0) * 100"
+    )
+
+
+def eps_stability() -> str:
+    return _stability_direct("eps_stability", "eps_diluted")
+
+
+def revenue_stability() -> str:
+    return (
+        "-- revenue_stability: 1 - CV of YoY revenue growth over 20q\n"
+        "SELECT symbol, period_end,\n"
+        f"    if(count(g) OVER w20 >= {_MINP},\n"
+        "       greatest(least(1 - stddevPop(g) OVER w20 / nullIf(1 + abs(avg(g) OVER w20), 0), 1), 0),\n"
+        "       NULL) AS revenue_stability\n"
+        "FROM (\n"
+        f"{_YOY_SERIES}\n"
+        ") s\n"
+        f"WINDOW w20 AS ({_W20})\n"
+        "ORDER BY symbol, period_end"
+    )
+
+
+def growth_consistency_score() -> str:
+    return (
+        "-- growth_consistency_score: fraction of 20q periods with positive YoY growth\n"
+        "SELECT symbol, period_end,\n"
+        f"    if(count(g) OVER w20 >= {_MINP},\n"
+        "       sum(g > 0) OVER w20 / count(g) OVER w20, NULL) AS growth_consistency_score\n"
+        "FROM (\n"
+        f"{_YOY_SERIES}\n"
+        ") s\n"
+        f"WINDOW w20 AS ({_W20})\n"
+        "ORDER BY symbol, period_end"
+    )
+
+
+EXECUTORS.update({
+    "margin_stability": margin_stability,
+    "fcf_stability": fcf_stability,
+    "eps_stability": eps_stability,
+    "revenue_stability": revenue_stability,
+    "growth_consistency_score": growth_consistency_score,
+})
+
+
 def render(metric_id: str) -> str:
     return EXECUTORS[metric_id]()
 
