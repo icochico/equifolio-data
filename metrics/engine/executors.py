@@ -623,6 +623,93 @@ EXECUTORS.update({
 })
 
 
+# --- Institutional closed positions (needs a holder x quarter grid) ----------
+def institutional_closed_positions() -> str:
+    # A "closed" holder has NO row in the current quarter, so a per-holder lag
+    # alone can't see it. Build the (holder x quarter) grid, left-join actual
+    # holdings, then count holders held last quarter but not this one.
+    return (
+        "-- institutional_closed_positions: filers that fully exited this quarter\n"
+        "WITH agg AS (\n"
+        "    SELECT symbol, holder_cik, period_end, sum(shares) AS sh\n"
+        "    FROM institutional_holdings WHERE filed <= {as_of}\n"
+        "    GROUP BY symbol, holder_cik, period_end\n"
+        "),\n"
+        "quarters AS (SELECT DISTINCT period_end FROM agg),\n"
+        "holders AS (SELECT DISTINCT symbol, holder_cik FROM agg),\n"
+        "grid AS (\n"
+        "    SELECT h.symbol, h.holder_cik, q.period_end,\n"
+        "        (ifNull(a.sh, 0) > 0) AS held,\n"
+        "        lagInFrame(ifNull(a.sh, 0) > 0)\n"
+        "            OVER (PARTITION BY h.symbol, h.holder_cik ORDER BY q.period_end) AS held_prev\n"
+        "    FROM holders h\n"
+        "    CROSS JOIN quarters q\n"
+        "    LEFT JOIN agg a\n"
+        "      ON a.symbol = h.symbol AND a.holder_cik = h.holder_cik AND a.period_end = q.period_end\n"
+        ")\n"
+        "SELECT symbol, period_end, countIf(held_prev AND NOT held) AS institutional_closed_positions\n"
+        "FROM grid GROUP BY symbol, period_end\nORDER BY symbol, period_end"
+    )
+
+
+# --- Opinionated ownership composites (config-driven, cross-sectional) --------
+def _smart_money_ciks() -> list[int]:
+    import os
+
+    import yaml
+    path = os.path.join(os.path.dirname(__file__), "..", "config", "smart_money.yaml")
+    return [f["cik"] for f in yaml.safe_load(open(path)).get("funds", [])]
+
+
+def smart_money_score() -> str:
+    ciks = ", ".join(str(c) for c in _smart_money_ciks())
+    return (
+        "-- smart_money_score: cross-sectional percentile of net accumulation by a\n"
+        "-- curated fund whitelist (see metrics/config/smart_money.yaml). Opinionated.\n"
+        "WITH agg AS (\n"
+        "    SELECT symbol, period_end, sum(shares) AS sh\n"
+        f"    FROM institutional_holdings WHERE filed <= {{as_of}} AND holder_cik IN ({ciks})\n"
+        "    GROUP BY symbol, period_end\n"
+        "),\n"
+        "flow AS (\n"
+        f"    SELECT symbol, period_end, sh - lagInFrame(sh) OVER ({_ORD}) AS nf FROM agg\n"
+        ")\n"
+        "SELECT symbol, period_end,\n"
+        "    round(100 * (rank() OVER (PARTITION BY period_end ORDER BY nf) - 1)\n"
+        "          / nullIf(count() OVER (PARTITION BY period_end) - 1, 0), 1) AS smart_money_score\n"
+        "FROM flow WHERE nf IS NOT NULL\nORDER BY symbol, period_end"
+    )
+
+
+def insider_confidence_score() -> str:
+    # 0.7 * percentile(net insider $) + 0.3 * percentile(distinct buyers), 0..100.
+    return (
+        "-- insider_confidence_score: net buying + buyer breadth, percentiled. Opinionated.\n"
+        "WITH ins AS (\n"
+        "    SELECT symbol,\n"
+        "        sumIf(value, code = 'P') - sumIf(value, code = 'S') AS net_val,\n"
+        "        uniqExactIf(insider_name, code = 'P') AS buyers\n"
+        "    FROM insider_transactions\n"
+        "    WHERE filed <= {as_of} AND txn_date > {as_of} - INTERVAL 180 DAY\n"
+        "    GROUP BY symbol\n"
+        ")\n"
+        "SELECT symbol, round(100 * (0.7 * pv + 0.3 * pb), 1) AS insider_confidence_score\n"
+        "FROM (\n"
+        "    SELECT symbol,\n"
+        "        (rank() OVER (ORDER BY net_val) - 1) / nullIf(count() OVER () - 1, 0) AS pv,\n"
+        "        (rank() OVER (ORDER BY buyers) - 1) / nullIf(count() OVER () - 1, 0) AS pb\n"
+        "    FROM ins\n"
+        ")\nORDER BY symbol"
+    )
+
+
+EXECUTORS.update({
+    "institutional_closed_positions": institutional_closed_positions,
+    "smart_money_score": smart_money_score,
+    "insider_confidence_score": insider_confidence_score,
+})
+
+
 def render(metric_id: str) -> str:
     return EXECUTORS[metric_id]()
 

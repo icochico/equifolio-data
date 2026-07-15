@@ -1,0 +1,11 @@
+# Curated "smart money" 13F filers for smart_money_score.
+# ⚠️ ILLUSTRATIVE — verify each CIK against EDGAR before production; this list is
+# maintained config, versioned and auditable, not derived data. Score = the
+# cross-sectional percentile of net share accumulation across these funds.
+funds:
+  - {name: Berkshire Hathaway, cik: 1067983}
+  - {name: Pershing Square (Ackman), cik: 1336528}
+  - {name: Third Point (Loeb), cik: 1040273}
+  - {name: Appaloosa (Tepper), cik: 1656456}
+  - {name: Baupost (Klarman), cik: 1061768}
+  - {name: Scion (Burry), cik: 1649339}
