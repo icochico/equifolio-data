@@ -18,6 +18,18 @@ CREATE TABLE IF NOT EXISTS symbols (
 );
 CREATE INDEX IF NOT EXISTS symbols_cik_idx ON symbols (cik);
 
+-- CUSIP -> ticker, bootstrapped by issuer-name match (src/transform/cusip.py).
+-- `source`/`confidence` mark provenance so a licensed feed can override the tail.
+CREATE TABLE IF NOT EXISTS cusip_map (
+    cusip       TEXT PRIMARY KEY,
+    ticker      TEXT NOT NULL,
+    issuer      TEXT,
+    source      TEXT NOT NULL DEFAULT 'name_match',  -- 'name_match' | 'manual' | 'licensed'
+    confidence  REAL NOT NULL DEFAULT 0.8,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS cusip_map_ticker_idx ON cusip_map (ticker);
+
 CREATE TABLE IF NOT EXISTS job_runs (
     id          BIGSERIAL PRIMARY KEY,
     job         TEXT NOT NULL,             -- e.g. 'ingest:stooq_eod'

@@ -1,0 +1,55 @@
+"""CUSIP -> ticker bootstrap by issuer-name match."""
+from __future__ import annotations
+
+from src.transform.cusip import bootstrap, normalize_name
+
+SYMBOLS = [
+    {"ticker": "AAPL", "cik": 320193, "name": "Apple Inc."},
+    {"ticker": "AXP", "cik": 4962, "name": "American Express Co"},
+    {"ticker": "KO", "cik": 21344, "name": "Coca-Cola Co"},
+    # dual-class -> ambiguous normalized name, must be dropped
+    {"ticker": "GOOGL", "cik": 1652044, "name": "Alphabet Inc."},
+    {"ticker": "GOOG", "cik": 1652044, "name": "Alphabet Inc."},
+]
+
+
+def test_normalize_strips_suffix_punctuation_and_class():
+    assert normalize_name("Apple Inc.") == "APPLE"
+    assert normalize_name("APPLE INC") == "APPLE"
+    assert normalize_name("Coca-Cola Co") == "COCACOLA"
+    assert normalize_name("American Express Co") == "AMERICANEXPRESS"
+    assert normalize_name("Berkshire Hathaway Cl A") == "BERKSHIREHATHAWAY"
+
+
+def test_bootstrap_matches_clean_names_and_reports_tail():
+    holdings = [
+        {"cusip": "037833100", "issuer": "APPLE INC"},
+        {"cusip": "025816109", "issuer": "AMERICAN EXPRESS CO"},
+        {"cusip": "191216100", "issuer": "COCA COLA CO"},
+        {"cusip": "674599105", "issuer": "OCCIDENTAL PETE CORP"},  # abbrev -> unmatched
+    ]
+    mapped, unmatched = bootstrap(holdings, SYMBOLS)
+
+    by_cusip = {m["cusip"]: m["ticker"] for m in mapped}
+    assert by_cusip["037833100"] == "AAPL"
+    assert by_cusip["025816109"] == "AXP"
+    assert by_cusip["191216100"] == "KO"
+    assert [u["issuer"] for u in unmatched] == ["OCCIDENTAL PETE CORP"]
+
+
+def test_ambiguous_dual_class_name_is_not_matched():
+    mapped, unmatched = bootstrap(
+        [{"cusip": "02079K305", "issuer": "ALPHABET INC"}], SYMBOLS)
+    assert mapped == []
+    assert unmatched[0]["cusip"] == "02079K305"
+
+
+def test_preferred_shares_do_not_block_common_stock_match():
+    symbols = [
+        {"ticker": "COF", "cik": 927628, "name": "Capital One Financial Corp"},
+        {"ticker": "COF-PI", "cik": 927628, "name": "Capital One Financial Corp"},
+        {"ticker": "COF-PJ", "cik": 927628, "name": "Capital One Financial Corp"},
+    ]
+    mapped, _ = bootstrap(
+        [{"cusip": "14040H105", "issuer": "CAPITAL ONE FINL CORP"}], symbols)
+    assert mapped[0]["ticker"] == "COF"
