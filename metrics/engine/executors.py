@@ -565,7 +565,52 @@ def institutional_new_positions() -> str:
     )
 
 
+# --- Piotroski F-Score: 9 YoY fundamental-strength signals (0..9) ------------
+def piotroski_f_score() -> str:
+    gp = "coalesce(gross_profit, revenue - cost_of_revenue)"
+    return (
+        "-- piotroski_f_score: sum of 9 binary signals (each vs one year ago)\n"
+        "SELECT symbol, period_end,\n"
+        "    if(full AND roa_prev IS NOT NULL,\n"
+        "         ifNull(ni_ttm > 0, 0)\n"
+        "       + ifNull(ocf_ttm > 0, 0)\n"
+        "       + ifNull(roa > roa_prev, 0)\n"
+        "       + ifNull(ocf_ttm > ni_ttm, 0)\n"
+        "       + ifNull(leverage < leverage_prev, 0)\n"
+        "       + ifNull(current_ratio > current_ratio_prev, 0)\n"
+        "       + ifNull(shares_diluted <= shares_diluted_prev, 0)\n"
+        "       + ifNull(gross_margin > gross_margin_prev, 0)\n"
+        "       + ifNull(asset_turnover > asset_turnover_prev, 0),\n"
+        "       NULL) AS piotroski_f_score\n"
+        "FROM (\n"
+        "    SELECT symbol, period_end, full, ni_ttm, ocf_ttm, shares_diluted,\n"
+        "        roa, leverage, current_ratio, gross_margin, asset_turnover,\n"
+        "        lagInFrame(roa, 4) OVER wsym AS roa_prev,\n"
+        "        lagInFrame(leverage, 4) OVER wsym AS leverage_prev,\n"
+        "        lagInFrame(current_ratio, 4) OVER wsym AS current_ratio_prev,\n"
+        "        lagInFrame(shares_diluted, 4) OVER wsym AS shares_diluted_prev,\n"
+        "        lagInFrame(gross_margin, 4) OVER wsym AS gross_margin_prev,\n"
+        "        lagInFrame(asset_turnover, 4) OVER wsym AS asset_turnover_prev\n"
+        "    FROM (\n"
+        "        SELECT symbol, period_end, shares_diluted,\n"
+        f"            ({ENOUGH}) AS full,\n"
+        f"            {ttm('net_income')} AS ni_ttm,\n"
+        f"            {ttm('operating_cash_flow')} AS ocf_ttm,\n"
+        f"            {ttm('net_income')} / nullIf(total_assets, 0) AS roa,\n"
+        "            (debt_current + debt_noncurrent) / nullIf(total_assets, 0) AS leverage,\n"
+        "            current_assets / nullIf(current_liabilities, 0) AS current_ratio,\n"
+        f"            {ttm(gp)} / nullIf({ttm('revenue')}, 0) AS gross_margin,\n"
+        f"            {ttm('revenue')} / nullIf(total_assets, 0) AS asset_turnover\n"
+        f"        FROM financials_q WINDOW w4 AS ({W4})\n"
+        "    )\n"
+        f"    WINDOW wsym AS ({_ORD})\n"
+        ") t\n"
+        "ORDER BY symbol, period_end"
+    )
+
+
 EXECUTORS.update({
+    "piotroski_f_score": piotroski_f_score,
     "net_insider_shares": net_insider_shares,
     "net_insider_value": net_insider_value,
     "insider_buy_sell_ratio": insider_buy_sell_ratio,
