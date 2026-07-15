@@ -1,0 +1,54 @@
+"""Generate src/transform/gaap_map.yaml from the registry's facts.yaml.
+
+facts.yaml is the single source of truth for standardized-field -> us-gaap tag
+mappings; this materialises the transform-layer map the normalization step reads.
+Keeping it generated (not hand-maintained) means the registry and the transform
+never drift.
+
+Run:  python src/transform/build_gaap_map.py
+"""
+from __future__ import annotations
+
+import os
+
+import yaml
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+FACTS = os.path.join(ROOT, "metrics", "registry", "facts.yaml")
+OUT = os.path.join(ROOT, "src", "transform", "gaap_map.yaml")
+
+
+def build() -> list[dict]:
+    facts = yaml.safe_load(open(FACTS))
+    out = []
+    for f in facts:
+        out.append(
+            {
+                "field": f["id"],
+                "statement": f.get("statement", "income"),
+                "unit": f.get("unit", "currency"),
+                "sign": f.get("sign", "as_reported"),
+                # taxonomy: dei tags live under facts.dei, everything else us-gaap.
+                "taxonomy": "dei" if f.get("statement") == "dei" else "us-gaap",
+                "tags": f["xbrl"],  # ordered; first present wins
+                # optional component-sum fallback (e.g. MSFT splits D&A)
+                **({"components": f["components"]} if f.get("components") else {}),
+            }
+        )
+    return out
+
+
+def main() -> None:
+    mapping = build()
+    header = (
+        "# GENERATED from metrics/registry/facts.yaml by build_gaap_map.py — do not edit.\n"
+        "# field <- first present tag in `tags` (order matters). `sign: abs` = take abs.\n"
+    )
+    with open(OUT, "w") as fh:
+        fh.write(header)
+        yaml.safe_dump(mapping, fh, sort_keys=False, default_flow_style=False)
+    print(f"wrote {OUT}: {len(mapping)} fields")
+
+
+if __name__ == "__main__":
+    main()

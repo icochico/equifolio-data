@@ -119,9 +119,12 @@
   name: Depreciation & Amortization
   statement: cashflow
   unit: currency
-  xbrl: [DepreciationDepletionAndAmortization, DepreciationAmortizationAndAccretionNet, DepreciationAndAmortization]
+  xbrl: [DepreciationDepletionAndAmortization, DepreciationAmortizationAndAccretionNet, DepreciationAndAmortization, DepreciationAmortizationAndOther]
+  components: [Depreciation, AmortizationOfIntangibleAssets]
   sign: as_reported
-  notes: "Cash-flow add-back; used for EBITDA = operating_income + D&A."
+  notes: "Cash-flow add-back for EBITDA. Some filers (e.g. MSFT) split D&A into
+    components rather than a combined tag; when no combined tag is present, SUM the
+    `components` tags. Illustrates the component-fallback pattern."
 
 - id: dividends_paid
   name: Dividends Paid

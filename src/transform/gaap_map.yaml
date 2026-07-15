@@ -1,0 +1,263 @@
+# GENERATED from metrics/registry/facts.yaml by build_gaap_map.py — do not edit.
+# field <- first present tag in `tags` (order matters). `sign: abs` = take abs.
+- field: revenue
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - RevenueFromContractWithCustomerExcludingAssessedTax
+  - Revenues
+  - SalesRevenueNet
+  - RevenueFromContractWithCustomerIncludingAssessedTax
+- field: cost_of_revenue
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - CostOfRevenue
+  - CostOfGoodsAndServicesSold
+  - CostOfGoodsSold
+- field: gross_profit
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - GrossProfit
+- field: operating_income
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - OperatingIncomeLoss
+- field: net_income
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - NetIncomeLoss
+  - ProfitLoss
+- field: pretax_income
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest
+  - IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments
+- field: income_tax_expense
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - IncomeTaxExpenseBenefit
+- field: interest_expense
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - InterestExpense
+  - InterestExpenseDebt
+  - InterestAndDebtExpense
+- field: eps_diluted
+  statement: income
+  unit: per_share
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - EarningsPerShareDiluted
+- field: eps_basic
+  statement: income
+  unit: per_share
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - EarningsPerShareBasic
+- field: shares_diluted
+  statement: income
+  unit: shares
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - WeightedAverageNumberOfDilutedSharesOutstanding
+- field: shares_outstanding
+  statement: dei
+  unit: shares
+  sign: as_reported
+  taxonomy: dei
+  tags:
+  - EntityCommonStockSharesOutstanding
+  - CommonStockSharesOutstanding
+- field: operating_cash_flow
+  statement: cashflow
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - NetCashProvidedByUsedInOperatingActivities
+  - NetCashProvidedByUsedInOperatingActivitiesContinuingOperations
+- field: investing_cash_flow
+  statement: cashflow
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - NetCashProvidedByUsedInInvestingActivities
+  - NetCashProvidedByUsedInInvestingActivitiesContinuingOperations
+- field: capex
+  statement: cashflow
+  unit: currency
+  sign: abs
+  taxonomy: us-gaap
+  tags:
+  - PaymentsToAcquirePropertyPlantAndEquipment
+  - PaymentsToAcquireProductiveAssets
+- field: depreciation_amortization
+  statement: cashflow
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - DepreciationDepletionAndAmortization
+  - DepreciationAmortizationAndAccretionNet
+  - DepreciationAndAmortization
+  - DepreciationAmortizationAndOther
+  components:
+  - Depreciation
+  - AmortizationOfIntangibleAssets
+- field: dividends_paid
+  statement: cashflow
+  unit: currency
+  sign: abs
+  taxonomy: us-gaap
+  tags:
+  - PaymentsOfDividendsCommonStock
+  - PaymentsOfDividends
+- field: buybacks
+  statement: cashflow
+  unit: currency
+  sign: abs
+  taxonomy: us-gaap
+  tags:
+  - PaymentsForRepurchaseOfCommonStock
+- field: total_assets
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - Assets
+- field: current_assets
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - AssetsCurrent
+- field: total_liabilities
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - Liabilities
+- field: current_liabilities
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - LiabilitiesCurrent
+- field: stockholders_equity
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - StockholdersEquity
+  - StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest
+- field: retained_earnings
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - RetainedEarningsAccumulatedDeficit
+- field: cash_and_equivalents
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - CashAndCashEquivalentsAtCarryingValue
+  - CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents
+- field: short_term_investments
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - ShortTermInvestments
+  - AvailableForSaleSecuritiesCurrent
+  - MarketableSecuritiesCurrent
+- field: debt_current
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - DebtCurrent
+  - LongTermDebtCurrent
+  - ShortTermBorrowings
+- field: debt_noncurrent
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - LongTermDebtNoncurrent
+  - LongTermDebt
+- field: inventory
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - InventoryNet
+- field: receivables
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - AccountsReceivableNetCurrent
+  - ReceivablesNetCurrent
+- field: payables
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - AccountsPayableCurrent
+  - AccountsPayableTradeCurrent
+- field: goodwill
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - Goodwill
+- field: intangibles
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - IntangibleAssetsNetExcludingGoodwill
+  - FiniteLivedIntangibleAssetsNet
