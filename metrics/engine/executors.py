@@ -466,6 +466,118 @@ EXECUTORS.update({
 })
 
 
+# --- Insider (Form 4) family, trailing 180d as-of {as_of} (a bind param) ------
+# Open-market only: buys code 'P', sells code 'S'. filed <= as_of (PIT).
+_INS_FROM = (
+    "FROM insider_transactions\n"
+    "WHERE filed <= {as_of} AND txn_date > {as_of} - INTERVAL 180 DAY\n"
+    "  AND txn_date <= {as_of}"
+)
+_CEO = "(insider_role ILIKE '%chief executive%' OR insider_role ILIKE '%CEO%')"
+
+
+def _insider(metric_id: str, expr: str) -> str:
+    return (
+        f"-- {metric_id} (trailing 180d as of {{as_of}})\n"
+        f"SELECT symbol, {expr} AS {metric_id}\n"
+        f"{_INS_FROM}\n"
+        f"GROUP BY symbol\n"
+        f"ORDER BY symbol"
+    )
+
+
+def net_insider_shares() -> str:
+    return _insider("net_insider_shares", "sumIf(shares, code = 'P') - sumIf(shares, code = 'S')")
+
+
+def net_insider_value() -> str:
+    return _insider("net_insider_value", "sumIf(value, code = 'P') - sumIf(value, code = 'S')")
+
+
+def insider_buy_sell_ratio() -> str:
+    return _insider("insider_buy_sell_ratio",
+                    "sumIf(value, code = 'P') / nullIf(sumIf(value, code = 'S'), 0)")
+
+
+def ceo_net_buying() -> str:
+    return _insider("ceo_net_buying",
+                    f"sumIf(value, code = 'P' AND {_CEO}) - sumIf(value, code = 'S' AND {_CEO})")
+
+
+def avg_insider_buy_price() -> str:
+    return _insider("avg_insider_buy_price",
+                    "sumIf(shares * price, code = 'P') / nullIf(sumIf(shares, code = 'P'), 0)")
+
+
+# --- Activist (13D/13G) family, as-of {as_of} --------------------------------
+def _activist_latest() -> str:
+    # latest reported pct per (symbol, filer) with filed <= as_of
+    return (
+        "SELECT symbol, filer_name, argMax(pct_of_class, filed) AS latest_pct, "
+        "argMax(filing_type, filed) AS ft\n"
+        "    FROM activist_positions WHERE filed <= {as_of}\n"
+        "    GROUP BY symbol, filer_name"
+    )
+
+
+def activist_ownership_pct() -> str:
+    return (
+        "-- activist_ownership_pct: largest current 5%+ stake\n"
+        "SELECT symbol, max(latest_pct) AS activist_ownership_pct\n"
+        f"FROM (\n    {_activist_latest()}\n)\nGROUP BY symbol\nORDER BY symbol"
+    )
+
+
+def activist_position_count() -> str:
+    return (
+        "-- activist_position_count: distinct current 5%+ filers\n"
+        "SELECT symbol, countIf(latest_pct >= 5) AS activist_position_count\n"
+        f"FROM (\n    {_activist_latest()}\n)\nGROUP BY symbol\nORDER BY symbol"
+    )
+
+
+def new_activist_position() -> str:
+    return (
+        "-- new_activist_position: new 13D activist filings in trailing 90d\n"
+        "SELECT symbol, countIf(filing_type = '13D') AS new_activist_position\n"
+        "FROM activist_positions\n"
+        "WHERE filed <= {as_of} AND filed > {as_of} - INTERVAL 90 DAY\n"
+        "GROUP BY symbol\nORDER BY symbol"
+    )
+
+
+# --- Institutional new positions (cross-quarter via per-holder lag) -----------
+def institutional_new_positions() -> str:
+    return (
+        "-- institutional_new_positions: filers opening a position this quarter\n"
+        "SELECT symbol, period_end, countIf(held AND NOT held_prev) AS institutional_new_positions\n"
+        "FROM (\n"
+        "    SELECT symbol, holder_cik, period_end,\n"
+        "        sh > 0 AS held,\n"
+        "        lagInFrame(sh > 0) OVER (PARTITION BY symbol, holder_cik ORDER BY period_end) AS held_prev\n"
+        "    FROM (\n"
+        "        SELECT symbol, holder_cik, period_end, sum(shares) AS sh\n"
+        "        FROM institutional_holdings WHERE filed <= {as_of}\n"
+        "        GROUP BY symbol, holder_cik, period_end\n"
+        "    )\n"
+        ") t\n"
+        "GROUP BY symbol, period_end\nORDER BY symbol, period_end"
+    )
+
+
+EXECUTORS.update({
+    "net_insider_shares": net_insider_shares,
+    "net_insider_value": net_insider_value,
+    "insider_buy_sell_ratio": insider_buy_sell_ratio,
+    "ceo_net_buying": ceo_net_buying,
+    "avg_insider_buy_price": avg_insider_buy_price,
+    "activist_ownership_pct": activist_ownership_pct,
+    "activist_position_count": activist_position_count,
+    "new_activist_position": new_activist_position,
+    "institutional_new_positions": institutional_new_positions,
+})
+
+
 def render(metric_id: str) -> str:
     return EXECUTORS[metric_id]()
 
