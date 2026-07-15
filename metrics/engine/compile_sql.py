@@ -43,6 +43,8 @@ def is_compilable(mid: str, reg: R.Registry, cache: dict[str, bool]) -> bool:
     cache[mid] = False  # guard against cycles
     if m.needs_price or m.has_price_input() or m.source_inputs():
         return False
+    if not m.formula.strip() or m.category == "scores":
+        return False  # scores (no arithmetic formula) go to the scoring engine
     f = _normalize(m.formula)
     if "[" in f:  # time-lagged reference
         return False
@@ -116,8 +118,10 @@ def main() -> None:
     print("FROM facts_wide AS f;")
 
     have_exec = [m for m in skipped if m in EXECUTORS]
-    todo = [m for m in skipped if m not in EXECUTORS]
+    scored = [m for m in skipped if m not in EXECUTORS and reg.metrics[m].category == "scores"]
+    todo = [m for m in skipped if m not in EXECUTORS and m not in scored]
     print(f"\n# --- {len(have_exec)} executor-backed (executors.py): {', '.join(have_exec)}")
+    print(f"# --- {len(scored)} scoring-engine (scores.py): {', '.join(scored)}")
     print(f"# --- {len(todo)} metrics still need an executor ---")
     by_reason: dict[str, list[str]] = {}
     for m in todo:
