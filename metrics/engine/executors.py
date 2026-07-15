@@ -167,6 +167,74 @@ EXECUTORS = {
 }
 
 
+# --- 13F institutional family (over institutional_holdings) ------------------
+# Aggregate per (symbol, period_end). PIT: the caller filters filed <= as_of.
+_HOLD = "institutional_holdings"
+
+
+def institutional_holders_count() -> str:
+    return (
+        "-- institutional_holders_count: distinct 13F filers per quarter\n"
+        "SELECT symbol, period_end, uniqExact(holder_cik) AS institutional_holders_count\n"
+        f"FROM {_HOLD}\n"
+        "GROUP BY symbol, period_end\n"
+        "ORDER BY symbol, period_end"
+    )
+
+
+def institutional_ownership_pct() -> str:
+    # ASOF join grabs the latest shares_outstanding with period_end <= the quarter.
+    return (
+        "-- institutional_ownership_pct: 13F shares / shares outstanding\n"
+        "WITH agg AS (\n"
+        f"    SELECT symbol, period_end, sum(shares) AS insh FROM {_HOLD}\n"
+        "    GROUP BY symbol, period_end\n"
+        ")\n"
+        "SELECT a.symbol, a.period_end,\n"
+        "    a.insh / nullIf(s.diluted, 0) * 100 AS institutional_ownership_pct\n"
+        "FROM agg AS a\n"
+        "ASOF LEFT JOIN shares_outstanding AS s\n"
+        "  ON a.symbol = s.symbol AND a.period_end >= s.period_end\n"
+        "ORDER BY a.symbol, a.period_end"
+    )
+
+
+def institutional_net_flow() -> str:
+    return (
+        "-- institutional_net_flow: QoQ change in aggregate 13F shares\n"
+        "SELECT symbol, period_end,\n"
+        f"    agg - lagInFrame(agg) OVER ({_ORD}) AS institutional_net_flow\n"
+        "FROM (\n"
+        f"    SELECT symbol, period_end, sum(shares) AS agg FROM {_HOLD}\n"
+        "    GROUP BY symbol, period_end\n"
+        ") t\n"
+        "ORDER BY symbol, period_end"
+    )
+
+
+def ownership_concentration() -> str:
+    return (
+        "-- ownership_concentration: top-10 holders' share of 13F holdings\n"
+        "SELECT symbol, period_end,\n"
+        "    sum(if(rn <= 10, shares, 0)) / nullIf(sum(shares), 0) * 100 AS ownership_concentration\n"
+        "FROM (\n"
+        "    SELECT symbol, period_end, shares,\n"
+        "        row_number() OVER (PARTITION BY symbol, period_end ORDER BY shares DESC) AS rn\n"
+        f"    FROM {_HOLD}\n"
+        ") t\n"
+        "GROUP BY symbol, period_end\n"
+        "ORDER BY symbol, period_end"
+    )
+
+
+EXECUTORS.update({
+    "institutional_holders_count": institutional_holders_count,
+    "institutional_ownership_pct": institutional_ownership_pct,
+    "institutional_net_flow": institutional_net_flow,
+    "ownership_concentration": ownership_concentration,
+})
+
+
 def render(metric_id: str) -> str:
     return EXECUTORS[metric_id]()
 
