@@ -235,6 +235,98 @@ EXECUTORS.update({
 })
 
 
+# --- Efficiency / turnover family (TTM flow vs average balance) --------------
+def _win_ratio(metric_id: str, num: str, den: str, scale: int = 1) -> str:
+    s = f" * {scale}" if scale != 1 else ""
+    return (
+        f"-- {metric_id}\n"
+        f"SELECT symbol, period_end,\n"
+        f"    if({ENOUGH}, ({num}) / nullIf({den}, 0){s}, NULL) AS {metric_id}\n"
+        f"FROM financials_q\n"
+        f"WINDOW w4 AS ({W4})\n"
+        f"ORDER BY symbol, period_end"
+    )
+
+
+def asset_turnover() -> str:
+    return _win_ratio("asset_turnover", ttm("revenue"), avg_bal("total_assets"))
+
+
+def inventory_turnover() -> str:
+    return _win_ratio("inventory_turnover", ttm("cost_of_revenue"), avg_bal("inventory"))
+
+
+def days_sales_outstanding() -> str:
+    return _win_ratio("days_sales_outstanding", f"365 * {avg_bal('receivables')}", ttm("revenue"))
+
+
+def days_inventory() -> str:
+    return _win_ratio("days_inventory", f"365 * {avg_bal('inventory')}", ttm("cost_of_revenue"))
+
+
+def days_payable() -> str:
+    return _win_ratio("days_payable", f"365 * {avg_bal('payables')}", ttm("cost_of_revenue"))
+
+
+def accrual_ratio() -> str:
+    accruals = f"{ttm('net_income')} - ({ttm('operating_cash_flow')} + {ttm('investing_cash_flow')})"
+    return _win_ratio("accrual_ratio", accruals, avg_bal("total_assets"), scale=100)
+
+
+def cash_conversion_cycle() -> str:
+    dso = f"365 * {avg_bal('receivables')} / nullIf({ttm('revenue')}, 0)"
+    dio = f"365 * {avg_bal('inventory')} / nullIf({ttm('cost_of_revenue')}, 0)"
+    dpo = f"365 * {avg_bal('payables')} / nullIf({ttm('cost_of_revenue')}, 0)"
+    return (
+        "-- cash_conversion_cycle: DSO + DIO - DPO\n"
+        "SELECT symbol, period_end,\n"
+        f"    if({ENOUGH}, ({dso}) + ({dio}) - ({dpo}), NULL) AS cash_conversion_cycle\n"
+        f"FROM financials_q WINDOW w4 AS ({W4})\n"
+        "ORDER BY symbol, period_end"
+    )
+
+
+def nopat() -> str:
+    return (
+        "-- nopat: EBIT * (1 - clamped effective tax rate)\n"
+        f"SELECT symbol, period_end, if({ENOUGH}, {_NOPAT}, NULL) AS nopat\n"
+        f"FROM financials_q WINDOW w4 AS ({W4})\n"
+        "ORDER BY symbol, period_end"
+    )
+
+
+def rule_of_40() -> str:
+    fcf_margin = f"({ttm('operating_cash_flow - capex')}) / nullIf({ttm('revenue')}, 0) * 100"
+    return (
+        "-- rule_of_40: revenue growth % (TTM YoY) + FCF margin %\n"
+        "SELECT symbol, period_end,\n"
+        "    if(full AND prev > 0, (cur / prev - 1) * 100, NULL) + fcf_margin AS rule_of_40\n"
+        "FROM (\n"
+        "    SELECT symbol, period_end, cur, full, fcf_margin,\n"
+        f"        lagInFrame(cur, 4) OVER ({_ORD}) AS prev\n"
+        "    FROM (\n"
+        f"        SELECT symbol, period_end, {ttm('revenue')} AS cur, ({ENOUGH}) AS full,\n"
+        f"            {fcf_margin} AS fcf_margin\n"
+        f"        FROM financials_q WINDOW w4 AS ({W4})\n"
+        "    )\n"
+        ") t\n"
+        "ORDER BY symbol, period_end"
+    )
+
+
+EXECUTORS.update({
+    "nopat": nopat,
+    "rule_of_40": rule_of_40,
+    "asset_turnover": asset_turnover,
+    "inventory_turnover": inventory_turnover,
+    "days_sales_outstanding": days_sales_outstanding,
+    "days_inventory": days_inventory,
+    "days_payable": days_payable,
+    "accrual_ratio": accrual_ratio,
+    "cash_conversion_cycle": cash_conversion_cycle,
+})
+
+
 # --- Tier-2 valuation (daily price x latest-filed fundamentals) --------------
 # `fundamentals_snapshot(symbol, filed, shares_outstanding, net_debt,
 #  stockholders_equity, total_assets, total_liabilities, retained_earnings,
