@@ -1,0 +1,28 @@
+"""Growth/CAGR executors render correct-shaped time-lag SQL."""
+from __future__ import annotations
+
+import executors as E
+
+
+def test_cagr_uses_lag_and_pow() -> None:
+    sql = E.render("revenue_cagr_3y")
+    assert "lagInFrame((revenue), 3)" in sql
+    assert "pow(cur / prev, 1.0 / 3)" in sql
+    assert "financials_a" in sql  # annual relation
+
+
+def test_yoy_ttm_lags_the_trailing_year() -> None:
+    sql = E.render("revenue_growth_yoy")
+    assert "sum(revenue) OVER w4" in sql       # TTM flow
+    assert "lagInFrame(cur, 4)" in sql          # vs a year ago
+    assert "count(*) OVER w4 = 4" in sql        # full trailing year guard
+
+
+def test_share_count_growth_is_yoy_point() -> None:
+    sql = E.render("share_count_growth")
+    assert "lagInFrame((shares_diluted), 4)" in sql
+
+
+def test_fcf_cagr_inlines_fcf_definition() -> None:
+    sql = E.render("fcf_cagr_3y")
+    assert "operating_cash_flow - capex" in sql

@@ -75,9 +75,96 @@ def roic() -> str:
     )
 
 
+# --- Growth / CAGR family (time-lag over the period series) ------------------
+# Relations: financials_q (quarterly) and financials_a (annual), each already
+# PIT-resolved, one row per (symbol, period_end).
+
+_ORD = "PARTITION BY symbol ORDER BY period_end"
+
+
+def _cagr(metric_id: str, col: str, n: int) -> str:
+    """(value[t] / value[t-n])^(1/n) - 1, on the ANNUAL relation, in percent."""
+    return (
+        f"-- {metric_id}: {n}-year CAGR of ({col})\n"
+        f"SELECT symbol, period_end,\n"
+        f"    if(prev > 0 AND cur > 0, (pow(cur / prev, 1.0 / {n}) - 1) * 100, NULL) AS {metric_id}\n"
+        f"FROM (\n"
+        f"    SELECT symbol, period_end, ({col}) AS cur,\n"
+        f"        lagInFrame(({col}), {n}) OVER ({_ORD}) AS prev\n"
+        f"    FROM financials_a\n"
+        f") t\n"
+        f"ORDER BY symbol, period_end"
+    )
+
+
+def _yoy_ttm(metric_id: str, flow: str) -> str:
+    """YoY growth of the TTM flow (this trailing year vs the prior), in percent."""
+    return (
+        f"-- {metric_id}: YoY growth of TTM {flow}\n"
+        f"SELECT symbol, period_end,\n"
+        f"    if(full AND prev > 0, (cur / prev - 1) * 100, NULL) AS {metric_id}\n"
+        f"FROM (\n"
+        f"    SELECT symbol, period_end, cur, full,\n"
+        f"        lagInFrame(cur, 4) OVER ({_ORD}) AS prev\n"
+        f"    FROM (\n"
+        f"        SELECT symbol, period_end, {ttm(flow)} AS cur, ({ENOUGH}) AS full\n"
+        f"        FROM financials_q WINDOW w4 AS ({W4})\n"
+        f"    )\n"
+        f") t\n"
+        f"ORDER BY symbol, period_end"
+    )
+
+
+def _yoy_simple(metric_id: str, col: str, lag: int) -> str:
+    """Growth of a point value vs `lag` quarters ago (e.g. share count YoY)."""
+    return (
+        f"-- {metric_id}: {col} vs {lag}q ago\n"
+        f"SELECT symbol, period_end,\n"
+        f"    if(prev > 0, (cur / prev - 1) * 100, NULL) AS {metric_id}\n"
+        f"FROM (\n"
+        f"    SELECT symbol, period_end, ({col}) AS cur,\n"
+        f"        lagInFrame(({col}), {lag}) OVER ({_ORD}) AS prev\n"
+        f"    FROM financials_q\n"
+        f") t\n"
+        f"ORDER BY symbol, period_end"
+    )
+
+
+def revenue_growth_yoy() -> str:
+    return _yoy_ttm("revenue_growth_yoy", "revenue")
+
+
+def revenue_growth_qoq() -> str:
+    return _yoy_simple("revenue_growth_qoq", "revenue", 1)
+
+
+def revenue_cagr_3y() -> str:
+    return _cagr("revenue_cagr_3y", "revenue", 3)
+
+
+def eps_cagr_3y() -> str:
+    return _cagr("eps_cagr_3y", "eps_diluted", 3)
+
+
+def fcf_cagr_3y() -> str:
+    return _cagr("fcf_cagr_3y", "operating_cash_flow - capex", 3)
+
+
+def share_count_growth() -> str:
+    return _yoy_simple("share_count_growth", "shares_diluted", 4)
+
+
 # Metric id -> renderer. compile_sql imports this to know which "unhandled"
 # metrics now have an executor.
-EXECUTORS = {"roe": roe, "roa": roa, "roce": roce, "roic": roic}
+EXECUTORS = {
+    "roe": roe, "roa": roa, "roce": roce, "roic": roic,
+    "revenue_growth_yoy": revenue_growth_yoy,
+    "revenue_growth_qoq": revenue_growth_qoq,
+    "revenue_cagr_3y": revenue_cagr_3y,
+    "eps_cagr_3y": eps_cagr_3y,
+    "fcf_cagr_3y": fcf_cagr_3y,
+    "share_count_growth": share_count_growth,
+}
 
 
 def render(metric_id: str) -> str:
