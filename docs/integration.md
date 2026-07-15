@@ -37,6 +37,21 @@ Verified live on real data: AAPL FY quarters — net_margin ≈ 29% / 26%,
 ROE ≈ 85% / 79%; the dei cover-page share dates correctly drop out as phantom
 quarters (see `transform/wide.py`).
 
+## Scheduler
+
+`src/scheduler.py` is the cron core the `scheduler` container runs (times UTC):
+ingests staggered overnight (edgar 03:00, form4 04:00, 13f 05:00), `load:all`
+07:00, `ingest:eod` 22:30 on weekdays, and weekly symbol/CUSIP refresh Sunday.
+Inspect what fires when without running the loop:
+
+```bash
+python -m src.scheduler --at 2026-07-14T22:30   # -> ['ingest:eod']
+python -m src.scheduler --at 2026-07-19T07:30   # -> ['bootstrap:cusip']
+```
+
+The container wires `run_forever(runners, recorder)` where `recorder` writes each
+outcome to `job_runs`; `tick` runs every due job and records ok/error per run.
+
 ## API smoke (no ClickHouse)
 
 `TestClient` with a fake client dependency exercises auth + routing:
