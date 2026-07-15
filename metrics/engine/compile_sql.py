@@ -22,6 +22,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
 import registry as R  # noqa: E402
+from executors import EXECUTORS  # noqa: E402
 
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 ALLOWED_FUNCS = {"coalesce"}
@@ -114,9 +115,12 @@ def main() -> None:
     print(",\n".join(lines))
     print("FROM facts_wide AS f;")
 
-    print(f"\n# --- {len(skipped)} metrics need a hand-written executor ---")
+    have_exec = [m for m in skipped if m in EXECUTORS]
+    todo = [m for m in skipped if m not in EXECUTORS]
+    print(f"\n# --- {len(have_exec)} executor-backed (executors.py): {', '.join(have_exec)}")
+    print(f"# --- {len(todo)} metrics still need an executor ---")
     by_reason: dict[str, list[str]] = {}
-    for m in skipped:
+    for m in todo:
         by_reason.setdefault(skip_reason(m, reg), []).append(m)
     for reason in sorted(by_reason):
         ms = by_reason[reason]
