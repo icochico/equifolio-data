@@ -235,6 +235,55 @@ EXECUTORS.update({
 })
 
 
+# --- Tier-2 valuation (daily price x latest-filed fundamentals) --------------
+# `fundamentals_snapshot(symbol, filed, shares_outstanding, net_debt,
+#  stockholders_equity, total_assets, total_liabilities, retained_earnings,
+#  working_capital, ttm_eps, ttm_revenue, ttm_ebitda, ttm_ebit, ttm_fcf,
+#  ttm_dividends)` is built by the derived engine. The ASOF join takes, for each
+# price date, the latest snapshot with filed <= dt (the look-ahead guard).
+
+_VAL_FROM = (
+    "FROM eod_bars AS p\n"
+    "ASOF LEFT JOIN fundamentals_snapshot AS f\n"
+    "  ON p.symbol = f.symbol AND p.dt >= f.filed"
+)
+_MC = "(p.close * f.shares_outstanding)"       # market cap
+_EV = f"({_MC} + f.net_debt)"                   # enterprise value
+
+
+def _valuation(metric_id: str, expr: str) -> str:
+    return (
+        f"-- {metric_id} (Tier 2)\n"
+        f"SELECT p.symbol, p.dt,\n    {expr} AS {metric_id}\n"
+        f"{_VAL_FROM}\n"
+        f"ORDER BY p.symbol, p.dt"
+    )
+
+
+_VALUATION = {
+    "market_cap": _MC,
+    "enterprise_value": _EV,
+    "pe_ratio": "if(f.ttm_eps > 0, p.close / f.ttm_eps, NULL)",
+    "ev_ebitda": f"if(f.ttm_ebitda > 0, {_EV} / f.ttm_ebitda, NULL)",
+    "ev_revenue": f"if(f.ttm_revenue > 0, {_EV} / f.ttm_revenue, NULL)",
+    "price_to_sales": f"if(f.ttm_revenue > 0, {_MC} / f.ttm_revenue, NULL)",
+    "price_to_book": f"if(f.stockholders_equity > 0, {_MC} / f.stockholders_equity, NULL)",
+    "price_to_fcf": f"if(f.ttm_fcf > 0, {_MC} / f.ttm_fcf, NULL)",
+    "fcf_yield": f"if({_MC} > 0, f.ttm_fcf / {_MC} * 100, NULL)",
+    "dividend_yield": f"if({_MC} > 0, f.ttm_dividends / {_MC} * 100, NULL)",
+    "altman_z_score": (
+        "if(f.total_assets > 0 AND f.total_liabilities > 0,\n"
+        "   1.2 * (f.working_capital / f.total_assets)\n"
+        "   + 1.4 * (f.retained_earnings / f.total_assets)\n"
+        "   + 3.3 * (f.ttm_ebit / f.total_assets)\n"
+        f"   + 0.6 * ({_MC} / f.total_liabilities)\n"
+        "   + 1.0 * (f.ttm_revenue / f.total_assets), NULL)"
+    ),
+}
+
+EXECUTORS.update({mid: (lambda e=expr, m=mid: _valuation(m, e)) for mid, expr in _VALUATION.items()})
+
+
 def render(metric_id: str) -> str:
     return EXECUTORS[metric_id]()
 
