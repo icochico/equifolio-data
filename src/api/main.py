@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
+from src.api.routes.data import router as data_router
+
 app = FastAPI(title="findata API", version="0.1.0")
 
 
@@ -14,6 +16,5 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-# Data routers (prices, fundamentals, metrics, holders, ...) are added in M3/M5:
-#   from src.api.routes import prices, metrics
-#   app.include_router(prices.router, prefix="/v1")
+# Auth-gated v1 data routes (metrics / statements / holders / eod / usage).
+app.include_router(data_router, prefix="/v1", tags=["data"])

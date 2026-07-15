@@ -30,8 +30,13 @@ def load(dataset: str = typer.Argument(...), date: str = typer.Option(None)) -> 
 
 @app.command("create-api-key")
 def create_api_key(plan: str = typer.Option("free"), email: str = typer.Option(...)) -> None:
-    """Mint an API key (shown once); sha256 stored in Postgres with its plan."""
-    typer.echo(f"[stub] create-api-key plan={plan} email={email}")
+    """Mint an API key (shown once); sha256 stored with its plan."""
+    from src.api import auth, keys
+
+    key, key_hash = auth.mint_key()
+    keys.store(key_hash, plan, email)
+    typer.echo(f"plan={plan} email={email}")
+    typer.echo(f"API key (shown once): {key}")
 
 
 @app.command("rebuild-clickhouse")
