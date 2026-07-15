@@ -1,0 +1,41 @@
+[project]
+name = "findata"
+version = "0.1.0"
+description = "Financial data platform: SEC/EDGAR + market data -> normalized metrics API."
+requires-python = ">=3.12"
+dependencies = [
+    "polars>=1.0",
+    "pyarrow>=16",
+    "pydantic>=2.7",
+    "pyyaml>=6",
+    "httpx>=0.27",
+    "typer>=0.12",
+    "fastapi>=0.111",
+    "uvicorn[standard]>=0.30",
+    "clickhouse-connect>=0.7",
+    "redis>=5",
+    "sqlalchemy>=2",
+    "alembic>=1.13",
+    "psycopg[binary]>=3.1",
+]
+
+[project.optional-dependencies]
+dev = ["ruff>=0.5", "pytest>=8", "pytest-httpx>=0.30", "mypy>=1.10"]
+
+[project.scripts]
+findata = "src.cli:app"
+
+[tool.setuptools.packages.find]
+include = ["src*"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+# Make both the pipeline package (src) and the metric engine importable in tests.
+pythonpath = [".", "metrics/engine"]
+testpaths = ["tests"]

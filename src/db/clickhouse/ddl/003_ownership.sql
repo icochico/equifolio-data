@@ -1,0 +1,35 @@
+-- Ownership / insider / short-interest gold tables (EDGAR 13F, Form 4, 13D/13G;
+-- FINRA short interest). PIT: always filter on `filed` (13F lags up to 45 days).
+
+CREATE TABLE IF NOT EXISTS institutional_holdings (
+    holder_cik UInt64, holder_name LowCardinality(String),
+    symbol LowCardinality(String), cusip FixedString(9),
+    period_end Date, shares Float64, value Float64,
+    filed Date, ingested_at DateTime DEFAULT now()
+) ENGINE = ReplacingMergeTree(ingested_at)
+ORDER BY (symbol, period_end, holder_cik);
+
+CREATE TABLE IF NOT EXISTS short_interest (
+    symbol LowCardinality(String), settlement_date Date,
+    short_interest UInt64, avg_daily_volume UInt64, days_to_cover Float64,
+    ingested_at DateTime DEFAULT now()
+) ENGINE = ReplacingMergeTree(ingested_at)
+ORDER BY (symbol, settlement_date);
+
+CREATE TABLE IF NOT EXISTS insider_transactions (
+    symbol LowCardinality(String), insider_name String,
+    insider_role LowCardinality(String),
+    txn_date Date, code LowCardinality(String),
+    shares Float64, price Float64, value Float64,
+    filed Date, ingested_at DateTime DEFAULT now()
+) ENGINE = ReplacingMergeTree(ingested_at)
+ORDER BY (symbol, txn_date, insider_name);
+
+CREATE TABLE IF NOT EXISTS activist_positions (
+    symbol LowCardinality(String), filer_name String,
+    filing_type LowCardinality(String),
+    pct_of_class Float64, shares Float64,
+    event_date Date, filed Date,
+    ingested_at DateTime DEFAULT now()
+) ENGINE = ReplacingMergeTree(ingested_at)
+ORDER BY (symbol, filed, filer_name);
