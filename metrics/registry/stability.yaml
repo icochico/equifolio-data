@@ -1,0 +1,83 @@
+# Tier 1 — stability / consistency of fundamentals over a trailing window
+# (default 5 fiscal years / 20 quarters). Higher = steadier. All periods used
+# must be filed <= as_of. Null when fewer than `min_periods` (default 12 quarters).
+
+- id: revenue_stability
+  name: Revenue Stability
+  category: stability
+  tier: 1
+  needs_price: false
+  unit: score          # 0..1
+  period_types: [ttm]
+  ttm_default: true
+  window: 20q
+  definition: "1 minus the coefficient of variation of YoY revenue growth (steadier top line = higher)."
+  formula: "clamp(1 - stddev(revenue_growth_yoy_window) / (1 + |mean(revenue_growth_yoy_window)|), 0, 1)"
+  inputs: [{metric: revenue_growth_yoy}]
+  pit: "Window of YoY growth values, each computed from periods filed <= as_of."
+  edge_cases: "Null when < min_periods; the (1+|mean|) denominator avoids blow-up near zero growth."
+  difficulty: high
+
+- id: margin_stability
+  name: Margin Stability
+  category: stability
+  tier: 1
+  needs_price: false
+  unit: score          # 0..1
+  period_types: [ttm]
+  ttm_default: true
+  window: 20q
+  definition: "1 minus the coefficient of variation of operating margin over the window."
+  formula: "clamp(1 - stddev(operating_margin_window) / mean(operating_margin_window), 0, 1)"
+  inputs: [{metric: operating_margin}]
+  pit: "Window of operating-margin values, filed <= as_of."
+  edge_cases: "Null when mean margin <= 0 (loss-makers) or < min_periods."
+  difficulty: high
+
+- id: fcf_stability
+  name: FCF Stability
+  category: stability
+  tier: 1
+  needs_price: false
+  unit: score          # 0..1
+  period_types: [ttm]
+  ttm_default: true
+  window: 20q
+  definition: "1 minus the coefficient of variation of FCF margin over the window."
+  formula: "clamp(1 - stddev(fcf_margin_window) / (1 + |mean(fcf_margin_window)|), 0, 1)"
+  inputs: [{metric: fcf_margin}]
+  pit: "Window filed <= as_of."
+  edge_cases: "FCF is lumpier than revenue (capex cycles); expect lower scores than revenue_stability."
+  difficulty: high
+
+- id: eps_stability
+  name: EPS Stability
+  category: stability
+  tier: 1
+  needs_price: false
+  unit: score          # 0..1
+  period_types: [ttm]
+  ttm_default: true
+  window: 20q
+  definition: "1 minus the coefficient of variation of diluted EPS over the window."
+  formula: "clamp(1 - stddev(eps_diluted_window) / (1 + |mean(eps_diluted_window)|), 0, 1)"
+  inputs: [{fact: eps_diluted}]
+  pit: "Window filed <= as_of."
+  edge_cases: "Null when < min_periods."
+  difficulty: high
+
+- id: growth_consistency_score
+  name: Growth Consistency
+  category: stability
+  tier: 1
+  needs_price: false
+  unit: score          # 0..1 (fraction of periods with positive YoY growth)
+  period_types: [ttm]
+  ttm_default: true
+  window: 20q
+  definition: "Fraction of periods in the window with positive YoY revenue growth."
+  formula: "count(revenue_growth_yoy_window > 0) / count(window)"
+  inputs: [{metric: revenue_growth_yoy}]
+  pit: "Window filed <= as_of."
+  edge_cases: "1.0 = every period grew; null when < min_periods."
+  difficulty: med

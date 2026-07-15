@@ -1,0 +1,94 @@
+# Insider-activity metrics — derived from the Form 4 gold table
+# (`insider_transactions`). Form 4 carries the transaction price and is filed
+# within ~2 business days, so the filed lag is small but still enforce filed <= D.
+# Default trailing window = 180 days unless noted.
+
+- id: net_insider_shares
+  name: Net Insider Shares (180d)
+  category: insider
+  tier: 1
+  needs_price: false
+  unit: score          # net shares (buys - sells)
+  period_types: [rolling_180d]
+  ttm_default: false
+  definition: "Open-market shares bought minus sold by insiders over the trailing 180 days."
+  formula: "sum(shares where code='P') - sum(shares where code='S')"
+  inputs: [{source: insider_transactions}]
+  pit: "Transactions with filed <= D and txn_date within [D-180d, D]."
+  edge_cases: "Exclude non-open-market codes (awards 'A', tax-withholding 'F', option exercises 'M')."
+  difficulty: med
+
+- id: net_insider_value
+  name: Net Insider Value (180d)
+  category: insider
+  tier: 1
+  needs_price: false
+  unit: currency
+  period_types: [rolling_180d]
+  ttm_default: false
+  definition: "Dollar value of insider buys minus sells (open-market) over 180 days."
+  formula: "sum(value where code='P') - sum(value where code='S')"
+  inputs: [{source: insider_transactions}]
+  pit: "filed <= D; open-market codes only."
+  edge_cases: "value = shares*price from the filing; null price rows excluded."
+  difficulty: med
+
+- id: insider_buy_sell_ratio
+  name: Insider Buy/Sell Ratio (180d)
+  category: insider
+  tier: 1
+  needs_price: false
+  unit: ratio
+  period_types: [rolling_180d]
+  ttm_default: false
+  definition: "Dollar value of insider buys over sells."
+  formula: "sum(buy value) / sum(sell value)"
+  inputs: [{source: insider_transactions}]
+  pit: "filed <= D, trailing 180d."
+  edge_cases: "Null when no sells; large when buys dominate (bullish signal)."
+  difficulty: low
+
+- id: ceo_net_buying
+  name: CEO Net Buying (180d)
+  category: insider
+  tier: 1
+  needs_price: false
+  unit: currency
+  period_types: [rolling_180d]
+  ttm_default: false
+  definition: "Net open-market dollar buying by the CEO over 180 days (highest-signal insider)."
+  formula: "sum(buy value where role='CEO') - sum(sell value where role='CEO')"
+  inputs: [{source: insider_transactions}]
+  pit: "filed <= D, trailing 180d."
+  edge_cases: "Role normalization from Form 4 officer titles; CFO/Chairman also worth exposing."
+  difficulty: med
+
+- id: avg_insider_buy_price
+  name: Avg Insider Buy Price (180d)
+  category: insider
+  tier: 1
+  needs_price: false
+  unit: per_share
+  period_types: [rolling_180d]
+  ttm_default: false
+  definition: "Share-weighted average price insiders paid on open-market buys."
+  formula: "sum(shares*price where code='P') / sum(shares where code='P')"
+  inputs: [{source: insider_transactions}]
+  pit: "filed <= D, trailing 180d."
+  edge_cases: "Null when no buys; compare vs. current price as a conviction gauge."
+  difficulty: low
+
+- id: insider_confidence_score
+  name: Insider Confidence Score
+  category: insider
+  tier: 1
+  needs_price: false
+  unit: score          # 0..100, opinionated
+  period_types: [rolling_180d]
+  ttm_default: false
+  definition: "Composite of net buying, breadth (# distinct buyers), and seniority. Opinionated."
+  formula: "normalized blend of net_insider_value, distinct-buyer count, and role weights -> 0-100"
+  inputs: [{metric: net_insider_value}, {source: insider_transactions}]
+  pit: "filed <= D."
+  edge_cases: "Label as a score; document weights."
+  difficulty: high

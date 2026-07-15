@@ -1,0 +1,167 @@
+# Tier 1 — balance-sheet / leverage / liquidity metrics (EDGAR/XBRL only).
+# Balances are period-end (as-of) values, not TTM.
+
+- id: total_debt
+  name: Total Debt
+  category: balance_sheet
+  tier: 1
+  needs_price: false
+  unit: currency
+  period_types: [quarterly, annual]
+  ttm_default: false
+  definition: "Short-term plus long-term interest-bearing debt."
+  formula: "debt_current + debt_noncurrent"
+  inputs: [{fact: debt_current}, {fact: debt_noncurrent}]
+  pit: "Period-end, as-of filing."
+  edge_cases: "Missing component treated as 0; both missing -> null."
+  difficulty: low
+
+- id: net_debt
+  name: Net Debt
+  category: balance_sheet
+  tier: 1
+  needs_price: false
+  unit: currency
+  period_types: [quarterly, annual]
+  ttm_default: false
+  definition: "Total debt minus cash and short-term investments."
+  formula: "total_debt - cash_and_equivalents - short_term_investments"
+  inputs: [{metric: total_debt}, {fact: cash_and_equivalents}, {fact: short_term_investments}]
+  pit: "Period-end, as-of filing."
+  edge_cases: "Can be negative (net cash) — that is valid, not an error."
+  difficulty: low
+
+- id: working_capital
+  name: Working Capital
+  category: balance_sheet
+  tier: 1
+  needs_price: false
+  unit: currency
+  period_types: [quarterly, annual]
+  ttm_default: false
+  definition: "Current assets minus current liabilities."
+  formula: "current_assets - current_liabilities"
+  inputs: [{fact: current_assets}, {fact: current_liabilities}]
+  pit: "Period-end."
+  edge_cases: "Null when either current tag absent (common for banks)."
+  difficulty: low
+
+- id: current_ratio
+  name: Current Ratio
+  category: balance_sheet
+  tier: 1
+  needs_price: false
+  unit: ratio
+  period_types: [quarterly, annual]
+  ttm_default: false
+  definition: "Current assets over current liabilities."
+  formula: "current_assets / current_liabilities"
+  inputs: [{fact: current_assets}, {fact: current_liabilities}]
+  pit: "Period-end."
+  edge_cases: "Null when current_liabilities <= 0 or unclassified balance sheet."
+  difficulty: low
+
+- id: quick_ratio
+  name: Quick Ratio
+  category: balance_sheet
+  tier: 1
+  needs_price: false
+  unit: ratio
+  period_types: [quarterly, annual]
+  ttm_default: false
+  definition: "Liquid current assets (ex-inventory) over current liabilities."
+  formula: "(current_assets - inventory) / current_liabilities"
+  inputs: [{fact: current_assets}, {fact: inventory}, {fact: current_liabilities}]
+  pit: "Period-end; inventory missing treated as 0."
+  edge_cases: "Null when current_liabilities <= 0."
+  difficulty: low
+
+- id: cash_ratio
+  name: Cash Ratio
+  category: balance_sheet
+  tier: 1
+  needs_price: false
+  unit: ratio
+  period_types: [quarterly, annual]
+  ttm_default: false
+  definition: "Cash and short-term investments over current liabilities."
+  formula: "(cash_and_equivalents + short_term_investments) / current_liabilities"
+  inputs: [{fact: cash_and_equivalents}, {fact: short_term_investments}, {fact: current_liabilities}]
+  pit: "Period-end."
+  edge_cases: "Null when current_liabilities <= 0."
+  difficulty: low
+
+- id: debt_to_equity
+  name: Debt / Equity
+  category: balance_sheet
+  tier: 1
+  needs_price: false
+  unit: ratio
+  period_types: [quarterly, annual]
+  ttm_default: false
+  definition: "Total debt over stockholders' equity."
+  formula: "total_debt / stockholders_equity"
+  inputs: [{metric: total_debt}, {fact: stockholders_equity}]
+  pit: "Period-end."
+  edge_cases: "Not-meaningful when equity <= 0 (negative-equity firms) -> null with flag."
+  difficulty: low
+
+- id: debt_to_ebitda
+  name: Debt / EBITDA
+  category: balance_sheet
+  tier: 1
+  needs_price: false
+  unit: x
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Net debt over trailing EBITDA (leverage)."
+  formula: "net_debt / ebitda"
+  inputs: [{metric: net_debt}, {metric: ebitda}]
+  pit: "Net debt period-end; EBITDA TTM."
+  edge_cases: "Null when EBITDA <= 0; negative when net cash."
+  difficulty: low
+
+- id: interest_coverage
+  name: Interest Coverage
+  category: balance_sheet
+  tier: 1
+  needs_price: false
+  unit: x
+  period_types: [ttm]
+  ttm_default: true
+  definition: "EBIT over interest expense."
+  formula: "ebit / interest_expense"
+  inputs: [{metric: ebit}, {fact: interest_expense}]
+  pit: "Both TTM, as-of filing."
+  edge_cases: "Null when interest_expense <= 0 (no debt / capitalised interest)."
+  difficulty: low
+
+- id: book_value_per_share
+  name: Book Value / Share
+  category: balance_sheet
+  tier: 1
+  needs_price: false
+  unit: per_share
+  period_types: [quarterly, annual]
+  ttm_default: false
+  definition: "Stockholders' equity per share outstanding."
+  formula: "stockholders_equity / shares_outstanding"
+  inputs: [{fact: stockholders_equity}, {fact: shares_outstanding}]
+  pit: "Period-end equity; shares = cover-page outstanding."
+  edge_cases: "Null when shares_outstanding <= 0."
+  difficulty: low
+
+- id: tangible_book_value
+  name: Tangible Book Value
+  category: balance_sheet
+  tier: 1
+  needs_price: false
+  unit: currency
+  period_types: [quarterly, annual]
+  ttm_default: false
+  definition: "Equity less goodwill and intangibles."
+  formula: "stockholders_equity - goodwill - intangibles"
+  inputs: [{fact: stockholders_equity}, {fact: goodwill}, {fact: intangibles}]
+  pit: "Period-end; missing goodwill/intangibles treated as 0."
+  edge_cases: "Can be negative for goodwill-heavy rollups — valid."
+  difficulty: low

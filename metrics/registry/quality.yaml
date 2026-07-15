@@ -1,0 +1,51 @@
+# Tier 1 — earnings quality / composite scores. Composites are OUR definitions;
+# they are versioned here and served labeled as scores, not filings facts.
+
+- id: accrual_ratio
+  name: Sloan Accrual Ratio
+  category: quality
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Cash-flow-based accruals scaled by assets; lower/negative = higher earnings quality."
+  formula: "(net_income - (operating_cash_flow + investing_cash_flow)) / avg(total_assets)"
+  inputs: [{fact: net_income}, {fact: operating_cash_flow}, {fact: investing_cash_flow}, {fact: total_assets}]
+  pit: "Flows TTM; assets averaged over the window."
+  edge_cases: "Null when average assets <= 0; large positive values flag aggressive accounting."
+  difficulty: high
+
+- id: piotroski_f_score
+  name: Piotroski F-Score
+  category: quality
+  tier: 1
+  needs_price: false
+  unit: score          # integer 0..9
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Nine binary fundamental-strength signals summed (0-9). Higher = stronger."
+  formula: >
+    sum of 9 signals (each 0/1):
+    (1) roa > 0;
+    (2) operating_cash_flow > 0;
+    (3) roa[t] > roa[t-1y];
+    (4) operating_cash_flow > net_income   (accrual quality);
+    (5) (total_debt/total_assets)[t] < [t-1y]   (deleveraging);
+    (6) current_ratio[t] > [t-1y];
+    (7) shares_diluted[t] <= shares_diluted[t-1y]   (no dilution);
+    (8) gross_margin[t] > [t-1y];
+    (9) asset_turnover[t] > [t-1y]
+  inputs:
+    - {metric: roa}
+    - {fact: operating_cash_flow}
+    - {fact: net_income}
+    - {metric: total_debt}
+    - {fact: total_assets}
+    - {metric: current_ratio}
+    - {fact: shares_diluted}
+    - {metric: gross_margin}
+    - {metric: asset_turnover}
+  pit: "Each signal compares TTM/period-end values with one year prior, all filed <= as_of."
+  edge_cases: "Return null (not a partial score) when any prior-year input is missing, or expose a coverage flag."
+  difficulty: high

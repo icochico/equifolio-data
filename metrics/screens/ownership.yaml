@@ -1,0 +1,98 @@
+# Universe-level ownership SCREENS (13F). Unlike registry metrics (one scalar per
+# symbol per period), a screen returns a RANKED LIST across the universe for a
+# given quarter. Same PIT rule as institutional metrics: only rows with
+# filed <= as_of; the "latest quarter" is whichever quarter is majority-filed by
+# as_of (expose a `coverage` fraction so callers know it's still settling).
+#
+# Schema:
+#   id, name, returns (ranked_list of columns), source, params (with defaults),
+#   definition, computation (aggregation over institutional_holdings), order_by,
+#   pit, edge_cases.
+
+- id: most_bought_stocks
+  name: Most Bought Stocks
+  returns: [symbol, delta_shares, delta_value, buying_funds]
+  source: institutional_holdings
+  params: {quarter: latest, limit: 50, min_funds: 5}
+  definition: "Stocks with the largest net increase in aggregate institutional shares vs. the prior quarter."
+  computation: "per symbol: sum(shares)[q] - sum(shares)[q-1]; buying_funds = # funds that increased or opened."
+  order_by: "delta_shares desc"
+  pit: "Both quarters filed <= as_of; q may be partial -> report coverage."
+  edge_cases: "Filter min_funds to drop single-fund noise; new listings excluded (no q-1)."
+
+- id: most_sold_stocks
+  name: Most Sold Stocks
+  returns: [symbol, delta_shares, delta_value, selling_funds]
+  source: institutional_holdings
+  params: {quarter: latest, limit: 50, min_funds: 5}
+  definition: "Stocks with the largest net decrease in aggregate institutional shares vs. the prior quarter."
+  computation: "per symbol: sum(shares)[q] - sum(shares)[q-1]; selling_funds = # funds that trimmed or exited."
+  order_by: "delta_shares asc"
+  pit: "Both quarters filed <= as_of."
+  edge_cases: "Distinguish trims from full exits (join closed_positions)."
+
+- id: consensus_holdings
+  name: Consensus Holdings
+  returns: [symbol, holder_count, aggregate_value, ownership_pct]
+  source: institutional_holdings
+  params: {quarter: latest, limit: 50}
+  definition: "Stocks held by the most distinct 13F filers (the crowd's core book)."
+  computation: "per symbol: count_distinct(holder_cik) in q."
+  order_by: "holder_count desc"
+  pit: "Latest quarter filed <= as_of."
+  edge_cases: "Mega-caps dominate; offer a market-cap band filter."
+
+- id: crowded_trades
+  name: Crowded Trades
+  returns: [symbol, ownership_pct, holder_count, qoq_ownership_delta]
+  source: institutional_holdings
+  params: {quarter: latest, limit: 50, min_ownership_pct: 40}
+  definition: "High and rising institutional ownership — crowded positioning / squeeze/de-risking risk."
+  computation: "institutional_ownership_pct >= min_ownership_pct AND qoq delta > 0, ranked by ownership_pct."
+  order_by: "ownership_pct desc"
+  pit: "filed <= as_of; needs shares_outstanding for the %."
+  edge_cases: "Ownership can exceed 100% from lending/double-count — cap-and-flag."
+
+- id: top_funds_buying
+  name: Top Funds Buying (a symbol)
+  returns: [holder_name, holder_cik, delta_shares, new_position]
+  source: institutional_holdings
+  params: {symbol: required, quarter: latest, limit: 25}
+  definition: "For one stock, the funds that added the most this quarter."
+  computation: "per holder for the symbol: shares[q] - shares[q-1]; new_position = held 0 in q-1."
+  order_by: "delta_shares desc"
+  pit: "Both quarters filed <= as_of."
+  edge_cases: "Amendments can restate; use latest filed per (holder, quarter)."
+
+- id: top_funds_selling
+  name: Top Funds Selling (a symbol)
+  returns: [holder_name, holder_cik, delta_shares, closed_position]
+  source: institutional_holdings
+  params: {symbol: required, quarter: latest, limit: 25}
+  definition: "For one stock, the funds that trimmed/exited the most this quarter."
+  computation: "per holder: shares[q] - shares[q-1]; closed_position = shares[q] = 0."
+  order_by: "delta_shares asc"
+  pit: "Both quarters filed <= as_of."
+  edge_cases: "Late filers can appear to exit then reappear; reconcile when fully filed."
+
+- id: largest_holders
+  name: Largest Holders (a symbol)
+  returns: [holder_name, holder_cik, shares, value, pct_of_institutional]
+  source: institutional_holdings
+  params: {symbol: required, quarter: latest, limit: 25}
+  definition: "For one stock, the biggest institutional holders this quarter."
+  computation: "per holder: latest shares/value in q; pct_of_institutional = shares / sum(shares)."
+  order_by: "value desc"
+  pit: "Latest quarter filed <= as_of."
+  edge_cases: "13F reports long positions only (no shorts/derivatives beyond calls/puts flagged)."
+
+- id: ownership_trend
+  name: Ownership Trend (a symbol)
+  returns: [quarter, ownership_pct, holder_count, aggregate_value]
+  source: institutional_holdings
+  params: {symbol: required, quarters: 12}
+  definition: "For one stock, the institutional ownership time series (accumulation/distribution)."
+  computation: "per quarter: institutional_ownership_pct, holder_count; ordered by quarter."
+  order_by: "quarter asc"
+  pit: "Each quarter uses filings filed <= (quarter_end + 45d); the latest point flagged partial."
+  edge_cases: "Gaps when a company had no 13F coverage."

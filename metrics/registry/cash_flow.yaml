@@ -1,0 +1,61 @@
+# Tier 1 — cash-flow metrics (EDGAR/XBRL only).
+
+- id: free_cash_flow
+  name: Free Cash Flow
+  category: cash_flow
+  tier: 1
+  needs_price: false
+  unit: currency
+  period_types: [quarterly, annual, ttm]
+  ttm_default: true
+  definition: "Operating cash flow minus capital expenditure."
+  formula: "operating_cash_flow - capex"
+  inputs: [{fact: operating_cash_flow}, {fact: capex}]
+  pit: "As-of filing; capex taken as abs (reported positive outflow)."
+  edge_cases: "Null when OCF missing; capex missing -> treat as 0 only if the filer genuinely has none (flag)."
+  difficulty: low
+
+- id: fcf_margin
+  name: FCF Margin
+  category: cash_flow
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [quarterly, annual, ttm]
+  ttm_default: true
+  definition: "Free cash flow as a share of revenue."
+  formula: "free_cash_flow / revenue"
+  inputs: [{metric: free_cash_flow}, {fact: revenue}]
+  pit: "As-of filing."
+  edge_cases: "Null when revenue <= 0."
+  difficulty: low
+
+- id: cash_conversion
+  name: Cash Conversion
+  category: cash_flow
+  tier: 1
+  needs_price: false
+  unit: ratio
+  period_types: [ttm]
+  ttm_default: true
+  definition: "How much of net income converts to free cash flow."
+  formula: "free_cash_flow / net_income"
+  inputs: [{metric: free_cash_flow}, {fact: net_income}]
+  pit: "As-of filing; both TTM."
+  edge_cases: "Undefined / not-meaningful when net_income <= 0 -> null."
+  difficulty: low
+
+- id: capex_intensity
+  name: CapEx Intensity
+  category: cash_flow
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Capital expenditure as a share of revenue."
+  formula: "capex / revenue"
+  inputs: [{fact: capex}, {fact: revenue}]
+  pit: "As-of filing."
+  edge_cases: "Null when revenue <= 0."
+  difficulty: low

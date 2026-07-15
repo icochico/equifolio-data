@@ -1,0 +1,181 @@
+# Tier 2 — valuation. Need market price. Computed on the DAILY price grid:
+# for each price date D, join the latest fundamentals with filed <= D (never a
+# filing dated after D — that is the look-ahead guard). TTM aggregates are the
+# trailing four quarters as-of D.
+
+- id: market_cap
+  name: Market Cap
+  category: valuation
+  tier: 2
+  needs_price: true
+  unit: currency
+  period_types: [daily]
+  ttm_default: false
+  definition: "Share price times shares outstanding."
+  formula: "price * shares_outstanding"
+  inputs: [{price: close}, {fact: shares_outstanding}]
+  pit: "shares_outstanding = latest cover-page value with filed <= D."
+  edge_cases: "Null when no shares figure filed on/before D."
+  difficulty: low
+
+- id: enterprise_value
+  name: Enterprise Value
+  category: valuation
+  tier: 2
+  needs_price: true
+  unit: currency
+  period_types: [daily]
+  ttm_default: false
+  definition: "Market cap plus net debt."
+  formula: "market_cap + net_debt"
+  inputs: [{metric: market_cap}, {metric: net_debt}]
+  pit: "net_debt from latest balance sheet filed <= D."
+  edge_cases: "Can be below market cap when net cash — valid."
+  difficulty: low
+
+- id: pe_ratio
+  name: P/E
+  category: valuation
+  tier: 2
+  needs_price: true
+  unit: x
+  period_types: [daily]
+  ttm_default: false
+  definition: "Price over trailing-twelve-month diluted EPS."
+  formula: "price / eps_diluted_ttm"
+  inputs: [{price: close}, {fact: eps_diluted}]
+  pit: "eps_diluted_ttm = last 4 quarters with filed <= D."
+  edge_cases: "Null when TTM EPS <= 0 (loss-making); do not show negative P/E."
+  difficulty: med
+
+- id: ev_ebitda
+  name: EV / EBITDA
+  category: valuation
+  tier: 2
+  needs_price: true
+  unit: x
+  period_types: [daily]
+  ttm_default: false
+  definition: "Enterprise value over trailing EBITDA."
+  formula: "enterprise_value / ebitda_ttm"
+  inputs: [{metric: enterprise_value}, {metric: ebitda}]
+  pit: "EBITDA TTM as-of D."
+  edge_cases: "Null when EBITDA <= 0."
+  difficulty: med
+
+- id: ev_revenue
+  name: EV / Revenue
+  category: valuation
+  tier: 2
+  needs_price: true
+  unit: x
+  period_types: [daily]
+  ttm_default: false
+  definition: "Enterprise value over trailing revenue (a.k.a. EV/Sales)."
+  formula: "enterprise_value / revenue_ttm"
+  inputs: [{metric: enterprise_value}, {fact: revenue}]
+  pit: "Revenue TTM as-of D."
+  edge_cases: "Null when revenue <= 0."
+  difficulty: low
+
+- id: price_to_sales
+  name: Price / Sales
+  category: valuation
+  tier: 2
+  needs_price: true
+  unit: x
+  period_types: [daily]
+  ttm_default: false
+  definition: "Market cap over trailing revenue."
+  formula: "market_cap / revenue_ttm"
+  inputs: [{metric: market_cap}, {fact: revenue}]
+  pit: "Revenue TTM as-of D."
+  edge_cases: "Null when revenue <= 0."
+  difficulty: low
+
+- id: price_to_book
+  name: Price / Book
+  category: valuation
+  tier: 2
+  needs_price: true
+  unit: x
+  period_types: [daily]
+  ttm_default: false
+  definition: "Market cap over stockholders' equity."
+  formula: "market_cap / stockholders_equity"
+  inputs: [{metric: market_cap}, {fact: stockholders_equity}]
+  pit: "Equity from latest balance sheet filed <= D."
+  edge_cases: "Not-meaningful when equity <= 0 -> null."
+  difficulty: low
+
+- id: price_to_fcf
+  name: Price / FCF
+  category: valuation
+  tier: 2
+  needs_price: true
+  unit: x
+  period_types: [daily]
+  ttm_default: false
+  definition: "Market cap over trailing free cash flow."
+  formula: "market_cap / fcf_ttm"
+  inputs: [{metric: market_cap}, {metric: free_cash_flow}]
+  pit: "FCF TTM as-of D."
+  edge_cases: "Null when FCF <= 0."
+  difficulty: low
+
+- id: fcf_yield
+  name: FCF Yield
+  category: valuation
+  tier: 2
+  needs_price: true
+  unit: percent
+  period_types: [daily]
+  ttm_default: false
+  definition: "Trailing free cash flow over market cap (inverse of P/FCF)."
+  formula: "fcf_ttm / market_cap"
+  inputs: [{metric: free_cash_flow}, {metric: market_cap}]
+  pit: "FCF TTM as-of D."
+  edge_cases: "Negative when FCF negative — valid; null when market cap <= 0."
+  difficulty: low
+
+- id: dividend_yield
+  name: Dividend Yield
+  category: valuation
+  tier: 2
+  needs_price: true
+  unit: percent
+  period_types: [daily]
+  ttm_default: false
+  definition: "Trailing dividends paid over market cap."
+  formula: "dividends_paid_ttm / market_cap"
+  inputs: [{fact: dividends_paid}, {metric: market_cap}]
+  pit: "Dividends TTM as-of D; corporate-actions dataset can refine per-share timing."
+  edge_cases: "0 for non-payers; null when market cap <= 0."
+  difficulty: low
+
+- id: altman_z_score
+  name: Altman Z-Score
+  category: valuation
+  tier: 2
+  needs_price: true
+  unit: score
+  period_types: [daily]
+  ttm_default: false
+  definition: "Bankruptcy-risk composite (>2.99 safe, <1.81 distress)."
+  formula: >
+    1.2*(working_capital/total_assets)
+    + 1.4*(retained_earnings/total_assets)
+    + 3.3*(ebit/total_assets)
+    + 0.6*(market_cap/total_liabilities)
+    + 1.0*(revenue/total_assets)
+  inputs:
+    - {metric: working_capital}
+    - {fact: retained_earnings}
+    - {metric: ebit}
+    - {fact: total_assets}
+    - {metric: market_cap}
+    - {fact: total_liabilities}
+    - {fact: revenue}
+  pit: "Balance-sheet terms as-of latest filing <= D; EBIT/revenue TTM; market cap on D."
+  edge_cases: "Original model calibrated for manufacturers; flag for banks/financials. Null when total_assets or total_liabilities <= 0."
+  difficulty: high

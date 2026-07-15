@@ -1,0 +1,91 @@
+# Tier 1 — working-capital efficiency. Averages over the TTM window.
+
+- id: asset_turnover
+  name: Asset Turnover
+  category: efficiency
+  tier: 1
+  needs_price: false
+  unit: x
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Revenue over average total assets."
+  formula: "revenue / avg(total_assets)"
+  inputs: [{fact: revenue}, {fact: total_assets}]
+  pit: "Revenue TTM; assets averaged."
+  edge_cases: "Null when average assets <= 0."
+  difficulty: med
+
+- id: inventory_turnover
+  name: Inventory Turnover
+  category: efficiency
+  tier: 1
+  needs_price: false
+  unit: x
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Cost of revenue over average inventory."
+  formula: "cost_of_revenue / avg(inventory)"
+  inputs: [{fact: cost_of_revenue}, {fact: inventory}]
+  pit: "COGS TTM; inventory averaged."
+  edge_cases: "Null for firms with no inventory (services/financials)."
+  difficulty: med
+
+- id: days_sales_outstanding
+  name: Days Sales Outstanding
+  category: efficiency
+  tier: 1
+  needs_price: false
+  unit: days
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Average collection period for receivables."
+  formula: "365 * avg(receivables) / revenue"
+  inputs: [{fact: receivables}, {fact: revenue}]
+  pit: "Revenue TTM; receivables averaged."
+  edge_cases: "Null when revenue <= 0 or no receivables."
+  difficulty: med
+
+- id: days_inventory
+  name: Days Inventory Outstanding
+  category: efficiency
+  tier: 1
+  needs_price: false
+  unit: days
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Average days inventory is held."
+  formula: "365 * avg(inventory) / cost_of_revenue"
+  inputs: [{fact: inventory}, {fact: cost_of_revenue}]
+  pit: "COGS TTM; inventory averaged."
+  edge_cases: "Null when COGS <= 0 or no inventory."
+  difficulty: med
+
+- id: days_payable
+  name: Days Payable Outstanding
+  category: efficiency
+  tier: 1
+  needs_price: false
+  unit: days
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Average days to pay suppliers."
+  formula: "365 * avg(payables) / cost_of_revenue"
+  inputs: [{fact: payables}, {fact: cost_of_revenue}]
+  pit: "COGS TTM; payables averaged."
+  edge_cases: "Null when COGS <= 0."
+  difficulty: med
+
+- id: cash_conversion_cycle
+  name: Cash Conversion Cycle
+  category: efficiency
+  tier: 1
+  needs_price: false
+  unit: days
+  period_types: [ttm]
+  ttm_default: true
+  definition: "DSO + DIO - DPO: days cash is tied up in operations."
+  formula: "days_sales_outstanding + days_inventory - days_payable"
+  inputs: [{metric: days_sales_outstanding}, {metric: days_inventory}, {metric: days_payable}]
+  pit: "TTM."
+  edge_cases: "Null when any component is null (e.g. no inventory)."
+  difficulty: med

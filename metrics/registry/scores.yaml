@@ -1,0 +1,126 @@
+# OPINIONATED composite scores — OUR weighted blends of other metrics, 0..100.
+# These are NOT filings facts. Weights are explicit and versioned so they can be
+# tuned/audited; the engine normalizes each component cross-sectionally (percentile
+# rank within the universe as-of the date) before weighting, so scores are
+# comparable across companies. Every component is Tier 1 (no market price), so the
+# scores are Tier 1. Serve them clearly labeled as scores with a `score_version`.
+
+- id: financial_health_score
+  name: Financial Health Score
+  category: scores
+  tier: 1
+  needs_price: false
+  unit: score          # 0..100
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Balance-sheet strength: leverage, liquidity, coverage."
+  formula: "100 * weighted_percentile({interest_coverage:0.35, current_ratio:0.20, debt_to_ebitda:-0.30, net_debt_to_equity:-0.15})"
+  inputs: [{metric: interest_coverage}, {metric: current_ratio}, {metric: debt_to_ebitda}, {metric: debt_to_equity}]
+  pit: "Components as-of latest filing <= as_of; percentiles within the universe on that date."
+  edge_cases: "Negative weights invert (more leverage = lower score). Null when too many components missing."
+  difficulty: high
+
+- id: profitability_score
+  name: Profitability Score
+  category: scores
+  tier: 1
+  needs_price: false
+  unit: score
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Quality of returns and margins."
+  formula: "100 * weighted_percentile({roic:0.35, operating_margin:0.25, fcf_margin:0.25, roe:0.15})"
+  inputs: [{metric: roic}, {metric: operating_margin}, {metric: fcf_margin}, {metric: roe}]
+  pit: "Components TTM, filed <= as_of."
+  edge_cases: "Sector-relative interpretation advised (compare within GICS/SIC)."
+  difficulty: high
+
+- id: growth_score
+  name: Growth Score
+  category: scores
+  tier: 1
+  needs_price: false
+  unit: score
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Multi-line compounding: revenue, EPS, FCF."
+  formula: "100 * weighted_percentile({revenue_cagr_3y:0.4, eps_cagr_3y:0.3, fcf_cagr_3y:0.3})"
+  inputs: [{metric: revenue_cagr_3y}, {metric: eps_cagr_3y}, {metric: fcf_cagr_3y}]
+  pit: "CAGR endpoints filed <= as_of."
+  edge_cases: "Needs >= 3y history; null otherwise."
+  difficulty: high
+
+- id: quality_score
+  name: Quality Score
+  category: scores
+  tier: 1
+  needs_price: false
+  unit: score
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Earnings quality and consistency."
+  formula: "100 * weighted_percentile({piotroski_f_score:0.30, cash_conversion:0.25, accrual_ratio:-0.20, margin_stability:0.25})"
+  inputs: [{metric: piotroski_f_score}, {metric: cash_conversion}, {metric: accrual_ratio}, {metric: margin_stability}]
+  pit: "Components filed <= as_of."
+  edge_cases: "accrual_ratio inverted (high accruals = lower quality)."
+  difficulty: high
+
+- id: capital_allocation_score
+  name: Capital Allocation Score
+  category: scores
+  tier: 1
+  needs_price: false
+  unit: score
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Returns on capital plus disciplined shareholder returns and low dilution."
+  formula: "100 * weighted_percentile({roic:0.4, total_shareholder_return_payout:0.25, buyback_ratio:0.15, share_count_growth:-0.20})"
+  inputs: [{metric: roic}, {metric: total_shareholder_return_payout}, {metric: buyback_ratio}, {metric: share_count_growth}]
+  pit: "Components TTM, filed <= as_of."
+  edge_cases: "share_count_growth inverted (dilution penalized); reward net buybacks."
+  difficulty: high
+
+- id: moat_score
+  name: Moat Score
+  category: scores
+  tier: 1
+  needs_price: false
+  unit: score
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Durable advantage proxy: high AND stable margins/returns."
+  formula: "100 * weighted_percentile({roic:0.30, gross_margin:0.20, operating_margin:0.20, margin_stability:0.15, revenue_stability:0.15})"
+  inputs: [{metric: roic}, {metric: gross_margin}, {metric: operating_margin}, {metric: margin_stability}, {metric: revenue_stability}]
+  pit: "Components filed <= as_of."
+  edge_cases: "A proxy, not a moat verdict — label as opinionated."
+  difficulty: high
+
+- id: compounder_score
+  name: Compounder Score
+  category: scores
+  tier: 1
+  needs_price: false
+  unit: score
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Blend of durable growth, high returns on capital, and clean capital allocation."
+  formula: "100 * weighted_avg({growth_score:0.35, profitability_score:0.35, capital_allocation_score:0.20, quality_score:0.10})"
+  inputs: [{metric: growth_score}, {metric: profitability_score}, {metric: capital_allocation_score}, {metric: quality_score}]
+  pit: "Composed of sub-scores as-of the same date."
+  edge_cases: "A score-of-scores; document the two-level weighting."
+  difficulty: high
+
+- id: risk_score
+  name: Risk Score
+  category: scores
+  tier: 1
+  needs_price: false
+  unit: score          # 0..100, higher = riskier
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Financial-risk proxy: leverage, weak coverage, earnings noise, dilution."
+  formula: "100 * weighted_percentile({debt_to_ebitda:0.30, interest_coverage:-0.25, accrual_ratio:0.20, eps_stability:-0.15, share_count_growth:0.10})"
+  inputs: [{metric: debt_to_ebitda}, {metric: interest_coverage}, {metric: accrual_ratio}, {metric: eps_stability}, {metric: share_count_growth}]
+  pit: "Components filed <= as_of."
+  edge_cases: "Direction differs from other scores: higher = worse. Note explicitly in the API."
+  difficulty: high

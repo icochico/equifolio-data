@@ -1,0 +1,136 @@
+# Tier 1 — income statement metrics (EDGAR/XBRL only).
+
+- id: gross_profit_calc
+  name: Gross Profit (computed)
+  category: income_statement
+  tier: 1
+  needs_price: false
+  unit: currency
+  period_types: [quarterly, annual, ttm]
+  ttm_default: true
+  definition: "Revenue minus cost of revenue; prefers the reported GrossProfit tag."
+  formula: "gross_profit ?? (revenue - cost_of_revenue)"
+  inputs: [{fact: gross_profit}, {fact: revenue}, {fact: cost_of_revenue}]
+  pit: "As-of filing; TTM = last 4 quarters."
+  edge_cases: "Null for banks/financials with no COGS."
+  difficulty: low
+
+- id: gross_margin
+  name: Gross Margin
+  category: income_statement
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [quarterly, annual, ttm]
+  ttm_default: true
+  definition: "Gross profit as a share of revenue."
+  formula: "gross_profit_calc / revenue"
+  inputs: [{metric: gross_profit_calc}, {fact: revenue}]
+  pit: "As-of filing."
+  edge_cases: "Null when revenue <= 0 or gross profit unavailable."
+  difficulty: low
+
+- id: operating_margin
+  name: Operating Margin
+  category: income_statement
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [quarterly, annual, ttm]
+  ttm_default: true
+  definition: "Operating income as a share of revenue."
+  formula: "operating_income / revenue"
+  inputs: [{fact: operating_income}, {fact: revenue}]
+  pit: "As-of filing."
+  edge_cases: "Null when revenue <= 0."
+  difficulty: low
+
+- id: ebit
+  name: EBIT
+  category: income_statement
+  tier: 1
+  needs_price: false
+  unit: currency
+  period_types: [quarterly, annual, ttm]
+  ttm_default: true
+  definition: "Earnings before interest and taxes."
+  formula: "pretax_income + interest_expense"
+  inputs: [{fact: pretax_income}, {fact: interest_expense}]
+  pit: "As-of filing."
+  edge_cases: "Falls back to operating_income when pretax/interest tags missing; differs from OI by non-operating items."
+  difficulty: med
+
+- id: ebit_margin
+  name: EBIT Margin
+  category: income_statement
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [quarterly, annual, ttm]
+  ttm_default: true
+  definition: "EBIT as a share of revenue."
+  formula: "ebit / revenue"
+  inputs: [{metric: ebit}, {fact: revenue}]
+  pit: "As-of filing."
+  edge_cases: "Null when revenue <= 0."
+  difficulty: low
+
+- id: ebitda
+  name: EBITDA
+  category: income_statement
+  tier: 1
+  needs_price: false
+  unit: currency
+  period_types: [quarterly, annual, ttm]
+  ttm_default: true
+  definition: "Operating income plus depreciation & amortization."
+  formula: "operating_income + depreciation_amortization"
+  inputs: [{fact: operating_income}, {fact: depreciation_amortization}]
+  pit: "As-of filing; D&A from the cash-flow statement."
+  edge_cases: "Null when D&A tag absent; do not silently treat missing D&A as 0."
+  difficulty: med
+
+- id: ebitda_margin
+  name: EBITDA Margin
+  category: income_statement
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [quarterly, annual, ttm]
+  ttm_default: true
+  definition: "EBITDA as a share of revenue."
+  formula: "ebitda / revenue"
+  inputs: [{metric: ebitda}, {fact: revenue}]
+  pit: "As-of filing."
+  edge_cases: "Null when revenue <= 0 or EBITDA unavailable."
+  difficulty: low
+
+- id: net_margin
+  name: Net Margin
+  category: income_statement
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [quarterly, annual, ttm]
+  ttm_default: true
+  definition: "Net income as a share of revenue."
+  formula: "net_income / revenue"
+  inputs: [{fact: net_income}, {fact: revenue}]
+  pit: "As-of filing."
+  edge_cases: "Null when revenue <= 0."
+  difficulty: low
+
+- id: rule_of_40
+  name: Rule of 40
+  category: income_statement
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Revenue growth % plus FCF margin % — the one SaaS metric computable from filings."
+  formula: "revenue_growth_yoy + fcf_margin"
+  inputs: [{metric: revenue_growth_yoy}, {metric: fcf_margin}]
+  pit: "As-of latest filing; both terms TTM."
+  edge_cases: "Only meaningful for growth/software names; still defined for any filer."
+  difficulty: low

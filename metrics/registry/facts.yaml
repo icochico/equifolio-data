@@ -1,0 +1,245 @@
+# Base standardized line items -> us-gaap tag mappings.
+# Tags are tried in order; first present in companyfacts wins (tag drift is normal).
+# `sign: abs` = reported as a positive outflow; take absolute value.
+
+# ---------------- Income statement ----------------
+- id: revenue
+  name: Revenue
+  statement: income
+  unit: currency
+  xbrl: [RevenueFromContractWithCustomerExcludingAssessedTax, Revenues, SalesRevenueNet, RevenueFromContractWithCustomerIncludingAssessedTax]
+  sign: as_reported
+  notes: "ASC606 tag is the modern default; older filers use Revenues/SalesRevenueNet."
+
+- id: cost_of_revenue
+  name: Cost of Revenue
+  statement: income
+  unit: currency
+  xbrl: [CostOfRevenue, CostOfGoodsAndServicesSold, CostOfGoodsSold]
+  sign: as_reported
+  notes: "Absent for many financials/banks."
+
+- id: gross_profit
+  name: Gross Profit
+  statement: income
+  unit: currency
+  xbrl: [GrossProfit]
+  sign: as_reported
+  notes: "Fallback = revenue - cost_of_revenue (handled in compute when tag absent)."
+
+- id: operating_income
+  name: Operating Income
+  statement: income
+  unit: currency
+  xbrl: [OperatingIncomeLoss]
+  sign: as_reported
+
+- id: net_income
+  name: Net Income
+  statement: income
+  unit: currency
+  xbrl: [NetIncomeLoss, ProfitLoss]
+  sign: as_reported
+  notes: "NetIncomeLoss is attributable-to-parent; ProfitLoss includes NCI."
+
+- id: pretax_income
+  name: Pre-tax Income
+  statement: income
+  unit: currency
+  xbrl: [IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest, IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments]
+  sign: as_reported
+
+- id: income_tax_expense
+  name: Income Tax Expense
+  statement: income
+  unit: currency
+  xbrl: [IncomeTaxExpenseBenefit]
+  sign: as_reported
+
+- id: interest_expense
+  name: Interest Expense
+  statement: income
+  unit: currency
+  xbrl: [InterestExpense, InterestExpenseDebt, InterestAndDebtExpense]
+  sign: as_reported
+
+- id: eps_diluted
+  name: Diluted EPS
+  statement: income
+  unit: per_share
+  xbrl: [EarningsPerShareDiluted]
+  sign: as_reported
+
+- id: eps_basic
+  name: Basic EPS
+  statement: income
+  unit: per_share
+  xbrl: [EarningsPerShareBasic]
+  sign: as_reported
+
+- id: shares_diluted
+  name: Weighted-avg Diluted Shares
+  statement: income
+  unit: shares
+  xbrl: [WeightedAverageNumberOfDilutedSharesOutstanding]
+  sign: as_reported
+
+- id: shares_outstanding
+  name: Shares Outstanding (period-end)
+  statement: dei
+  unit: shares
+  xbrl: [EntityCommonStockSharesOutstanding, CommonStockSharesOutstanding]
+  sign: as_reported
+  notes: "Point-in-time cover-page value; use for market cap / per-share on the price grid."
+
+# ---------------- Cash flow ----------------
+- id: operating_cash_flow
+  name: Operating Cash Flow
+  statement: cashflow
+  unit: currency
+  xbrl: [NetCashProvidedByUsedInOperatingActivities, NetCashProvidedByUsedInOperatingActivitiesContinuingOperations]
+  sign: as_reported
+
+- id: investing_cash_flow
+  name: Investing Cash Flow
+  statement: cashflow
+  unit: currency
+  xbrl: [NetCashProvidedByUsedInInvestingActivities, NetCashProvidedByUsedInInvestingActivitiesContinuingOperations]
+  sign: as_reported
+
+- id: capex
+  name: Capital Expenditure
+  statement: cashflow
+  unit: currency
+  xbrl: [PaymentsToAcquirePropertyPlantAndEquipment, PaymentsToAcquireProductiveAssets]
+  sign: abs
+  notes: "Reported as a positive outflow; take abs for FCF = OCF - CapEx."
+
+- id: depreciation_amortization
+  name: Depreciation & Amortization
+  statement: cashflow
+  unit: currency
+  xbrl: [DepreciationDepletionAndAmortization, DepreciationAmortizationAndAccretionNet, DepreciationAndAmortization]
+  sign: as_reported
+  notes: "Cash-flow add-back; used for EBITDA = operating_income + D&A."
+
+- id: dividends_paid
+  name: Dividends Paid
+  statement: cashflow
+  unit: currency
+  xbrl: [PaymentsOfDividendsCommonStock, PaymentsOfDividends]
+  sign: abs
+
+- id: buybacks
+  name: Share Repurchases
+  statement: cashflow
+  unit: currency
+  xbrl: [PaymentsForRepurchaseOfCommonStock]
+  sign: abs
+
+# ---------------- Balance sheet ----------------
+- id: total_assets
+  name: Total Assets
+  statement: balance
+  unit: currency
+  xbrl: [Assets]
+  sign: as_reported
+
+- id: current_assets
+  name: Current Assets
+  statement: balance
+  unit: currency
+  xbrl: [AssetsCurrent]
+  sign: as_reported
+
+- id: total_liabilities
+  name: Total Liabilities
+  statement: balance
+  unit: currency
+  xbrl: [Liabilities]
+  sign: as_reported
+  notes: "Some filers omit; fallback = total_assets - stockholders_equity."
+
+- id: current_liabilities
+  name: Current Liabilities
+  statement: balance
+  unit: currency
+  xbrl: [LiabilitiesCurrent]
+  sign: as_reported
+
+- id: stockholders_equity
+  name: Stockholders' Equity
+  statement: balance
+  unit: currency
+  xbrl: [StockholdersEquity, StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest]
+  sign: as_reported
+
+- id: retained_earnings
+  name: Retained Earnings
+  statement: balance
+  unit: currency
+  xbrl: [RetainedEarningsAccumulatedDeficit]
+  sign: as_reported
+
+- id: cash_and_equivalents
+  name: Cash & Equivalents
+  statement: balance
+  unit: currency
+  xbrl: [CashAndCashEquivalentsAtCarryingValue, CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents]
+  sign: as_reported
+
+- id: short_term_investments
+  name: Short-term Investments
+  statement: balance
+  unit: currency
+  xbrl: [ShortTermInvestments, AvailableForSaleSecuritiesCurrent, MarketableSecuritiesCurrent]
+  sign: as_reported
+
+- id: debt_current
+  name: Current Debt
+  statement: balance
+  unit: currency
+  xbrl: [DebtCurrent, LongTermDebtCurrent, ShortTermBorrowings]
+  sign: as_reported
+
+- id: debt_noncurrent
+  name: Long-term Debt
+  statement: balance
+  unit: currency
+  xbrl: [LongTermDebtNoncurrent, LongTermDebt]
+  sign: as_reported
+
+- id: inventory
+  name: Inventory
+  statement: balance
+  unit: currency
+  xbrl: [InventoryNet]
+  sign: as_reported
+
+- id: receivables
+  name: Accounts Receivable
+  statement: balance
+  unit: currency
+  xbrl: [AccountsReceivableNetCurrent, ReceivablesNetCurrent]
+  sign: as_reported
+
+- id: payables
+  name: Accounts Payable
+  statement: balance
+  unit: currency
+  xbrl: [AccountsPayableCurrent, AccountsPayableTradeCurrent]
+  sign: as_reported
+
+- id: goodwill
+  name: Goodwill
+  statement: balance
+  unit: currency
+  xbrl: [Goodwill]
+  sign: as_reported
+
+- id: intangibles
+  name: Intangible Assets (ex-goodwill)
+  statement: balance
+  unit: currency
+  xbrl: [IntangibleAssetsNetExcludingGoodwill, FiniteLivedIntangibleAssetsNet]
+  sign: as_reported

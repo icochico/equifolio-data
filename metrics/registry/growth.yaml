@@ -1,0 +1,92 @@
+# Tier 1 — growth. All strictly point-in-time: prior periods taken as-of their own
+# filed date; a screen at date D only sees periods with filed <= D.
+
+- id: revenue_growth_yoy
+  name: Revenue Growth (YoY)
+  category: growth
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [ttm, quarterly]
+  ttm_default: true
+  definition: "Revenue vs. the same period one year earlier."
+  formula: "revenue[t] / revenue[t-1y] - 1"
+  inputs: [{fact: revenue}]
+  pit: "Compare TTM to TTM one year prior (or Q to year-ago Q), both filed <= as_of."
+  edge_cases: "Null when prior revenue <= 0 or fewer than 5 quarters of history."
+  difficulty: med
+
+- id: revenue_growth_qoq
+  name: Revenue Growth (QoQ)
+  category: growth
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [quarterly]
+  ttm_default: false
+  definition: "Revenue vs. the immediately prior quarter (seasonally noisy)."
+  formula: "revenue[q] / revenue[q-1] - 1"
+  inputs: [{fact: revenue}]
+  pit: "Sequential quarters, both filed <= as_of."
+  edge_cases: "Highly seasonal for many industries; surface with a seasonality caveat."
+  difficulty: med
+
+- id: revenue_cagr_3y
+  name: Revenue CAGR (3y)
+  category: growth
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [annual, ttm]
+  ttm_default: true
+  definition: "Compound annual revenue growth over 3 years."
+  formula: "(revenue[t] / revenue[t-3y])^(1/3) - 1"
+  inputs: [{fact: revenue}]
+  pit: "Endpoints both filed <= as_of; needs >= 3y of history."
+  edge_cases: "Null when either endpoint <= 0 (CAGR undefined for sign change)."
+  difficulty: med
+
+- id: eps_cagr_3y
+  name: EPS CAGR (3y)
+  category: growth
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [annual, ttm]
+  ttm_default: true
+  definition: "Compound annual diluted-EPS growth over 3 years."
+  formula: "(eps_diluted[t] / eps_diluted[t-3y])^(1/3) - 1"
+  inputs: [{fact: eps_diluted}]
+  pit: "Endpoints filed <= as_of."
+  edge_cases: "Null when either endpoint <= 0."
+  difficulty: med
+
+- id: fcf_cagr_3y
+  name: FCF CAGR (3y)
+  category: growth
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [annual, ttm]
+  ttm_default: true
+  definition: "Compound annual free-cash-flow growth over 3 years."
+  formula: "(free_cash_flow[t] / free_cash_flow[t-3y])^(1/3) - 1"
+  inputs: [{metric: free_cash_flow}]
+  pit: "Endpoints filed <= as_of."
+  edge_cases: "Null when either endpoint <= 0."
+  difficulty: med
+
+- id: share_count_growth
+  name: Share Count Growth (YoY)
+  category: growth
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Change in diluted share count vs. a year ago (dilution when positive)."
+  formula: "shares_diluted[t] / shares_diluted[t-1y] - 1"
+  inputs: [{fact: shares_diluted}]
+  pit: "Year-over-year, filed <= as_of."
+  edge_cases: "Negative = net buybacks (good); positive = dilution."
+  difficulty: low

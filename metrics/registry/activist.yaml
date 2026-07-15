@@ -1,0 +1,48 @@
+# Activist / >5% ownership metrics — derived from 13D/13G gold table
+# (`activist_positions`). 13D (activist intent) is filed within 10 days of
+# crossing 5%; 13G (passive) quarterly/annually. Enforce filed <= D.
+
+- id: activist_ownership_pct
+  name: Largest 13D/13G Stake %
+  category: activist
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [event]
+  ttm_default: false
+  definition: "Largest reported percent-of-class held by a 5%+ filer, latest as-of D."
+  formula: "max(activist_positions.pct_of_class)"
+  inputs: [{source: activist_positions}]
+  pit: "Latest filing per filer with filed <= D; take the max across filers."
+  edge_cases: "Null when no 5%+ filers on record."
+  difficulty: low
+
+- id: activist_position_count
+  name: Active 5%+ Filers
+  category: activist
+  tier: 1
+  needs_price: false
+  unit: score          # count
+  period_types: [event]
+  ttm_default: false
+  definition: "Number of distinct filers with a current 5%+ stake."
+  formula: "count_distinct(filer where latest pct_of_class >= 5)"
+  inputs: [{source: activist_positions}]
+  pit: "Latest per-filer state with filed <= D; drop filers whose latest filing exited."
+  edge_cases: "13G passive vs 13D activist — expose filing_type so consumers can filter intent."
+  difficulty: med
+
+- id: new_activist_position
+  name: New 13D Filing (90d)
+  category: activist
+  tier: 1
+  needs_price: false
+  unit: score          # count of new 13D activist filings in window
+  period_types: [rolling_90d]
+  ttm_default: false
+  definition: "Count of new 13D (activist-intent) filings in the trailing 90 days."
+  formula: "count(activist_positions where filing_type='13D' and filed in [D-90d, D] and is_initial)"
+  inputs: [{source: activist_positions}]
+  pit: "filed <= D."
+  edge_cases: "Amendments (13D/A) excluded via is_initial; 13G excluded (passive)."
+  difficulty: med

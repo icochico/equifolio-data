@@ -1,0 +1,91 @@
+# Tier 1 — returns/profitability. Denominators use average (begin+end)/2 balances.
+
+- id: effective_tax_rate
+  name: Effective Tax Rate
+  category: profitability
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Income tax expense over pre-tax income."
+  formula: "income_tax_expense / pretax_income"
+  inputs: [{fact: income_tax_expense}, {fact: pretax_income}]
+  pit: "TTM."
+  edge_cases: "Clamp to [0, 0.35] for NOPAT use; null when pretax <= 0."
+  difficulty: low
+
+- id: nopat
+  name: NOPAT
+  category: profitability
+  tier: 1
+  needs_price: false
+  unit: currency
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Net operating profit after tax."
+  formula: "ebit * (1 - clamp(effective_tax_rate, 0, 0.35))"
+  inputs: [{metric: ebit}, {metric: effective_tax_rate}]
+  pit: "TTM."
+  edge_cases: "Uses a default 21% rate when effective rate unavailable."
+  difficulty: med
+
+- id: roe
+  name: Return on Equity
+  category: profitability
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Net income over average stockholders' equity."
+  formula: "net_income / avg(stockholders_equity)"
+  inputs: [{fact: net_income}, {fact: stockholders_equity}]
+  pit: "Net income TTM; equity averaged over the TTM window (begin+end)/2."
+  edge_cases: "Not-meaningful when average equity <= 0 -> null with flag."
+  difficulty: med
+
+- id: roa
+  name: Return on Assets
+  category: profitability
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Net income over average total assets."
+  formula: "net_income / avg(total_assets)"
+  inputs: [{fact: net_income}, {fact: total_assets}]
+  pit: "Net income TTM; assets averaged."
+  edge_cases: "Null when average assets <= 0."
+  difficulty: med
+
+- id: roic
+  name: Return on Invested Capital
+  category: profitability
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [ttm]
+  ttm_default: true
+  definition: "NOPAT over average invested capital (debt + equity - cash)."
+  formula: "nopat / avg(total_debt + stockholders_equity - cash_and_equivalents)"
+  inputs: [{metric: nopat}, {metric: total_debt}, {fact: stockholders_equity}, {fact: cash_and_equivalents}]
+  pit: "NOPAT TTM; invested capital averaged over the window."
+  edge_cases: "Null when average invested capital <= 0."
+  difficulty: high
+
+- id: roce
+  name: Return on Capital Employed
+  category: profitability
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [ttm]
+  ttm_default: true
+  definition: "EBIT over capital employed (assets - current liabilities)."
+  formula: "ebit / avg(total_assets - current_liabilities)"
+  inputs: [{metric: ebit}, {fact: total_assets}, {fact: current_liabilities}]
+  pit: "EBIT TTM; denominator averaged."
+  edge_cases: "Null when capital employed <= 0."
+  difficulty: med

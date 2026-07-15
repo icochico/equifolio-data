@@ -1,0 +1,110 @@
+# Institutional ownership metrics — derived from the 13F gold table
+# (`institutional_holdings`), aggregated per (symbol, quarter) and cross-fund.
+# ⚠️ PIT: 13F is filed up to 45 days after quarter-end. A screen as-of date D must
+# only include filings with filed <= D — never key on period_end. Otherwise a
+# "Q2 ownership" screen run in July uses data nobody had until mid-August.
+
+- id: institutional_ownership_pct
+  name: Institutional Ownership %
+  category: institutional
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [quarterly]
+  ttm_default: false
+  definition: "Shares held by 13F filers as a share of shares outstanding."
+  formula: "sum(institutional_holdings.shares) / shares_outstanding"
+  inputs: [{source: institutional_holdings}, {fact: shares_outstanding}]
+  pit: "Sum holdings with filed <= D for the latest quarter available at D; shares_outstanding latest filed <= D."
+  edge_cases: "Can exceed 100% from double-counting/lending; cap-and-flag > 100%."
+  difficulty: med
+
+- id: institutional_holders_count
+  name: Institutional Holders
+  category: institutional
+  tier: 1
+  needs_price: false
+  unit: score          # integer count
+  period_types: [quarterly]
+  ttm_default: false
+  definition: "Number of distinct 13F filers reporting a position."
+  formula: "count_distinct(institutional_holdings.holder_cik)"
+  inputs: [{source: institutional_holdings}]
+  pit: "Distinct holders in the latest quarter with filed <= D."
+  edge_cases: "Sparse for micro-caps; 0 is valid."
+  difficulty: low
+
+- id: institutional_net_flow
+  name: Net Institutional Flow (QoQ)
+  category: institutional
+  tier: 1
+  needs_price: false
+  unit: currency        # shares delta; value variant needs price
+  period_types: [quarterly]
+  ttm_default: false
+  definition: "Change in aggregate institutional shares held vs. the prior quarter."
+  formula: "sum(shares)[q] - sum(shares)[q-1]"
+  inputs: [{source: institutional_holdings}]
+  pit: "Both quarters keyed on filed <= D; the prior quarter is fully filed, the latest may be partial (flag completeness)."
+  edge_cases: "Latest quarter is partial until ~45 days pass — expose a `coverage` fraction."
+  difficulty: high
+
+- id: institutional_new_positions
+  name: New Positions
+  category: institutional
+  tier: 1
+  needs_price: false
+  unit: score
+  period_types: [quarterly]
+  ttm_default: false
+  definition: "Count of filers that opened a position this quarter (held 0 last quarter)."
+  formula: "count(holder in q and holder not in q-1)"
+  inputs: [{source: institutional_holdings}]
+  pit: "Compare consecutive quarters, both filed <= D."
+  edge_cases: "First-ever coverage quarter yields all-new; suppress until 2 quarters exist."
+  difficulty: med
+
+- id: institutional_closed_positions
+  name: Closed Positions
+  category: institutional
+  tier: 1
+  needs_price: false
+  unit: score
+  period_types: [quarterly]
+  ttm_default: false
+  definition: "Count of filers that fully exited this quarter (held last quarter, 0 now)."
+  formula: "count(holder in q-1 and holder not in q)"
+  inputs: [{source: institutional_holdings}]
+  pit: "Consecutive quarters, filed <= D."
+  edge_cases: "A late filing can look like an exit then reappear; reconcile once fully filed."
+  difficulty: med
+
+- id: ownership_concentration
+  name: Ownership Concentration (Top 10)
+  category: institutional
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [quarterly]
+  ttm_default: false
+  definition: "Share of aggregate institutional holdings held by the ten largest filers."
+  formula: "sum(top 10 holders.shares) / sum(all holders.shares)"
+  inputs: [{source: institutional_holdings}]
+  pit: "Latest quarter with filed <= D."
+  edge_cases: "Fewer than 10 holders -> uses all; null when no holders."
+  difficulty: med
+
+- id: smart_money_score
+  name: Smart-Money Score
+  category: institutional
+  tier: 1
+  needs_price: false
+  unit: score          # 0..100, opinionated
+  period_types: [quarterly]
+  ttm_default: false
+  definition: "Net accumulation weighted toward a curated set of high-conviction funds. Opinionated composite."
+  formula: "weighted net share change across a maintained `smart_money` fund whitelist, normalized 0-100"
+  inputs: [{source: institutional_holdings}]
+  pit: "Uses only filings filed <= D; the fund whitelist is versioned config."
+  edge_cases: "Label clearly as a score, not a fact; document the whitelist + weights."
+  difficulty: high
