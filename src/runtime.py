@@ -49,10 +49,10 @@ def _ingest_edgar(pg_conn, as_of: str) -> int:
 
 def _ingest_eod(pg_conn, as_of: str) -> int:
     from src.db import pg
-    from src.ingest.stooq import StooqEodScraper
+    from src.ingest.tiingo import TiingoEodScraper
 
     tickers = [s["ticker"] for s in pg.all_symbols(pg_conn)]
-    silver = StooqEodScraper(tickers).run(as_of)
+    silver = TiingoEodScraper(tickers).run(as_of)
     return pq.read_metadata(silver).num_rows
 
 
