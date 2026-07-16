@@ -14,18 +14,44 @@ app = typer.Typer(add_completion=False, help="findata pipeline CLI")
 
 @app.command()
 def ingest(
-    source: str = typer.Argument(..., help="e.g. stooq_eod, edgar, ccxt_crypto, fx"),
-    date: str = typer.Option(None, help="YYYY-MM-DD single date"),
-    backfill: tuple[str, str] = typer.Option((None, None), help="FROM TO (inclusive)"),
+    source: str = typer.Argument(..., help="edgar | symbols"),
+    cik: str = typer.Option(None, help="edgar: single CIK (batch-all runs via the scheduler)"),
+    date: str = typer.Option(None, help="YYYY-MM-DD run/partition date"),
 ) -> None:
-    """Run a source's fetch -> bronze -> parse -> silver for a date or range."""
-    typer.echo(f"[stub] ingest source={source} date={date} backfill={backfill}")
+    """Run a source's fetch -> bronze -> parse -> silver."""
+    from datetime import UTC, datetime
+
+    as_of = date or datetime.now(UTC).date().isoformat()
+    if source == "edgar":
+        from src.ingest.edgar import EdgarFundamentalsScraper
+
+        if not cik:
+            raise typer.BadParameter("edgar needs --cik (batch-all runs via the scheduler)")
+        silver = EdgarFundamentalsScraper(cik).run(as_of)
+        typer.echo(f"edgar CIK={cik} -> {silver}")
+    elif source == "symbols":
+        from src.ingest.symbols import fetch_symbols
+
+        typer.echo(f"symbols fetched: {len(fetch_symbols())} (persisted via the scheduler)")
+    else:
+        raise typer.BadParameter(f"unknown source: {source}")
 
 
 @app.command()
-def load(dataset: str = typer.Argument(...), date: str = typer.Option(None)) -> None:
+def load(dataset: str = typer.Argument(...), date: str = typer.Option(...)) -> None:
     """Load silver Parquet for a dataset/date into ClickHouse."""
-    typer.echo(f"[stub] load dataset={dataset} date={date}")
+    import os
+
+    import clickhouse_connect
+
+    from src.load import clickhouse
+
+    client = clickhouse_connect.get_client(
+        host=os.environ.get("CLICKHOUSE_HOST", "localhost"),
+        port=int(os.environ.get("CLICKHOUSE_PORT", "8123")),
+    )
+    n = clickhouse.load(client, dataset, date)
+    typer.echo(f"loaded {n} rows into {clickhouse.DATASET_TABLE[dataset]}")
 
 
 @app.command("create-api-key")

@@ -4,6 +4,7 @@
 CREATE TABLE IF NOT EXISTS institutional_holdings (
     holder_cik UInt64, holder_name LowCardinality(String),
     symbol LowCardinality(String), cusip FixedString(9),
+    issuer String,                              -- nameOfIssuer, for CUSIP->ticker resolution
     period_end Date, shares Float64, value Float64,
     filed Date, ingested_at DateTime DEFAULT now()
 ) ENGINE = ReplacingMergeTree(ingested_at)

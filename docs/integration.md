@@ -8,10 +8,16 @@ Two ways to exercise the platform end-to-end.
 cp .env.example .env          # fill secrets
 docker compose up -d          # clickhouse, postgres, redis, api, scheduler
 python -m src.load.migrate    # apply ClickHouse DDL
-python -m src.cli ingest edgar --date $(date +%F)      # companyfacts -> silver
-python -m src.cli load financials_std --date $(date +%F)  # silver -> ClickHouse
+python -m src.cli ingest edgar --cik 320193 --date $(date +%F)   # companyfacts -> silver
+python -m src.cli load financials_std --date $(date +%F)         # silver -> ClickHouse
 curl -H "X-API-Key: $KEY" localhost:8000/v1/metrics/AAPL?metric=roic
 ```
+
+The `scheduler` container runs the batch (all active CIKs) automatically: its
+entrypoint builds a Postgres connection, calls `runtime.default_runners` (add a
+ClickHouse client to also wire `load:all`/`bootstrap:cusip`), and hands them to
+`scheduler.run_forever` with `runtime.pg_recorder` (writes each run to `job_runs`).
+Jobs scheduled but not yet wired to a source are logged at startup and skipped.
 
 ## B. No-Docker validation (chdb) — what CI / a laptop can run
 

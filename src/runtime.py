@@ -1,0 +1,91 @@
+"""Container wiring: bind scheduler job names to real callables + a job_runs
+recorder. Kept separate from `scheduler.py` so the scheduler core stays pure and
+free of DB/network imports. The `scheduler` container's entrypoint builds the
+clients, calls `default_runners`, and hands both to `scheduler.run_forever`.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import UTC, date, datetime
+
+import pyarrow.parquet as pq
+
+from src.scheduler import JOBS, Recorder, Runner
+
+
+def _today() -> str:
+    return datetime.now(UTC).date().isoformat()
+
+
+def pg_recorder(conn) -> Recorder:
+    from src.db import pg
+
+    def record(job: str, run_date: date, status: str,
+               rows: int | None, message: str | None) -> None:
+        pg.record_job_run(conn, job, run_date, status, rows, message)
+
+    return record
+
+
+# --- runners (each returns a row count) -------------------------------------
+
+def _ingest_symbols(pg_conn) -> int:
+    from src.db import pg
+    from src.ingest.symbols import fetch_symbols
+
+    return pg.upsert_symbols(pg_conn, fetch_symbols())
+
+
+def _ingest_edgar(pg_conn, as_of: str) -> int:
+    from src.db import pg
+    from src.ingest.edgar import EdgarFundamentalsScraper
+
+    total = 0
+    for cik in pg.active_ciks(pg_conn):
+        silver = EdgarFundamentalsScraper(cik).run(as_of)
+        total += pq.read_metadata(silver).num_rows
+    return total
+
+
+def _load_all(ch_client, as_of: str) -> int:
+    from src.load import clickhouse, migrate
+
+    migrate.apply(ch_client)
+    total = 0
+    for dataset in clickhouse.DATASET_TABLE:
+        try:
+            total += clickhouse.load(ch_client, dataset, as_of)
+        except FileNotFoundError:
+            continue  # nothing produced for this dataset/date
+    return total
+
+
+def _bootstrap_cusip(pg_conn, ch_client) -> int:
+    from src.db import pg
+    from src.transform.cusip import bootstrap
+
+    res = ch_client.query(
+        "SELECT DISTINCT cusip, issuer FROM institutional_holdings WHERE issuer != ''")
+    holdings = [{"cusip": c, "issuer": i} for c, i in res.result_rows]
+    mapped, _ = bootstrap(holdings, pg.all_symbols(pg_conn))
+    return pg.upsert_cusip_map(pg_conn, mapped)
+
+
+def default_runners(*, pg_conn, ch_client=None,
+                    as_of: Callable[[], str] = _today) -> dict[str, Runner]:
+    """Wire the jobs whose pipeline exists. ClickHouse jobs are included only when
+    a `ch_client` is supplied."""
+    runners: dict[str, Runner] = {
+        "ingest:symbols": lambda: _ingest_symbols(pg_conn),
+        "ingest:edgar": lambda: _ingest_edgar(pg_conn, as_of()),
+    }
+    if ch_client is not None:
+        runners["load:all"] = lambda: _load_all(ch_client, as_of())
+        runners["bootstrap:cusip"] = lambda: _bootstrap_cusip(pg_conn, ch_client)
+    return runners
+
+
+def unwired_jobs(runners: dict[str, Runner], jobs: dict = JOBS) -> list[str]:
+    """Scheduled jobs with no runner (sources not yet built) — logged at startup
+    so the gap is visible rather than a silent no-op."""
+    return sorted(set(jobs) - set(runners))

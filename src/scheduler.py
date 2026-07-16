@@ -87,4 +87,13 @@ if __name__ == "__main__":  # pragma: no cover
         at = datetime.fromisoformat(sys.argv[sys.argv.index("--at") + 1])
         print(f"due at {at.isoformat()}: {due(at) or '(none)'}")
     else:
-        raise SystemExit("wire runners+recorder before running the loop; see docstring")
+        from src.db import pg
+        from src.runtime import default_runners, pg_recorder, unwired_jobs
+
+        conn = pg.connect()
+        runners = default_runners(pg_conn=conn)  # ch_client wired when serving layer is up
+        unwired = unwired_jobs(runners)
+        if unwired:
+            print(f"[scheduler] scheduled but not yet wired (skipped): {unwired}")
+        print(f"[scheduler] running; wired jobs: {sorted(runners)}")
+        run_forever(runners, pg_recorder(conn))
