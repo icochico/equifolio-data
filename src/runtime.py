@@ -47,6 +47,15 @@ def _ingest_edgar(pg_conn, as_of: str) -> int:
     return total
 
 
+def _ingest_eod(pg_conn, as_of: str) -> int:
+    from src.db import pg
+    from src.ingest.stooq import StooqEodScraper
+
+    tickers = [s["ticker"] for s in pg.all_symbols(pg_conn)]
+    silver = StooqEodScraper(tickers).run(as_of)
+    return pq.read_metadata(silver).num_rows
+
+
 def _load_all(ch_client, as_of: str) -> int:
     from src.load import clickhouse, migrate
 
@@ -78,6 +87,7 @@ def default_runners(*, pg_conn, ch_client=None,
     runners: dict[str, Runner] = {
         "ingest:symbols": lambda: _ingest_symbols(pg_conn),
         "ingest:edgar": lambda: _ingest_edgar(pg_conn, as_of()),
+        "ingest:eod": lambda: _ingest_eod(pg_conn, as_of()),
     }
     if ch_client is not None:
         runners["load:all"] = lambda: _load_all(ch_client, as_of())
