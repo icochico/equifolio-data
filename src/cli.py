@@ -68,7 +68,20 @@ def create_api_key(plan: str = typer.Option("free"), email: str = typer.Option(.
 @app.command("rebuild-clickhouse")
 def rebuild_clickhouse() -> None:
     """Drop + reload ClickHouse entirely from silver (disposable serving layer)."""
-    typer.echo("[stub] rebuild-clickhouse from silver")
+    import os
+
+    import clickhouse_connect
+
+    from src.load import rebuild
+
+    client = clickhouse_connect.get_client(
+        host=os.environ.get("CLICKHOUSE_HOST", "localhost"),
+        port=int(os.environ.get("CLICKHOUSE_PORT", "8123")),
+        username=os.environ.get("CLICKHOUSE_USER", "default"),
+        password=os.environ.get("CLICKHOUSE_PASSWORD", ""),
+    )
+    n = rebuild.rebuild(client)
+    typer.echo(f"rebuilt ClickHouse from silver: {n} rows loaded")
 
 
 if __name__ == "__main__":
