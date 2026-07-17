@@ -5,6 +5,7 @@ clients, calls `default_runners`, and hands both to `scheduler.run_forever`.
 """
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 
@@ -56,6 +57,14 @@ def _ingest_eod(pg_conn, as_of: str) -> int:
     return pq.read_metadata(silver).num_rows
 
 
+def _ingest_crypto(as_of: str) -> int:
+    from src.ingest.crypto import DEFAULT_PAIRS, CryptoScraper
+
+    pairs = [p.strip() for p in os.environ.get("CRYPTO_PAIRS", "").split(",") if p.strip()]
+    silver = CryptoScraper(pairs or DEFAULT_PAIRS).run(as_of)
+    return pq.read_metadata(silver).num_rows
+
+
 def _load_all(ch_client, as_of: str) -> int:
     from src.load import clickhouse, migrate
 
@@ -88,6 +97,7 @@ def default_runners(*, pg_conn, ch_client=None,
         "ingest:symbols": lambda: _ingest_symbols(pg_conn),
         "ingest:edgar": lambda: _ingest_edgar(pg_conn, as_of()),
         "ingest:eod": lambda: _ingest_eod(pg_conn, as_of()),
+        "ingest:crypto": lambda: _ingest_crypto(as_of()),
     }
     if ch_client is not None:
         runners["load:all"] = lambda: _load_all(ch_client, as_of())

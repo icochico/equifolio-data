@@ -39,6 +39,8 @@ JOBS: dict[str, Schedule] = {
     "ingest:form4": Schedule(hour=4, minute=0),
     "ingest:13f": Schedule(hour=5, minute=0),
     "ingest:eod": Schedule(hour=22, minute=30, weekdays=WEEKDAYS),
+    "ingest:crypto": Schedule(hour=2, minute=0),  # 24/7 market -> daily
+
     "load:all": Schedule(hour=7, minute=0),
     "bootstrap:cusip": Schedule(hour=7, minute=30, weekdays=frozenset({6})),
 }
