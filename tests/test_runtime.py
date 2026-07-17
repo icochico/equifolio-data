@@ -17,6 +17,9 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "ingest:crypto", "ingest:fx", "load:all", "bootstrap:cusip"}
     assert set(with_ch) <= set(JOBS)  # never schedule what we can't run
 
+    # No database (CI / serverless): only the self-contained jobs are available.
+    assert set(runtime.default_runners()) == {"ingest:crypto", "ingest:fx"}
+
 
 def test_unwired_reports_jobs_without_runners():
     unwired = runtime.unwired_jobs(runtime.default_runners(pg_conn=object()))

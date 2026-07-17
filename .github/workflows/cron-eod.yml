@@ -1,0 +1,15 @@
+# EOD equity bars. Weekdays 22:30 UTC (after US close). Needs DATABASE_URL (symbol
+# universe) and TIINGO_API_KEY. NOTE: batches the whole universe — the always-on
+# VPS is the better host once the ticker list is large.
+name: cron-eod
+on:
+  schedule:
+    - cron: "30 22 * * 1-5"
+  workflow_dispatch:
+jobs:
+  eod:
+    uses: ./.github/workflows/_ingest-job.yml
+    with:
+      job: "ingest:eod"
+      needs_db: true
+    secrets: inherit

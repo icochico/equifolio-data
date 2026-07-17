@@ -1,0 +1,50 @@
+# Reusable: run one ingest job on an ephemeral runner and push the resulting
+# silver partition to R2 (additive, never deletes history). Callers set the cron.
+# Required repo secrets: R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_ENDPOINT,
+# R2_BUCKET, SEC_USER_AGENT; plus DATABASE_URL + TIINGO_API_KEY for db-backed jobs.
+# Optional repo variables: EOD_PROVIDER, CRYPTO_PROVIDER.
+name: ingest-job
+
+on:
+  workflow_call:
+    inputs:
+      job:
+        required: true
+        type: string
+      needs_db:
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install .
+      - name: Run ${{ inputs.job }}
+        env:
+          DATA_DIR: ${{ github.workspace }}/data
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          TIINGO_API_KEY: ${{ secrets.TIINGO_API_KEY }}
+          EOD_PROVIDER: ${{ vars.EOD_PROVIDER }}
+          CRYPTO_PROVIDER: ${{ vars.CRYPTO_PROVIDER }}
+          DATABASE_URL: ${{ inputs.needs_db && secrets.DATABASE_URL || '' }}
+        run: python -m src.run_job "${{ inputs.job }}"
+      - name: Push lake to R2
+        env:
+          RCLONE_CONFIG_R2_TYPE: s3
+          RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          DATA_DIR: ${{ github.workspace }}/data
+        run: |
+          sudo apt-get update && sudo apt-get install -y rclone
+          R2_REMOTE=r2 DATA_DIR="$DATA_DIR" R2_BUCKET="$R2_BUCKET" \
+            bash deploy/backup.sh push

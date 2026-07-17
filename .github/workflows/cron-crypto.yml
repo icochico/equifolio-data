@@ -1,0 +1,12 @@
+# Daily crypto OHLCV (self-contained: no database needed). 02:00 UTC.
+name: cron-crypto
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+jobs:
+  crypto:
+    uses: ./.github/workflows/_ingest-job.yml
+    with:
+      job: "ingest:crypto"
+    secrets: inherit

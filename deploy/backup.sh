@@ -24,6 +24,13 @@ case "${1:-}" in
     rclone sync "$DATA_DIR" "$REMOTE" --transfers 8 --checksum --stats-one-line
     echo "[backup] done"
     ;;
+  push)
+    # Additive upload (never deletes remote) — for CI runs that produce only a
+    # new dated partition and must not clobber history.
+    echo "[push] $DATA_DIR -> $REMOTE (copy)"
+    rclone copy "$DATA_DIR" "$REMOTE" --transfers 8 --stats-one-line
+    echo "[push] done"
+    ;;
   restore)
     echo "[restore] $REMOTE -> $DATA_DIR"
     mkdir -p "$DATA_DIR"
@@ -31,7 +38,7 @@ case "${1:-}" in
     echo "[restore] done — now: findata rebuild-clickhouse"
     ;;
   *)
-    echo "usage: $0 backup|restore" >&2
+    echo "usage: $0 backup|push|restore" >&2
     exit 2
     ;;
 esac

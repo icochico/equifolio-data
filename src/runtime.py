@@ -96,17 +96,19 @@ def _bootstrap_cusip(pg_conn, ch_client) -> int:
     return pg.upsert_cusip_map(pg_conn, mapped)
 
 
-def default_runners(*, pg_conn, ch_client=None,
+def default_runners(*, pg_conn=None, ch_client=None,
                     as_of: Callable[[], str] = _today) -> dict[str, Runner]:
-    """Wire the jobs whose pipeline exists. ClickHouse jobs are included only when
-    a `ch_client` is supplied."""
+    """Wire the jobs whose pipeline exists. crypto/fx need nothing; symbol/edgar/eod
+    need Postgres; load/cusip need ClickHouse. Runners are included only when their
+    dependency is supplied — so the pg-less (crypto/fx) subset works in CI/serverless."""
     runners: dict[str, Runner] = {
-        "ingest:symbols": lambda: _ingest_symbols(pg_conn),
-        "ingest:edgar": lambda: _ingest_edgar(pg_conn, as_of()),
-        "ingest:eod": lambda: _ingest_eod(pg_conn, as_of()),
         "ingest:crypto": lambda: _ingest_crypto(as_of()),
         "ingest:fx": lambda: _ingest_fx(as_of()),
     }
+    if pg_conn is not None:
+        runners["ingest:symbols"] = lambda: _ingest_symbols(pg_conn)
+        runners["ingest:edgar"] = lambda: _ingest_edgar(pg_conn, as_of())
+        runners["ingest:eod"] = lambda: _ingest_eod(pg_conn, as_of())
     if ch_client is not None:
         runners["load:all"] = lambda: _load_all(ch_client, as_of())
         runners["bootstrap:cusip"] = lambda: _bootstrap_cusip(pg_conn, ch_client)

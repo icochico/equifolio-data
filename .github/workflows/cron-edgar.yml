@@ -1,0 +1,15 @@
+# EDGAR fundamentals. Daily 03:00 UTC. Needs DATABASE_URL (managed Postgres, e.g.
+# Neon) holding the symbol universe. NOTE: this batches over ALL active CIKs and
+# can be long / SEC-rate-limited — prefer the always-on VPS for this job at scale.
+name: cron-edgar
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+jobs:
+  edgar:
+    uses: ./.github/workflows/_ingest-job.yml
+    with:
+      job: "ingest:edgar"
+      needs_db: true
+    secrets: inherit
