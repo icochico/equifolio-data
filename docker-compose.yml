@@ -1,10 +1,25 @@
+# Full stack for a single small VPS. `docker compose up -d` brings up the serving
+# DBs, applies migrations once, then starts the API + scheduler (which runs jobs
+# on their UTC schedule). Host-specific connection settings are overridden here so
+# .env can keep localhost values for laptop/dev use.
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql://${POSTGRES_USER:-findata}:${POSTGRES_PASSWORD:-change_me}@postgres:5432/${POSTGRES_DB:-findata}
+  CLICKHOUSE_HOST: clickhouse
+  CLICKHOUSE_PORT: "8123"
+  REDIS_URL: redis://redis:6379/0
+  DATA_DIR: /app/data
+
 services:
   clickhouse:
     image: clickhouse/clickhouse-server:24.8
+    restart: unless-stopped
     environment:
       CLICKHOUSE_DB: ${CLICKHOUSE_DB:-findata}
     ports: ["8123:8123", "9000:9000"]
-    volumes: ["clickhouse_data:/var/lib/clickhouse"]
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ./deploy/clickhouse/low-mem.xml:/etc/clickhouse-server/config.d/low-mem.xml:ro
     ulimits: { nofile: { soft: 262144, hard: 262144 } }
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:8123/ping"]
@@ -14,6 +29,7 @@ services:
 
   postgres:
     image: postgres:16
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-findata}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
@@ -28,6 +44,7 @@ services:
 
   redis:
     image: redis:7
+    restart: unless-stopped
     ports: ["6379:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -35,22 +52,46 @@ services:
       timeout: 5s
       retries: 5
 
+  # One-shot: apply Postgres + ClickHouse schemas, then exit. api/scheduler wait
+  # for this to complete so they never start against an empty database.
+  migrate:
+    build: .
+    command: sh -c "python -m src.db.migrate_pg && python -m src.load.migrate"
+    env_file: [.env]
+    environment: *app-env
+    restart: "no"
+    depends_on:
+      postgres: { condition: service_healthy }
+      clickhouse: { condition: service_healthy }
+
   api:
     build: .
+    restart: unless-stopped
     command: uvicorn src.api.main:app --host 0.0.0.0 --port 8000
     env_file: [.env]
+    environment: *app-env
     ports: ["8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     depends_on:
+      migrate: { condition: service_completed_successfully }
       clickhouse: { condition: service_healthy }
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
 
   scheduler:
     build: .
+    restart: unless-stopped
     command: python -m src.scheduler
     env_file: [.env]
+    environment: *app-env
     volumes: ["./data:/app/data"]
     depends_on:
+      migrate: { condition: service_completed_successfully }
       clickhouse: { condition: service_healthy }
       postgres: { condition: service_healthy }
 
