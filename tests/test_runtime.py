@@ -9,11 +9,12 @@ from src.scheduler import JOBS
 
 def test_default_runners_are_a_subset_of_scheduled_jobs():
     pg_only = runtime.default_runners(pg_conn=object())
-    assert set(pg_only) == {"ingest:symbols", "ingest:edgar", "ingest:eod", "ingest:crypto"}
+    assert set(pg_only) == {"ingest:symbols", "ingest:edgar", "ingest:eod",
+                            "ingest:crypto", "ingest:fx"}
 
     with_ch = runtime.default_runners(pg_conn=object(), ch_client=object())
     assert set(with_ch) == {"ingest:symbols", "ingest:edgar", "ingest:eod",
-                            "ingest:crypto", "load:all", "bootstrap:cusip"}
+                            "ingest:crypto", "ingest:fx", "load:all", "bootstrap:cusip"}
     assert set(with_ch) <= set(JOBS)  # never schedule what we can't run
 
 

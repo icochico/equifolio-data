@@ -27,8 +27,8 @@ standardized facts + 88 derived metrics + 8 scores.**
 | Valuation metrics (Tier 2) | ⚠️ **blocked on price** | **11 metrics** need a close price: market_cap, enterprise_value, pe_ratio, price_to_book, price_to_sales, ev_ebitda, ev_revenue, price_to_fcf, fcf_yield, dividend_yield, altman_z_score. Formulas are written; they light up the moment a price feed lands. |
 | EOD prices | ❌ **licensed input** | Adapter layer built (`ingest/eod.py`), but no *free* source may be redistributed. Requires a paid exchange/vendor license (Polygon/Databento/EODHD/Nasdaq Basic). |
 | Price-derived analytics | ❌ **not even in registry** | returns (1D/1M/1Y/YTD), total return, realized volatility, beta, 52-wk high/low, 50/200-DMA, RSI, max drawdown, avg $-volume/liquidity. We have zero of these — no price series to compute them from. |
-| Crypto OHLCV | 🟡 **designed, unbuilt** | `crypto_ohlcv` table + ccxt plan exist; exchange data is free + redistributable. Buildable now. |
-| Forex | 🟡 **designed, unbuilt** | `fx_rates` table exists; **ECB daily reference rates are public domain** (redistributable). Intraday bank quotes are not free. |
+| Crypto OHLCV | ✅ **built** (`ingest/crypto.py`) | Coinbase/Binance adapters, redistributable, live-validated. |
+| Forex | ✅ **built** (`ingest/fx.py`) | ECB daily reference rates (public domain), live-validated (29 currencies). Intraday bank quotes remain not-free. |
 | IEX intraday / real-time | ❌ **gap** | No free redistributable intraday since IEX Cloud shut down (2024). Likely out of scope for a fundamentals+ownership product. |
 | News | ❌ **gap** | No free redistributable news feed. Possible substitute: an **8-K / filing-event stream from EDGAR** (public domain) as "material events," not general news. |
 

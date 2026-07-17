@@ -65,6 +65,13 @@ def _ingest_crypto(as_of: str) -> int:
     return pq.read_metadata(silver).num_rows
 
 
+def _ingest_fx(as_of: str) -> int:
+    from src.ingest.fx import EcbFxScraper
+
+    silver = EcbFxScraper().run(as_of)
+    return pq.read_metadata(silver).num_rows
+
+
 def _load_all(ch_client, as_of: str) -> int:
     from src.load import clickhouse, migrate
 
@@ -98,6 +105,7 @@ def default_runners(*, pg_conn, ch_client=None,
         "ingest:edgar": lambda: _ingest_edgar(pg_conn, as_of()),
         "ingest:eod": lambda: _ingest_eod(pg_conn, as_of()),
         "ingest:crypto": lambda: _ingest_crypto(as_of()),
+        "ingest:fx": lambda: _ingest_fx(as_of()),
     }
     if ch_client is not None:
         runners["load:all"] = lambda: _load_all(ch_client, as_of())
