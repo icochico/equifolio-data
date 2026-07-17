@@ -1,9 +1,9 @@
-"""Scheduler core: schedule matching, due-selection, tick dispatch + recording."""
+"""Scheduler core: schedule matching, due-selection, catch-up, tick dispatch."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
-from src.scheduler import Schedule, due, tick
+from src.scheduler import Schedule, catch_up, due, tick
 
 TUE_2230 = datetime(2026, 7, 14, 22, 30)  # a Tuesday
 SAT_2230 = datetime(2026, 7, 18, 22, 30)  # a Saturday
@@ -41,3 +41,36 @@ def test_tick_records_ok_and_error_and_skips_unwired_jobs():
     by_name = {c[0]: c for c in calls}
     assert by_name["good"][2] == "ok" and by_name["good"][3] == 42
     assert by_name["bad"][2] == "error" and "boom" in by_name["bad"][4]
+
+
+def test_previous_fire_walks_back_to_the_last_matching_day():
+    daily = Schedule(hour=3, minute=0)
+    # Tuesday 02:00 -> most recent 03:00 fire was Monday
+    assert daily.previous_fire(datetime(2026, 7, 14, 2, 0)) == datetime(2026, 7, 13, 3, 0)
+    # Tuesday 04:00 -> today 03:00
+    assert daily.previous_fire(datetime(2026, 7, 14, 4, 0)) == datetime(2026, 7, 14, 3, 0)
+    # weekday schedule on a Sunday -> walks back to Friday
+    wd = Schedule(hour=3, minute=0, weekdays=frozenset({0, 1, 2, 3, 4}))
+    assert wd.previous_fire(datetime(2026, 7, 19, 4, 0)) == datetime(2026, 7, 17, 3, 0)
+
+
+def test_catch_up_selects_only_missed_recent_jobs():
+    now = datetime(2026, 7, 14, 6, 0, tzinfo=UTC)  # Tuesday 06:00
+    jobs = {
+        "missed": Schedule(hour=3, minute=0),    # fired 03:00 today
+        "ran": Schedule(hour=3, minute=0),       # fired 03:00 today, and it ran
+        "future": Schedule(hour=22, minute=0),   # today's fire is later -> prev=yesterday
+    }
+    last_success = {
+        "missed": now - timedelta(days=2),                       # stale -> catch up
+        "ran": datetime(2026, 7, 14, 3, 1, tzinfo=UTC),          # ran after prev fire
+        "future": datetime(2026, 7, 13, 22, 1, tzinfo=UTC),      # ran yesterday's fire
+    }
+    assert catch_up(now, last_success, jobs) == ["missed"]
+
+
+def test_catch_up_ignores_fires_older_than_lookback():
+    now = datetime(2026, 7, 14, 6, 0, tzinfo=UTC)
+    jobs = {"weekly": Schedule(hour=3, minute=0, weekdays=frozenset({6}))}  # last Sun
+    # never ran, but the previous fire (Sunday) is >24h ago -> not caught up
+    assert catch_up(now, {"weekly": None}, jobs) == []

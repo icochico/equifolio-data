@@ -1,8 +1,10 @@
 """Cron core for the platform's ingest/load jobs.
 
-The pure parts — `Schedule.matches`, `due`, `tick` — are unit-tested; `run_forever`
-wraps them in a once-a-minute loop and records every run to `job_runs`. This is
-what the `scheduler` container executes. Times are UTC.
+The pure parts — `Schedule.matches`/`previous_fire`, `due`, `catch_up`, `tick` —
+are unit-tested; `run_forever` wraps them in a once-a-minute loop and records
+every run to `job_runs`. On startup it runs any job whose most recent scheduled
+fire was missed (e.g. the box was rebooting), so a reboot never silently skips a
+day. This is what the `scheduler` container executes. Times are UTC.
 
 CLI:
     python -m src.scheduler --at 2026-07-15T22:30   # dry-run: print due jobs
@@ -13,7 +15,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 WEEKDAYS = frozenset({0, 1, 2, 3, 4})  # Mon..Fri (Monday=0)
 
@@ -30,6 +32,17 @@ class Schedule:
             and dt.minute == self.minute
             and (self.weekdays is None or dt.weekday() in self.weekdays)
         )
+
+    def previous_fire(self, now: datetime) -> datetime | None:
+        """Most recent datetime <= now when this schedule would have fired."""
+        cand = now.replace(hour=self.hour, minute=self.minute, second=0, microsecond=0)
+        if cand > now:
+            cand -= timedelta(days=1)
+        for _ in range(8):  # scan back to the most recent matching weekday
+            if self.weekdays is None or cand.weekday() in self.weekdays:
+                return cand
+            cand -= timedelta(days=1)
+        return None
 
 
 # name -> when it runs. Ingests staggered before the load; weekly refreshes on Sun.
@@ -55,11 +68,11 @@ def due(now: datetime, jobs: dict[str, Schedule] = JOBS) -> list[str]:
     return [name for name, sched in jobs.items() if sched.matches(now)]
 
 
-def tick(now: datetime, runners: dict[str, Runner], record: Recorder,
-         jobs: dict[str, Schedule] = JOBS) -> list[str]:
-    """Run every job due at `now`, recording each outcome. Returns names run."""
+def run_jobs(names: list[str], now: datetime, runners: dict[str, Runner],
+             record: Recorder) -> list[str]:
+    """Run the named jobs, recording each outcome. Unwired names are skipped."""
     ran: list[str] = []
-    for name in due(now, jobs):
+    for name in names:
         run = runners.get(name)
         if run is None:
             continue
@@ -72,7 +85,37 @@ def tick(now: datetime, runners: dict[str, Runner], record: Recorder,
     return ran
 
 
-def run_forever(runners: dict[str, Runner], record: Recorder) -> None:  # pragma: no cover
+def tick(now: datetime, runners: dict[str, Runner], record: Recorder,
+         jobs: dict[str, Schedule] = JOBS) -> list[str]:
+    """Run every job due at `now`, recording each outcome. Returns names run."""
+    return run_jobs(due(now, jobs), now, runners, record)
+
+
+def catch_up(now: datetime, last_success: dict[str, datetime | None],
+             jobs: dict[str, Schedule] = JOBS,
+             lookback: timedelta = timedelta(hours=24)) -> list[str]:
+    """Jobs whose most recent scheduled fire (within `lookback`) has no successful
+    run at/after it — i.e. missed because the process was down. `last_success` maps
+    job -> last ok finish time (aware UTC) or None."""
+    out: list[str] = []
+    for name, sched in jobs.items():
+        prev = sched.previous_fire(now)
+        if prev is None or now - prev > lookback:
+            continue
+        ls = last_success.get(name)
+        if ls is None or ls < prev:
+            out.append(name)
+    return out
+
+
+def run_forever(runners: dict[str, Runner], record: Recorder,
+                last_success: dict[str, datetime | None] | None = None) -> None:  # pragma: no cover
+    now = datetime.now(UTC).replace(second=0, microsecond=0)
+    if last_success is not None:
+        missed = catch_up(now, last_success)
+        if missed:
+            print(f"[scheduler] catch-up for missed jobs: {sorted(missed)}")
+            run_jobs(missed, now, runners, record)
     seen: str | None = None
     while True:
         now = datetime.now(UTC).replace(second=0, microsecond=0)
@@ -99,4 +142,4 @@ if __name__ == "__main__":  # pragma: no cover
         if unwired:
             print(f"[scheduler] scheduled but not yet wired (skipped): {unwired}")
         print(f"[scheduler] running; wired jobs: {sorted(runners)}")
-        run_forever(runners, pg_recorder(conn))
+        run_forever(runners, pg_recorder(conn), last_success=pg.last_success_map(conn))

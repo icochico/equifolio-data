@@ -66,3 +66,11 @@ def all_symbols(conn) -> list[dict]:
     with conn.cursor() as cur:
         cur.execute("SELECT ticker, cik, name FROM symbols")
         return [{"ticker": t, "cik": c, "name": n} for t, c, n in cur.fetchall()]
+
+
+def last_success_map(conn) -> dict[str, object]:
+    """job -> last successful finish time (for the scheduler's reboot catch-up)."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT job, max(finished_at) FROM job_runs "
+                    "WHERE status = 'ok' GROUP BY job")
+        return {job: ts for job, ts in cur.fetchall()}
