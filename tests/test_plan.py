@@ -18,9 +18,12 @@ def test_producers_partition_the_registry() -> None:
     counts: dict[str, int] = {}
     for meta in plan.values():
         counts[meta["producer"]] = counts.get(meta["producer"], 0) + 1
-    # 8 scores; the rest split between auto and executor.
+    # 8 scores; every other metric has exactly one non-score producer
+    # (auto arithmetic, fundamental executor, or price executor).
     assert counts["score"] == 8
-    assert counts["auto"] + counts["executor"] == len(reg.metrics) - 8
+    non_score = counts["auto"] + counts["executor"] + counts["price"]
+    assert non_score == len(reg.metrics) - 8
+    assert "UNASSIGNED" not in counts
 
 
 def test_dependencies_precede_dependents() -> None:

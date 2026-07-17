@@ -1,0 +1,256 @@
+# Tier 2 — price-derived (market) analytics. Computed on the daily price series
+# `prices` (equities from eod_bars, crypto from crypto_ohlcv): one row per
+# (symbol, dt) with close/adj_close/high/low/volume. Executors in
+# metrics/engine/price_executors.py. Trading-day windows: 1w=5 .. 1y=252.
+
+- id: return_1d
+  name: 1-Day Return
+  category: market
+  tier: 2
+  needs_price: true
+  unit: percent
+  period_types: [daily]
+  definition: "Percent change in close over 1 trading day."
+  formula: "close / close[-1] - 1"
+  inputs: [{price: close}]
+  edge_cases: "Null until 1 prior bar exists."
+
+- id: return_1w
+  name: 1-Week Return
+  category: market
+  tier: 2
+  needs_price: true
+  unit: percent
+  period_types: [daily]
+  definition: "Percent change in close over 5 trading days."
+  formula: "close / close[-5] - 1"
+  inputs: [{price: close}]
+  edge_cases: "Null until 5 prior bars exist."
+
+- id: return_1m
+  name: 1-Month Return
+  category: market
+  tier: 2
+  needs_price: true
+  unit: percent
+  period_types: [daily]
+  definition: "Percent change in close over 21 trading days."
+  formula: "close / close[-21] - 1"
+  inputs: [{price: close}]
+  edge_cases: "Null until 21 prior bars exist."
+
+- id: return_3m
+  name: 3-Month Return
+  category: market
+  tier: 2
+  needs_price: true
+  unit: percent
+  period_types: [daily]
+  definition: "Percent change in close over 63 trading days."
+  formula: "close / close[-63] - 1"
+  inputs: [{price: close}]
+  edge_cases: "Null until 63 prior bars exist."
+
+- id: return_6m
+  name: 6-Month Return
+  category: market
+  tier: 2
+  needs_price: true
+  unit: percent
+  period_types: [daily]
+  definition: "Percent change in close over 126 trading days."
+  formula: "close / close[-126] - 1"
+  inputs: [{price: close}]
+  edge_cases: "Null until 126 prior bars exist."
+
+- id: return_1y
+  name: 1-Year Return
+  category: market
+  tier: 2
+  needs_price: true
+  unit: percent
+  period_types: [daily]
+  definition: "Percent change in close over 252 trading days (price return)."
+  formula: "close / close[-252] - 1"
+  inputs: [{price: close}]
+  edge_cases: "Null until 252 prior bars exist. Price return, excludes dividends."
+
+- id: total_return_1y
+  name: 1-Year Total Return
+  category: market
+  tier: 2
+  needs_price: true
+  unit: percent
+  period_types: [daily]
+  definition: "1-year return on the dividend/split-adjusted close (total return)."
+  formula: "adj_close / adj_close[-252] - 1"
+  inputs: [{price: adj_close}]
+  edge_cases: "Requires an adjusted series; equals price return for non-dividend payers."
+
+- id: momentum_12_1
+  name: 12-1 Momentum
+  category: market
+  tier: 2
+  needs_price: true
+  unit: percent
+  period_types: [daily]
+  definition: "12-month return skipping the most recent month (classic momentum)."
+  formula: "close[-21] / close[-252] - 1"
+  inputs: [{price: close}]
+  edge_cases: "Null until 252 prior bars exist."
+
+- id: sma_50
+  name: 50-Day SMA
+  category: market
+  tier: 2
+  needs_price: true
+  unit: currency
+  period_types: [daily]
+  definition: "50-bar simple moving average of close."
+  formula: "avg(close, 50)"
+  inputs: [{price: close}]
+  edge_cases: "Null until 50 bars exist."
+
+- id: sma_200
+  name: 200-Day SMA
+  category: market
+  tier: 2
+  needs_price: true
+  unit: currency
+  period_types: [daily]
+  definition: "200-bar simple moving average of close."
+  formula: "avg(close, 200)"
+  inputs: [{price: close}]
+  edge_cases: "Null until 200 bars exist."
+
+- id: price_vs_sma_50
+  name: Price vs 50-Day SMA
+  category: market
+  tier: 2
+  needs_price: true
+  unit: percent
+  period_types: [daily]
+  definition: "Percent of close above/below its 50-bar SMA."
+  formula: "close / avg(close, 50) - 1"
+  inputs: [{price: close}]
+  edge_cases: "Null until 50 bars exist. Positive = above trend."
+
+- id: price_vs_sma_200
+  name: Price vs 200-Day SMA
+  category: market
+  tier: 2
+  needs_price: true
+  unit: percent
+  period_types: [daily]
+  definition: "Percent of close above/below its 200-bar SMA."
+  formula: "close / avg(close, 200) - 1"
+  inputs: [{price: close}]
+  edge_cases: "Null until 200 bars exist."
+
+- id: high_52w
+  name: 52-Week High
+  category: market
+  tier: 2
+  needs_price: true
+  unit: currency
+  period_types: [daily]
+  definition: "Highest high over the trailing 252 bars."
+  formula: "max(high, 252)"
+  inputs: [{price: high}]
+  edge_cases: "Null until 252 bars exist."
+
+- id: low_52w
+  name: 52-Week Low
+  category: market
+  tier: 2
+  needs_price: true
+  unit: currency
+  period_types: [daily]
+  definition: "Lowest low over the trailing 252 bars."
+  formula: "min(low, 252)"
+  inputs: [{price: low}]
+  edge_cases: "Null until 252 bars exist."
+
+- id: pct_off_52w_high
+  name: Percent Off 52-Week High
+  category: market
+  tier: 2
+  needs_price: true
+  unit: percent
+  period_types: [daily]
+  definition: "Percent of close below (negative) the trailing 52-week high."
+  formula: "close / max(high, 252) - 1"
+  inputs: [{price: close}, {price: high}]
+  edge_cases: "Null until 252 bars exist. <= 0 by construction."
+
+- id: pct_above_52w_low
+  name: Percent Above 52-Week Low
+  category: market
+  tier: 2
+  needs_price: true
+  unit: percent
+  period_types: [daily]
+  definition: "Percent of close above the trailing 52-week low."
+  formula: "close / min(low, 252) - 1"
+  inputs: [{price: close}, {price: low}]
+  edge_cases: "Null until 252 bars exist. >= 0 by construction."
+
+- id: volatility_30d
+  name: 30-Day Volatility
+  category: market
+  tier: 2
+  needs_price: true
+  unit: percent
+  period_types: [daily]
+  definition: "Annualized standard deviation of daily log returns over 30 bars."
+  formula: "stddev(log_return, 30) * sqrt(252)"
+  inputs: [{price: close}]
+  edge_cases: "Null until 30 returns exist."
+
+- id: volatility_1y
+  name: 1-Year Volatility
+  category: market
+  tier: 2
+  needs_price: true
+  unit: percent
+  period_types: [daily]
+  definition: "Annualized standard deviation of daily log returns over 252 bars."
+  formula: "stddev(log_return, 252) * sqrt(252)"
+  inputs: [{price: close}]
+  edge_cases: "Null until 252 returns exist."
+
+- id: rsi_14
+  name: RSI (14)
+  category: market
+  tier: 2
+  needs_price: true
+  unit: ratio
+  period_types: [daily]
+  definition: "Relative Strength Index over 14 bars (0-100)."
+  formula: "100 - 100 / (1 + avg_gain(14) / avg_loss(14))"
+  inputs: [{price: close}]
+  edge_cases: "Null until 14 diffs exist. 100 when there are no losses."
+
+- id: avg_volume_30d
+  name: 30-Day Avg Volume
+  category: market
+  tier: 2
+  needs_price: true
+  unit: shares
+  period_types: [daily]
+  definition: "30-bar average traded volume (shares or coins)."
+  formula: "avg(volume, 30)"
+  inputs: [{price: volume}]
+  edge_cases: "Null until 30 bars exist."
+
+- id: avg_dollar_volume_30d
+  name: 30-Day Avg Dollar Volume
+  category: market
+  tier: 2
+  needs_price: true
+  unit: currency
+  period_types: [daily]
+  definition: "30-bar average of close * volume (liquidity proxy)."
+  formula: "avg(close * volume, 30)"
+  inputs: [{price: close}, {price: volume}]
+  edge_cases: "Null until 30 bars exist."

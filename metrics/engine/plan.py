@@ -25,6 +25,7 @@ import registry as R  # noqa: E402
 import scores as SC  # noqa: E402
 from compile_sql import is_compilable  # noqa: E402
 from executors import EXECUTORS  # noqa: E402
+from price_executors import PRICE_EXECUTORS  # noqa: E402
 
 
 def classify(reg: R.Registry) -> dict[str, dict]:
@@ -36,6 +37,8 @@ def classify(reg: R.Registry) -> dict[str, dict]:
             producer, stage = "score", (3 if m.raw.get("kind") == "avg" else 2)
         elif mid in EXECUTORS:
             producer, stage = "executor", 1
+        elif mid in PRICE_EXECUTORS:
+            producer, stage = "price", 1  # window SQL over the daily `prices` series
         elif is_compilable(mid, reg, cache):
             producer, stage = "auto", 1
         else:
