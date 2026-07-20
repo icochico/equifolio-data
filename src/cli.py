@@ -103,5 +103,40 @@ def compute_metrics() -> None:
     typer.echo(f"materialized {passes} metric/score passes into metric_values")
 
 
+@app.command("seed-demo")
+def seed_demo() -> None:
+    """Populate a few well-known companies end-to-end for local testing:
+    EDGAR fundamentals -> ClickHouse -> materialized metric_values. Needs
+    SEC_USER_AGENT set and ClickHouse reachable."""
+    import os
+    from datetime import UTC, datetime
+
+    import clickhouse_connect
+
+    from src.ingest.edgar import EdgarFundamentalsScraper
+    from src.load import clickhouse, compute
+
+    ciks = {"AAPL": "320193", "MSFT": "789019", "NVDA": "1045810",
+            "GOOGL": "1652044", "JPM": "19617", "KO": "21344"}
+    as_of = datetime.now(UTC).date().isoformat()
+    client = clickhouse_connect.get_client(
+        host=os.environ.get("CLICKHOUSE_HOST", "localhost"),
+        port=int(os.environ.get("CLICKHOUSE_PORT", "8123")),
+        username=os.environ.get("CLICKHOUSE_USER", "default"),
+        password=os.environ.get("CLICKHOUSE_PASSWORD", ""),
+        database=os.environ.get("CLICKHOUSE_DB", "findata"),
+    )
+    total = 0
+    for tkr, cik in ciks.items():
+        EdgarFundamentalsScraper(cik).run(as_of)  # -> silver (overwrites the partition)
+        n = clickhouse.load(client, "financials_std", as_of)  # load this company
+        total += n
+        typer.echo(f"  {tkr}: loaded {n} rows")
+    typer.echo(f"loaded {total} financials rows; materializing metrics...")
+    passes = compute.materialize(client, as_of=as_of)
+    typer.echo(f"done: {passes} metric passes. Try /v1/rank?metric=roe and "
+               "/v1/screen?filter=roe:gte:15")
+
+
 if __name__ == "__main__":
     app()
