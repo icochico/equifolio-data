@@ -1,0 +1,34 @@
+"""Screener/rank SQL builders + catalog (pure)."""
+from __future__ import annotations
+
+from src.api import catalog, queries
+
+
+def test_catalog_has_metrics_and_scores_not_facts():
+    ids = catalog.metric_ids()
+    assert {"roe", "net_margin", "profitability_score"} <= ids
+    assert "revenue" not in ids            # a fact, excluded
+    assert catalog.catalog()["roe"]["category"] == "profitability"
+
+
+def test_rank_builder():
+    sql, params = queries.rank("roe", limit=10, desc=True)
+    assert "argMax(value, dt)" in sql and "ORDER BY v DESC" in sql
+    assert params == {"metric": "roe", "lim": 10}
+    asc, _ = queries.rank("pe_ratio", desc=False)
+    assert "ORDER BY v ASC" in asc
+
+
+def test_screen_builder_pivots_and_binds():
+    filters = [("roe", "gte", 15.0), ("pe_ratio", "lte", 20.0)]
+    sql, params, metrics = queries.screen(filters, order_by="roe", desc=True, limit=25)
+
+    assert metrics == ["roe", "pe_ratio"]                 # column order for the route
+    # names + thresholds are bound params, not inlined
+    assert params["m0"] == "roe" and params["m1"] == "pe_ratio"
+    assert params["v0"] == 15.0 and params["v1"] == 20.0 and params["lim"] == 25
+    # filters compiled to positional columns with the right operators
+    assert "c0 >= {v0:Float64}" in sql and "c1 <= {v1:Float64}" in sql
+    assert "argMaxIf(value, dt, metric = {m0:String}) AS c0" in sql
+    assert "ORDER BY c0 DESC" in sql
+    assert "roe" not in sql                               # no user string as SQL identifier

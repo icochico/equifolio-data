@@ -35,6 +35,59 @@ def eod(symbol: str, frm: str, to: str) -> tuple[str, dict]:
     return sql, {"symbol": symbol.upper(), "frm": frm, "to": to}
 
 
+def rank(metric: str, limit: int = 50, desc: bool = True) -> tuple[str, dict]:
+    """Symbols ranked by a metric's latest value (argMax over dt)."""
+    order = "DESC" if desc else "ASC"
+    sql = (
+        "SELECT symbol, argMax(value, dt) AS v FROM metric_values "
+        "WHERE metric = {metric:String} GROUP BY symbol HAVING v IS NOT NULL "
+        f"ORDER BY v {order} LIMIT {{lim:UInt32}}"
+    )
+    return sql, {"metric": metric, "lim": limit}
+
+
+# op token -> ClickHouse comparison (SQL is built here, never from user text).
+SCREEN_OPS = {"gte": ">=", "lte": "<=", "gt": ">", "lt": "<", "eq": "="}
+
+
+def screen(filters: list[tuple[str, str, float]], order_by: str | None = None,
+           desc: bool = True, limit: int = 50) -> tuple[str, dict, list[str]]:
+    """Screen symbols by AND-ed latest-value filters. `filters` are
+    (metric, op_token, value). Returns (sql, params, metric_column_order); result
+    rows are (symbol, <value per metric in that order>).
+
+    Metric names are pivoted to positional columns c0..cN so no user string ever
+    becomes a SQL identifier; names and thresholds are passed as bound params.
+    """
+    metrics: list[str] = list(dict.fromkeys(
+        [m for m, _, _ in filters] + ([order_by] if order_by else [])))
+    col = {m: f"c{i}" for i, m in enumerate(metrics)}
+    params: dict = {}
+
+    select_pivot = []
+    for i, m in enumerate(metrics):
+        params[f"m{i}"] = m
+        select_pivot.append(f"argMaxIf(value, dt, metric = {{m{i}:String}}) AS c{i}")
+
+    conds = []
+    for j, (m, op, val) in enumerate(filters):
+        params[f"v{j}"] = val
+        conds.append(f"{col[m]} {SCREEN_OPS[op]} {{v{j}:Float64}}")
+
+    in_list = ", ".join(f"{{m{i}:String}}" for i in range(len(metrics)))
+    out_cols = ", ".join(col[m] for m in metrics)
+    order_col = col[order_by] if order_by else col[filters[0][0]]
+    params["lim"] = limit
+    sql = (
+        f"SELECT symbol, {out_cols} FROM ("
+        f"SELECT symbol, {', '.join(select_pivot)} FROM metric_values "
+        f"WHERE metric IN ({in_list}) GROUP BY symbol) "
+        f"WHERE {' AND '.join(conds)} "
+        f"ORDER BY {order_col} {'DESC' if desc else 'ASC'} LIMIT {{lim:UInt32}}"
+    )
+    return sql, params, metrics
+
+
 def holders(symbol: str, limit: int = 25) -> tuple[str, dict]:
     # latest reported quarter's largest institutional holders
     sql = (

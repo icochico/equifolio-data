@@ -3,9 +3,9 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
-from src.api import auth, queries
+from src.api import auth, catalog, queries
 from src.api.deps import get_client, require_plan
 
 router = APIRouter()
@@ -13,6 +13,61 @@ router = APIRouter()
 
 def _rows(client, sql: str, params: dict) -> list[tuple]:
     return client.query(sql, parameters=params).result_rows
+
+
+def _require_metric(metric: str) -> None:
+    if metric not in catalog.metric_ids():
+        raise HTTPException(400, f"unknown metric '{metric}'")
+
+
+def _parse_filters(exprs: list[str]) -> list[tuple[str, str, float]]:
+    out: list[tuple[str, str, float]] = []
+    for e in exprs:
+        parts = e.split(":")
+        if len(parts) != 3 or parts[1] not in queries.SCREEN_OPS:
+            raise HTTPException(
+                400, f"bad filter '{e}'; use metric:op:value, op in {sorted(queries.SCREEN_OPS)}")
+        try:
+            out.append((parts[0], parts[1], float(parts[2])))
+        except ValueError:
+            raise HTTPException(400, f"bad numeric value in filter '{e}'") from None
+    return out
+
+
+@router.get("/catalog")
+def catalog_route(category: str | None = None, plan: auth.Plan = Depends(require_plan)):
+    items = [m for m in catalog.catalog().values()
+             if category is None or m["category"] == category]
+    items.sort(key=lambda m: (m["category"], m["id"]))
+    return {"count": len(items), "metrics": items}
+
+
+@router.get("/rank")
+def rank(metric: str, desc: bool = True, limit: int = Query(50, le=500),
+         plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    _require_metric(metric)
+    sql, params = queries.rank(metric, limit, desc)
+    rows = _rows(client, sql, params)
+    return {"metric": metric, "order": "desc" if desc else "asc",
+            "results": [{"rank": i + 1, "symbol": s, "value": v}
+                        for i, (s, v) in enumerate(rows)]}
+
+
+@router.get("/screen")
+def screen(filter: list[str] = Query(default=[]), order_by: str | None = None,
+           desc: bool = True, limit: int = Query(50, le=500),
+           plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    filters = _parse_filters(filter)
+    if not filters:
+        raise HTTPException(400, "at least one filter is required, e.g. filter=roe:gte:15")
+    for m, _, _ in filters:
+        _require_metric(m)
+    if order_by:
+        _require_metric(order_by)
+    sql, params, metrics = queries.screen(filters, order_by, desc, limit)
+    rows = _rows(client, sql, params)
+    results = [dict(zip(["symbol", *metrics], row, strict=True)) for row in rows]
+    return {"filters": filter, "count": len(results), "results": results}
 
 
 @router.get("/metrics/{symbol}")

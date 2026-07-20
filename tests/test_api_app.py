@@ -18,11 +18,21 @@ class _FakeResult:
 
 class _FakeClient:
     def query(self, sql, parameters=None):
-        return _FakeResult([("2024-12-31", 0.32)])
+        if "argMaxIf" in sql:                         # /screen (symbol, c0, c1)
+            return _FakeResult([("AAA", 25.0, 12.0), ("BBB", 18.0, 9.0)])
+        if "argMax(value" in sql:                     # /rank (symbol, value)
+            return _FakeResult([("AAA", 40.0), ("BBB", 31.0)])
+        return _FakeResult([("2024-12-31", 0.32)])    # /metrics
 
 
 app.dependency_overrides[deps.get_client] = lambda: _FakeClient()
 client = TestClient(app)
+
+
+def _key() -> dict:
+    key, h = auth.mint_key()
+    keys.store(h, "pro", "you@example.com")
+    return {"X-API-Key": key}
 
 
 def test_health_open() -> None:
@@ -50,3 +60,43 @@ def test_usage_reports_plan() -> None:
     keys.store(h, "pro", "you@example.com")
     r = client.get("/v1/usage", headers={"X-API-Key": key})
     assert r.json()["plan"] == "pro" and r.json()["daily_requests"] == 10_000
+
+
+def test_catalog_lists_known_metrics() -> None:
+    r = client.get("/v1/catalog", headers=_key())
+    assert r.status_code == 200
+    d = r.json()
+    assert d["count"] > 100
+    assert any(m["id"] == "roe" for m in d["metrics"])
+
+
+def test_rank_returns_ordered_results() -> None:
+    r = client.get("/v1/rank", params={"metric": "roe", "limit": 2}, headers=_key())
+    assert r.status_code == 200
+    d = r.json()
+    assert d["metric"] == "roe" and d["order"] == "desc"
+    assert d["results"][0] == {"rank": 1, "symbol": "AAA", "value": 40.0}
+
+
+def test_rank_rejects_unknown_metric() -> None:
+    r = client.get("/v1/rank", params={"metric": "bogus"}, headers=_key())
+    assert r.status_code == 400
+
+
+def test_screen_maps_pivot_columns_back_to_metric_names() -> None:
+    r = client.get("/v1/screen",
+                   params={"filter": ["roe:gte:15", "pe_ratio:lte:20"], "order_by": "roe"},
+                   headers=_key())
+    assert r.status_code == 200
+    d = r.json()
+    assert d["count"] == 2
+    assert d["results"][0] == {"symbol": "AAA", "roe": 25.0, "pe_ratio": 12.0}
+
+
+def test_screen_requires_a_filter() -> None:
+    assert client.get("/v1/screen", headers=_key()).status_code == 400
+
+
+def test_screen_rejects_bad_filter_syntax() -> None:
+    r = client.get("/v1/screen", params={"filter": "roe:between:10"}, headers=_key())
+    assert r.status_code == 400
