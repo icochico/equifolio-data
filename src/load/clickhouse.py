@@ -16,6 +16,7 @@ DATASET_TABLE = {
     "financials_std": "financials_std",
     "institutional_holdings": "institutional_holdings",
     "insider_transactions": "insider_transactions",
+    "activist_positions": "activist_positions",
     "crypto_ohlcv": "crypto_ohlcv",
     "fx": "fx_rates",
 }

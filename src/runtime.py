@@ -97,6 +97,19 @@ def _ingest_13f(pg_conn, as_of: str) -> int:
                                 cusip_map=pg.cusip_map(pg_conn), as_of=as_of)
 
 
+# Seed activist filers (well-known 13D/G filers) — override with ACTIVIST_CIKS.
+_DEFAULT_ACTIVIST_CIKS = ["0000921669", "0001091818", "0001541617", "0001336528"]
+
+
+def _ingest_activist(pg_conn, as_of: str) -> int:
+    from src.db import pg
+    from src.ingest.activist import ingest_activist
+
+    ciks = [c.strip() for c in os.environ.get("ACTIVIST_CIKS", "").split(",") if c.strip()]
+    return ingest_activist(ciks or _DEFAULT_ACTIVIST_CIKS,
+                           cusip_map=pg.cusip_map(pg_conn), as_of=as_of)
+
+
 def _compute_metrics(ch_client) -> int:
     from src.load import compute
 
@@ -142,6 +155,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:edgar"] = lambda: _ingest_edgar(pg_conn, as_of())
         runners["ingest:eod"] = lambda: _ingest_eod(pg_conn, as_of())
         runners["ingest:13f"] = lambda: _ingest_13f(pg_conn, as_of())
+        runners["ingest:activist"] = lambda: _ingest_activist(pg_conn, as_of())
     if ch_client is not None:
         runners["load:all"] = lambda: _load_all(ch_client, as_of())
         runners["compute:metrics"] = lambda: _compute_metrics(ch_client)

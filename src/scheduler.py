@@ -51,6 +51,7 @@ JOBS: dict[str, Schedule] = {
     "ingest:edgar": Schedule(hour=3, minute=0),
     "ingest:form4": Schedule(hour=4, minute=0),
     "ingest:13f": Schedule(hour=5, minute=0),
+    "ingest:activist": Schedule(hour=5, minute=30),
     "ingest:eod": Schedule(hour=22, minute=30, weekdays=WEEKDAYS),
     "ingest:crypto": Schedule(hour=2, minute=0),  # 24/7 market -> daily
     "ingest:fx": Schedule(hour=16, minute=30, weekdays=WEEKDAYS),  # after ECB ~16:00 CET publish

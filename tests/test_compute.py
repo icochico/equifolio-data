@@ -80,6 +80,9 @@ def test_materialize_produces_metrics_and_scores():
     sess.query("INSERT INTO insider_transactions VALUES "
                "('AAA','X','CEO','2026-06-15','P',1000,10,10000,'2026-06-16'),"
                "('BBB','Y','CFO','2026-06-15','P',500,20,10000,'2026-06-16')")
+    # 13D/G fixture: an activist 5.63% stake in AAA.
+    sess.query("INSERT INTO activist_positions VALUES "
+               "('AAA','ICAHN','13D',5.63,4036163,'2025-01-10')")
 
     passes = compute.materialize(_Client(sess))
     assert passes > 30  # auto + executors + scores all ran
@@ -112,3 +115,6 @@ def test_materialize_produces_metrics_and_scores():
                    "AND symbol='AAA' ORDER BY dt DESC LIMIT 1")) == 1.0
     # insider (Form 4) metrics are as-of snapshots -> materialized from the fixture
     assert int(q("SELECT count(*) FROM metric_values WHERE period_type='snapshot'")) > 0
+    # 13D/G activist metric materialized: largest current stake in AAA = 5.63%
+    assert float(q("SELECT value FROM metric_values WHERE metric='activist_ownership_pct' "
+                   "AND symbol='AAA' ORDER BY dt DESC LIMIT 1")) == 5.63
