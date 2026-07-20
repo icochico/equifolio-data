@@ -10,22 +10,23 @@ from src.scheduler import JOBS
 def test_default_runners_are_a_subset_of_scheduled_jobs():
     pg_only = runtime.default_runners(pg_conn=object())
     assert set(pg_only) == {"ingest:symbols", "ingest:edgar", "ingest:eod",
-                            "ingest:crypto", "ingest:fx", "ingest:13f"}
+                            "ingest:crypto", "ingest:fx", "ingest:form4", "ingest:13f"}
 
     with_ch = runtime.default_runners(pg_conn=object(), ch_client=object())
     assert set(with_ch) == {"ingest:symbols", "ingest:edgar", "ingest:eod",
-                            "ingest:crypto", "ingest:fx", "ingest:13f", "load:all",
-                            "compute:metrics", "bootstrap:cusip"}
+                            "ingest:crypto", "ingest:fx", "ingest:form4", "ingest:13f",
+                            "load:all", "compute:metrics", "bootstrap:cusip"}
     assert set(with_ch) <= set(JOBS)  # never schedule what we can't run
 
     # No database (CI / serverless): only the self-contained jobs are available.
-    assert set(runtime.default_runners()) == {"ingest:crypto", "ingest:fx"}
+    assert set(runtime.default_runners()) == {"ingest:crypto", "ingest:fx", "ingest:form4"}
 
 
 def test_unwired_reports_jobs_without_runners():
+    # pg-only (no ClickHouse): the CH-dependent jobs are what's still unwired.
     unwired = runtime.unwired_jobs(runtime.default_runners(pg_conn=object()))
-    assert "ingest:form4" in unwired      # insider ingest still to come
-    assert "ingest:13f" not in unwired and "ingest:edgar" not in unwired
+    assert "compute:metrics" in unwired and "load:all" in unwired
+    assert "ingest:form4" not in unwired and "ingest:13f" not in unwired
 
 
 def test_ingest_symbols_runner_delegates_to_fetch_and_upsert(monkeypatch):

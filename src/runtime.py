@@ -72,6 +72,18 @@ def _ingest_fx(as_of: str) -> int:
     return pq.read_metadata(silver).num_rows
 
 
+# Seed Form 4 issuers — override with FORM4_CIKS. (At scale, drive from the EDGAR
+# daily index / the active universe instead of a fixed watchlist.)
+_DEFAULT_FORM4_CIKS = ["0000320193", "0000789019", "0001018724", "0001045810"]
+
+
+def _ingest_form4(as_of: str) -> int:
+    from src.ingest.form4 import ingest_insider
+
+    ciks = [c.strip() for c in os.environ.get("FORM4_CIKS", "").split(",") if c.strip()]
+    return ingest_insider(ciks or _DEFAULT_FORM4_CIKS, as_of=as_of)
+
+
 # Seed 13F managers (well-known filers) — override with THIRTEENF_CIKS.
 _DEFAULT_13F_CIKS = ["0001067983", "0001350694", "0001649339", "0001336528"]
 
@@ -123,6 +135,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
     runners: dict[str, Runner] = {
         "ingest:crypto": lambda: _ingest_crypto(as_of()),
         "ingest:fx": lambda: _ingest_fx(as_of()),
+        "ingest:form4": lambda: _ingest_form4(as_of()),
     }
     if pg_conn is not None:
         runners["ingest:symbols"] = lambda: _ingest_symbols(pg_conn)

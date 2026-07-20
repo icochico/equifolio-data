@@ -12,13 +12,8 @@ from __future__ import annotations
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from src.ingest import sec
-from src.ingest.base import BaseScraper
-
-if TYPE_CHECKING:
-    import polars as pl
 
 
 def _strip_ns(root: ET.Element) -> ET.Element:
@@ -78,35 +73,56 @@ def parse_form4(xml: str) -> list[dict]:
     return rows
 
 
-class Form4Scraper(BaseScraper):
-    source = "edgar"
-    dataset = "insider_transactions"
+def insider_rows(xml: str, filed: str) -> list[dict]:
+    """Form 4 XML + filing date -> insider_transactions rows (pure). Drops the
+    parser's acquired_disposed and stamps the PIT `filed` date."""
+    out: list[dict] = []
+    for r in parse_form4(xml):
+        out.append({
+            "symbol": r["symbol"], "insider_name": r["insider_name"],
+            "insider_role": r["insider_role"], "txn_date": r["txn_date"],
+            "code": r["code"], "shares": r["shares"], "price": r["price"],
+            "value": r["value"], "filed": filed,
+        })
+    return out
 
-    def __init__(self, cik: str, data_dir=None) -> None:
-        super().__init__(data_dir)
-        self.cik = str(cik).zfill(10)
 
-    def fetch(self, date: str) -> Path:
-        bdir = self.bronze_dir(date)
-        bdir.mkdir(parents=True, exist_ok=True)
-        for f in sec.recent_filings(self.cik, "4", limit=20):
-            # primaryDocument is the XSL-rendered HTML (xsl.../form4.xml); the raw
-            # XML is the same filename at the filing root.
+_SCHEMA = {"symbol": "Utf8", "insider_name": "Utf8", "insider_role": "Utf8",
+           "txn_date": "Utf8", "code": "Utf8", "shares": "Float64",
+           "price": "Float64", "value": "Float64", "filed": "Utf8"}
+
+
+def ingest_insider(ciks: list[str], as_of: str | None = None, data_dir=None,
+                   limit: int = 20) -> int:
+    """Fetch each issuer's recent Form 4 filings, write raw XML to bronze and a
+    combined insider_transactions silver partition. Form 4 carries the ticker, so
+    no CUSIP resolution is needed. Returns transaction-row count."""
+    import os
+
+    import polars as pl
+
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+    as_of = as_of or ""
+    bronze = root / "bronze" / "edgar" / "insider_transactions" / f"dt={as_of}"
+    bronze.mkdir(parents=True, exist_ok=True)
+
+    rows: list[dict] = []
+    for cik in ciks:
+        cik = str(cik).zfill(10)
+        for f in sec.recent_filings(cik, "4", limit=limit):
+            # primaryDocument is the XSL-rendered HTML; the raw XML is the basename.
             doc = f["primary_doc"].rsplit("/", 1)[-1]
-            xml = sec.get_text(sec.doc_url(self.cik, f["accession"], doc))
-            (bdir / f"{f['accession']}.xml").write_text(xml)
-        return bdir
-
-    def parse(self, bronze_dir: Path) -> "pl.DataFrame":
-        rows: list[dict] = []
-        for p in bronze_dir.glob("*.xml"):
             try:
-                rows += parse_form4(p.read_text())
-            except ET.ParseError:
+                xml = sec.get_text(sec.doc_url(cik, f["accession"], doc))
+                (bronze / f"{cik}__{f['accession']}.xml").write_text(xml)
+                rows += insider_rows(xml, f["filing_date"])
+            except (ET.ParseError, OSError):
                 continue
-        import polars as pl  # lazy
 
-        return pl.DataFrame(rows)
+    out = root / "silver" / "insider_transactions" / f"dt={as_of}" / "data.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(rows, schema={k: getattr(pl, v) for k, v in _SCHEMA.items()}).write_parquet(out)
+    return len(rows)
 
 
 if __name__ == "__main__":
