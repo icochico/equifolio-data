@@ -10,11 +10,11 @@ from src.scheduler import JOBS
 def test_default_runners_are_a_subset_of_scheduled_jobs():
     pg_only = runtime.default_runners(pg_conn=object())
     assert set(pg_only) == {"ingest:symbols", "ingest:edgar", "ingest:eod",
-                            "ingest:crypto", "ingest:fx"}
+                            "ingest:crypto", "ingest:fx", "ingest:13f"}
 
     with_ch = runtime.default_runners(pg_conn=object(), ch_client=object())
     assert set(with_ch) == {"ingest:symbols", "ingest:edgar", "ingest:eod",
-                            "ingest:crypto", "ingest:fx", "load:all",
+                            "ingest:crypto", "ingest:fx", "ingest:13f", "load:all",
                             "compute:metrics", "bootstrap:cusip"}
     assert set(with_ch) <= set(JOBS)  # never schedule what we can't run
 
@@ -24,8 +24,8 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
 
 def test_unwired_reports_jobs_without_runners():
     unwired = runtime.unwired_jobs(runtime.default_runners(pg_conn=object()))
-    assert "ingest:form4" in unwired and "ingest:13f" in unwired
-    assert "ingest:edgar" not in unwired and "ingest:eod" not in unwired
+    assert "ingest:form4" in unwired      # insider ingest still to come
+    assert "ingest:13f" not in unwired and "ingest:edgar" not in unwired
 
 
 def test_ingest_symbols_runner_delegates_to_fetch_and_upsert(monkeypatch):

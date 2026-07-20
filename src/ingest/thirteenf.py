@@ -12,14 +12,9 @@ from __future__ import annotations
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from src.ingest import sec
-from src.ingest.base import BaseScraper
 from src.ingest.form4 import _f, _strip_ns
-
-if TYPE_CHECKING:
-    import polars as pl
 
 
 def parse_13f_infotable(xml: str) -> list[dict]:
@@ -59,34 +54,63 @@ def _find_infotable_doc(cik: str, accession: str) -> str | None:
     return None
 
 
-class ThirteenFHoldingsScraper(BaseScraper):
-    source = "edgar"
-    dataset = "institutional_holdings"
+def holdings_rows(xml: str, *, holder_cik: str, holder_name: str, period_end: str,
+                  filed: str, cusip_map: dict[str, str]) -> list[dict]:
+    """Info-table XML + filing metadata -> institutional_holdings rows. Pure.
+    CUSIP is resolved to a ticker via cusip_map (blank when unmapped)."""
+    out: list[dict] = []
+    for r in parse_13f_infotable(xml):
+        out.append({
+            "holder_cik": int(holder_cik),
+            "holder_name": holder_name,
+            "symbol": cusip_map.get(r["cusip"], ""),
+            "cusip": r["cusip"],
+            "issuer": r["issuer"],
+            "period_end": period_end,
+            "shares": r["shares"],
+            "value": r["value"],
+            "filed": filed,
+        })
+    return out
 
-    def __init__(self, cik: str, data_dir=None) -> None:
-        super().__init__(data_dir)
-        self.cik = str(cik).zfill(10)
 
-    def fetch(self, date: str) -> Path:
-        bdir = self.bronze_dir(date)
-        bdir.mkdir(parents=True, exist_ok=True)
-        for f in sec.recent_filings(self.cik, "13F-HR", limit=4):
-            doc = _find_infotable_doc(self.cik, f["accession"])
+_SCHEMA = {"holder_cik": "Int64", "holder_name": "Utf8", "symbol": "Utf8",
+           "cusip": "Utf8", "issuer": "Utf8", "period_end": "Utf8",
+           "shares": "Float64", "value": "Float64", "filed": "Utf8"}
+
+
+def ingest_institutional(ciks: list[str], cusip_map: dict[str, str] | None = None,
+                         as_of: str | None = None, data_dir=None, limit: int = 1) -> int:
+    """Fetch each manager's latest 13F-HR filing(s), write raw XML to bronze and a
+    combined institutional_holdings silver partition. Returns holding-row count."""
+    import os
+
+    import polars as pl
+
+    cusip_map = cusip_map or {}
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+    as_of = as_of or ""
+    bronze = root / "bronze" / "edgar" / "institutional_holdings" / f"dt={as_of}"
+    bronze.mkdir(parents=True, exist_ok=True)
+
+    rows: list[dict] = []
+    for cik in ciks:
+        cik = str(cik).zfill(10)
+        name = sec.submissions(cik).get("name", "")
+        for f in sec.recent_filings(cik, "13F-HR", limit=limit):
+            doc = _find_infotable_doc(cik, f["accession"])
             if not doc:
                 continue
-            xml = sec.get_text(sec.doc_url(self.cik, f["accession"], doc))
-            (bdir / f"{f['accession']}__{f['report_date']}.xml").write_text(xml)
-        return bdir
+            xml = sec.get_text(sec.doc_url(cik, f["accession"], doc))
+            (bronze / f"{cik}__{f['accession']}.xml").write_text(xml)
+            rows += holdings_rows(xml, holder_cik=cik, holder_name=name,
+                                  period_end=f["report_date"], filed=f["filing_date"],
+                                  cusip_map=cusip_map)
 
-    def parse(self, bronze_dir: Path) -> "pl.DataFrame":
-        rows: list[dict] = []
-        for p in bronze_dir.glob("*.xml"):
-            period_end = p.stem.split("__")[-1]
-            for r in parse_13f_infotable(p.read_text()):
-                rows.append({"holder_cik": int(self.cik), "period_end": period_end, **r})
-        import polars as pl  # lazy
-
-        return pl.DataFrame(rows)
+    out = root / "silver" / "institutional_holdings" / f"dt={as_of}" / "data.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(rows, schema={k: getattr(pl, v) for k, v in _SCHEMA.items()}).write_parquet(out)
+    return len(rows)
 
 
 if __name__ == "__main__":

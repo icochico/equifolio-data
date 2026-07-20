@@ -58,10 +58,18 @@ def build_views(client, reg: R.Registry) -> None:
                    "SELECT symbol, dt, close, adj_close, high, low, volume FROM eod_bars")
 
 
-def _insert_metric(mid: str, reg: R.Registry, producer: str) -> str | None:
+def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str) -> str | None:
     if reg.metrics[mid].source_inputs():
-        return None  # ownership/gold aggregations (13F/Form4/13D-G) — not wired yet
-    if producer == "price":
+        # ownership aggregations (13F/Form4/13D-G): PIT-bound to as_of. Institutional
+        # metrics carry period_end (a series); insider/activist are as-of snapshots.
+        if producer != "executor":
+            return None
+        sql = EXECUTORS[mid]().replace("{as_of}", f"toDate('{as_of}')")
+        if "period_end" in sql:
+            date, ptype = "period_end", "'quarterly'"
+        else:
+            date, ptype = f"toDate('{as_of}')", "'snapshot'"
+    elif producer == "price":
         sql, date, ptype = PRICE_EXECUTORS[mid](), "dt", "'daily'"
     elif producer == "executor":
         sql = EXECUTORS[mid]()
@@ -97,10 +105,14 @@ def _scores_wide_sql(pctile_scores: list[str]) -> str:
             f"WHERE metric IN ({ids})\nGROUP BY symbol, dt")
 
 
-def materialize(client, reg: R.Registry | None = None) -> int:
-    """(Re)compute every producible metric + score into metric_values. Returns
-    the number of metric/score insert passes run."""
+def materialize(client, reg: R.Registry | None = None, as_of: str | None = None) -> int:
+    """(Re)compute every producible metric + score into metric_values. Ownership
+    metrics are point-in-time as of `as_of` (default today). Returns the number of
+    metric/score insert passes run."""
+    from datetime import UTC, datetime
+
     reg = reg or R.load()
+    as_of = as_of or datetime.now(UTC).date().isoformat()
     build_views(client, reg)
     client.command("TRUNCATE TABLE metric_values")
 
@@ -110,19 +122,29 @@ def materialize(client, reg: R.Registry | None = None) -> int:
     pctile = [s for s in score_ids if reg.metrics[s].raw.get("kind") != "avg"]
     avg = [s for s in score_ids if reg.metrics[s].raw.get("kind") == "avg"]
 
-    passes = 0
+    passes, failures = 0, []
+
+    def _run(mid: str, sql: str) -> None:
+        nonlocal passes
+        try:
+            client.command(sql)
+            passes += 1
+        except Exception as exc:  # noqa: BLE001 - isolate one metric's failure
+            failures.append((mid, str(exc).splitlines()[0][:120]))
+
     for mid in order:
         if mid in score_ids:
             continue
-        ins = _insert_metric(mid, reg, plan[mid]["producer"])
+        ins = _insert_metric(mid, reg, plan[mid]["producer"], as_of)
         if ins is not None:
-            client.command(ins)
-            passes += 1
+            _run(mid, ins)
     for sid in pctile:
-        client.command(_insert_score(sid, reg))
-        passes += 1
+        _run(sid, _insert_score(sid, reg))
     client.command(f"CREATE OR REPLACE VIEW scores_wide AS {_scores_wide_sql(pctile)}")
     for sid in avg:
-        client.command(_insert_score(sid, reg))
-        passes += 1
+        _run(sid, _insert_score(sid, reg))
+
+    if failures:
+        print(f"[compute] {len(failures)} metric(s) failed: "
+              + "; ".join(f"{m}: {e}" for m, e in failures))
     return passes

@@ -72,6 +72,19 @@ def _ingest_fx(as_of: str) -> int:
     return pq.read_metadata(silver).num_rows
 
 
+# Seed 13F managers (well-known filers) — override with THIRTEENF_CIKS.
+_DEFAULT_13F_CIKS = ["0001067983", "0001350694", "0001649339", "0001336528"]
+
+
+def _ingest_13f(pg_conn, as_of: str) -> int:
+    from src.db import pg
+    from src.ingest.thirteenf import ingest_institutional
+
+    ciks = [c.strip() for c in os.environ.get("THIRTEENF_CIKS", "").split(",") if c.strip()]
+    return ingest_institutional(ciks or _DEFAULT_13F_CIKS,
+                                cusip_map=pg.cusip_map(pg_conn), as_of=as_of)
+
+
 def _compute_metrics(ch_client) -> int:
     from src.load import compute
 
@@ -115,6 +128,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:symbols"] = lambda: _ingest_symbols(pg_conn)
         runners["ingest:edgar"] = lambda: _ingest_edgar(pg_conn, as_of())
         runners["ingest:eod"] = lambda: _ingest_eod(pg_conn, as_of())
+        runners["ingest:13f"] = lambda: _ingest_13f(pg_conn, as_of())
     if ch_client is not None:
         runners["load:all"] = lambda: _load_all(ch_client, as_of())
         runners["compute:metrics"] = lambda: _compute_metrics(ch_client)

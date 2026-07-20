@@ -35,6 +35,16 @@ _DDL = [
     "high Float64, low Float64, volume Float64) ENGINE=MergeTree ORDER BY (symbol, dt)",
     "CREATE TABLE metric_values (symbol String, metric String, dt Date, period_type String, "
     "value Float64) ENGINE=MergeTree ORDER BY (metric, symbol, dt)",
+    "CREATE TABLE shares_outstanding (symbol String, period_end Date, basic Float64, "
+    "diluted Float64, filed Date) ENGINE=MergeTree ORDER BY (symbol, period_end)",
+    # ownership gold tables (executors read these; empty except the 13F fixture)
+    "CREATE TABLE institutional_holdings (symbol String, holder_cik UInt64, period_end Date, "
+    "shares Float64, value Float64, filed Date) ENGINE=MergeTree ORDER BY (symbol, period_end, holder_cik)",
+    "CREATE TABLE insider_transactions (symbol String, insider_name String, insider_role String, "
+    "txn_date Date, code String, shares Float64, price Float64, value Float64, filed Date) "
+    "ENGINE=MergeTree ORDER BY (symbol, txn_date)",
+    "CREATE TABLE activist_positions (symbol String, filer_name String, filing_type String, "
+    "pct_of_class Float64, shares Float64, filed Date) ENGINE=MergeTree ORDER BY (symbol, filed)",
 ]
 
 
@@ -62,6 +72,10 @@ def test_materialize_produces_metrics_and_scores():
     for ddl in _DDL:
         sess.query(ddl)
     sess.query("INSERT INTO financials_std VALUES " + _fixture_rows())
+    # 13F fixture: H1 holds AAA in Q2 then exits (closed); H2 holds BBB in Q3.
+    sess.query("INSERT INTO institutional_holdings VALUES "
+               "('AAA',1,'2025-06-30',100,1000,'2025-08-01'),"
+               "('BBB',2,'2025-09-30',200,2000,'2025-11-01')")
 
     passes = compute.materialize(_Client(sess))
     assert passes > 30  # auto + executors + scores all ran
@@ -88,3 +102,7 @@ def test_materialize_produces_metrics_and_scores():
     pbbb = float(q("SELECT value FROM metric_values WHERE metric='profitability_score' "
                    "AND symbol='BBB' ORDER BY dt DESC LIMIT 1"))
     assert 0 <= pbbb < paaa <= 100
+
+    # ownership (13F) metric materialized: H1 exited AAA in Q3 -> 1 closed position
+    assert float(q("SELECT value FROM metric_values WHERE metric='institutional_closed_positions' "
+                   "AND symbol='AAA' ORDER BY dt DESC LIMIT 1")) == 1.0

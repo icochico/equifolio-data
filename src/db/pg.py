@@ -68,6 +68,13 @@ def all_symbols(conn) -> list[dict]:
         return [{"ticker": t, "cik": c, "name": n} for t, c, n in cur.fetchall()]
 
 
+def cusip_map(conn) -> dict[str, str]:
+    """cusip -> ticker, for resolving 13F holdings to symbols."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT cusip, ticker FROM cusip_map")
+        return {c: t for c, t in cur.fetchall()}
+
+
 def last_success_map(conn) -> dict[str, object]:
     """job -> last successful finish time (for the scheduler's reboot catch-up)."""
     with conn.cursor() as cur:

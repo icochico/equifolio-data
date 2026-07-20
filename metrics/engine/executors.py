@@ -638,7 +638,7 @@ def institutional_closed_positions() -> str:
         "quarters AS (SELECT DISTINCT period_end FROM agg),\n"
         "holders AS (SELECT DISTINCT symbol, holder_cik FROM agg),\n"
         "grid AS (\n"
-        "    SELECT h.symbol, h.holder_cik, q.period_end,\n"
+        "    SELECT h.symbol AS symbol, h.holder_cik AS holder_cik, q.period_end AS period_end,\n"
         "        (ifNull(a.sh, 0) > 0) AS held,\n"
         "        lagInFrame(ifNull(a.sh, 0) > 0)\n"
         "            OVER (PARTITION BY h.symbol, h.holder_cik ORDER BY q.period_end) AS held_prev\n"
