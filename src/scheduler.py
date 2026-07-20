@@ -56,6 +56,7 @@ JOBS: dict[str, Schedule] = {
     "ingest:fx": Schedule(hour=16, minute=30, weekdays=WEEKDAYS),  # after ECB ~16:00 CET publish
 
     "load:all": Schedule(hour=7, minute=0),
+    "compute:metrics": Schedule(hour=7, minute=30),  # after load -> materialize metric_values
     "bootstrap:cusip": Schedule(hour=7, minute=30, weekdays=frozenset({6})),
 }
 

@@ -84,5 +84,24 @@ def rebuild_clickhouse() -> None:
     typer.echo(f"rebuilt ClickHouse from silver: {n} rows loaded")
 
 
+@app.command("compute-metrics")
+def compute_metrics() -> None:
+    """Materialize the metric registry into metric_values (run after a load/rebuild)."""
+    import os
+
+    import clickhouse_connect
+
+    from src.load import compute
+
+    client = clickhouse_connect.get_client(
+        host=os.environ.get("CLICKHOUSE_HOST", "localhost"),
+        port=int(os.environ.get("CLICKHOUSE_PORT", "8123")),
+        username=os.environ.get("CLICKHOUSE_USER", "default"),
+        password=os.environ.get("CLICKHOUSE_PASSWORD", ""),
+    )
+    passes = compute.materialize(client)
+    typer.echo(f"materialized {passes} metric/score passes into metric_values")
+
+
 if __name__ == "__main__":
     app()

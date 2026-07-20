@@ -1,0 +1,128 @@
+"""Materialize the metric registry into the ClickHouse `metric_values` serving
+store — the step that turns the engine from "generates SQL" into "serves data".
+
+Pipeline (all server-side INSERT ... SELECT, no data leaves ClickHouse):
+  1. Build base relation VIEWs from the loaded silver tables:
+       facts_wide      PIT-resolved pivot of financials_std (argMax by filed),
+                       one row per (symbol, period_end, period_type) with fact cols
+       financials_q/a  facts_wide filtered to quarterly / annual (executors read these)
+       prices          eod_bars, for the price-derived executors
+  2. For each metric in dependency order, run its producer's SQL and insert the
+     result as long rows (symbol, metric, dt, period_type, value):
+       auto     -> compile_sql.inline over facts_wide
+       executor -> executors.EXECUTORS[id]() over financials_q/a
+       price    -> price_executors.PRICE_EXECUTORS[id]() over prices
+  3. Percentile scores (read metric_values) -> metric_values.
+  4. scores_wide view over those -> average scores (compounder).
+
+Valuation (Tier 2) metrics that need the price×fundamentals grid
+(`fundamentals_snapshot`) are skipped until an equity price feed exists.
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+_ENGINE = os.path.join(os.path.dirname(__file__), "..", "..", "metrics", "engine")
+sys.path.insert(0, _ENGINE)
+
+import compile_sql as C  # noqa: E402
+import registry as R  # noqa: E402
+import scores as SC  # noqa: E402
+from executors import EXECUTORS  # noqa: E402
+from plan import classify  # noqa: E402
+from price_executors import PRICE_EXECUTORS  # noqa: E402
+
+
+def _facts_wide_sql(reg: R.Registry) -> str:
+    facts = list(reg.facts)
+    cols = ",\n".join(f"    anyIf(v, field = '{f}') AS {f}" for f in facts)
+    return (
+        "SELECT symbol, period_end, period_type,\n" + cols + "\n"
+        "FROM (\n"
+        "    SELECT symbol, period_end, period_type, field, argMax(value, filed) AS v\n"
+        "    FROM financials_std\n"
+        "    GROUP BY symbol, period_end, period_type, field\n"
+        ")\n"
+        "GROUP BY symbol, period_end, period_type"
+    )
+
+
+def build_views(client, reg: R.Registry) -> None:
+    client.command(f"CREATE OR REPLACE VIEW facts_wide AS {_facts_wide_sql(reg)}")
+    client.command("CREATE OR REPLACE VIEW financials_q AS "
+                   "SELECT * FROM facts_wide WHERE period_type = 'quarterly'")
+    client.command("CREATE OR REPLACE VIEW financials_a AS "
+                   "SELECT * FROM facts_wide WHERE period_type = 'annual'")
+    client.command("CREATE OR REPLACE VIEW prices AS "
+                   "SELECT symbol, dt, close, adj_close, high, low, volume FROM eod_bars")
+
+
+def _insert_metric(mid: str, reg: R.Registry, producer: str) -> str | None:
+    if reg.metrics[mid].source_inputs():
+        return None  # ownership/gold aggregations (13F/Form4/13D-G) — not wired yet
+    if producer == "price":
+        sql, date, ptype = PRICE_EXECUTORS[mid](), "dt", "'daily'"
+    elif producer == "executor":
+        sql = EXECUTORS[mid]()
+        date = "period_end"
+        ptype = "'annual'" if "financials_a" in sql else "'quarterly'"
+    elif producer == "auto":
+        sql = (f"SELECT symbol, period_end, period_type, "
+               f"round({C.inline(mid, reg)}, 4) AS {mid} FROM facts_wide AS f")
+        date, ptype = "period_end", "period_type"
+    else:
+        return None
+    if "fundamentals_snapshot" in sql:
+        return None  # valuation grid not built yet (needs equity price feed)
+    return (
+        "INSERT INTO metric_values (symbol, metric, dt, period_type, value)\n"
+        f"SELECT symbol, '{mid}' AS metric, {date} AS dt, {ptype} AS period_type, "
+        f"{mid} AS value\nFROM (\n{sql}\n)\nWHERE {mid} IS NOT NULL"
+    )
+
+
+def _insert_score(sid: str, reg: R.Registry) -> str:
+    return (
+        "INSERT INTO metric_values (symbol, metric, dt, period_type, value)\n"
+        f"SELECT symbol, '{sid}' AS metric, dt, 'quarterly' AS period_type, {sid} AS value\n"
+        f"FROM (\n{SC.render_score(sid, reg)}\n)\nWHERE {sid} IS NOT NULL"
+    )
+
+
+def _scores_wide_sql(pctile_scores: list[str]) -> str:
+    cols = ",\n".join(f"    anyIf(value, metric = '{s}') AS {s}" for s in pctile_scores)
+    ids = ", ".join(f"'{s}'" for s in pctile_scores)
+    return (f"SELECT symbol, dt,\n{cols}\nFROM metric_values "
+            f"WHERE metric IN ({ids})\nGROUP BY symbol, dt")
+
+
+def materialize(client, reg: R.Registry | None = None) -> int:
+    """(Re)compute every producible metric + score into metric_values. Returns
+    the number of metric/score insert passes run."""
+    reg = reg or R.load()
+    build_views(client, reg)
+    client.command("TRUNCATE TABLE metric_values")
+
+    plan = classify(reg)
+    order = R.topo_order(reg)
+    score_ids = set(SC.score_ids(reg))
+    pctile = [s for s in score_ids if reg.metrics[s].raw.get("kind") != "avg"]
+    avg = [s for s in score_ids if reg.metrics[s].raw.get("kind") == "avg"]
+
+    passes = 0
+    for mid in order:
+        if mid in score_ids:
+            continue
+        ins = _insert_metric(mid, reg, plan[mid]["producer"])
+        if ins is not None:
+            client.command(ins)
+            passes += 1
+    for sid in pctile:
+        client.command(_insert_score(sid, reg))
+        passes += 1
+    client.command(f"CREATE OR REPLACE VIEW scores_wide AS {_scores_wide_sql(pctile)}")
+    for sid in avg:
+        client.command(_insert_score(sid, reg))
+        passes += 1
+    return passes

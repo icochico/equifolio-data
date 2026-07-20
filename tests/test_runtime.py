@@ -14,7 +14,8 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
 
     with_ch = runtime.default_runners(pg_conn=object(), ch_client=object())
     assert set(with_ch) == {"ingest:symbols", "ingest:edgar", "ingest:eod",
-                            "ingest:crypto", "ingest:fx", "load:all", "bootstrap:cusip"}
+                            "ingest:crypto", "ingest:fx", "load:all",
+                            "compute:metrics", "bootstrap:cusip"}
     assert set(with_ch) <= set(JOBS)  # never schedule what we can't run
 
     # No database (CI / serverless): only the self-contained jobs are available.

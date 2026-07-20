@@ -72,6 +72,12 @@ def _ingest_fx(as_of: str) -> int:
     return pq.read_metadata(silver).num_rows
 
 
+def _compute_metrics(ch_client) -> int:
+    from src.load import compute
+
+    return compute.materialize(ch_client)
+
+
 def _load_all(ch_client, as_of: str) -> int:
     from src.load import clickhouse, migrate
 
@@ -111,6 +117,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:eod"] = lambda: _ingest_eod(pg_conn, as_of())
     if ch_client is not None:
         runners["load:all"] = lambda: _load_all(ch_client, as_of())
+        runners["compute:metrics"] = lambda: _compute_metrics(ch_client)
         runners["bootstrap:cusip"] = lambda: _bootstrap_cusip(pg_conn, ch_client)
     return runners
 
