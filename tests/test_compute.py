@@ -69,12 +69,12 @@ def test_materialize_produces_metrics_and_scores():
     def q(sql: str) -> str:
         return str(sess.query(sql, "CSV")).strip()
 
-    # auto metric: net_margin = net_income/revenue = 0.2 (registry formula is a ratio)
+    # auto metric: net_margin = net_income/revenue*100 = 20 (percent, matches unit)
     assert float(q("SELECT value FROM metric_values WHERE metric='net_margin' "
-                   "AND symbol='AAA' ORDER BY dt DESC LIMIT 1")) == 0.2
-    # auto metric: gross_margin = (revenue-cost_of_revenue)/revenue = 0.4
+                   "AND symbol='AAA' ORDER BY dt DESC LIMIT 1")) == 20.0
+    # auto metric: gross_margin = (revenue-cost_of_revenue)/revenue*100 = 40
     assert float(q("SELECT value FROM metric_values WHERE metric='gross_margin' "
-                   "AND symbol='AAA' ORDER BY dt DESC LIMIT 1")) == 0.4
+                   "AND symbol='AAA' ORDER BY dt DESC LIMIT 1")) == 40.0
     # window executor: roe = ttm(net_income)/avg(equity)*100 = 800/2000*100 = 40 (percent)
     assert float(q("SELECT round(value,1) FROM metric_values WHERE metric='roe' "
                    "AND symbol='AAA' ORDER BY dt DESC LIMIT 1")) == 40.0

@@ -24,7 +24,7 @@
   period_types: [quarterly, annual, ttm]
   ttm_default: true
   definition: "Free cash flow as a share of revenue."
-  formula: "free_cash_flow / revenue"
+  formula: "(free_cash_flow / revenue) * 100"
   inputs: [{metric: free_cash_flow}, {fact: revenue}]
   pit: "As-of filing."
   edge_cases: "Null when revenue <= 0."
@@ -54,7 +54,7 @@
   period_types: [ttm]
   ttm_default: true
   definition: "Capital expenditure as a share of revenue."
-  formula: "capex / revenue"
+  formula: "(capex / revenue) * 100"
   inputs: [{fact: capex}, {fact: revenue}]
   pit: "As-of filing."
   edge_cases: "Null when revenue <= 0."

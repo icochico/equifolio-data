@@ -5,7 +5,7 @@
   category: profitability
   tier: 1
   needs_price: false
-  unit: percent
+  unit: ratio  # a fraction (0.21), used as-is by nopat = ebit * (1 - tax_rate)
   period_types: [ttm]
   ttm_default: true
   definition: "Income tax expense over pre-tax income."

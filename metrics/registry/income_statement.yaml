@@ -24,7 +24,7 @@
   period_types: [quarterly, annual, ttm]
   ttm_default: true
   definition: "Gross profit as a share of revenue."
-  formula: "gross_profit_calc / revenue"
+  formula: "(gross_profit_calc / revenue) * 100"
   inputs: [{metric: gross_profit_calc}, {fact: revenue}]
   pit: "As-of filing."
   edge_cases: "Null when revenue <= 0 or gross profit unavailable."
@@ -39,7 +39,7 @@
   period_types: [quarterly, annual, ttm]
   ttm_default: true
   definition: "Operating income as a share of revenue."
-  formula: "operating_income / revenue"
+  formula: "(operating_income / revenue) * 100"
   inputs: [{fact: operating_income}, {fact: revenue}]
   pit: "As-of filing."
   edge_cases: "Null when revenue <= 0."
@@ -69,7 +69,7 @@
   period_types: [quarterly, annual, ttm]
   ttm_default: true
   definition: "EBIT as a share of revenue."
-  formula: "ebit / revenue"
+  formula: "(ebit / revenue) * 100"
   inputs: [{metric: ebit}, {fact: revenue}]
   pit: "As-of filing."
   edge_cases: "Null when revenue <= 0."
@@ -99,7 +99,7 @@
   period_types: [quarterly, annual, ttm]
   ttm_default: true
   definition: "EBITDA as a share of revenue."
-  formula: "ebitda / revenue"
+  formula: "(ebitda / revenue) * 100"
   inputs: [{metric: ebitda}, {fact: revenue}]
   pit: "As-of filing."
   edge_cases: "Null when revenue <= 0 or EBITDA unavailable."
@@ -114,7 +114,7 @@
   period_types: [quarterly, annual, ttm]
   ttm_default: true
   definition: "Net income as a share of revenue."
-  formula: "net_income / revenue"
+  formula: "(net_income / revenue) * 100"
   inputs: [{fact: net_income}, {fact: revenue}]
   pit: "As-of filing."
   edge_cases: "Null when revenue <= 0."

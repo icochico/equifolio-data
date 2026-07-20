@@ -9,7 +9,7 @@
   period_types: [ttm]
   ttm_default: true
   definition: "Dividends paid as a share of net income."
-  formula: "dividends_paid / net_income"
+  formula: "(dividends_paid / net_income) * 100"
   inputs: [{fact: dividends_paid}, {fact: net_income}]
   pit: "Both TTM."
   edge_cases: "Not-meaningful when net_income <= 0 -> null; >100% flags unsustainable payout."
@@ -24,7 +24,7 @@
   period_types: [ttm]
   ttm_default: true
   definition: "Dividends paid as a share of free cash flow (more robust than earnings payout)."
-  formula: "dividends_paid / free_cash_flow"
+  formula: "(dividends_paid / free_cash_flow) * 100"
   inputs: [{fact: dividends_paid}, {metric: free_cash_flow}]
   pit: "Both TTM."
   edge_cases: "Null when FCF <= 0."
@@ -39,7 +39,7 @@
   period_types: [ttm]
   ttm_default: true
   definition: "Share repurchases as a share of free cash flow."
-  formula: "buybacks / free_cash_flow"
+  formula: "(buybacks / free_cash_flow) * 100"
   inputs: [{fact: buybacks}, {metric: free_cash_flow}]
   pit: "Both TTM."
   edge_cases: "Null when FCF <= 0; 0 when no repurchases."
@@ -54,7 +54,7 @@
   period_types: [ttm]
   ttm_default: true
   definition: "Dividends plus buybacks as a share of free cash flow."
-  formula: "(dividends_paid + buybacks) / free_cash_flow"
+  formula: "((dividends_paid + buybacks) / free_cash_flow) * 100"
   inputs: [{fact: dividends_paid}, {fact: buybacks}, {metric: free_cash_flow}]
   pit: "All TTM."
   edge_cases: "Null when FCF <= 0."
