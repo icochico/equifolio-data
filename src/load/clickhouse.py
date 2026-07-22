@@ -1,13 +1,16 @@
 """Load silver Parquet into ClickHouse (disposable serving layer).
 
-ClickHouse reads Parquet natively; we stream the silver file for a (dataset, date)
-into the target MergeTree. Re-loading is safe (ReplacingMergeTree dedups on the
-ORDER BY key). Needs clickhouse-connect + a live server, so it isn't unit-tested
-here; the pure bits (path resolution) come from BaseScraper.
+Re-loading is safe (ReplacingMergeTree dedups on the ORDER BY key). The load is
+schema-aware rather than a raw `insert_arrow`: it aligns silver columns to the
+destination table (dropping silver-only columns, letting ClickHouse default
+table-only ones) and coerces string dates to date/datetime objects — so a silver
+file whose columns don't exactly match the table still loads. `_prepare` is pure
+and unit-tested; `load` needs a live client for DESCRIBE + insert.
 """
 from __future__ import annotations
 
 import os
+from datetime import date, datetime
 from pathlib import Path
 
 # silver dataset -> ClickHouse table
@@ -26,7 +29,37 @@ def silver_file(data_dir: str, dataset: str, date: str) -> Path:
     return Path(data_dir) / "silver" / dataset / f"dt={date}" / "data.parquet"
 
 
-def load(client, dataset: str, date: str, data_dir: str | None = None) -> int:  # pragma: no cover
+def _coerce(ch_type: str):
+    """Return a converter for one ClickHouse column type (dates from strings)."""
+    if ch_type.startswith("DateTime"):
+        return lambda v: v if v is None or isinstance(v, datetime) \
+            else datetime.fromisoformat(str(v).replace("Z", "").strip())
+    if ch_type.startswith("Date"):
+        return lambda v: v if v is None or isinstance(v, date) \
+            else date.fromisoformat(str(v)[:10])
+    return lambda v: v
+
+
+def _prepare(arrow_tbl, dest_schema: list[tuple[str, str]]) -> tuple[list[str], list[list]]:
+    """Align an Arrow table to the destination (name, ch_type) schema.
+
+    Keeps destination columns present in the silver file (in destination order),
+    drops silver-only columns, and coerces date columns. Returns (column_names,
+    row_data) ready for client.insert.
+    """
+    src = set(arrow_tbl.column_names)
+    cols = [(n, t) for n, t in dest_schema if n in src]
+    if not cols:
+        raise ValueError("no overlapping columns between silver file and destination table")
+    names = [n for n, _ in cols]
+    convs = [_coerce(t) for _, t in cols]
+    data = arrow_tbl.select(names).to_pydict()
+    n = arrow_tbl.num_rows
+    rows = [[convs[c](data[names[c]][i]) for c in range(len(names))] for i in range(n)]
+    return names, rows
+
+
+def load(client, dataset: str, date: str, data_dir: str | None = None) -> int:
     """Insert a silver Parquet file into its ClickHouse table. Returns row count."""
     data_dir = data_dir or os.environ.get("DATA_DIR", "./data")
     table = DATASET_TABLE[dataset]
@@ -36,5 +69,9 @@ def load(client, dataset: str, date: str, data_dir: str | None = None) -> int:  
     import pyarrow.parquet as pq
 
     tbl = pq.read_table(path)
-    client.insert_arrow(table, tbl)
-    return tbl.num_rows
+    if tbl.num_rows == 0:
+        return 0
+    dest_schema = [(r[0], r[1]) for r in client.query(f"DESCRIBE TABLE {table}").result_rows]
+    names, rows = _prepare(tbl, dest_schema)
+    client.insert(table, rows, column_names=names)
+    return len(rows)

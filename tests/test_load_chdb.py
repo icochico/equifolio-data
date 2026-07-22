@@ -1,0 +1,76 @@
+"""Full silver->ClickHouse load against chdb: mismatched columns + string dates
+load into a real Date column. Shims the clickhouse-connect client API over chdb.
+"""
+from __future__ import annotations
+
+import types
+from datetime import date, datetime
+
+import pytest
+
+chdb = pytest.importorskip("chdb")
+pl = pytest.importorskip("polars")
+
+from src.load import clickhouse  # noqa: E402
+
+
+class _ChdbClient:
+    """Minimal clickhouse-connect-shaped client backed by a chdb session."""
+
+    def __init__(self, sess):
+        self.sess = sess
+
+    def query(self, sql):
+        out = str(self.sess.query(sql, "TabSeparated")).strip()
+        rows = [tuple(line.split("\t")) for line in out.splitlines()] if out else []
+        return types.SimpleNamespace(result_rows=rows)
+
+    def insert(self, table, data, column_names):
+        def fmt(v):
+            if v is None:
+                return "NULL"
+            if isinstance(v, bool):
+                return "1" if v else "0"
+            if isinstance(v, (int, float)):
+                return repr(v)
+            if isinstance(v, (date, datetime)):
+                return f"'{v.isoformat()}'"
+            return "'" + str(v).replace("'", "''") + "'"
+        cols = ", ".join(column_names)
+        vals = ", ".join("(" + ", ".join(fmt(v) for v in row) + ")" for row in data)
+        self.sess.query(f"INSERT INTO {table} ({cols}) VALUES {vals}")
+
+
+def test_load_aligns_columns_and_dates_into_clickhouse(tmp_path):
+    from chdb import session as chs
+
+    sess = chs.Session()
+    sess.query(
+        "CREATE TABLE financials_std (symbol String, cik UInt64, period_end Date, "
+        "period_type String, field String, value Float64, filed Date, "
+        "ingested_at DateTime DEFAULT now()) ENGINE=MergeTree "
+        "ORDER BY (symbol, period_end, field)")
+
+    # silver: string dates, an extra column (map_version), and missing cols
+    # (cik, ingested_at) the table defaults.
+    path = tmp_path / "silver" / "financials_std" / "dt=2026-07-22" / "data.parquet"
+    path.parent.mkdir(parents=True)
+    pl.DataFrame({
+        "symbol": ["AAA", "AAA"],
+        "period_end": ["2025-12-31", "2025-09-30"],
+        "period_type": ["quarterly", "quarterly"],
+        "field": ["revenue", "revenue"],
+        "value": [1000.0, 900.0],
+        "filed": ["2026-02-01", "2025-11-01"],
+        "map_version": ["v1", "v1"],          # silver-only -> dropped
+    }).write_parquet(path)
+
+    n = clickhouse.load(_ChdbClient(sess), "financials_std", "2026-07-22", data_dir=str(tmp_path))
+    assert n == 2
+
+    out = str(sess.query(
+        "SELECT symbol, toString(period_end), value, cik FROM financials_std "
+        "ORDER BY period_end DESC", "CSV")).strip().splitlines()
+    # string date became a real Date; missing cik defaulted to 0
+    assert out[0] == '"AAA","2025-12-31",1000,0'
+    assert out[1] == '"AAA","2025-09-30",900,0'
