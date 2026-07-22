@@ -45,15 +45,25 @@ def eod(symbol: str, frm: str, to: str, since: str | None = None) -> tuple[str, 
     return sql, {"symbol": symbol.upper(), "frm": frm, "to": to}
 
 
-def rank(metric: str, limit: int = 50, desc: bool = True) -> tuple[str, dict]:
+def rank(metric: str, limit: int = 50, offset: int = 0, desc: bool = True) -> tuple[str, dict]:
     """Symbols ranked by a metric's latest value (argMax over dt)."""
     order = "DESC" if desc else "ASC"
     sql = (
         "SELECT symbol, argMax(value, dt) AS v FROM metric_values "
         "WHERE metric = {metric:String} GROUP BY symbol HAVING v IS NOT NULL "
-        f"ORDER BY v {order} LIMIT {{lim:UInt32}}"
+        f"ORDER BY v {order} LIMIT {{lim:UInt32}} OFFSET {{off:UInt32}}"
     )
-    return sql, {"metric": metric, "lim": limit}
+    return sql, {"metric": metric, "lim": limit, "off": offset}
+
+
+def compare(symbols: list[str], metrics: list[str]) -> tuple[str, dict]:
+    """Latest value of each metric for each symbol (a symbol x metric matrix)."""
+    sql = (
+        "SELECT symbol, metric, argMax(value, dt) AS v FROM metric_values "
+        "WHERE symbol IN {syms:Array(String)} AND metric IN {mets:Array(String)} "
+        "GROUP BY symbol, metric"
+    )
+    return sql, {"syms": [s.upper() for s in symbols], "mets": metrics}
 
 
 # op token -> ClickHouse comparison (SQL is built here, never from user text).
@@ -61,7 +71,7 @@ SCREEN_OPS = {"gte": ">=", "lte": "<=", "gt": ">", "lt": "<", "eq": "="}
 
 
 def screen(filters: list[tuple[str, str, float]], order_by: str | None = None,
-           desc: bool = True, limit: int = 50) -> tuple[str, dict, list[str]]:
+           desc: bool = True, limit: int = 50, offset: int = 0) -> tuple[str, dict, list[str]]:
     """Screen symbols by AND-ed latest-value filters. `filters` are
     (metric, op_token, value). Returns (sql, params, metric_column_order); result
     rows are (symbol, <value per metric in that order>).
@@ -88,12 +98,14 @@ def screen(filters: list[tuple[str, str, float]], order_by: str | None = None,
     out_cols = ", ".join(col[m] for m in metrics)
     order_col = col[order_by] if order_by else col[filters[0][0]]
     params["lim"] = limit
+    params["off"] = offset
     sql = (
         f"SELECT symbol, {out_cols} FROM ("
         f"SELECT symbol, {', '.join(select_pivot)} FROM metric_values "
         f"WHERE metric IN ({in_list}) GROUP BY symbol) "
         f"WHERE {' AND '.join(conds)} "
-        f"ORDER BY {order_col} {'DESC' if desc else 'ASC'} LIMIT {{lim:UInt32}}"
+        f"ORDER BY {order_col} {'DESC' if desc else 'ASC'} "
+        f"LIMIT {{lim:UInt32}} OFFSET {{off:UInt32}}"
     )
     return sql, params, metrics
 

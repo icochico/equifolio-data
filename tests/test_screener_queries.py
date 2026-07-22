@@ -14,7 +14,7 @@ def test_catalog_has_metrics_and_scores_not_facts():
 def test_rank_builder():
     sql, params = queries.rank("roe", limit=10, desc=True)
     assert "argMax(value, dt)" in sql and "ORDER BY v DESC" in sql
-    assert params == {"metric": "roe", "lim": 10}
+    assert params == {"metric": "roe", "lim": 10, "off": 0}
     asc, _ = queries.rank("pe_ratio", desc=False)
     assert "ORDER BY v ASC" in asc
 
@@ -43,3 +43,16 @@ def test_since_windowing_on_series_builders():
     # eod clamps the start up to the floor
     _, p = queries.eod("AAPL", "2010-01-01", "2025-12-31", since="2024-01-01")
     assert p["frm"] == "2024-01-01"
+
+
+def test_pagination_and_compare_builders():
+    sql, params = queries.rank("roe", limit=20, offset=40)
+    assert "LIMIT {lim:UInt32} OFFSET {off:UInt32}" in sql
+    assert params["lim"] == 20 and params["off"] == 40
+
+    sql, params, _ = queries.screen([("roe", "gte", 15.0)], limit=10, offset=30)
+    assert "LIMIT {lim:UInt32} OFFSET {off:UInt32}" in sql and params["off"] == 30
+
+    sql, params = queries.compare(["aapl", "msft"], ["roe", "net_margin"])
+    assert "symbol IN {syms:Array(String)}" in sql
+    assert params["syms"] == ["AAPL", "MSFT"] and params["mets"] == ["roe", "net_margin"]

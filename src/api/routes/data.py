@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
-from src.api import auth, catalog, queries, ratelimit
+from src.api import auth, cache, catalog, queries, ratelimit
 from src.api.deps import get_client, require_plan
 
 router = APIRouter()
@@ -13,6 +13,17 @@ router = APIRouter()
 
 def _rows(client, sql: str, params: dict) -> list[tuple]:
     return client.query(sql, parameters=params).result_rows
+
+
+def _cached(parts: list, producer):
+    """Return a cached JSON response for `parts`, or run `producer` and cache it."""
+    key = cache.make_key(*parts)
+    hit = cache.get(key)
+    if hit is not None:
+        return hit
+    result = producer()
+    cache.set(key, result)
+    return result
 
 
 def _require_metric(metric: str) -> None:
@@ -44,18 +55,24 @@ def catalog_route(category: str | None = None, plan: auth.Plan = Depends(require
 
 @router.get("/rank")
 def rank(metric: str, desc: bool = True, limit: int = Query(50, le=500),
+         offset: int = Query(0, ge=0),
          plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     _require_metric(metric)
-    sql, params = queries.rank(metric, limit, desc)
-    rows = _rows(client, sql, params)
-    return {"metric": metric, "order": "desc" if desc else "asc",
-            "results": [{"rank": i + 1, "symbol": s, "value": v}
-                        for i, (s, v) in enumerate(rows)]}
+
+    def producer():
+        sql, params = queries.rank(metric, limit, offset, desc)
+        rows = _rows(client, sql, params)
+        return {"metric": metric, "order": "desc" if desc else "asc",
+                "limit": limit, "offset": offset,
+                "results": [{"rank": offset + i + 1, "symbol": s, "value": v}
+                            for i, (s, v) in enumerate(rows)]}
+
+    return _cached(["rank", metric, desc, limit, offset], producer)
 
 
 @router.get("/screen")
 def screen(filter: list[str] = Query(default=[]), order_by: str | None = None,
-           desc: bool = True, limit: int = Query(50, le=500),
+           desc: bool = True, limit: int = Query(50, le=500), offset: int = Query(0, ge=0),
            plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     filters = _parse_filters(filter)
     if not filters:
@@ -64,10 +81,39 @@ def screen(filter: list[str] = Query(default=[]), order_by: str | None = None,
         _require_metric(m)
     if order_by:
         _require_metric(order_by)
-    sql, params, metrics = queries.screen(filters, order_by, desc, limit)
-    rows = _rows(client, sql, params)
-    results = [dict(zip(["symbol", *metrics], row, strict=True)) for row in rows]
-    return {"filters": filter, "count": len(results), "results": results}
+
+    def producer():
+        sql, params, metrics = queries.screen(filters, order_by, desc, limit, offset)
+        rows = _rows(client, sql, params)
+        results = [dict(zip(["symbol", *metrics], row, strict=True)) for row in rows]
+        return {"filters": filter, "limit": limit, "offset": offset,
+                "count": len(results), "results": results}
+
+    return _cached(["screen", tuple(sorted(filter)), order_by, desc, limit, offset], producer)
+
+
+@router.get("/compare")
+def compare(symbols: str, metrics: str, plan: auth.Plan = Depends(require_plan),
+            client=Depends(get_client)):
+    syms = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+    mets = [m.strip() for m in metrics.split(",") if m.strip()]
+    if not syms or not mets:
+        raise HTTPException(400, "both symbols and metrics are required (comma-separated)")
+    if len(syms) > 50 or len(mets) > 50:
+        raise HTTPException(400, "max 50 symbols and 50 metrics per request")
+    for m in mets:
+        _require_metric(m)
+
+    def producer():
+        sql, params = queries.compare(syms, mets)
+        rows = _rows(client, sql, params)
+        matrix: dict[str, dict] = {s: {} for s in syms}
+        for sym, metric, v in rows:
+            matrix.setdefault(sym, {})[metric] = v
+        data = [{"symbol": s, **{m: matrix.get(s, {}).get(m) for m in mets}} for s in syms]
+        return {"symbols": syms, "metrics": mets, "data": data}
+
+    return _cached(["compare", tuple(syms), tuple(mets)], producer)
 
 
 @router.get("/metrics/{symbol}")

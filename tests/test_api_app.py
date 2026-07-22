@@ -18,11 +18,14 @@ class _FakeResult:
 
 class _FakeClient:
     def query(self, sql, parameters=None):
-        if "argMaxIf" in sql:                         # /screen (symbol, c0, c1)
+        if "argMaxIf" in sql:                          # /screen (symbol, c0, c1)
             return _FakeResult([("AAA", 25.0, 12.0), ("BBB", 18.0, 9.0)])
-        if "argMax(value" in sql:                     # /rank (symbol, value)
+        if "GROUP BY symbol, metric" in sql:           # /compare (symbol, metric, value)
+            return _FakeResult([("AAA", "roe", 40.0), ("AAA", "pe_ratio", 12.0),
+                                ("BBB", "roe", 31.0)])
+        if "argMax(value" in sql:                      # /rank (symbol, value)
             return _FakeResult([("AAA", 40.0), ("BBB", 31.0)])
-        return _FakeResult([("2024-12-31", 0.32)])    # /metrics
+        return _FakeResult([("2024-12-31", 0.32)])     # /metrics
 
 
 app.dependency_overrides[deps.get_client] = lambda: _FakeClient()
@@ -81,6 +84,33 @@ def test_rank_returns_ordered_results() -> None:
 def test_rank_rejects_unknown_metric() -> None:
     r = client.get("/v1/rank", params={"metric": "bogus"}, headers=_key())
     assert r.status_code == 400
+
+
+def test_rank_paginates_with_offset() -> None:
+    r = client.get("/v1/rank", params={"metric": "roe", "limit": 2, "offset": 10},
+                   headers=_key())
+    d = r.json()
+    assert d["offset"] == 10 and d["limit"] == 2
+    assert d["results"][0]["rank"] == 11    # rank continues from the offset
+
+
+def test_compare_builds_symbol_metric_matrix() -> None:
+    r = client.get("/v1/compare",
+                   params={"symbols": "AAA,BBB", "metrics": "roe,pe_ratio"}, headers=_key())
+    assert r.status_code == 200
+    d = r.json()
+    assert d["symbols"] == ["AAA", "BBB"] and d["metrics"] == ["roe", "pe_ratio"]
+    aaa = next(row for row in d["data"] if row["symbol"] == "AAA")
+    assert aaa == {"symbol": "AAA", "roe": 40.0, "pe_ratio": 12.0}
+    bbb = next(row for row in d["data"] if row["symbol"] == "BBB")
+    assert bbb["pe_ratio"] is None          # missing metric -> null cell
+
+
+def test_compare_rejects_unknown_metric_and_empty() -> None:
+    assert client.get("/v1/compare", params={"symbols": "AAA", "metrics": "bogus"},
+                      headers=_key()).status_code == 400
+    assert client.get("/v1/compare", params={"symbols": "", "metrics": "roe"},
+                      headers=_key()).status_code == 400
 
 
 def test_screen_maps_pivot_columns_back_to_metric_names() -> None:
