@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
+from src.api.routes.admin import router as admin_router
 from src.api.routes.data import router as data_router
 
 app = FastAPI(title="findata API", version="0.1.0")
@@ -18,3 +19,5 @@ def health() -> dict[str, str]:
 
 # Auth-gated v1 data routes (metrics / statements / holders / eod / usage).
 app.include_router(data_router, prefix="/v1", tags=["data"])
+# Operator-only key management (X-Admin-Token).
+app.include_router(admin_router, prefix="/v1/admin", tags=["admin"])
