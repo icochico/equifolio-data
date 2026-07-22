@@ -53,6 +53,15 @@ db-backed jobs. Repo variables (optional): `EOD_PROVIDER`, `CRYPTO_PROVIDER`.
 Caveats: GH cron timing is best-effort (minutes of drift — fine for daily bars),
 and **scheduled workflows auto-disable after 60 days of repo inactivity**.
 
+## CI validation
+
+`.github/workflows/docker.yml` builds the images and smoke-tests the real stack on
+every push/PR: `docker compose up -d --build api` (runs migrations, starts the API —
+not the scheduler), waits for `/health`, then `scripts/smoke.sh` mints a key via the
+admin API and confirms it authenticates cross-process, catalog/rank reach
+ClickHouse, and the job-status endpoint reaches Postgres. Run the same smoke test
+against any live API with `BASE=http://host:8000 ADMIN_TOKEN=... bash scripts/smoke.sh`.
+
 ## Which to use
 
 Start with **A** — it's reliable, cheap, and zero re-architecture. Move
