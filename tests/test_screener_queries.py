@@ -32,3 +32,14 @@ def test_screen_builder_pivots_and_binds():
     assert "argMaxIf(value, dt, metric = {m0:String}) AS c0" in sql
     assert "ORDER BY c0 DESC" in sql
     assert "roe" not in sql                               # no user string as SQL identifier
+
+
+def test_since_windowing_on_series_builders():
+    sql, params = queries.metric_series("AAPL", "roe", since="2025-01-01")
+    assert "dt >= {since:Date}" in sql and params["since"] == "2025-01-01"
+    # no since -> no floor clause
+    sql2, params2 = queries.metric_series("AAPL", "roe")
+    assert "since" not in sql2 and "since" not in params2
+    # eod clamps the start up to the floor
+    _, p = queries.eod("AAPL", "2010-01-01", "2025-12-31", since="2024-01-01")
+    assert p["frm"] == "2024-01-01"

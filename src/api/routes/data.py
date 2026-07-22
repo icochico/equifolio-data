@@ -3,9 +3,9 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
-from src.api import auth, catalog, queries
+from src.api import auth, catalog, queries, ratelimit
 from src.api.deps import get_client, require_plan
 
 router = APIRouter()
@@ -73,7 +73,7 @@ def screen(filter: list[str] = Query(default=[]), order_by: str | None = None,
 @router.get("/metrics/{symbol}")
 def metric_series(symbol: str, metric: str, plan: auth.Plan = Depends(require_plan),
                   client=Depends(get_client)):
-    sql, params = queries.metric_series(symbol, metric)
+    sql, params = queries.metric_series(symbol, metric, since=auth.history_floor(plan))
     rows = _rows(client, sql, params)
     return {"symbol": symbol.upper(), "metric": metric,
             "points": [{"dt": str(dt), "value": v} for dt, v in rows]}
@@ -82,7 +82,7 @@ def metric_series(symbol: str, metric: str, plan: auth.Plan = Depends(require_pl
 @router.get("/statements/{symbol}")
 def statements(symbol: str, statement: str = "income", period: str = "quarterly",
                plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
-    sql, params = queries.statements(symbol, statement, period)
+    sql, params = queries.statements(symbol, statement, period, since=auth.history_floor(plan))
     rows = _rows(client, sql, params)
     return {"symbol": symbol.upper(), "statement": statement, "period": period,
             "rows": [{"period_end": str(pe), "field": f, "value": v} for pe, f, v in rows]}
@@ -100,7 +100,7 @@ def holders(symbol: str, limit: int = Query(25, le=100),
 @router.get("/eod/{symbol}")
 def eod(symbol: str, frm: str = Query(..., alias="from"), to: str = Query(...),
         plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
-    sql, params = queries.eod(symbol, frm, to)
+    sql, params = queries.eod(symbol, frm, to, since=auth.history_floor(plan))
     rows = _rows(client, sql, params)
     return {"symbol": symbol.upper(),
             "bars": [{"dt": str(dt), "open": o, "high": h, "low": lo,
@@ -109,6 +109,9 @@ def eod(symbol: str, frm: str = Query(..., alias="from"), to: str = Query(...),
 
 
 @router.get("/usage")
-def usage(plan: auth.Plan = Depends(require_plan)):
+def usage(x_api_key: str = Header(None, alias="X-API-Key"),
+          plan: auth.Plan = Depends(require_plan)):
+    used = ratelimit.usage(auth.hash_key(x_api_key)) if x_api_key else 0
     return {"plan": plan.name, "daily_requests": plan.daily_requests,
+            "used_today": used, "remaining": max(plan.daily_requests - used, 0),
             "history_years": plan.history_years}

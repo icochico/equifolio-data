@@ -7,26 +7,36 @@ handlers pass these to the client.
 from __future__ import annotations
 
 
-def metric_series(symbol: str, metric: str) -> tuple[str, dict]:
-    sql = (
-        "SELECT dt, value FROM metric_values "
-        "WHERE symbol = {symbol:String} AND metric = {metric:String} "
-        "ORDER BY dt"
-    )
-    return sql, {"symbol": symbol.upper(), "metric": metric}
+def metric_series(symbol: str, metric: str, since: str | None = None) -> tuple[str, dict]:
+    params = {"symbol": symbol.upper(), "metric": metric}
+    floor = ""
+    if since:
+        floor = " AND dt >= {since:Date}"
+        params["since"] = since
+    sql = ("SELECT dt, value FROM metric_values "
+           "WHERE symbol = {symbol:String} AND metric = {metric:String}"
+           f"{floor} ORDER BY dt")
+    return sql, params
 
 
-def statements(symbol: str, statement: str, period_type: str) -> tuple[str, dict]:
-    sql = (
-        "SELECT period_end, field, value FROM financials_std "
-        "WHERE symbol = {symbol:String} AND statement = {statement:String} "
-        "AND period_type = {ptype:String} "
-        "ORDER BY period_end DESC, field"
-    )
-    return sql, {"symbol": symbol.upper(), "statement": statement, "ptype": period_type}
+def statements(symbol: str, statement: str, period_type: str,
+               since: str | None = None) -> tuple[str, dict]:
+    params = {"symbol": symbol.upper(), "statement": statement, "ptype": period_type}
+    floor = ""
+    if since:
+        floor = " AND period_end >= {since:Date}"
+        params["since"] = since
+    sql = ("SELECT period_end, field, value FROM financials_std "
+           "WHERE symbol = {symbol:String} AND statement = {statement:String} "
+           "AND period_type = {ptype:String}"
+           f"{floor} ORDER BY period_end DESC, field")
+    return sql, params
 
 
-def eod(symbol: str, frm: str, to: str) -> tuple[str, dict]:
+def eod(symbol: str, frm: str, to: str, since: str | None = None) -> tuple[str, dict]:
+    # history windowing: clamp the start to the plan's floor
+    if since and since > frm:
+        frm = since
     sql = (
         "SELECT dt, open, high, low, close, volume, adj_close FROM eod_bars "
         "WHERE symbol = {symbol:String} AND dt >= {frm:Date} AND dt <= {to:Date} "

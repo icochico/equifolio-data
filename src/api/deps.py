@@ -1,20 +1,34 @@
-"""FastAPI dependencies: API-key auth + a ClickHouse client."""
+"""FastAPI dependencies: API-key auth + rate limiting + a ClickHouse client."""
 from __future__ import annotations
 
 import os
 
-from fastapi import Header, HTTPException
+from fastapi import Header, HTTPException, Response
 
-from src.api import auth, keys
+from src.api import auth, keys, ratelimit
 
 
-def require_plan(x_api_key: str | None = Header(None, alias="X-API-Key")) -> auth.Plan:
+def require_plan(response: Response,
+                 x_api_key: str | None = Header(None, alias="X-API-Key")) -> auth.Plan:
     if not x_api_key:
         raise HTTPException(status_code=401, detail="missing X-API-Key")
-    plan_name = keys.lookup_plan(auth.hash_key(x_api_key))
+    key_hash = auth.hash_key(x_api_key)
+    plan_name = keys.lookup_plan(key_hash)
     if plan_name is None:
         raise HTTPException(status_code=401, detail="invalid API key")
-    return auth.plan_for(plan_name)
+    plan = auth.plan_for(plan_name)
+
+    allowed, count = ratelimit.hit(key_hash, plan.daily_requests)
+    response.headers["X-RateLimit-Limit"] = str(plan.daily_requests)
+    response.headers["X-RateLimit-Remaining"] = str(max(plan.daily_requests - count, 0))
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"daily request limit reached ({plan.daily_requests}/day)",
+            headers={"X-RateLimit-Limit": str(plan.daily_requests),
+                     "X-RateLimit-Remaining": "0", "Retry-After": "86400"},
+        )
+    return plan
 
 
 def get_client():  # pragma: no cover - needs ClickHouse

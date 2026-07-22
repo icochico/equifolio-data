@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import secrets
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 KEY_PREFIX = "ak_"
 
@@ -44,3 +45,11 @@ def verify(key: str, stored_hash: str) -> bool:
 
 def plan_for(name: str) -> Plan:
     return PLANS.get(name, PLANS["free"])
+
+
+def history_floor(plan: Plan) -> str | None:
+    """Earliest date (ISO) a plan may query, or None for full history."""
+    if plan.history_years is None:
+        return None
+    floor = datetime.now(UTC).date() - timedelta(days=365 * plan.history_years)
+    return floor.isoformat()

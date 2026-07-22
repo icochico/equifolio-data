@@ -100,3 +100,25 @@ def test_screen_requires_a_filter() -> None:
 def test_screen_rejects_bad_filter_syntax() -> None:
     r = client.get("/v1/screen", params={"filter": "roe:between:10"}, headers=_key())
     assert r.status_code == 400
+
+
+def test_rate_limit_headers_and_429(monkeypatch) -> None:
+    # a fresh key on a tiny 2/day plan
+    monkeypatch.setattr(auth, "plan_for", lambda name: auth.Plan("tiny", 2, None))
+    hdr = _key()
+
+    r1 = client.get("/v1/usage", headers=hdr)
+    assert r1.status_code == 200 and r1.headers["X-RateLimit-Limit"] == "2"
+    assert r1.headers["X-RateLimit-Remaining"] == "1"
+
+    client.get("/v1/usage", headers=hdr)                 # 2nd request (allowed)
+    r3 = client.get("/v1/usage", headers=hdr)            # 3rd -> over limit
+    assert r3.status_code == 429
+    assert r3.headers["X-RateLimit-Remaining"] == "0"
+
+
+def test_usage_reports_used_and_remaining() -> None:
+    hdr = _key()
+    client.get("/v1/catalog", headers=hdr)               # 1 request
+    d = client.get("/v1/usage", headers=hdr).json()      # 2nd request
+    assert d["used_today"] == 2 and d["remaining"] == d["daily_requests"] - 2
