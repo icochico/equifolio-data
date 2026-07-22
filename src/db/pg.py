@@ -81,3 +81,23 @@ def last_success_map(conn) -> dict[str, object]:
         cur.execute("SELECT job, max(finished_at) FROM job_runs "
                     "WHERE status = 'ok' GROUP BY job")
         return {job: ts for job, ts in cur.fetchall()}
+
+
+def job_status(conn) -> list[dict]:
+    """Latest run per job (for the ops status endpoint)."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT DISTINCT ON (job) job, status, rows, finished_at, message "
+                    "FROM job_runs ORDER BY job, finished_at DESC NULLS LAST")
+        return [{"job": j, "last_status": s, "last_rows": r,
+                 "last_finished": str(f) if f else None, "message": m}
+                for j, s, r, f, m in cur.fetchall()]
+
+
+def recent_runs(conn, limit: int = 50) -> list[dict]:
+    """Most recent job runs across all jobs, newest first."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT job, run_date, status, rows, message, started_at, finished_at "
+                    "FROM job_runs ORDER BY started_at DESC LIMIT %s", (limit,))
+        return [{"job": j, "run_date": str(rd), "status": s, "rows": r, "message": m,
+                 "started_at": str(st), "finished_at": str(f) if f else None}
+                for j, rd, s, r, m, st, f in cur.fetchall()]

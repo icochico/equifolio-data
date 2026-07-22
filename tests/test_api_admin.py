@@ -7,6 +7,7 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from src.api import deps  # noqa: E402
 from src.api.main import app  # noqa: E402
 
 client = TestClient(app)
@@ -50,3 +51,26 @@ def test_create_key_rejects_unknown_plan(monkeypatch):
     r = client.post("/v1/admin/keys", json={"email": "a@x.com", "plan": "enterprise"},
                     headers=ADMIN)
     assert r.status_code == 400
+
+
+def test_jobs_status_reports_freshness(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    monkeypatch.setenv("ADMIN_TOKEN", "s3cret")
+    monkeypatch.setattr("src.db.pg.job_status", lambda conn: [
+        {"job": "ingest:edgar", "last_status": "ok", "last_rows": 2634,
+         "last_finished": "2026-07-22 03:05", "message": None}])
+    monkeypatch.setattr("src.db.pg.last_success_map",
+                        lambda conn: {"ingest:edgar": datetime.now(UTC) - timedelta(hours=6)})
+    app.dependency_overrides[deps.get_pg] = lambda: object()
+    try:
+        d = client.get("/v1/admin/jobs", headers=ADMIN).json()
+    finally:
+        app.dependency_overrides.pop(deps.get_pg, None)
+    job = d["jobs"][0]
+    assert job["job"] == "ingest:edgar" and job["last_status"] == "ok"
+    assert 5.5 < job["hours_since_success"] < 6.5
+
+
+def test_jobs_endpoints_require_admin_token(monkeypatch):
+    monkeypatch.delenv("ADMIN_TOKEN", raising=False)
+    assert client.get("/v1/admin/jobs").status_code == 503

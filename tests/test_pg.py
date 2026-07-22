@@ -48,6 +48,25 @@ def test_record_job_run_inserts_and_commits():
     assert conn.commits == 1
 
 
+def test_job_status_maps_latest_run_per_job():
+    from datetime import datetime
+    conn = FakeConn(rows=[("ingest:edgar", "ok", 2634, datetime(2026, 7, 22, 3, 5), None)])
+    out = pg.job_status(conn)
+    assert "DISTINCT ON (job)" in conn.cur.calls[0][1]
+    assert out[0]["job"] == "ingest:edgar" and out[0]["last_status"] == "ok"
+    assert out[0]["last_rows"] == 2634
+
+
+def test_recent_runs_orders_and_limits():
+    from datetime import date as d, datetime
+    conn = FakeConn(rows=[("ingest:eod", d(2026, 7, 22), "error", None, "boom",
+                           datetime(2026, 7, 22, 22, 30), None)])
+    out = pg.recent_runs(conn, limit=10)
+    kind, sql, params = conn.cur.calls[0]
+    assert "ORDER BY started_at DESC LIMIT" in sql and params == (10,)
+    assert out[0]["status"] == "error" and out[0]["message"] == "boom"
+
+
 def test_upsert_symbols_is_idempotent_upsert():
     conn = FakeConn()
     n = pg.upsert_symbols(conn, [{"ticker": "AAPL", "cik": 320193,

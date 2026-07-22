@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import hmac
 import os
+from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel
 
 from src.api import auth, keys
+from src.api.deps import get_pg
 
 router = APIRouter()
 
@@ -52,3 +54,29 @@ def revoke_key(body: RevokeKey, _: None = Depends(require_admin)):
     if not keys.revoke(body.key_hash):
         raise HTTPException(404, "key not found")
     return {"revoked": body.key_hash}
+
+
+@router.get("/jobs")
+def jobs_status(_: None = Depends(require_admin), conn=Depends(get_pg)):
+    """Per-job health: latest run + hours since last success (data freshness)."""
+    from src.db import pg
+
+    success = pg.last_success_map(conn)
+    now = datetime.now(UTC)
+    out = []
+    for s in pg.job_status(conn):
+        ls = success.get(s["job"])
+        s["last_success"] = str(ls) if ls else None
+        s["hours_since_success"] = (
+            round((now - ls).total_seconds() / 3600, 1) if ls else None)
+        out.append(s)
+    return {"count": len(out), "jobs": out}
+
+
+@router.get("/jobs/runs")
+def job_runs(limit: int = Query(50, le=500),
+            _: None = Depends(require_admin), conn=Depends(get_pg)):
+    """Recent job-run log across all jobs, newest first."""
+    from src.db import pg
+
+    return {"runs": pg.recent_runs(conn, limit)}

@@ -41,3 +41,13 @@ def get_client():  # pragma: no cover - needs ClickHouse
         password=os.environ.get("CLICKHOUSE_PASSWORD", ""),
         database=os.environ.get("CLICKHOUSE_DB", "findata"),
     )
+
+
+def get_pg():  # pragma: no cover - needs Postgres
+    from src.db import pg
+
+    conn = pg.connect()
+    try:
+        yield conn
+    finally:
+        conn.close()
