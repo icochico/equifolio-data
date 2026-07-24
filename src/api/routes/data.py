@@ -3,6 +3,8 @@
 """
 from __future__ import annotations
 
+import math
+
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
 from src.api import auth, cache, catalog, queries, ratelimit
@@ -11,8 +13,14 @@ from src.api.deps import get_client, require_plan
 router = APIRouter()
 
 
+def _clean(v):
+    # NaN/Inf aren't JSON-compliant; surface them as null
+    return None if isinstance(v, float) and not math.isfinite(v) else v
+
+
 def _rows(client, sql: str, params: dict) -> list[tuple]:
-    return client.query(sql, parameters=params).result_rows
+    return [tuple(_clean(v) for v in row)
+            for row in client.query(sql, parameters=params).result_rows]
 
 
 def _cached(parts: list, producer):

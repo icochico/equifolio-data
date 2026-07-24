@@ -109,7 +109,7 @@ def seed_demo() -> None:
     client = _ch_client()
     total = 0
     for tkr, cik in ciks.items():
-        EdgarFundamentalsScraper(cik).run(as_of)  # -> silver (overwrites the partition)
+        EdgarFundamentalsScraper(cik, symbol=tkr).run(as_of)  # -> silver (overwrites partition)
         n = clickhouse.load(client, "financials_std", as_of)  # load this company
         total += n
         typer.echo(f"  {tkr}: loaded {n} rows")

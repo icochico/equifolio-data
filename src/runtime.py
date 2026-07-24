@@ -42,8 +42,8 @@ def _ingest_edgar(pg_conn, as_of: str) -> int:
     from src.ingest.edgar import EdgarFundamentalsScraper
 
     total = 0
-    for cik in pg.active_ciks(pg_conn):
-        silver = EdgarFundamentalsScraper(cik).run(as_of)
+    for s in pg.all_symbols(pg_conn):  # ticker + cik, so metrics key on symbol
+        silver = EdgarFundamentalsScraper(s["cik"], symbol=s["ticker"]).run(as_of)
         total += pq.read_metadata(silver).num_rows
     return total
 

@@ -1,6 +1,8 @@
 <clickhouse>
-    <!-- Cap memory so ClickHouse coexists with postgres/redis/api on a small
-         (4 GB) VPS. Raise these on a bigger box. -->
-    <max_server_memory_usage>1500000000</max_server_memory_usage>
+    <!-- Bound ClickHouse memory as a fraction of the container's RAM (scales with
+         the box) rather than a tiny absolute cap that starves even trivial
+         queries. On a small (4 GB) VPS also set `mem_limit` on the clickhouse
+         service in compose so this fraction applies to a bounded amount. -->
+    <max_server_memory_usage_to_ram_ratio>0.8</max_server_memory_usage_to_ram_ratio>
     <mark_cache_size>536870912</mark_cache_size>
 </clickhouse>

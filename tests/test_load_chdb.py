@@ -25,7 +25,7 @@ class _ChdbClient:
         rows = [tuple(line.split("\t")) for line in out.splitlines()] if out else []
         return types.SimpleNamespace(result_rows=rows)
 
-    def insert(self, table, data, column_names):
+    def insert(self, table, data, column_names, settings=None):
         def fmt(v):
             if v is None:
                 return "NULL"

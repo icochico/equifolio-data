@@ -44,7 +44,10 @@ def _facts_wide_sql(reg: R.Registry) -> str:
         "    FROM financials_std\n"
         "    GROUP BY symbol, period_end, period_type, field\n"
         ")\n"
-        "GROUP BY symbol, period_end, period_type"
+        "GROUP BY symbol, period_end, period_type\n"
+        # drop phantom quarters (dei cover-page dates with no income statement),
+        # which otherwise pollute the latest-value pick with mismatched ratios.
+        "HAVING revenue IS NOT NULL"
     )
 
 
@@ -86,15 +89,21 @@ def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str) -> str 
     return (
         "INSERT INTO metric_values (symbol, metric, dt, period_type, value)\n"
         f"SELECT symbol, '{mid}' AS metric, {date} AS dt, {ptype} AS period_type, "
-        f"{mid} AS value\nFROM (\n{sql}\n)\nWHERE {mid} IS NOT NULL"
+        f"{mid} AS value\nFROM (\n{sql}\n)\n"
+        f"WHERE {mid} IS NOT NULL AND isFinite({mid}){_INSERT_SETTINGS}"
     )
+
+
+# a metric's history spans >100 monthly partitions of metric_values in one block
+_INSERT_SETTINGS = "\nSETTINGS max_partitions_per_insert_block = 100000"
 
 
 def _insert_score(sid: str, reg: R.Registry) -> str:
     return (
         "INSERT INTO metric_values (symbol, metric, dt, period_type, value)\n"
         f"SELECT symbol, '{sid}' AS metric, dt, 'quarterly' AS period_type, {sid} AS value\n"
-        f"FROM (\n{SC.render_score(sid, reg)}\n)\nWHERE {sid} IS NOT NULL"
+        f"FROM (\n{SC.render_score(sid, reg)}\n)\n"
+        f"WHERE {sid} IS NOT NULL AND isFinite({sid}){_INSERT_SETTINGS}"
     )
 
 

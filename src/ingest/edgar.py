@@ -22,9 +22,10 @@ class EdgarFundamentalsScraper(BaseScraper):
     source = "edgar"
     dataset = "financials_std"
 
-    def __init__(self, cik: str, data_dir=None) -> None:
+    def __init__(self, cik: str, symbol: str | None = None, data_dir=None) -> None:
         super().__init__(data_dir)
         self.cik = str(cik).zfill(10)
+        self.symbol = (symbol or "").upper()
 
     def fetch(self, date: str) -> Path:
         bdir = self.bronze_dir(date)
@@ -34,8 +35,13 @@ class EdgarFundamentalsScraper(BaseScraper):
         return bdir
 
     def parse(self, bronze_dir: Path) -> "pl.DataFrame":
-        raw = json.loads(next(bronze_dir.glob("CIK*.json")).read_text())
+        # read THIS company's file — the bronze dir accumulates all CIKs in a batch,
+        # so globbing the first would read another company's facts.
+        raw = json.loads((bronze_dir / f"CIK{self.cik}.json").read_text())
         rows = normalize.standardize_company(raw)
+        for r in rows:  # stamp the ticker + CIK so metrics key on symbol
+            r["symbol"] = self.symbol
+            r["cik"] = int(self.cik)
         import polars as pl  # lazy
 
         return pl.DataFrame(rows)

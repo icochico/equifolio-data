@@ -73,5 +73,8 @@ def load(client, dataset: str, date: str, data_dir: str | None = None) -> int:
         return 0
     dest_schema = [(r[0], r[1]) for r in client.query(f"DESCRIBE TABLE {table}").result_rows]
     names, rows = _prepare(tbl, dest_schema)
-    client.insert(table, rows, column_names=names)
+    # A full-history load spans >100 monthly partitions in one block; raise the cap
+    # (these are controlled bulk loads, not the ad-hoc inserts the limit guards).
+    client.insert(table, rows, column_names=names,
+                  settings={"max_partitions_per_insert_block": 100_000})
     return len(rows)
