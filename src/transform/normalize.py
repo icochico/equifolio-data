@@ -15,6 +15,7 @@ import json
 import os
 import sys
 import urllib.request
+from datetime import date
 
 import yaml
 
@@ -39,6 +40,24 @@ def _period_type(fp: str | None) -> str | None:
 
 def _points(source: dict, tag: str, unit_key: str) -> list[dict]:
     return source.get(tag, {}).get("units", {}).get(unit_key, [])
+
+
+def _duration_ok(p: dict, period_type: str) -> bool:
+    """Keep only the right-length duration for flow facts: ~1 quarter for
+    quarterly, ~1 year for annual. companyfacts reports a 3-month AND a
+    year-to-date value for the same fp/end (e.g. Q2 has an Apr-Jun figure and a
+    Jan-Jun figure) — without this they collide and the cumulative one can win.
+    Instant facts (balance sheet: no `start`) have no duration to check."""
+    start = p.get("start")
+    if not start:
+        return True
+    try:
+        days = (date.fromisoformat(p["end"]) - date.fromisoformat(start)).days
+    except (ValueError, KeyError):
+        return True
+    if period_type == "quarterly":
+        return days <= 120          # a single quarter (drops 6/9-month YTD)
+    return 300 <= days <= 400       # a full year (drops partial-year)
 
 
 def _component_sum(source: dict, comps: list[str], unit_key: str) -> list[dict]:
@@ -89,6 +108,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None) -> list[dict]:
         for tag, p in collected:
             pt = _period_type(p.get("fp"))
             if pt is None or "end" not in p:
+                continue
+            if not _duration_ok(p, pt):  # drop YTD/partial durations for flows
                 continue
             val = abs(p["val"]) if field.get("sign") == "abs" else p["val"]
             raw.append({

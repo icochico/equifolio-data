@@ -70,3 +70,26 @@ def test_component_sum_for_da():
 def test_dei_shares_outstanding():
     idx = _index(norm.standardize_company(CF))
     assert idx[("shares_outstanding", "2023-12-31", "annual")]["value"] == 1000.0
+
+
+def test_quarterly_flow_drops_year_to_date_duration():
+    # Q2 reports a 3-month (Apr-Jun) AND a 6-month YTD (Jan-Jun) value, same fp/end.
+    cf = {"cik": 1, "facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+        {"start": "2024-04-01", "end": "2024-06-30", "fp": "Q2", "fy": 2024,
+         "filed": "2024-07-25", "val": 30},   # the 3-month quarter we want
+        {"start": "2024-01-01", "end": "2024-06-30", "fp": "Q2", "fy": 2024,
+         "filed": "2024-07-25", "val": 55},   # 6-month YTD -> must be dropped
+    ]}}}}}
+    idx = _index(norm.standardize_company(cf))
+    assert idx[("revenue", "2024-06-30", "quarterly")]["value"] == 30.0
+
+
+def test_annual_flow_keeps_full_year_not_a_partial():
+    cf = {"cik": 1, "facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+        {"start": "2024-01-01", "end": "2024-12-31", "fp": "FY", "fy": 2024,
+         "filed": "2025-02-01", "val": 120},  # full year -> kept
+        {"start": "2024-10-01", "end": "2024-12-31", "fp": "FY", "fy": 2024,
+         "filed": "2025-02-01", "val": 35},   # a 3-month slice tagged FY -> dropped
+    ]}}}}}
+    idx = _index(norm.standardize_company(cf))
+    assert idx[("revenue", "2024-12-31", "annual")]["value"] == 120.0
