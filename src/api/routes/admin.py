@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel
 
 from src.api import auth, keys
-from src.api.deps import get_pg
+from src.api.deps import get_client, get_pg
 
 router = APIRouter()
 
@@ -80,3 +80,11 @@ def job_runs(limit: int = Query(50, le=500),
     from src.db import pg
 
     return {"runs": pg.recent_runs(conn, limit)}
+
+
+@router.get("/stats")
+def stats(_: None = Depends(require_admin), client=Depends(get_client), conn=Depends(get_pg)):
+    """Aggregate platform stats for the dashboard (catalog, coverage, tables, jobs)."""
+    from src.api.stats import build_stats
+
+    return build_stats(client, conn)
