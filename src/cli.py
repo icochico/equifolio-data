@@ -84,13 +84,18 @@ def rebuild_clickhouse() -> None:
 
 
 @app.command("compute-metrics")
-def compute_metrics() -> None:
-    """Materialize the metric registry into metric_values (run after a load/rebuild)."""
+def compute_metrics(
+    batch_size: int = typer.Option(400, help="symbols per batch (bounds memory)"),
+    symbols: str = typer.Option(None, help="comma-separated: incremental refresh of just these"),
+) -> None:
+    """Materialize the metric registry into metric_values (run after a load/rebuild).
+    Full rebuild by default; --symbols does an incremental refresh."""
     from src.load import compute
 
-    client = _ch_client()
-    passes = compute.materialize(client)
-    typer.echo(f"materialized {passes} metric/score passes into metric_values")
+    syms = [s.strip().upper() for s in symbols.split(",") if s.strip()] if symbols else None
+    n = compute.materialize(_ch_client(), symbols=syms, batch_size=batch_size)
+    scope = f"{len(syms)} symbol(s)" if syms else "full universe"
+    typer.echo(f"materialized {n} distinct metrics ({scope})")
 
 
 @app.command("seed-demo")

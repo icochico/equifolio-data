@@ -55,6 +55,12 @@ class _Client:
     def command(self, sql):
         self.sess.query(sql)
 
+    def query(self, sql):
+        import types
+        out = str(self.sess.query(sql, "TabSeparated")).strip()
+        rows = [tuple(ln.split("\t")) for ln in out.splitlines()] if out else []
+        return types.SimpleNamespace(result_rows=rows)
+
 
 def _fixture_rows() -> str:
     rows = []
@@ -118,3 +124,29 @@ def test_materialize_produces_metrics_and_scores():
     # 13D/G activist metric materialized: largest current stake in AAA = 5.63%
     assert float(q("SELECT value FROM metric_values WHERE metric='activist_ownership_pct' "
                    "AND symbol='AAA' ORDER BY dt DESC LIMIT 1")) == 5.63
+
+
+def test_batching_and_incremental_refresh():
+    from chdb import session as chs
+
+    sess = chs.Session()
+    for ddl in _DDL:
+        sess.query(ddl)
+    sess.query("INSERT INTO financials_std VALUES " + _fixture_rows())
+    c = _Client(sess)
+
+    def nm(sym: str) -> float:
+        return float(str(sess.query(
+            f"SELECT round(value,2) FROM metric_values WHERE metric='net_margin' "
+            f"AND symbol='{sym}' ORDER BY dt DESC LIMIT 1", "CSV")).strip())
+
+    # one symbol per batch must give the same answer as a full pass
+    compute.materialize(c, batch_size=1)
+    assert nm("AAA") == 20.0 and nm("BBB") == 5.0
+
+    # restate AAA's latest net income; refresh ONLY AAA (incremental)
+    sess.query("INSERT INTO financials_std VALUES "
+               "('AAA','2025-12-31','quarterly','net_income',400,'2026-02-01')")
+    compute.materialize(c, symbols=["AAA"])
+    assert nm("AAA") == 40.0    # 400/1000 -> updated
+    assert nm("BBB") == 5.0     # untouched by the AAA-only refresh

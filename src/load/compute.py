@@ -34,14 +34,21 @@ from plan import classify  # noqa: E402
 from price_executors import PRICE_EXECUTORS  # noqa: E402
 
 
-def _facts_wide_sql(reg: R.Registry) -> str:
+def _in_clause(symbols) -> str:
+    """`symbol IN (...)` filter, or '' for all. Symbols come from our own DB."""
+    if not symbols:
+        return ""
+    return " WHERE symbol IN (" + ", ".join(f"'{s}'" for s in symbols) + ")"
+
+
+def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
     facts = list(reg.facts)
     cols = ",\n".join(f"    anyIf(v, field = '{f}') AS {f}" for f in facts)
     return (
         "SELECT symbol, period_end, period_type,\n" + cols + "\n"
         "FROM (\n"
         "    SELECT symbol, period_end, period_type, field, argMax(value, filed) AS v\n"
-        "    FROM financials_std\n"
+        f"    FROM financials_std{_in_clause(symbols)}\n"
         "    GROUP BY symbol, period_end, period_type, field\n"
         ")\n"
         "GROUP BY symbol, period_end, period_type\n"
@@ -51,14 +58,16 @@ def _facts_wide_sql(reg: R.Registry) -> str:
     )
 
 
-def build_views(client, reg: R.Registry) -> None:
-    client.command(f"CREATE OR REPLACE VIEW facts_wide AS {_facts_wide_sql(reg)}")
+def build_views(client, reg: R.Registry, symbols=None) -> None:
+    """Base relations, optionally scoped to a symbol batch (bounded-memory compute)."""
+    client.command(f"CREATE OR REPLACE VIEW facts_wide AS {_facts_wide_sql(reg, symbols)}")
     client.command("CREATE OR REPLACE VIEW financials_q AS "
                    "SELECT * FROM facts_wide WHERE period_type = 'quarterly'")
     client.command("CREATE OR REPLACE VIEW financials_a AS "
                    "SELECT * FROM facts_wide WHERE period_type = 'annual'")
     client.command("CREATE OR REPLACE VIEW prices AS "
-                   "SELECT symbol, dt, close, adj_close, high, low, volume FROM eod_bars")
+                   "SELECT symbol, dt, close, adj_close, high, low, volume "
+                   f"FROM eod_bars{_in_clause(symbols)}")
 
 
 def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str) -> str | None:
@@ -114,39 +123,76 @@ def _scores_wide_sql(pctile_scores: list[str]) -> str:
             f"WHERE metric IN ({ids})\nGROUP BY symbol, dt")
 
 
-def materialize(client, reg: R.Registry | None = None, as_of: str | None = None) -> int:
-    """(Re)compute every producible metric + score into metric_values. Ownership
-    metrics are point-in-time as of `as_of` (default today). Returns the number of
-    metric/score insert passes run."""
+def _distinct_symbols(client) -> list[str]:
+    try:
+        rows = client.query(
+            "SELECT DISTINCT symbol FROM financials_std WHERE symbol != ''").result_rows
+        return sorted(r[0] for r in rows)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _chunks(seq: list, n: int):
+    for i in range(0, len(seq), n):
+        yield seq[i:i + n]
+
+
+def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
+                *, symbols=None, batch_size: int = 400) -> int:
+    """(Re)compute metrics + scores into metric_values.
+
+    Full rebuild when `symbols` is None (TRUNCATE + all symbols); otherwise an
+    incremental refresh of just those symbols (their rows are deleted then rebuilt).
+    Per-symbol metrics run in symbol batches so memory stays bounded regardless of
+    universe size. Ownership metrics (gold-table aggregations) run once, and scores
+    are cross-sectional so they always run over the full universe. Returns the count
+    of distinct metrics/scores materialized."""
     from datetime import UTC, datetime
 
     reg = reg or R.load()
     as_of = as_of or datetime.now(UTC).date().isoformat()
-    build_views(client, reg)
-    client.command("TRUNCATE TABLE metric_values")
-
     plan = classify(reg)
     order = R.topo_order(reg)
     score_ids = set(SC.score_ids(reg))
     pctile = [s for s in score_ids if reg.metrics[s].raw.get("kind") != "avg"]
     avg = [s for s in score_ids if reg.metrics[s].raw.get("kind") == "avg"]
 
-    passes, failures = 0, []
+    targets = sorted(symbols) if symbols is not None else _distinct_symbols(client)
+    if symbols is None:
+        client.command("TRUNCATE TABLE metric_values")
+    elif targets:
+        ids = ", ".join(f"'{s}'" for s in targets)
+        client.command(f"ALTER TABLE metric_values DELETE WHERE symbol IN ({ids}) "
+                       "SETTINGS mutations_sync = 1")
+
+    produced: set[str] = set()
+    failures: list[tuple[str, str]] = []
 
     def _run(mid: str, sql: str) -> None:
-        nonlocal passes
         try:
             client.command(sql)
-            passes += 1
+            produced.add(mid)
         except Exception as exc:  # noqa: BLE001 - isolate one metric's failure
             failures.append((mid, str(exc).splitlines()[0][:120]))
 
-    for mid in order:
-        if mid in score_ids:
-            continue
+    batched = [m for m in order if m not in score_ids and not reg.metrics[m].source_inputs()]
+    ownership = [m for m in order if m not in score_ids and reg.metrics[m].source_inputs()]
+
+    # per-symbol metrics, one symbol batch at a time (bounded memory)
+    for batch in _chunks(targets, batch_size):
+        build_views(client, reg, symbols=batch)
+        for mid in batched:
+            ins = _insert_metric(mid, reg, plan[mid]["producer"], as_of)
+            if ins is not None:
+                _run(mid, ins)
+
+    # ownership aggregations read the gold tables directly -> run once
+    for mid in ownership:
         ins = _insert_metric(mid, reg, plan[mid]["producer"], as_of)
         if ins is not None:
             _run(mid, ins)
+
+    # cross-sectional scores over the full metric_values
     for sid in pctile:
         _run(sid, _insert_score(sid, reg))
     client.command(f"CREATE OR REPLACE VIEW scores_wide AS {_scores_wide_sql(pctile)}")
@@ -156,4 +202,4 @@ def materialize(client, reg: R.Registry | None = None, as_of: str | None = None)
     if failures:
         print(f"[compute] {len(failures)} metric(s) failed: "
               + "; ".join(f"{m}: {e}" for m, e in failures))
-    return passes
+    return len(produced)
