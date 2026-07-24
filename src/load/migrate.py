@@ -26,9 +26,17 @@ def discover(ddl_dir: str = DDL_DIR) -> list[tuple[int, str]]:
 
 
 def statements(path: str) -> list[str]:
-    """Split a .sql file into individual statements (naive ';' split)."""
+    """Split a .sql file into individual statements (';' split), dropping
+    comment-only lines. Comment lines are removed per-line rather than per-chunk,
+    so a statement preceded by a comment (e.g. the file header) isn't discarded."""
     sql = open(path).read()
-    return [s.strip() for s in sql.split(";") if s.strip() and not s.strip().startswith("--")]
+    out: list[str] = []
+    for chunk in sql.split(";"):
+        code = "\n".join(ln for ln in chunk.splitlines()
+                         if not ln.strip().startswith("--")).strip()
+        if code:
+            out.append(code)
+    return out
 
 
 def apply(client, ddl_dir: str = DDL_DIR) -> int:  # pragma: no cover - needs ClickHouse
@@ -49,5 +57,6 @@ if __name__ == "__main__":  # pragma: no cover
         port=int(os.environ.get("CLICKHOUSE_PORT", "8123")),
         username=os.environ.get("CLICKHOUSE_USER", "default"),
         password=os.environ.get("CLICKHOUSE_PASSWORD", ""),
+        database=os.environ.get("CLICKHOUSE_DB", "findata"),
     )
     print(f"applied {apply(client)} statements")

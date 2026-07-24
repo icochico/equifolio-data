@@ -19,8 +19,8 @@ jobs:
           cat > .env <<'EOF'
           CLICKHOUSE_HOST=clickhouse
           CLICKHOUSE_PORT=8123
-          CLICKHOUSE_USER=default
-          CLICKHOUSE_PASSWORD=
+          CLICKHOUSE_USER=findata
+          CLICKHOUSE_PASSWORD=change_me
           CLICKHOUSE_DB=findata
           POSTGRES_USER=findata
           POSTGRES_PASSWORD=change_me

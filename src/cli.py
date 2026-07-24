@@ -12,6 +12,21 @@ import typer
 app = typer.Typer(add_completion=False, help="findata pipeline CLI")
 
 
+def _ch_client():
+    """ClickHouse client from env (user/password/database included)."""
+    import os
+
+    import clickhouse_connect
+
+    return clickhouse_connect.get_client(
+        host=os.environ.get("CLICKHOUSE_HOST", "localhost"),
+        port=int(os.environ.get("CLICKHOUSE_PORT", "8123")),
+        username=os.environ.get("CLICKHOUSE_USER", "default"),
+        password=os.environ.get("CLICKHOUSE_PASSWORD", ""),
+        database=os.environ.get("CLICKHOUSE_DB", "findata"),
+    )
+
+
 @app.command()
 def ingest(
     source: str = typer.Argument(..., help="edgar | symbols"),
@@ -40,16 +55,9 @@ def ingest(
 @app.command()
 def load(dataset: str = typer.Argument(...), date: str = typer.Option(...)) -> None:
     """Load silver Parquet for a dataset/date into ClickHouse."""
-    import os
-
-    import clickhouse_connect
-
     from src.load import clickhouse
 
-    client = clickhouse_connect.get_client(
-        host=os.environ.get("CLICKHOUSE_HOST", "localhost"),
-        port=int(os.environ.get("CLICKHOUSE_PORT", "8123")),
-    )
+    client = _ch_client()
     n = clickhouse.load(client, dataset, date)
     typer.echo(f"loaded {n} rows into {clickhouse.DATASET_TABLE[dataset]}")
 
@@ -68,18 +76,9 @@ def create_api_key(plan: str = typer.Option("free"), email: str = typer.Option(.
 @app.command("rebuild-clickhouse")
 def rebuild_clickhouse() -> None:
     """Drop + reload ClickHouse entirely from silver (disposable serving layer)."""
-    import os
-
-    import clickhouse_connect
-
     from src.load import rebuild
 
-    client = clickhouse_connect.get_client(
-        host=os.environ.get("CLICKHOUSE_HOST", "localhost"),
-        port=int(os.environ.get("CLICKHOUSE_PORT", "8123")),
-        username=os.environ.get("CLICKHOUSE_USER", "default"),
-        password=os.environ.get("CLICKHOUSE_PASSWORD", ""),
-    )
+    client = _ch_client()
     n = rebuild.rebuild(client)
     typer.echo(f"rebuilt ClickHouse from silver: {n} rows loaded")
 
@@ -87,18 +86,9 @@ def rebuild_clickhouse() -> None:
 @app.command("compute-metrics")
 def compute_metrics() -> None:
     """Materialize the metric registry into metric_values (run after a load/rebuild)."""
-    import os
-
-    import clickhouse_connect
-
     from src.load import compute
 
-    client = clickhouse_connect.get_client(
-        host=os.environ.get("CLICKHOUSE_HOST", "localhost"),
-        port=int(os.environ.get("CLICKHOUSE_PORT", "8123")),
-        username=os.environ.get("CLICKHOUSE_USER", "default"),
-        password=os.environ.get("CLICKHOUSE_PASSWORD", ""),
-    )
+    client = _ch_client()
     passes = compute.materialize(client)
     typer.echo(f"materialized {passes} metric/score passes into metric_values")
 
@@ -108,10 +98,7 @@ def seed_demo() -> None:
     """Populate a few well-known companies end-to-end for local testing:
     EDGAR fundamentals -> ClickHouse -> materialized metric_values. Needs
     SEC_USER_AGENT set and ClickHouse reachable."""
-    import os
     from datetime import UTC, datetime
-
-    import clickhouse_connect
 
     from src.ingest.edgar import EdgarFundamentalsScraper
     from src.load import clickhouse, compute
@@ -119,13 +106,7 @@ def seed_demo() -> None:
     ciks = {"AAPL": "320193", "MSFT": "789019", "NVDA": "1045810",
             "GOOGL": "1652044", "JPM": "19617", "KO": "21344"}
     as_of = datetime.now(UTC).date().isoformat()
-    client = clickhouse_connect.get_client(
-        host=os.environ.get("CLICKHOUSE_HOST", "localhost"),
-        port=int(os.environ.get("CLICKHOUSE_PORT", "8123")),
-        username=os.environ.get("CLICKHOUSE_USER", "default"),
-        password=os.environ.get("CLICKHOUSE_PASSWORD", ""),
-        database=os.environ.get("CLICKHOUSE_DB", "findata"),
-    )
+    client = _ch_client()
     total = 0
     for tkr, cik in ciks.items():
         EdgarFundamentalsScraper(cik).run(as_of)  # -> silver (overwrites the partition)
