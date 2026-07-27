@@ -68,6 +68,27 @@ def all_symbols(conn) -> list[dict]:
         return [{"ticker": t, "cik": c, "name": n} for t, c, n in cur.fetchall()]
 
 
+def ingest_state_map(conn) -> dict[str, str]:
+    """symbol -> latest filing date already ingested (ISO string)."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT symbol, last_filed FROM ingest_state")
+        return {sym: str(f) for sym, f in cur.fetchall() if f is not None}
+
+
+def set_ingest_state(conn, rows: list[tuple[str, str]]) -> None:
+    """Upsert (symbol, last_filed) watermarks."""
+    if not rows:
+        return
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO ingest_state (symbol, last_filed, updated_at) "
+            "VALUES (%s, %s, now()) ON CONFLICT (symbol) DO UPDATE SET "
+            "last_filed = EXCLUDED.last_filed, updated_at = now()",
+            rows,
+        )
+    conn.commit()
+
+
 def cusip_map(conn) -> dict[str, str]:
     """cusip -> ticker, for resolving 13F holdings to symbols."""
     with conn.cursor() as cur:

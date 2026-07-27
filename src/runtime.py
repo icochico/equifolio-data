@@ -39,13 +39,13 @@ def _ingest_symbols(pg_conn) -> int:
 
 def _ingest_edgar(pg_conn, as_of: str) -> int:
     from src.db import pg
-    from src.ingest.edgar import EdgarFundamentalsScraper
+    from src.ingest.edgar import ingest_fundamentals
 
-    total = 0
-    for s in pg.all_symbols(pg_conn):  # ticker + cik, so metrics key on symbol
-        silver = EdgarFundamentalsScraper(s["cik"], symbol=s["ticker"]).run(as_of)
-        total += pq.read_metadata(silver).num_rows
-    return total
+    symbols = pg.all_symbols(pg_conn)          # ticker + cik
+    state = pg.ingest_state_map(pg_conn)       # last-filed watermark per symbol
+    rows, changed, new_state = ingest_fundamentals(symbols, as_of, state)
+    pg.set_ingest_state(pg_conn, list(new_state.items()))
+    return rows
 
 
 def _ingest_eod(pg_conn, as_of: str) -> int:
@@ -113,7 +113,20 @@ def _ingest_activist(pg_conn, as_of: str) -> int:
 def _compute_metrics(ch_client) -> int:
     from src.load import compute
 
-    return compute.materialize(ch_client)
+    def _scalar(sql):
+        r = ch_client.query(sql).result_rows
+        return r[0][0] if r else 0
+
+    # first run (nothing materialized) -> full rebuild; otherwise recompute only
+    # the symbols loaded in the last ~day (nightly incremental).
+    if not _scalar("SELECT count() FROM metric_values"):
+        return compute.materialize(ch_client)
+    dirty = [r[0] for r in ch_client.query(
+        "SELECT DISTINCT symbol FROM financials_std "
+        "WHERE ingested_at >= now() - INTERVAL 25 HOUR AND symbol != ''").result_rows]
+    if not dirty:
+        return 0
+    return compute.materialize(ch_client, symbols=dirty)
 
 
 def _load_all(ch_client, as_of: str) -> int:

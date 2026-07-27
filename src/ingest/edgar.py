@@ -45,3 +45,50 @@ class EdgarFundamentalsScraper(BaseScraper):
         import polars as pl  # lazy
 
         return pl.DataFrame(rows)
+
+
+def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] | None = None,
+                        data_dir=None) -> tuple[int, list[str], dict[str, str]]:
+    """Batch EDGAR ingest -> ONE combined financials_std silver partition.
+
+    `symbols` is [{cik, ticker}]. For each, fetch companyfacts and standardize;
+    include a company ONLY if its latest filing is newer than `state[ticker]`
+    (change detection -> incremental load + compute). Returns
+    (row_count, changed_symbols, new_state {ticker: latest_filed})."""
+    import os
+
+    import polars as pl
+
+    state = state or {}
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+    bronze = root / "bronze" / "edgar" / "financials_std" / f"dt={as_of}"
+    bronze.mkdir(parents=True, exist_ok=True)
+
+    rows: list[dict] = []
+    changed: list[str] = []
+    new_state: dict[str, str] = {}
+    for s in symbols:
+        cik = str(s["cik"]).zfill(10)
+        tkr = str(s["ticker"]).upper()
+        try:
+            cf = normalize._fetch(cik)
+        except Exception:  # noqa: BLE001 - one company's fetch failure isn't fatal
+            continue
+        (bronze / f"CIK{cik}.json").write_text(json.dumps(cf))
+        std = normalize.standardize_company(cf)
+        if not std:
+            continue
+        max_filed = max((r["filed"] for r in std if r.get("filed")), default="")
+        if max_filed and max_filed <= state.get(tkr, ""):
+            continue  # nothing filed since we last ingested this company
+        for r in std:
+            r["symbol"], r["cik"] = tkr, int(cik)
+        rows += std
+        changed.append(tkr)
+        if max_filed:
+            new_state[tkr] = max_filed
+
+    out = root / "silver" / "financials_std" / f"dt={as_of}" / "data.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(rows).write_parquet(out)
+    return len(rows), changed, new_state

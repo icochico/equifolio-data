@@ -46,6 +46,31 @@ def test_ingest_symbols_runner_delegates_to_fetch_and_upsert(monkeypatch):
     assert n == 1 and captured["rows"][0]["ticker"] == "AAPL"
 
 
+def test_compute_metrics_full_first_then_incremental(monkeypatch):
+    import types
+    seen = {}
+
+    def fake_materialize(client, symbols=None, **kw):
+        seen["symbols"] = symbols
+        return 1
+
+    monkeypatch.setattr("src.load.compute.materialize", fake_materialize)
+
+    class _CH:
+        def __init__(self, count, dirty):
+            self.count, self.dirty = count, dirty
+
+        def query(self, sql):
+            rows = [(self.count,)] if "count()" in sql else [(s,) for s in self.dirty]
+            return types.SimpleNamespace(result_rows=rows)
+
+    runtime._compute_metrics(_CH(0, []))            # empty -> full rebuild
+    assert seen["symbols"] is None
+
+    runtime._compute_metrics(_CH(5000, ["AAPL", "MSFT"]))   # has data -> incremental
+    assert seen["symbols"] == ["AAPL", "MSFT"]
+
+
 def test_pg_recorder_forwards_to_record_job_run(monkeypatch):
     seen = {}
     monkeypatch.setattr("src.db.pg.record_job_run",

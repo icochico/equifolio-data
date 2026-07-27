@@ -86,6 +86,17 @@ def test_upsert_cusip_map_defaults_source_and_confidence():
     assert params == [("037833100", "AAPL", "APPLE INC", "name_match", 0.8)]
 
 
+def test_ingest_state_read_and_upsert():
+    conn = FakeConn(rows=[("AAPL", date(2025, 2, 1)), ("MSFT", None)])
+    assert pg.ingest_state_map(conn) == {"AAPL": "2025-02-01"}   # None watermark skipped
+
+    conn2 = FakeConn()
+    pg.set_ingest_state(conn2, [("AAPL", "2025-02-01")])
+    kind, sql, params = conn2.cur.calls[0]
+    assert kind == "executemany" and "ON CONFLICT (symbol) DO UPDATE" in sql
+    assert params == [("AAPL", "2025-02-01")] and conn2.commits == 1
+
+
 def test_active_ciks_and_all_symbols_read_rows():
     assert pg.active_ciks(FakeConn(rows=[(320193,), (789019,)])) == [320193, 789019]
     syms = pg.all_symbols(FakeConn(rows=[("AAPL", 320193, "Apple Inc.")]))
