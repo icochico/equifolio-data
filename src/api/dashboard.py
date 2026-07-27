@@ -42,15 +42,18 @@ async function load(){
   const tok = document.getElementById('tok').value || localStorage.getItem('findata_admin') || '';
   localStorage.setItem('findata_admin', tok);
   document.getElementById('err').textContent = '';
-  let s;
+  let s, q;
   try {
-    const r = await fetch('/v1/admin/stats', { headers: { 'X-Admin-Token': tok } });
-    if (!r.ok) throw new Error('HTTP '+r.status);
-    s = await r.json();
+    const h = { headers: { 'X-Admin-Token': tok } };
+    const [rs, rq] = await Promise.all([
+      fetch('/v1/admin/stats', h), fetch('/v1/admin/quality', h)]);
+    if (!rs.ok) throw new Error('HTTP '+rs.status);
+    s = await rs.json();
+    q = rq.ok ? await rq.json() : { finding_count: 0, findings: [] };
   } catch(e){ document.getElementById('err').textContent = 'load failed: '+e.message; return; }
-  render(s);
+  render(s, q);
 }
-function render(s){
+function render(s, q){
   const c = s.coverage, cat = s.catalog;
   const cards = [
     ['metrics in catalog', cat.total], ['— of which scores', cat.scores],
@@ -73,8 +76,17 @@ function render(s){
   const top = s.top_metrics.map(m =>
     `<tr><td>${m.metric}</td><td class="num">${m.symbols}</td><td class="num">${num(m.rows)}</td></tr>`).join('');
 
+  const qn = (q && q.finding_count) || 0;
+  const qhdr = qn ? `<span class="err">${qn} finding${qn>1?'s':''}</span>` : `<span class="ok">clean</span>`;
+  const qrows = (q && q.findings || []).map(f => f.kind==='out_of_range' ?
+      `<tr><td>${f.symbol}</td><td>${f.metric}</td><td class="num err">${Number(f.value).toFixed(2)}</td>`+
+      `<td class="num">[${f.band[0]}, ${f.band[1]}]</td></tr>` :
+      `<tr><td colspan=4 class="stale">stale: ${f.detail||('newest '+f.latest_dt+', '+f.age_days+'d old')}</td></tr>`
+    ).join('') || '<tr><td colspan=4 class="ok">no issues</td></tr>';
+
   document.getElementById('app').innerHTML =
     `<div class="cards">${cards}</div>`+
+    `<h2>data quality &nbsp; ${qhdr}</h2><table><tr><th>symbol</th><th>metric</th><th class="num">value</th><th class="num">plausible band</th></tr>${qrows}</table>`+
     `<h2>datasets (row counts)</h2><table><tr><th>table</th><th class="num">rows</th></tr>${tbl}</table>`+
     `<h2>jobs</h2><table><tr><th>job</th><th>last</th><th class="num">rows</th><th>finished</th><th>since ok</th></tr>${jobs}</table>`+
     `<h2>metric coverage (top 30 by symbols)</h2><table><tr><th>metric</th><th class="num">symbols</th><th class="num">rows</th></tr>${top}</table>`;

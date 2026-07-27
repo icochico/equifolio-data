@@ -88,3 +88,11 @@ def stats(_: None = Depends(require_admin), client=Depends(get_client), conn=Dep
     from src.api.stats import build_stats
 
     return build_stats(client, conn)
+
+
+@router.get("/quality")
+def quality(_: None = Depends(require_admin), client=Depends(get_client)):
+    """Data-quality report: out-of-range metric values + staleness."""
+    from src.api.quality import build_report
+
+    return build_report(client)
