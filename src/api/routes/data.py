@@ -7,7 +7,7 @@ import math
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
-from src.api import auth, cache, catalog, queries, ratelimit
+from src.api import auth, cache, catalog, models, queries, ratelimit
 from src.api.deps import get_client, require_plan
 
 router = APIRouter()
@@ -53,7 +53,7 @@ def _parse_filters(exprs: list[str]) -> list[tuple[str, str, float]]:
     return out
 
 
-@router.get("/catalog")
+@router.get("/catalog", response_model=models.CatalogResponse)
 def catalog_route(category: str | None = None, plan: auth.Plan = Depends(require_plan)):
     items = [m for m in catalog.catalog().values()
              if category is None or m["category"] == category]
@@ -61,7 +61,7 @@ def catalog_route(category: str | None = None, plan: auth.Plan = Depends(require
     return {"count": len(items), "metrics": items}
 
 
-@router.get("/rank")
+@router.get("/rank", response_model=models.RankResponse)
 def rank(metric: str, desc: bool = True, limit: int = Query(50, le=500),
          offset: int = Query(0, ge=0),
          plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
@@ -78,7 +78,7 @@ def rank(metric: str, desc: bool = True, limit: int = Query(50, le=500),
     return _cached(["rank", metric, desc, limit, offset], producer)
 
 
-@router.get("/screen")
+@router.get("/screen", response_model=models.ScreenResponse)
 def screen(filter: list[str] = Query(default=[]), order_by: str | None = None,
            desc: bool = True, limit: int = Query(50, le=500), offset: int = Query(0, ge=0),
            plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
@@ -100,7 +100,7 @@ def screen(filter: list[str] = Query(default=[]), order_by: str | None = None,
     return _cached(["screen", tuple(sorted(filter)), order_by, desc, limit, offset], producer)
 
 
-@router.get("/compare")
+@router.get("/compare", response_model=models.CompareResponse)
 def compare(symbols: str, metrics: str, plan: auth.Plan = Depends(require_plan),
             client=Depends(get_client)):
     syms = [s.strip().upper() for s in symbols.split(",") if s.strip()]
@@ -124,7 +124,7 @@ def compare(symbols: str, metrics: str, plan: auth.Plan = Depends(require_plan),
     return _cached(["compare", tuple(syms), tuple(mets)], producer)
 
 
-@router.get("/metrics/{symbol}")
+@router.get("/metrics/{symbol}", response_model=models.MetricSeriesResponse)
 def metric_series(symbol: str, metric: str, plan: auth.Plan = Depends(require_plan),
                   client=Depends(get_client)):
     sql, params = queries.metric_series(symbol, metric, since=auth.history_floor(plan))
@@ -133,7 +133,7 @@ def metric_series(symbol: str, metric: str, plan: auth.Plan = Depends(require_pl
             "points": [{"dt": str(dt), "value": v} for dt, v in rows]}
 
 
-@router.get("/statements/{symbol}")
+@router.get("/statements/{symbol}", response_model=models.StatementsResponse)
 def statements(symbol: str, statement: str = "income", period: str = "quarterly",
                plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     sql, params = queries.statements(symbol, statement, period, since=auth.history_floor(plan))
@@ -142,7 +142,7 @@ def statements(symbol: str, statement: str = "income", period: str = "quarterly"
             "rows": [{"period_end": str(pe), "field": f, "value": v} for pe, f, v in rows]}
 
 
-@router.get("/holders/{symbol}")
+@router.get("/holders/{symbol}", response_model=models.HoldersResponse)
 def holders(symbol: str, limit: int = Query(25, le=100),
             plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     sql, params = queries.holders(symbol, limit)
@@ -151,7 +151,7 @@ def holders(symbol: str, limit: int = Query(25, le=100),
             "holders": [{"name": n, "cik": c, "shares": s, "value": v} for n, c, s, v in rows]}
 
 
-@router.get("/eod/{symbol}")
+@router.get("/eod/{symbol}", response_model=models.EodResponse)
 def eod(symbol: str, frm: str = Query(..., alias="from"), to: str = Query(...),
         plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     sql, params = queries.eod(symbol, frm, to, since=auth.history_floor(plan))
@@ -162,7 +162,7 @@ def eod(symbol: str, frm: str = Query(..., alias="from"), to: str = Query(...),
                      for dt, o, h, lo, c, vol, ac in rows]}
 
 
-@router.get("/usage")
+@router.get("/usage", response_model=models.UsageResponse)
 def usage(x_api_key: str = Header(None, alias="X-API-Key"),
           plan: auth.Plan = Depends(require_plan)):
     used = ratelimit.usage(auth.hash_key(x_api_key)) if x_api_key else 0
