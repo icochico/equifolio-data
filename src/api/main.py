@@ -9,6 +9,7 @@ from fastapi.responses import HTMLResponse
 
 from src.api.dashboard import DASHBOARD_HTML
 from src.api.routes.admin import router as admin_router
+from src.api.routes.billing import router as billing_router
 from src.api.routes.data import router as data_router
 
 app = FastAPI(title="findata API", version="0.1.0")
@@ -29,3 +30,5 @@ def dashboard() -> str:
 app.include_router(data_router, prefix="/v1", tags=["data"])
 # Operator-only key management (X-Admin-Token).
 app.include_router(admin_router, prefix="/v1/admin", tags=["admin"])
+# Stripe billing webhook (signature-verified).
+app.include_router(billing_router, prefix="/v1/billing", tags=["billing"])

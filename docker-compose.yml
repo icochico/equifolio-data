@@ -103,6 +103,23 @@ services:
       clickhouse: { condition: service_healthy }
       postgres: { condition: service_healthy }
 
+  # TLS-terminating reverse proxy (automatic HTTPS). Opt-in: `--profile tls`.
+  # Put DOMAIN=api.example.com in .env for a real cert; omit for local self-signed.
+  caddy:
+    image: caddy:2
+    profiles: ["tls"]
+    restart: unless-stopped
+    env_file: [.env]
+    ports: ["443:443", "80:80"]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api: { condition: service_healthy }
+
 volumes:
   clickhouse_data:
   postgres_data:
+  caddy_data:
+  caddy_config:

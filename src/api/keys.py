@@ -70,6 +70,59 @@ def revoke(key_hash: str) -> bool:
         conn.close()
 
 
+def set_plan_by_email(email: str, plan: str, customer_id: str | None = None) -> int:
+    """Set the plan (and optionally link the Stripe customer) for every key of an
+    email. Used on subscription upgrade. Returns keys updated."""
+    if not _pg():
+        n = 0
+        for r in _DEV_STORE.values():
+            if r["email"] == email:
+                r["plan"] = plan
+                if customer_id:
+                    r["stripe_customer_id"] = customer_id
+                n += 1
+        return n
+    from src.db import pg
+
+    conn = pg.connect()
+    try:
+        with conn.cursor() as cur:
+            if customer_id:
+                cur.execute("UPDATE api_keys SET plan = %s, stripe_customer_id = %s "
+                            "WHERE email = %s", (plan, customer_id, email))
+            else:
+                cur.execute("UPDATE api_keys SET plan = %s WHERE email = %s", (plan, email))
+            n = cur.rowcount
+        conn.commit()
+        return n
+    finally:
+        conn.close()
+
+
+def set_plan_by_customer(customer_id: str, plan: str) -> int:
+    """Set the plan for every key linked to a Stripe customer (subscription update
+    or cancellation). Returns keys updated."""
+    if not _pg():
+        n = 0
+        for r in _DEV_STORE.values():
+            if r.get("stripe_customer_id") == customer_id:
+                r["plan"] = plan
+                n += 1
+        return n
+    from src.db import pg
+
+    conn = pg.connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE api_keys SET plan = %s WHERE stripe_customer_id = %s",
+                        (plan, customer_id))
+            n = cur.rowcount
+        conn.commit()
+        return n
+    finally:
+        conn.close()
+
+
 def list_keys(email: str | None = None) -> list[dict]:
     """Key metadata (never the plaintext key). Optionally filtered by email."""
     if not _pg():

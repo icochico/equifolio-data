@@ -1,0 +1,8 @@
+# Caddy reverse proxy: automatic HTTPS (Let's Encrypt) in front of the API.
+# Set DOMAIN in .env to your hostname; Caddy provisions + renews the cert.
+# Locally (DOMAIN unset -> localhost) Caddy serves an internal self-signed cert.
+{$DOMAIN:localhost} {
+	encode gzip
+	# The Stripe webhook needs the raw body intact — Caddy proxies it untouched.
+	reverse_proxy api:8000
+}
