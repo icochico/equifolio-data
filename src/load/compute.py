@@ -15,8 +15,9 @@ Pipeline (all server-side INSERT ... SELECT, no data leaves ClickHouse):
   3. Percentile scores (read metric_values) -> metric_values.
   4. scores_wide view over those -> average scores (compounder).
 
-Valuation (Tier 2) metrics that need the price×fundamentals grid
-(`fundamentals_snapshot`) are skipped until an equity price feed exists.
+Tier-2 valuation metrics ASOF-join eod_bars to a `fundamentals_snapshot`
+(latest-filed fundamentals per price date); both they and the price-analytics
+metrics materialize once eod_bars is populated by an equity price feed.
 """
 from __future__ import annotations
 
@@ -70,6 +71,56 @@ def build_views(client, reg: R.Registry, symbols=None) -> None:
                    f"FROM eod_bars{_in_clause(symbols)}")
 
 
+# fundamentals_snapshot(symbol, filed, ...): one row per filed quarter, with the
+# balance-sheet instants and trailing-twelve-month flows the Tier-2 valuation
+# executors ASOF-join to each price date (filed <= dt = the look-ahead guard).
+_SNAP_TTM = {
+    "ttm_eps": "eps_diluted", "ttm_revenue": "revenue",
+    "ttm_ebitda": "operating_income + depreciation_amortization",
+    "ttm_ebit": "pretax_income + interest_expense",
+    "ttm_fcf": "operating_cash_flow - capex", "ttm_dividends": "dividends_paid",
+}
+_SNAP_Q_FIELDS = ["shares_diluted", "debt_current", "debt_noncurrent", "cash_and_equivalents",
+                  "stockholders_equity", "total_assets", "total_liabilities",
+                  "retained_earnings", "current_assets", "current_liabilities",
+                  "eps_diluted", "revenue", "operating_income", "depreciation_amortization",
+                  "pretax_income", "interest_expense", "operating_cash_flow", "capex",
+                  "dividends_paid"]
+
+
+def _fundamentals_snapshot_sql() -> str:
+    q_cols = ",\n".join(f"    anyIf(v, field = '{f}') AS {f}" for f in _SNAP_Q_FIELDS)
+    ttm = ",\n".join(f"    sum({expr}) OVER w4 AS {name}" for name, expr in _SNAP_TTM.items())
+    return (
+        "SELECT symbol, filed, period_end,\n"
+        "    shares_diluted AS shares_outstanding,\n"
+        "    (debt_current + debt_noncurrent - cash_and_equivalents) AS net_debt,\n"
+        "    stockholders_equity, total_assets, total_liabilities, retained_earnings,\n"
+        "    (current_assets - current_liabilities) AS working_capital,\n"
+        f"{ttm}\n"
+        "FROM (\n"
+        "    SELECT symbol, period_end, max(field_filed) AS filed,\n"
+        f"{q_cols}\n"
+        "    FROM (\n"
+        "        SELECT symbol, period_end, field, argMax(value, filed) AS v, "
+        "max(filed) AS field_filed\n"
+        "        FROM financials_std WHERE period_type = 'quarterly'\n"
+        "        GROUP BY symbol, period_end, field\n"
+        "    )\n"
+        "    GROUP BY symbol, period_end\n"
+        "    HAVING revenue IS NOT NULL\n"
+        ")\n"
+        "WINDOW w4 AS (PARTITION BY symbol ORDER BY period_end "
+        "ROWS BETWEEN 3 PRECEDING AND CURRENT ROW)"
+    )
+
+
+def build_valuation_grid(client) -> None:
+    """Full-universe fundamentals_snapshot view (not symbol-scoped — valuation
+    executors read eod_bars + this directly, once)."""
+    client.command(f"CREATE OR REPLACE VIEW fundamentals_snapshot AS {_fundamentals_snapshot_sql()}")
+
+
 def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str) -> str | None:
     if reg.metrics[mid].source_inputs():
         # ownership aggregations (13F/Form4/13D-G): PIT-bound to as_of. Institutional
@@ -85,16 +136,17 @@ def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str) -> str 
         sql, date, ptype = PRICE_EXECUTORS[mid](), "dt", "'daily'"
     elif producer == "executor":
         sql = EXECUTORS[mid]()
-        date = "period_end"
-        ptype = "'annual'" if "financials_a" in sql else "'quarterly'"
+        if "fundamentals_snapshot" in sql:  # Tier-2 valuation: daily price grid
+            date, ptype = "dt", "'daily'"
+        else:
+            date = "period_end"
+            ptype = "'annual'" if "financials_a" in sql else "'quarterly'"
     elif producer == "auto":
         sql = (f"SELECT symbol, period_end, period_type, "
                f"round({C.inline(mid, reg)}, 4) AS {mid} FROM facts_wide AS f")
         date, ptype = "period_end", "period_type"
     else:
         return None
-    if "fundamentals_snapshot" in sql:
-        return None  # valuation grid not built yet (needs equity price feed)
     return (
         "INSERT INTO metric_values (symbol, metric, dt, period_type, value)\n"
         f"SELECT symbol, '{mid}' AS metric, {date} AS dt, {ptype} AS period_type, "
@@ -175,8 +227,15 @@ def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
         except Exception as exc:  # noqa: BLE001 - isolate one metric's failure
             failures.append((mid, str(exc).splitlines()[0][:120]))
 
-    batched = [m for m in order if m not in score_ids and not reg.metrics[m].source_inputs()]
-    ownership = [m for m in order if m not in score_ids and reg.metrics[m].source_inputs()]
+    # Metrics that read a shared table directly (not the symbol-scoped views) run
+    # once, over the whole universe: ownership gold tables, and Tier-2 valuation
+    # (eod_bars ASOF fundamentals_snapshot). Everything else is batched by symbol.
+    def _runs_once(mid: str) -> bool:
+        m = reg.metrics[mid]
+        return bool(m.source_inputs()) or m.raw.get("category") == "valuation"
+
+    batched = [m for m in order if m not in score_ids and not _runs_once(m)]
+    once = [m for m in order if m not in score_ids and _runs_once(m)]
 
     # per-symbol metrics, one symbol batch at a time (bounded memory)
     for batch in _chunks(targets, batch_size):
@@ -186,8 +245,9 @@ def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
             if ins is not None:
                 _run(mid, ins)
 
-    # ownership aggregations read the gold tables directly -> run once
-    for mid in ownership:
+    # once-metrics read shared tables directly -> full-universe views, run once
+    build_valuation_grid(client)
+    for mid in once:
         ins = _insert_metric(mid, reg, plan[mid]["producer"], as_of)
         if ins is not None:
             _run(mid, ins)

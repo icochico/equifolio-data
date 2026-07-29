@@ -20,12 +20,12 @@ FACTS = {
                 net_income=200, total_assets=5000, stockholders_equity=2000,
                 operating_cash_flow=300, capex=50, interest_expense=10, pretax_income=240,
                 income_tax_expense=40, debt_current=100, debt_noncurrent=900,
-                cash_and_equivalents=500),
+                cash_and_equivalents=500, shares_diluted=100, eps_diluted=2),
     "BBB": dict(revenue=1000, cost_of_revenue=800, gross_profit=200, operating_income=100,
                 net_income=50, total_assets=8000, stockholders_equity=1500,
                 operating_cash_flow=120, capex=70, interest_expense=30, pretax_income=70,
                 income_tax_expense=20, debt_current=300, debt_noncurrent=2000,
-                cash_and_equivalents=200),
+                cash_and_equivalents=200, shares_diluted=50, eps_diluted=1),
 }
 
 _DDL = [
@@ -89,6 +89,9 @@ def test_materialize_produces_metrics_and_scores():
     # 13D/G fixture: an activist 5.63% stake in AAA.
     sess.query("INSERT INTO activist_positions VALUES "
                "('AAA','ICAHN','13D',5.63,4036163,'2025-01-10')")
+    # price bar after the last filing -> Tier-2 valuation grid (market_cap, pe, ...)
+    sess.query("INSERT INTO eod_bars VALUES "
+               "('AAA','2026-01-15',50,50,51,49,1000),('BBB','2026-01-15',30,30,31,29,1000)")
 
     passes = compute.materialize(_Client(sess))
     assert passes > 30  # auto + executors + scores all ran
@@ -124,6 +127,17 @@ def test_materialize_produces_metrics_and_scores():
     # 13D/G activist metric materialized: largest current stake in AAA = 5.63%
     assert float(q("SELECT value FROM metric_values WHERE metric='activist_ownership_pct' "
                    "AND symbol='AAA' ORDER BY dt DESC LIMIT 1")) == 5.63
+
+    # Tier-2 valuation (price x latest-filed fundamentals): AAA @ close 50, 100 shares,
+    # ttm_eps = 4 * 2 = 8  ->  market_cap = 5000, pe = 50/8 = 6.25
+    assert float(q("SELECT value FROM metric_values WHERE metric='market_cap' "
+                   "AND symbol='AAA'")) == 5000.0
+    assert float(q("SELECT round(value,2) FROM metric_values WHERE metric='pe_ratio' "
+                   "AND symbol='AAA'")) == 6.25
+    # ev = market_cap + net_debt (100+900-500=500) = 5500
+    assert float(q("SELECT value FROM metric_values WHERE metric='enterprise_value' "
+                   "AND symbol='AAA'")) == 5500.0
+    assert int(q("SELECT count(*) FROM metric_values WHERE metric='market_cap'")) == 2
 
 
 def test_batching_and_incremental_refresh():
