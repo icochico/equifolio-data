@@ -72,42 +72,56 @@ def _ingest_fx(as_of: str) -> int:
     return pq.read_metadata(silver).num_rows
 
 
-# Seed Form 4 issuers — override with FORM4_CIKS. (At scale, drive from the EDGAR
-# daily index / the active universe instead of a fixed watchlist.)
+# Seed filers used only as a fallback when the EDGAR daily index is empty
+# (weekend/holiday) or unreachable.
 _DEFAULT_FORM4_CIKS = ["0000320193", "0000789019", "0001018724", "0001045810"]
+_DEFAULT_13F_CIKS = ["0001067983", "0001350694", "0001649339", "0001336528"]
+_DEFAULT_ACTIVIST_CIKS = ["0000921669", "0001091818", "0001541617", "0001336528"]
+
+
+def _ownership_ciks(env_var: str, forms: set[str], as_of: str, seed: list[str]) -> list[str]:
+    """Resolve the filer CIKs for an ownership form: explicit env override wins;
+    otherwise discover every filer of `forms` from the EDGAR daily index for the run
+    date (market-wide, capped by OWNERSHIP_MAX_FILERS); fall back to the seed list
+    when the index is empty (non-filing day) or unreachable."""
+    override = [c.strip() for c in os.environ.get(env_var, "").split(",") if c.strip()]
+    if override:
+        return override
+    from datetime import date
+
+    from src.ingest.daily_index import ciks_for
+
+    cap = int(os.environ.get("OWNERSHIP_MAX_FILERS", "1000"))
+    try:
+        d = date.fromisoformat(as_of)
+    except ValueError:
+        return seed
+    discovered = ciks_for(d, forms, limit=cap)
+    return discovered or seed
 
 
 def _ingest_form4(as_of: str) -> int:
     from src.ingest.form4 import ingest_insider
 
-    ciks = [c.strip() for c in os.environ.get("FORM4_CIKS", "").split(",") if c.strip()]
-    return ingest_insider(ciks or _DEFAULT_FORM4_CIKS, as_of=as_of)
-
-
-# Seed 13F managers (well-known filers) — override with THIRTEENF_CIKS.
-_DEFAULT_13F_CIKS = ["0001067983", "0001350694", "0001649339", "0001336528"]
+    ciks = _ownership_ciks("FORM4_CIKS", {"4", "4/A"}, as_of, _DEFAULT_FORM4_CIKS)
+    return ingest_insider(ciks, as_of=as_of)
 
 
 def _ingest_13f(pg_conn, as_of: str) -> int:
     from src.db import pg
     from src.ingest.thirteenf import ingest_institutional
 
-    ciks = [c.strip() for c in os.environ.get("THIRTEENF_CIKS", "").split(",") if c.strip()]
-    return ingest_institutional(ciks or _DEFAULT_13F_CIKS,
-                                cusip_map=pg.cusip_map(pg_conn), as_of=as_of)
-
-
-# Seed activist filers (well-known 13D/G filers) — override with ACTIVIST_CIKS.
-_DEFAULT_ACTIVIST_CIKS = ["0000921669", "0001091818", "0001541617", "0001336528"]
+    ciks = _ownership_ciks("THIRTEENF_CIKS", {"13F-HR", "13F-HR/A"}, as_of, _DEFAULT_13F_CIKS)
+    return ingest_institutional(ciks, cusip_map=pg.cusip_map(pg_conn), as_of=as_of)
 
 
 def _ingest_activist(pg_conn, as_of: str) -> int:
     from src.db import pg
     from src.ingest.activist import ingest_activist
 
-    ciks = [c.strip() for c in os.environ.get("ACTIVIST_CIKS", "").split(",") if c.strip()]
-    return ingest_activist(ciks or _DEFAULT_ACTIVIST_CIKS,
-                           cusip_map=pg.cusip_map(pg_conn), as_of=as_of)
+    ciks = _ownership_ciks("ACTIVIST_CIKS", {"SC 13D", "SC 13D/A", "SC 13G", "SC 13G/A"},
+                           as_of, _DEFAULT_ACTIVIST_CIKS)
+    return ingest_activist(ciks, cusip_map=pg.cusip_map(pg_conn), as_of=as_of)
 
 
 def _compute_metrics(ch_client) -> int:
