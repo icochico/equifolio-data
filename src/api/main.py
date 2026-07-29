@@ -1,7 +1,6 @@
-"""FastAPI app. v1 routes are mounted per dataset; auth + rate limit are
-middleware. This scaffold ships /health (no auth) and the router wiring; the
-data routes are filled in M3/M5.
-"""
+"""FastAPI app: mounts the v1 data routes, the operator admin API, and the Stripe
+billing webhook. Auth + per-key rate limiting are enforced as a dependency on the
+data routes. See docs/api.md for the human-readable reference."""
 from __future__ import annotations
 
 from fastapi import FastAPI
@@ -12,7 +11,34 @@ from src.api.routes.admin import router as admin_router
 from src.api.routes.billing import router as billing_router
 from src.api.routes.data import router as data_router
 
-app = FastAPI(title="findata API", version="0.1.0")
+_DESCRIPTION = """
+Fundamentals, metrics, and ownership data from SEC/EDGAR filings.
+
+**Auth** — send your key as an `X-API-Key` header on every `/v1` request.
+**Rate limits** — per plan, per UTC day; responses carry `X-RateLimit-*` headers
+and a `429` with `Retry-After` once exhausted.
+**History window** — the `free` plan is limited to the last year; `pro` is full.
+
+Explore below, or read `docs/api.md`. Discover available metrics at
+[`/v1/catalog`](/v1/catalog).
+"""
+
+_TAGS = [
+    {"name": "data", "description": "Metrics, screening, statements, ownership, prices."},
+    {"name": "admin", "description": "Operator-only key management + ops (X-Admin-Token)."},
+    {"name": "billing", "description": "Stripe subscription webhook."},
+    {"name": "meta", "description": "Health check and the ops dashboard."},
+]
+
+app = FastAPI(
+    title="findata API",
+    version="1.0.0",
+    summary="SEC/EDGAR fundamentals, metrics, and ownership as a REST API.",
+    description=_DESCRIPTION,
+    openapi_tags=_TAGS,
+    contact={"name": "findata", "email": "support@findata.example"},
+    license_info={"name": "Proprietary"},
+)
 
 
 @app.get("/health", tags=["meta"])
