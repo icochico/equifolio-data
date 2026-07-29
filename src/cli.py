@@ -98,6 +98,40 @@ def compute_metrics(
     typer.echo(f"materialized {n} distinct metrics ({scope})")
 
 
+@app.command("backfill-ownership")
+def backfill_ownership_cmd(
+    start: str = typer.Option(..., help="start date YYYY-MM-DD (inclusive)"),
+    end: str = typer.Option(..., help="end date YYYY-MM-DD (inclusive)"),
+    datasets: str = typer.Option(
+        None, help="comma-separated subset: insider_transactions,institutional_holdings,"
+        "activist_positions (default: all)"),
+) -> None:
+    """Backfill ownership (Form 4 / 13F / 13D-G) over a date range by iterating the
+    EDGAR daily index; loads each date into ClickHouse. Needs DATABASE_URL + SEC_USER_AGENT."""
+    from src.backfill import backfill_ownership
+    from src.db import pg
+
+    ds = [d.strip() for d in datasets.split(",") if d.strip()] if datasets else None
+    results = backfill_ownership(pg.connect(), _ch_client(), start, end, datasets=ds)
+    total = {k: 0 for k in next(iter(results.values()), {})}
+    for day in results.values():
+        for k, v in day.items():
+            total[k] += v
+    typer.echo(f"backfilled {len(results)} day(s); rows: {total}")
+
+
+@app.command("backfill-crypto")
+def backfill_crypto_cmd(
+    pairs: str = typer.Option(None, help="comma-separated, e.g. BTC/USD,ETH/USD (default set)"),
+) -> None:
+    """Backfill full crypto price history -> ClickHouse (populates 52w/1y/volatility)."""
+    from src.backfill import backfill_crypto
+
+    ps = [p.strip().upper() for p in pairs.split(",") if p.strip()] if pairs else None
+    n = backfill_crypto(_ch_client(), pairs=ps)
+    typer.echo(f"backfilled {n} crypto bars")
+
+
 @app.command("seed-demo")
 def seed_demo() -> None:
     """Populate a few well-known companies end-to-end for local testing:
