@@ -7,24 +7,50 @@ from src import runtime
 from src.scheduler import JOBS
 
 
-def test_ownership_ciks_override_discovery_and_seed_fallback(monkeypatch):
-    seed = ["0000000001"]
+def test_form4_runner_prefers_accession_driven_then_falls_back(monkeypatch):
+    calls = {}
 
-    # explicit env override wins outright
-    monkeypatch.setenv("FORM4_CIKS", "0000320193, 0000789019")
-    assert runtime._ownership_ciks("FORM4_CIKS", {"4"}, "2026-07-24", seed) == \
-        ["0000320193", "0000789019"]
+    def fake_filings(filings, as_of=None):
+        calls["filings"] = filings
+        return 1
+
+    def fake_ciks(ciks, as_of=None):
+        calls["ciks"] = ciks
+        return 2
+
+    monkeypatch.setattr("src.ingest.form4.ingest_insider_filings", fake_filings)
+    monkeypatch.setattr("src.ingest.form4.ingest_insider", fake_ciks)
+
+    # env override -> per-CIK path
+    monkeypatch.setenv("FORM4_CIKS", "0000320193")
+    assert runtime._ingest_form4("2026-07-24") == 2 and calls == {"ciks": ["0000320193"]}
     monkeypatch.delenv("FORM4_CIKS")
+    calls.clear()
 
-    # otherwise discover from the daily index for the run date
-    monkeypatch.setattr("src.ingest.daily_index.ciks_for",
-                        lambda d, forms, limit=None: ["0001111111", "0002222222"])
-    assert runtime._ownership_ciks("FORM4_CIKS", {"4"}, "2026-07-24", seed) == \
-        ["0001111111", "0002222222"]
+    # discovery -> accession-driven path
+    monkeypatch.setattr(runtime, "_ownership_filings",
+                        lambda forms, as_of: [{"cik": "1", "accession": "a", "filed": "x"}])
+    assert runtime._ingest_form4("2026-07-24") == 1
+    assert calls["filings"][0]["accession"] == "a"
+    calls.clear()
 
-    # empty index (weekend/holiday) -> fall back to the seed list
-    monkeypatch.setattr("src.ingest.daily_index.ciks_for", lambda d, forms, limit=None: [])
-    assert runtime._ownership_ciks("FORM4_CIKS", {"4"}, "2026-07-25", seed) == seed
+    # empty daily index -> seed fallback (per-CIK)
+    monkeypatch.setattr(runtime, "_ownership_filings", lambda forms, as_of: [])
+    assert runtime._ingest_form4("2026-07-25") == 2
+    assert calls["ciks"] == runtime._DEFAULT_FORM4_CIKS
+
+
+def test_ownership_filings_maps_and_caps(monkeypatch):
+    monkeypatch.setenv("OWNERSHIP_MAX_FILERS", "2")
+    monkeypatch.setattr("src.ingest.daily_index.filings_for", lambda d, forms: [
+        {"cik": "1", "company": "A", "form": "4", "accession": "x", "date": "20260724"},
+        {"cik": "2", "company": "B", "form": "4", "accession": "y", "date": "20260724"},
+        {"cik": "3", "company": "C", "form": "4", "accession": "z", "date": "20260724"},
+    ])
+    out = runtime._ownership_filings({"4"}, "2026-07-24")
+    assert len(out) == 2  # capped
+    assert out[0] == {"cik": "1", "company": "A", "form": "4",
+                      "accession": "x", "filed": "2026-07-24"}
 
 
 def test_default_runners_are_a_subset_of_scheduled_jobs():

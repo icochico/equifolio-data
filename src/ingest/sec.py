@@ -49,3 +49,12 @@ def doc_url(cik: str, accession: str, doc: str) -> str:
 
 def get_text(url: str) -> str:
     return _get(url).decode("utf-8", errors="replace")
+
+
+def full_submission(cik: str, accession: str) -> str:
+    """The complete SGML submission (`{accession}.txt`) for a filing — one request
+    that carries every document, so accession-driven ingest needs no submissions.json
+    or index.json lookup."""
+    acc = accession.replace("-", "")
+    return get_text(
+        f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc}/{accession}.txt")

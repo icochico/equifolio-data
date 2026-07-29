@@ -92,19 +92,30 @@ _SCHEMA = {"symbol": "Utf8", "insider_name": "Utf8", "insider_role": "Utf8",
            "price": "Float64", "value": "Float64", "filed": "Utf8"}
 
 
+def _write_silver(rows: list[dict], root: Path, as_of: str) -> int:
+    import polars as pl
+
+    out = root / "silver" / "insider_transactions" / f"dt={as_of}" / "data.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(rows, schema={k: getattr(pl, v) for k, v in _SCHEMA.items()}).write_parquet(out)
+    return len(rows)
+
+
+def _bronze_dir(root: Path, as_of: str) -> Path:
+    bdir = root / "bronze" / "edgar" / "insider_transactions" / f"dt={as_of}"
+    bdir.mkdir(parents=True, exist_ok=True)
+    return bdir
+
+
 def ingest_insider(ciks: list[str], as_of: str | None = None, data_dir=None,
                    limit: int = 20) -> int:
-    """Fetch each issuer's recent Form 4 filings, write raw XML to bronze and a
-    combined insider_transactions silver partition. Form 4 carries the ticker, so
-    no CUSIP resolution is needed. Returns transaction-row count."""
+    """Per-CIK path (used for a fixed watchlist / seed fallback): fetch each issuer's
+    recent Form 4 filings. Prefer `ingest_insider_filings` for market-wide runs."""
     import os
-
-    import polars as pl
 
     root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
     as_of = as_of or ""
-    bronze = root / "bronze" / "edgar" / "insider_transactions" / f"dt={as_of}"
-    bronze.mkdir(parents=True, exist_ok=True)
+    bronze = _bronze_dir(root, as_of)
 
     rows: list[dict] = []
     for cik in ciks:
@@ -118,11 +129,33 @@ def ingest_insider(ciks: list[str], as_of: str | None = None, data_dir=None,
                 rows += insider_rows(xml, f["filing_date"])
             except (ET.ParseError, OSError):
                 continue
+    return _write_silver(rows, root, as_of)
 
-    out = root / "silver" / "insider_transactions" / f"dt={as_of}" / "data.parquet"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    pl.DataFrame(rows, schema={k: getattr(pl, v) for k, v in _SCHEMA.items()}).write_parquet(out)
-    return len(rows)
+
+def ingest_insider_filings(filings: list[dict], as_of: str | None = None, data_dir=None) -> int:
+    """Accession-driven: fetch exactly the Form 4 filings discovered from the EDGAR
+    daily index — one full-submission request each, no submissions.json/index.json.
+    `filings` = [{cik, accession, filed}]. Returns transaction-row count."""
+    import os
+
+    from src.ingest.submission import ownership_xml
+
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+    as_of = as_of or ""
+    bronze = _bronze_dir(root, as_of)
+
+    rows: list[dict] = []
+    for f in filings:
+        cik, acc = str(f["cik"]).zfill(10), f["accession"]
+        try:
+            xml = ownership_xml(sec.full_submission(cik, acc))
+            if not xml:
+                continue
+            (bronze / f"{cik}__{acc}.xml").write_text(xml)
+            rows += insider_rows(xml, f.get("filed", ""))
+        except (ET.ParseError, OSError):
+            continue
+    return _write_silver(rows, root, as_of)
 
 
 if __name__ == "__main__":

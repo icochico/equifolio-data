@@ -71,19 +71,31 @@ _SCHEMA = {"symbol": "Utf8", "filer_name": "Utf8", "filing_type": "Utf8",
            "pct_of_class": "Float64", "shares": "Float64", "filed": "Utf8"}
 
 
+def _write_silver(rows: list[dict], root: Path, as_of: str) -> int:
+    import polars as pl
+
+    out = root / "silver" / "activist_positions" / f"dt={as_of}" / "data.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(rows, schema={k: getattr(pl, v) for k, v in _SCHEMA.items()}).write_parquet(out)
+    return len(rows)
+
+
+def _bronze_dir(root: Path, as_of: str) -> Path:
+    bdir = root / "bronze" / "edgar" / "activist_positions" / f"dt={as_of}"
+    bdir.mkdir(parents=True, exist_ok=True)
+    return bdir
+
+
 def ingest_activist(filer_ciks: list[str], cusip_map: dict[str, str] | None = None,
                     as_of: str | None = None, data_dir=None, limit: int = 8) -> int:
-    """Fetch each activist filer's recent 13D/G filings, write raw HTML to bronze
-    and a combined activist_positions silver partition. Returns position-row count."""
+    """Per-CIK path (fixed watchlist / seed fallback): fetch each filer's recent
+    13D/G filings. Prefer `ingest_activist_filings` for market-wide runs."""
     import os
-
-    import polars as pl
 
     cusip_map = cusip_map or {}
     root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
     as_of = as_of or ""
-    bronze = root / "bronze" / "edgar" / "activist_positions" / f"dt={as_of}"
-    bronze.mkdir(parents=True, exist_ok=True)
+    bronze = _bronze_dir(root, as_of)
 
     rows: list[dict] = []
     for cik in filer_ciks:
@@ -98,8 +110,35 @@ def ingest_activist(filer_ciks: list[str], cusip_map: dict[str, str] | None = No
                     rows.append({**row, "filed": f["filing_date"]})
             except OSError:
                 continue
+    return _write_silver(rows, root, as_of)
 
-    out = root / "silver" / "activist_positions" / f"dt={as_of}" / "data.parquet"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    pl.DataFrame(rows, schema={k: getattr(pl, v) for k, v in _SCHEMA.items()}).write_parquet(out)
-    return len(rows)
+
+def ingest_activist_filings(filings: list[dict], cusip_map: dict[str, str] | None = None,
+                            as_of: str | None = None, data_dir=None) -> int:
+    """Accession-driven: fetch exactly the 13D/G filings from the daily index — one
+    full-submission request each; the cover-page HTML is extracted from it (no
+    submissions.json/index.json). `filings` = [{cik, company, form, accession, filed}].
+    Returns position-row count."""
+    import os
+
+    from src.ingest.submission import primary_html
+
+    cusip_map = cusip_map or {}
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+    as_of = as_of or ""
+    bronze = _bronze_dir(root, as_of)
+
+    rows: list[dict] = []
+    for f in filings:
+        cik, acc = str(f["cik"]).zfill(10), f["accession"]
+        try:
+            html = primary_html(sec.full_submission(cik, acc), "SC 13")
+        except OSError:
+            continue
+        if not html:
+            continue
+        (bronze / f"{cik}__{acc}.htm").write_text(html)
+        for row in parse_13dg(html, filer_name=f.get("company", ""),
+                              form=f.get("form", ""), cusip_map=cusip_map):
+            rows.append({**row, "filed": f.get("filed", "")})
+    return _write_silver(rows, root, as_of)

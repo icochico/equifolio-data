@@ -79,19 +79,31 @@ _SCHEMA = {"holder_cik": "Int64", "holder_name": "Utf8", "symbol": "Utf8",
            "shares": "Float64", "value": "Float64", "filed": "Utf8"}
 
 
+def _write_silver(rows: list[dict], root: Path, as_of: str) -> int:
+    import polars as pl
+
+    out = root / "silver" / "institutional_holdings" / f"dt={as_of}" / "data.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(rows, schema={k: getattr(pl, v) for k, v in _SCHEMA.items()}).write_parquet(out)
+    return len(rows)
+
+
+def _bronze_dir(root: Path, as_of: str) -> Path:
+    bdir = root / "bronze" / "edgar" / "institutional_holdings" / f"dt={as_of}"
+    bdir.mkdir(parents=True, exist_ok=True)
+    return bdir
+
+
 def ingest_institutional(ciks: list[str], cusip_map: dict[str, str] | None = None,
                          as_of: str | None = None, data_dir=None, limit: int = 1) -> int:
-    """Fetch each manager's latest 13F-HR filing(s), write raw XML to bronze and a
-    combined institutional_holdings silver partition. Returns holding-row count."""
+    """Per-CIK path (fixed watchlist / seed fallback): fetch each manager's latest
+    13F-HR. Prefer `ingest_institutional_filings` for market-wide runs."""
     import os
-
-    import polars as pl
 
     cusip_map = cusip_map or {}
     root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
     as_of = as_of or ""
-    bronze = root / "bronze" / "edgar" / "institutional_holdings" / f"dt={as_of}"
-    bronze.mkdir(parents=True, exist_ok=True)
+    bronze = _bronze_dir(root, as_of)
 
     rows: list[dict] = []
     for cik in ciks:
@@ -106,11 +118,39 @@ def ingest_institutional(ciks: list[str], cusip_map: dict[str, str] | None = Non
             rows += holdings_rows(xml, holder_cik=cik, holder_name=name,
                                   period_end=f["report_date"], filed=f["filing_date"],
                                   cusip_map=cusip_map)
+    return _write_silver(rows, root, as_of)
 
-    out = root / "silver" / "institutional_holdings" / f"dt={as_of}" / "data.parquet"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    pl.DataFrame(rows, schema={k: getattr(pl, v) for k, v in _SCHEMA.items()}).write_parquet(out)
-    return len(rows)
+
+def ingest_institutional_filings(filings: list[dict], cusip_map: dict[str, str] | None = None,
+                                 as_of: str | None = None, data_dir=None) -> int:
+    """Accession-driven: fetch exactly the 13F-HR filings from the daily index — one
+    full-submission request each (carries the info table AND the report period, so
+    no submissions.json/index.json lookup). `filings` = [{cik, company, accession,
+    filed}]. Returns holding-row count."""
+    import os
+
+    from src.ingest.submission import infotable_xml, period_of_report
+
+    cusip_map = cusip_map or {}
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+    as_of = as_of or ""
+    bronze = _bronze_dir(root, as_of)
+
+    rows: list[dict] = []
+    for f in filings:
+        cik, acc = str(f["cik"]).zfill(10), f["accession"]
+        try:
+            sub = sec.full_submission(cik, acc)
+        except OSError:
+            continue
+        xml = infotable_xml(sub)
+        if not xml:
+            continue
+        (bronze / f"{cik}__{acc}.xml").write_text(xml)
+        rows += holdings_rows(xml, holder_cik=cik, holder_name=f.get("company", ""),
+                              period_end=period_of_report(sub) or "",
+                              filed=f.get("filed", ""), cusip_map=cusip_map)
+    return _write_silver(rows, root, as_of)
 
 
 if __name__ == "__main__":
