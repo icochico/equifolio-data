@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import urllib.request
 from datetime import date
 
 import yaml
@@ -133,11 +132,11 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None) -> list[dict]:
 
 
 def _fetch(cik: str) -> dict:
+    # Route through sec._get so companyfacts fetches share the throttle + retry.
+    from src.ingest import sec
+
     url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik.zfill(10)}.json"
-    ua = os.environ.get("SEC_USER_AGENT", "findata/0.1 (contact: dev@example.com)")
-    req = urllib.request.Request(url, headers={"User-Agent": ua})
-    with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310
-        return json.load(r)
+    return json.loads(sec._get(url))
 
 
 if __name__ == "__main__":
