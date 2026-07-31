@@ -1,0 +1,83 @@
+"""Real-time EDGAR feed: Atom parsing, dedup watermark, routing, interval schedule."""
+from __future__ import annotations
+
+from datetime import datetime
+
+from src.ingest import realtime
+from src.scheduler import Schedule
+
+# Trimmed real `action=getcurrent` Atom output (shape preserved).
+FEED = """<?xml version="1.0" encoding="ISO-8859-1" ?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<title>Latest Filings</title>
+<entry>
+<title>10-Q - GATX CORP (0000040211) (Filer)</title>
+<link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/40211/x-index.htm"/>
+<summary type="html">
+ &lt;b&gt;Filed:&lt;/b&gt; 2026-07-31 &lt;b&gt;AccNo:&lt;/b&gt; 0000040211-26-000079 &lt;b&gt;Size:&lt;/b&gt; 9 MB
+</summary>
+<updated>2026-07-31T13:54:54-04:00</updated>
+<id>urn:tag:sec.gov,2008:accession-number=0000040211-26-000079</id>
+</entry>
+<entry>
+<title>4 - COOK TIMOTHY D (0001214156) (Reporting)</title>
+<summary type="html"> &lt;b&gt;Filed:&lt;/b&gt; 2026-07-31 &lt;b&gt;AccNo:&lt;/b&gt; 0000320193-26-000100 </summary>
+<updated>2026-07-31T13:40:00-04:00</updated>
+<id>urn:tag:sec.gov,2008:accession-number=0000320193-26-000100</id>
+</entry>
+</feed>"""
+
+
+def test_parse_current_feed_extracts_filing_metadata():
+    rows = realtime.parse_current_feed(FEED)
+    assert len(rows) == 2
+    q = rows[0]
+    assert q["form"] == "10-Q" and q["cik"] == "0000040211"
+    assert q["company"] == "GATX CORP"
+    assert q["accession"] == "0000040211-26-000079" and q["filed"] == "2026-07-31"
+    assert q["updated"].startswith("2026-07-31T13:54")
+
+
+def test_new_filings_skips_seen_and_dedups_batch():
+    rows = realtime.parse_current_feed(FEED)
+    seen = {"0000040211-26-000079"}                       # 10-Q already ingested
+    fresh = realtime.new_filings(rows, seen)
+    assert [f["form"] for f in fresh] == ["4"]
+    # duplicate inside one batch is collapsed
+    assert len(realtime.new_filings(rows + rows, set())) == 2
+
+
+def test_route_splits_by_ingest_path():
+    b = realtime.route([
+        {"form": "10-Q"}, {"form": "10-K"}, {"form": "4"}, {"form": "4/A"},
+        {"form": "13F-HR"}, {"form": "SC 13D/A"}, {"form": "8-K"},   # 8-K: no route yet
+    ])
+    assert len(b["fundamentals"]) == 2
+    assert len(b["insider_transactions"]) == 2
+    assert len(b["institutional_holdings"]) == 1
+    assert len(b["activist_positions"]) == 1
+
+
+def test_fetch_current_survives_feed_errors(monkeypatch):
+    monkeypatch.setattr("src.ingest.sec.get_text",
+                        lambda url: (_ for _ in ()).throw(OSError("boom")))
+    assert realtime.fetch_current("10-Q") == []      # poller keeps running
+
+
+def test_interval_schedule_fires_every_n_minutes_in_window():
+    s = Schedule(hour=11, every_minutes=5, until_hour=24,
+                 weekdays=frozenset({0, 1, 2, 3, 4}))
+    tue = datetime(2026, 7, 28, 13, 5)                # Tuesday 13:05 -> fires
+    assert s.matches(tue)
+    assert not s.matches(tue.replace(minute=7))       # off-interval
+    assert not s.matches(tue.replace(hour=9))         # before the window
+    assert not s.matches(datetime(2026, 8, 1, 13, 5))  # Saturday
+    # interval jobs opt out of catch-up (the last fire is minutes ago)
+    assert s.previous_fire(tue) is None
+
+
+def test_fixed_schedule_unchanged():
+    s = Schedule(hour=3, minute=0)
+    assert s.matches(datetime(2026, 7, 28, 3, 0))
+    assert not s.matches(datetime(2026, 7, 28, 3, 1))
+    assert s.previous_fire(datetime(2026, 7, 28, 4, 0)) == datetime(2026, 7, 28, 3, 0)

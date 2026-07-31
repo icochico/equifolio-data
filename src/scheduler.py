@@ -25,21 +25,33 @@ class Schedule:
     hour: int
     minute: int = 0
     weekdays: frozenset[int] | None = None  # None = every day
+    # Interval mode: fire every `every_minutes` within [hour, until_hour) instead of
+    # once at hour:minute. Used by the real-time poller (e.g. every 5 min, 11-01 UTC).
+    every_minutes: int | None = None
+    until_hour: int = 24
+
+    def _day_ok(self, dt: datetime) -> bool:
+        return self.weekdays is None or dt.weekday() in self.weekdays
 
     def matches(self, dt: datetime) -> bool:
-        return (
-            dt.hour == self.hour
-            and dt.minute == self.minute
-            and (self.weekdays is None or dt.weekday() in self.weekdays)
-        )
+        if not self._day_ok(dt):
+            return False
+        if self.every_minutes:
+            return (self.hour <= dt.hour < self.until_hour
+                    and dt.minute % self.every_minutes == 0)
+        return dt.hour == self.hour and dt.minute == self.minute
 
     def previous_fire(self, now: datetime) -> datetime | None:
         """Most recent datetime <= now when this schedule would have fired."""
+        if self.every_minutes:
+            # Interval jobs are frequent; the most recent fire is minutes ago, so
+            # catch-up is not meaningful for them.
+            return None
         cand = now.replace(hour=self.hour, minute=self.minute, second=0, microsecond=0)
         if cand > now:
             cand -= timedelta(days=1)
         for _ in range(8):  # scan back to the most recent matching weekday
-            if self.weekdays is None or cand.weekday() in self.weekdays:
+            if self._day_ok(cand):
                 return cand
             cand -= timedelta(days=1)
         return None
@@ -49,6 +61,10 @@ class Schedule:
 JOBS: dict[str, Schedule] = {
     "ingest:symbols": Schedule(hour=6, minute=0, weekdays=frozenset({6})),
     "ingest:edgar": Schedule(hour=3, minute=0),
+    # Live EDGAR poller: every 5 min on weekdays, 11:00-01:00 UTC (covers the
+    # 07:00-21:00 ET filing window) -> fundamentals minutes after a filing.
+    "ingest:realtime": Schedule(hour=11, every_minutes=5, until_hour=24,
+                                weekdays=WEEKDAYS),
     "ingest:form4": Schedule(hour=4, minute=0),
     "ingest:13f": Schedule(hour=5, minute=0),
     "ingest:activist": Schedule(hour=5, minute=30),

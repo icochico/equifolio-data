@@ -48,6 +48,58 @@ def _ingest_edgar(pg_conn, as_of: str) -> int:
     return rows
 
 
+def _ingest_realtime(pg_conn, as_of: str) -> int:
+    """Poll EDGAR's live feed and ingest anything new since the last poll — this is
+    what makes fundamentals available minutes after a filing, rather than overnight.
+    Returns the number of filings ingested."""
+    from src.db import pg
+    from src.ingest import realtime
+    from src.ingest.activist import ingest_activist_filings
+    from src.ingest.edgar import ingest_fundamentals
+    from src.ingest.form4 import ingest_insider_filings
+    from src.ingest.thirteenf import ingest_institutional_filings
+
+    forms = [f.strip() for f in os.environ.get(
+        "REALTIME_FORMS", "10-Q,10-K,4,13F-HR,SC 13D").split(",") if f.strip()]
+    count = int(os.environ.get("REALTIME_COUNT", "100"))
+
+    filings: list[dict] = []
+    for form in forms:
+        filings += realtime.fetch_current(form, count)
+    fresh = realtime.new_filings(filings, pg.seen_accessions(pg_conn))
+    if not fresh:
+        return 0
+
+    buckets = realtime.route(fresh)
+    cmap = pg.cusip_map(pg_conn)
+    ingested: list[dict] = []
+
+    if buckets["fundamentals"]:
+        # companyfacts is full-history and keyed by CIK, so re-fetching the filer
+        # picks up the just-filed period. Map CIK -> ticker where we know it.
+        by_cik = {str(s["cik"]).zfill(10): s["ticker"] for s in pg.all_symbols(pg_conn)}
+        syms = [{"cik": f["cik"], "ticker": by_cik.get(f["cik"], "")}
+                for f in buckets["fundamentals"] if by_cik.get(f["cik"])]
+        if syms:
+            ingest_fundamentals(syms, as_of, state={})  # state={} -> force refresh
+        ingested += buckets["fundamentals"]
+
+    for dataset, fn in (("insider_transactions", ingest_insider_filings),
+                        ("institutional_holdings", ingest_institutional_filings),
+                        ("activist_positions", ingest_activist_filings)):
+        batch = buckets[dataset]
+        if not batch:
+            continue
+        if dataset == "insider_transactions":
+            fn(batch, as_of=as_of)
+        else:
+            fn(batch, cusip_map=cmap, as_of=as_of)
+        ingested += batch
+
+    pg.mark_seen(pg_conn, ingested)
+    return len(ingested)
+
+
 def _ingest_eod(pg_conn, as_of: str) -> int:
     from src.db import pg
     from src.ingest.eod import EodScraper  # provider from EOD_PROVIDER env
@@ -200,6 +252,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:symbols"] = lambda: _ingest_symbols(pg_conn)
         runners["ingest:edgar"] = lambda: _ingest_edgar(pg_conn, as_of())
         runners["ingest:eod"] = lambda: _ingest_eod(pg_conn, as_of())
+        runners["ingest:realtime"] = lambda: _ingest_realtime(pg_conn, as_of())
         runners["ingest:13f"] = lambda: _ingest_13f(pg_conn, as_of())
         runners["ingest:activist"] = lambda: _ingest_activist(pg_conn, as_of())
     if ch_client is not None:

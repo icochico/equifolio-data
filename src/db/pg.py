@@ -89,6 +89,29 @@ def set_ingest_state(conn, rows: list[tuple[str, str]]) -> None:
     conn.commit()
 
 
+def seen_accessions(conn, limit: int = 5000) -> set[str]:
+    """Recently-ingested accessions, for the real-time poller's dedup watermark."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT accession FROM seen_filings "
+                    "ORDER BY ingested_at DESC LIMIT %s", (limit,))
+        return {r[0] for r in cur.fetchall()}
+
+
+def mark_seen(conn, filings: list[dict]) -> int:
+    """Record accessions as ingested (idempotent)."""
+    if not filings:
+        return 0
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO seen_filings (accession, form, cik, filed) VALUES (%s, %s, %s, %s) "
+            "ON CONFLICT (accession) DO NOTHING",
+            [(f["accession"], f.get("form"), f.get("cik"), f.get("filed") or None)
+             for f in filings],
+        )
+    conn.commit()
+    return len(filings)
+
+
 def cusip_map(conn) -> dict[str, str]:
     """cusip -> ticker, for resolving 13F holdings to symbols."""
     with conn.cursor() as cur:
