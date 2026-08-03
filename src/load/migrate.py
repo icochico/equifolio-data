@@ -26,17 +26,14 @@ def discover(ddl_dir: str = DDL_DIR) -> list[tuple[int, str]]:
 
 
 def statements(path: str) -> list[str]:
-    """Split a .sql file into individual statements (';' split), dropping
-    comment-only lines. Comment lines are removed per-line rather than per-chunk,
-    so a statement preceded by a comment (e.g. the file header) isn't discarded."""
+    """Split a .sql file into individual statements.
+
+    Comments are stripped BEFORE splitting on ';' — a `--` comment may itself
+    contain a semicolon, and splitting first would cut mid-comment and emit the
+    remainder as bogus SQL."""
     sql = open(path).read()
-    out: list[str] = []
-    for chunk in sql.split(";"):
-        code = "\n".join(ln for ln in chunk.splitlines()
-                         if not ln.strip().startswith("--")).strip()
-        if code:
-            out.append(code)
-    return out
+    code = "\n".join(ln for ln in sql.splitlines() if not ln.strip().startswith("--"))
+    return [s.strip() for s in code.split(";") if s.strip()]
 
 
 def apply(client, ddl_dir: str = DDL_DIR) -> int:  # pragma: no cover - needs ClickHouse

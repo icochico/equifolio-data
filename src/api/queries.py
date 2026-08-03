@@ -45,6 +45,40 @@ def eod(symbol: str, frm: str, to: str, since: str | None = None) -> tuple[str, 
     return sql, {"symbol": symbol.upper(), "frm": frm, "to": to}
 
 
+def latest_metric_value(symbol: str, metric: str) -> tuple[str, dict]:
+    """The most recent value of a metric for a symbol (for /explain)."""
+    sql = (
+        "SELECT dt, value, period_type FROM metric_values "
+        "WHERE symbol = {symbol:String} AND metric = {metric:String} "
+        "ORDER BY dt DESC LIMIT 1"
+    )
+    return sql, {"symbol": symbol.upper(), "metric": metric}
+
+
+def fact_provenance(symbol: str, fields: list[str], as_of: str | None = None) -> tuple[str, dict]:
+    """Latest-filed value of each standardized fact behind a metric, with the source
+    us-gaap tag and filing date. `as_of` restricts to periods at/before a date."""
+    params: dict = {"symbol": symbol.upper(), "fields": fields}
+    cutoff = ""
+    if as_of:
+        cutoff = " AND period_end <= {as_of:Date}"
+        params["as_of"] = as_of
+    # NB: alias the max() as `filed_at`, not `filed` — an alias shadowing the column
+    # makes ClickHouse read the sibling argMax(..., filed) as a nested aggregate.
+    sql = (
+        "SELECT field, argMax(value, filed) AS value, period_end, "
+        "max(filed) AS filed_at, argMax(tag, filed) AS tag "
+        "FROM financials_std "
+        "WHERE symbol = {symbol:String} AND field IN {fields:Array(String)} "
+        f"AND period_type = 'quarterly'{cutoff} "
+        "GROUP BY field, period_end "
+        "ORDER BY period_end DESC, field "
+        "LIMIT {lim:UInt32}"
+    )
+    params["lim"] = max(len(fields), 1) * 4
+    return sql, params
+
+
 def rank(metric: str, limit: int = 50, offset: int = 0, desc: bool = True) -> tuple[str, dict]:
     """Symbols ranked by a metric's latest value (argMax over dt)."""
     order = "DESC" if desc else "ASC"

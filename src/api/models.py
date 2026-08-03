@@ -105,6 +105,31 @@ class EodResponse(BaseModel):
     bars: list[EodBar]
 
 
+class LineageSource(BaseModel):
+    fact: str
+    value: float | None = None
+    period_end: str
+    filed: str
+    source_tag: str | None = None
+    filing_url: str | None = None
+
+
+class ExplainResponse(BaseModel):
+    symbol: str
+    metric: str
+    name: str
+    value: float | None = None
+    as_of: str | None = None
+    period_type: str | None = None
+    unit: str | None = None
+    tier: int | None = None
+    definition: str | None = None
+    formula: str | None = None
+    inputs: list[str]
+    sources: list[LineageSource]
+    as_reported_filed: str | None = None
+
+
 class UsageResponse(BaseModel):
     plan: str
     daily_requests: int

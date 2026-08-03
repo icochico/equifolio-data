@@ -1,0 +1,94 @@
+"""Metric lineage: fact resolution, explanation payload, /explain route + queries."""
+from __future__ import annotations
+
+import pytest
+
+from src.api import lineage, queries
+
+
+def test_fact_inputs_resolves_direct_and_nested():
+    # direct facts
+    assert set(lineage.fact_inputs("net_margin")) == {"net_income", "revenue"}
+    # metric input resolved one level down to its facts (free_cash_flow -> ocf, capex)
+    fcf = lineage.fact_inputs("fcf_margin")
+    assert "operating_cash_flow" in fcf and "capex" in fcf
+    assert lineage.fact_inputs("not_a_metric") == []
+
+
+def test_build_explanation_shapes_payload_and_newest_filing():
+    value_row = ("2026-03-28", 26.6, "quarterly")
+    fact_rows = [
+        ("revenue", 95359000000.0, "2026-03-28", "2026-05-01", "Revenues"),
+        ("net_income", 24780000000.0, "2026-03-28", "2026-05-01", "NetIncomeLoss"),
+        ("revenue", 90000000000.0, "2025-12-27", "2026-02-01", "Revenues"),
+    ]
+    out = lineage.build_explanation("aapl", "net_margin", value_row, fact_rows)
+
+    assert out["symbol"] == "AAPL" and out["metric"] == "net_margin"
+    assert out["value"] == 26.6 and out["as_of"] == "2026-03-28"
+    assert out["formula"] == "(net_income / revenue) * 100"
+    assert out["unit"] == "percent" and out["tier"] == 1
+    assert set(out["inputs"]) == {"net_income", "revenue"}
+    assert len(out["sources"]) == 3
+    rev = out["sources"][0]
+    assert rev["source_tag"] == "Revenues" and rev["filed"] == "2026-05-01"
+    # the newest filing any input came from = when the value became knowable
+    assert out["as_reported_filed"] == "2026-05-01"
+
+
+def test_build_explanation_handles_missing_value():
+    out = lineage.build_explanation("XYZ", "net_margin", None, [])
+    assert out["value"] is None and out["as_of"] is None and out["sources"] == []
+    assert out["as_reported_filed"] is None
+    assert out["formula"]            # registry metadata still returned
+
+
+def test_query_builders_are_parameterized():
+    sql, p = queries.latest_metric_value("aapl", "roe")
+    assert "ORDER BY dt DESC LIMIT 1" in sql and p["symbol"] == "AAPL"
+
+    sql, p = queries.fact_provenance("aapl", ["revenue", "net_income"], "2026-03-28")
+    assert "argMax(tag, filed)" in sql and "field IN {fields:Array(String)}" in sql
+    assert p["fields"] == ["revenue", "net_income"] and p["as_of"] == "2026-03-28"
+    # no as_of -> no cutoff clause
+    sql2, p2 = queries.fact_provenance("aapl", ["revenue"])
+    assert "period_end <=" not in sql2 and "as_of" not in p2
+
+
+def test_explain_route(monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from src.api import auth, deps, keys
+    from src.api.main import app
+
+    class _Res:
+        def __init__(self, rows):
+            self.result_rows = rows
+
+    class _CH:
+        def query(self, sql, parameters=None):
+            if "metric_values" in sql:
+                return _Res([("2026-03-28", 26.6, "quarterly")])
+            return _Res([("revenue", 95359000000.0, "2026-03-28", "2026-05-01", "Revenues"),
+                         ("net_income", 24780000000.0, "2026-03-28", "2026-05-01", "NetIncomeLoss")])
+
+    key, h = auth.mint_key()
+    keys.store(h, "pro", "lineage@example.com")
+    app.dependency_overrides[deps.get_client] = lambda: _CH()
+    client = TestClient(app)
+    try:
+        r = client.get("/v1/explain/AAPL", params={"metric": "net_margin"},
+                       headers={"X-API-Key": key})
+        bad = client.get("/v1/explain/AAPL", params={"metric": "bogus"},
+                         headers={"X-API-Key": key})
+    finally:
+        app.dependency_overrides.pop(deps.get_client, None)
+
+    assert bad.status_code == 400
+    assert r.status_code == 200
+    d = r.json()
+    assert d["value"] == 26.6 and d["formula"] == "(net_income / revenue) * 100"
+    assert {s["fact"] for s in d["sources"]} == {"revenue", "net_income"}
+    assert d["sources"][0]["source_tag"] == "Revenues"
+    assert d["as_reported_filed"] == "2026-05-01"

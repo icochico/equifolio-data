@@ -9,6 +9,15 @@ import re
 from src.load import migrate
 
 
+def test_comment_containing_a_semicolon_does_not_split_mid_comment(tmp_path):
+    # a ';' inside a -- comment must not cut the file into a bogus statement
+    f = tmp_path / "004_x.sql"
+    f.write_text("-- captures it; this persists it.\n"
+                 "ALTER TABLE t ADD COLUMN IF NOT EXISTS tag String;\n")
+    stmts = migrate.statements(str(f))
+    assert stmts == ["ALTER TABLE t ADD COLUMN IF NOT EXISTS tag String"]
+
+
 def test_statements_keeps_comment_prefixed_statements(tmp_path):
     f = tmp_path / "001_x.sql"
     f.write_text(

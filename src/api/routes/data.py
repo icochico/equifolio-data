@@ -124,6 +124,28 @@ def compare(symbols: str, metrics: str, plan: auth.Plan = Depends(require_plan),
     return _cached(["compare", tuple(syms), tuple(mets)], producer)
 
 
+@router.get("/explain/{symbol}", response_model=models.ExplainResponse)
+def explain(symbol: str, metric: str, plan: auth.Plan = Depends(require_plan),
+            client=Depends(get_client)):
+    """Trace a metric value back to the filing it came from: the formula, the
+    standardized facts that fed it, each fact's source us-gaap tag, the period it
+    covers, and when it was filed with the SEC."""
+    _require_metric(metric)
+    from src.api import lineage
+
+    sql, params = queries.latest_metric_value(symbol, metric)
+    rows = _rows(client, sql, params)
+    value_row = rows[0] if rows else None
+
+    facts = lineage.fact_inputs(metric)
+    fact_rows: list[tuple] = []
+    if facts:
+        as_of = str(value_row[0]) if value_row else None
+        fsql, fparams = queries.fact_provenance(symbol, facts, as_of)
+        fact_rows = _rows(client, fsql, fparams)
+    return lineage.build_explanation(symbol, metric, value_row, fact_rows)
+
+
 @router.get("/metrics/{symbol}", response_model=models.MetricSeriesResponse)
 def metric_series(symbol: str, metric: str, plan: auth.Plan = Depends(require_plan),
                   client=Depends(get_client)):

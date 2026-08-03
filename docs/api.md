@@ -157,6 +157,34 @@ curl "https://api.findata.example/v1/compare?symbols=AAPL,MSFT&metrics=net_margi
 
 Missing cells are `null`.
 
+### `GET /explain/{symbol}` — trace a value to its filing
+
+Every number is auditable: this returns the metric's value, the formula that
+produced it, and each standardized fact that fed it — with the **source us-gaap
+tag**, the period it covers, and the date it was filed with the SEC.
+
+```bash
+curl "https://api.findata.example/v1/explain/AAPL?metric=net_margin" -H "X-API-Key: $KEY"
+```
+```json
+{ "symbol": "AAPL", "metric": "net_margin", "value": 27.2252,
+  "as_of": "2026-06-27", "unit": "percent", "tier": 1,
+  "definition": "Net income as a share of revenue.",
+  "formula": "(net_income / revenue) * 100",
+  "inputs": ["net_income", "revenue"],
+  "sources": [
+    { "fact": "net_income", "value": 29789000000.0, "period_end": "2026-06-27",
+      "filed": "2026-07-31", "source_tag": "NetIncomeLoss" },
+    { "fact": "revenue", "value": 109417000000.0, "period_end": "2026-06-27",
+      "filed": "2026-07-31",
+      "source_tag": "RevenueFromContractWithCustomerExcludingAssessedTax" }
+  ],
+  "as_reported_filed": "2026-07-31" }
+```
+
+Reconcile it yourself: `29,789 / 109,417 × 100 = 27.23`. `as_reported_filed` is
+the newest filing any input came from — i.e. when the value became knowable.
+
 ### `GET /metrics/{symbol}` — one metric's time series
 
 Query `?metric=<id>`. Points are `(dt, value)`, oldest→newest, clamped to the
