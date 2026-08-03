@@ -53,6 +53,71 @@ def test_ownership_filings_maps_and_caps(monkeypatch):
                       "accession": "x", "filed": "2026-07-24"}
 
 
+def _realtime_env(monkeypatch, *, feed, changed=("AAPL",)):
+    """Stub the realtime poller's collaborators; return the recorded calls."""
+    rec = {"loaded": [], "materialize": []}
+    monkeypatch.setenv("REALTIME_FORMS", "10-Q")
+    monkeypatch.setattr("src.ingest.realtime.fetch_current", lambda form, count: feed)
+    monkeypatch.setattr("src.db.pg.seen_accessions", lambda conn, limit=5000: set())
+    monkeypatch.setattr("src.db.pg.mark_seen", lambda conn, filings: len(filings))
+    monkeypatch.setattr("src.db.pg.cusip_map", lambda conn: {})
+    monkeypatch.setattr("src.db.pg.all_symbols",
+                        lambda conn: [{"cik": 320193, "ticker": "AAPL"}])
+    monkeypatch.setattr("src.ingest.edgar.ingest_fundamentals",
+                        lambda syms, as_of, state=None: (10, list(changed), {}))
+    monkeypatch.setattr("src.ingest.form4.ingest_insider_filings",
+                        lambda filings, as_of=None: len(filings))
+    monkeypatch.setattr("src.load.clickhouse.load",
+                        lambda c, dataset, dt: rec["loaded"].append(dataset))
+    monkeypatch.setattr("src.load.compute.materialize",
+                        lambda c, as_of=None, symbols=None, **kw: rec["materialize"].append(symbols))
+    return rec
+
+
+def test_realtime_closes_loop_incrementally_for_fundamentals(monkeypatch):
+    feed = [{"form": "10-Q", "company": "APPLE", "cik": "0000320193",
+             "accession": "a-1", "filed": "2026-07-31", "updated": ""}]
+    rec = _realtime_env(monkeypatch, feed=feed)
+
+    n = runtime._ingest_realtime(object(), "2026-07-31", ch_client=object())
+
+    assert n == 1
+    assert rec["loaded"] == ["financials_std"]          # fresh partition loaded
+    assert rec["materialize"] == [["AAPL"]]             # incremental: only the filer
+
+
+def test_realtime_ownership_triggers_full_pass(monkeypatch):
+    feed = [{"form": "4", "company": "COOK", "cik": "0001214156",
+             "accession": "b-2", "filed": "2026-07-31", "updated": ""}]
+    rec = _realtime_env(monkeypatch, feed=feed)
+
+    runtime._ingest_realtime(object(), "2026-07-31", ch_client=object())
+
+    assert rec["loaded"] == ["insider_transactions"]
+    # ownership metrics are universe-wide as-of snapshots -> full materialize
+    assert rec["materialize"] == [None]
+
+
+def test_realtime_without_clickhouse_only_ingests(monkeypatch):
+    feed = [{"form": "10-Q", "company": "APPLE", "cik": "0000320193",
+             "accession": "a-1", "filed": "2026-07-31", "updated": ""}]
+    rec = _realtime_env(monkeypatch, feed=feed)
+
+    assert runtime._ingest_realtime(object(), "2026-07-31", ch_client=None) == 1
+    assert rec["loaded"] == [] and rec["materialize"] == []
+
+
+def test_realtime_compute_failure_does_not_lose_ingest(monkeypatch):
+    feed = [{"form": "10-Q", "company": "APPLE", "cik": "0000320193",
+             "accession": "a-1", "filed": "2026-07-31", "updated": ""}]
+    _realtime_env(monkeypatch, feed=feed)
+    monkeypatch.setattr("src.load.compute.materialize",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+
+    # the filings were ingested + marked seen; a compute error must not undo that
+    assert runtime._ingest_realtime(object(), "2026-07-31", ch_client=object()) == 1
+
+
 def test_default_runners_are_a_subset_of_scheduled_jobs():
     pg_only = runtime.default_runners(pg_conn=object())
     assert set(pg_only) == {"ingest:symbols", "ingest:edgar", "ingest:eod",

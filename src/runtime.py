@@ -48,16 +48,18 @@ def _ingest_edgar(pg_conn, as_of: str) -> int:
     return rows
 
 
-def _ingest_realtime(pg_conn, as_of: str) -> int:
-    """Poll EDGAR's live feed and ingest anything new since the last poll — this is
-    what makes fundamentals available minutes after a filing, rather than overnight.
-    Returns the number of filings ingested."""
+def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
+    """Poll EDGAR's live feed and ingest anything new since the last poll, then —
+    when a ClickHouse client is available — load the fresh partitions and recompute
+    metrics for just the affected symbols. That closes the loop: served metrics, not
+    only raw filings, update minutes after a filing. Returns filings ingested."""
     from src.db import pg
     from src.ingest import realtime
     from src.ingest.activist import ingest_activist_filings
     from src.ingest.edgar import ingest_fundamentals
     from src.ingest.form4 import ingest_insider_filings
     from src.ingest.thirteenf import ingest_institutional_filings
+    from src.load import clickhouse, compute
 
     forms = [f.strip() for f in os.environ.get(
         "REALTIME_FORMS", "10-Q,10-K,4,13F-HR,SC 13D").split(",") if f.strip()]
@@ -73,6 +75,8 @@ def _ingest_realtime(pg_conn, as_of: str) -> int:
     buckets = realtime.route(fresh)
     cmap = pg.cusip_map(pg_conn)
     ingested: list[dict] = []
+    datasets: list[str] = []          # silver partitions written this poll
+    dirty: set[str] = set()           # symbols whose metrics must be recomputed
 
     if buckets["fundamentals"]:
         # companyfacts is full-history and keyed by CIK, so re-fetching the filer
@@ -81,7 +85,9 @@ def _ingest_realtime(pg_conn, as_of: str) -> int:
         syms = [{"cik": f["cik"], "ticker": by_cik.get(f["cik"], "")}
                 for f in buckets["fundamentals"] if by_cik.get(f["cik"])]
         if syms:
-            ingest_fundamentals(syms, as_of, state={})  # state={} -> force refresh
+            _, changed, _ = ingest_fundamentals(syms, as_of, state={})  # force refresh
+            dirty.update(changed)
+            datasets.append("financials_std")
         ingested += buckets["fundamentals"]
 
     for dataset, fn in (("insider_transactions", ingest_insider_filings),
@@ -94,9 +100,29 @@ def _ingest_realtime(pg_conn, as_of: str) -> int:
             fn(batch, as_of=as_of)
         else:
             fn(batch, cusip_map=cmap, as_of=as_of)
+        datasets.append(dataset)
         ingested += batch
 
     pg.mark_seen(pg_conn, ingested)
+
+    if ch_client is not None and datasets:
+        for dataset in datasets:
+            try:
+                clickhouse.load(ch_client, dataset, as_of)
+            except FileNotFoundError:
+                continue
+        # Ownership metrics are as-of snapshots over the whole universe, so any
+        # ownership filing needs the once-metrics pass; fundamentals only need the
+        # symbols that actually changed.
+        ownership_touched = any(d != "financials_std" for d in datasets)
+        try:
+            if ownership_touched:
+                compute.materialize(ch_client, as_of=as_of)
+            elif dirty:
+                compute.materialize(ch_client, as_of=as_of, symbols=sorted(dirty))
+        except Exception as exc:  # noqa: BLE001 - ingest already succeeded; don't lose it
+            print(f"[realtime] compute failed: {str(exc).splitlines()[0][:120]}")
+
     return len(ingested)
 
 
@@ -252,7 +278,9 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:symbols"] = lambda: _ingest_symbols(pg_conn)
         runners["ingest:edgar"] = lambda: _ingest_edgar(pg_conn, as_of())
         runners["ingest:eod"] = lambda: _ingest_eod(pg_conn, as_of())
-        runners["ingest:realtime"] = lambda: _ingest_realtime(pg_conn, as_of())
+        # ch_client may be None (ingest-only); when present the poller also loads +
+        # recomputes the affected symbols, so metrics update minutes after a filing.
+        runners["ingest:realtime"] = lambda: _ingest_realtime(pg_conn, as_of(), ch_client)
         runners["ingest:13f"] = lambda: _ingest_13f(pg_conn, as_of())
         runners["ingest:activist"] = lambda: _ingest_activist(pg_conn, as_of())
     if ch_client is not None:
