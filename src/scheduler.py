@@ -70,6 +70,9 @@ JOBS: dict[str, Schedule] = {
     "ingest:activist": Schedule(hour=5, minute=30),
     "ingest:eod": Schedule(hour=22, minute=30, weekdays=WEEKDAYS),
     "ingest:crypto": Schedule(hour=2, minute=0),  # 24/7 market -> daily
+    # Health check every 15 min, all day: catches a stalled poller or a failing job
+    # within one SLA window instead of at the next nightly run.
+    "ops:health": Schedule(hour=0, every_minutes=15, until_hour=24),
     "ingest:fx": Schedule(hour=16, minute=30, weekdays=WEEKDAYS),  # after ECB ~16:00 CET publish
 
     "load:all": Schedule(hour=7, minute=0),

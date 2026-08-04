@@ -96,3 +96,15 @@ def quality(_: None = Depends(require_admin), client=Depends(get_client)):
     from src.api.quality import build_report
 
     return build_report(client)
+
+
+@router.get("/health")
+def pipeline_health(_: None = Depends(require_admin), conn=Depends(get_pg)):
+    """Per-job health against each job's freshness SLA (the real-time poller has a
+    30-minute budget; nightly jobs a day-plus). 'problems' is the actionable list."""
+    from src.api.health import evaluate
+    from src.db import pg
+    from src.scheduler import JOBS
+
+    return evaluate(pg.job_status(conn), pg.last_success_map(conn),
+                    expected=list(JOBS))

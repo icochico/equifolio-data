@@ -1,0 +1,105 @@
+"""Pipeline health: evaluate each job against a freshness SLA and surface failures.
+
+The nightly jobs and the 5-minute real-time poller have very different
+expectations, so a single staleness threshold is meaningless. Each job gets a
+max-age budget; a job is:
+
+  ok       last run succeeded and is within its budget
+  stale    last success is older than the budget (silently stopped / falling behind)
+  failing  the most recent run errored
+  unknown  never run
+
+`evaluate` is pure (takes already-fetched job rows) so it is fully testable; the
+route supplies them and the alerter consumes the result.
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+# job -> max acceptable age of its last SUCCESS, in minutes.
+# The real-time poller runs every 5 min, so 30 min of silence is a real incident;
+# nightly jobs get a day-plus of slack. Weekly jobs get 8 days.
+SLA_MINUTES: dict[str, int] = {
+    "ingest:realtime": 30,
+    "ingest:edgar": 36 * 60,
+    "ingest:eod": 36 * 60,
+    "ingest:crypto": 36 * 60,
+    "ingest:fx": 96 * 60,          # weekdays only; a long weekend is fine
+    "ingest:form4": 36 * 60,
+    "ingest:13f": 36 * 60,
+    "ingest:activist": 36 * 60,
+    "load:all": 36 * 60,
+    "compute:metrics": 36 * 60,
+    "ingest:symbols": 8 * 24 * 60,   # weekly
+    "bootstrap:cusip": 8 * 24 * 60,  # weekly
+}
+DEFAULT_SLA_MINUTES = 36 * 60
+
+_SEVERITY = {"failing": 3, "stale": 2, "unknown": 1, "ok": 0}
+
+
+def _age_minutes(ts, now: datetime) -> float | None:
+    if ts is None:
+        return None
+    if isinstance(ts, str):
+        try:
+            ts = datetime.fromisoformat(ts)
+        except ValueError:
+            return None
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=UTC)
+    return (now - ts).total_seconds() / 60.0
+
+
+def evaluate(job_rows: list[dict], last_success: dict, now: datetime | None = None,
+             slas: dict[str, int] | None = None, expected: list[str] | None = None) -> dict:
+    """job_rows: [{job, last_status, last_rows, last_finished, message}] (latest run
+    per job). last_success: {job: datetime of last ok}. `expected` names jobs that
+    SHOULD have run — any with no history is reported 'unknown' rather than silently
+    omitted, so a scheduler that never started doesn't look healthy.
+    Returns a health report."""
+    now = now or datetime.now(UTC)
+    slas = slas or SLA_MINUTES
+    checks: list[dict] = []
+
+    seen = {r["job"] for r in job_rows}
+    rows = list(job_rows) + [{"job": j, "last_status": None, "last_rows": None,
+                              "last_finished": None, "message": None}
+                             for j in (expected or []) if j not in seen]
+
+    for row in rows:
+        job = row["job"]
+        budget = slas.get(job, DEFAULT_SLA_MINUTES)
+        age = _age_minutes(last_success.get(job), now)
+
+        if age is None:
+            state, detail = "unknown", "no successful run recorded"
+        elif row.get("last_status") == "error":
+            state, detail = "failing", (row.get("message") or "last run errored")
+        elif age > budget:
+            state, detail = "stale", f"last success {age:.0f}m ago (budget {budget}m)"
+        else:
+            state, detail = "ok", None
+
+        checks.append({
+            "job": job, "state": state, "detail": detail,
+            "age_minutes": (round(age, 1) if age is not None else None),
+            "sla_minutes": budget, "last_status": row.get("last_status"),
+            "last_rows": row.get("last_rows"),
+        })
+
+    checks.sort(key=lambda c: (-_SEVERITY[c["state"]], c["job"]))
+    counts: dict[str, int] = {}
+    for c in checks:
+        counts[c["state"]] = counts.get(c["state"], 0) + 1
+    problems = [c for c in checks if c["state"] != "ok"]
+    return {
+        "healthy": not problems,
+        "status": ("ok" if not problems
+                   else ("failing" if any(c["state"] == "failing" for c in problems)
+                         else "degraded")),
+        "counts": counts,
+        "checks": checks,
+        "problems": problems,
+        "checked_at": now.isoformat(),
+    }

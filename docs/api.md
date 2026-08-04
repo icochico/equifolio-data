@@ -290,6 +290,7 @@ these return 503). Not for end users.
 | `GET /v1/admin/jobs/runs` | Recent job-run log (`?limit=`) |
 | `GET /v1/admin/stats` | Platform stats (catalog, coverage, table counts) |
 | `GET /v1/admin/quality` | Data-quality findings (out-of-range values, staleness) |
+| `GET /v1/admin/health` | Per-job health vs. each job's freshness SLA (`problems` is the actionable list) |
 
 ```bash
 curl -X POST https://api.findata.example/v1/admin/keys \

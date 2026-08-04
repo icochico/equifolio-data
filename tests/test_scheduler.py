@@ -18,10 +18,11 @@ def test_weekday_schedule_matches_only_on_weekdays():
 
 
 def test_due_selects_the_eod_ingest_on_a_weekday_evening():
-    # the 5-minute real-time poller also fires at :30 within its window
-    assert set(due(TUE_2230)) == {"ingest:eod", "ingest:realtime"}
-    assert due(SAT_2230) == []                     # eod skips weekends
-    assert due(SUN_0600) == ["ingest:symbols"]     # weekly symbol refresh
+    # the 5-min real-time poller and the 15-min health check also fire at :30
+    assert set(due(TUE_2230)) == {"ingest:eod", "ingest:realtime", "ops:health"}
+    # eod/realtime skip weekends; the health check deliberately does not
+    assert due(SAT_2230) == ["ops:health"]
+    assert set(due(SUN_0600)) == {"ingest:symbols", "ops:health"}  # weekly refresh
 
 
 def test_tick_records_ok_and_error_and_skips_unwired_jobs():

@@ -42,18 +42,20 @@ async function load(){
   const tok = document.getElementById('tok').value || localStorage.getItem('findata_admin') || '';
   localStorage.setItem('findata_admin', tok);
   document.getElementById('err').textContent = '';
-  let s, q;
+  let s, q, hl;
   try {
     const h = { headers: { 'X-Admin-Token': tok } };
-    const [rs, rq] = await Promise.all([
-      fetch('/v1/admin/stats', h), fetch('/v1/admin/quality', h)]);
+    const [rs, rq, rh] = await Promise.all([
+      fetch('/v1/admin/stats', h), fetch('/v1/admin/quality', h),
+      fetch('/v1/admin/health', h)]);
     if (!rs.ok) throw new Error('HTTP '+rs.status);
     s = await rs.json();
     q = rq.ok ? await rq.json() : { finding_count: 0, findings: [] };
+    hl = rh.ok ? await rh.json() : null;
   } catch(e){ document.getElementById('err').textContent = 'load failed: '+e.message; return; }
-  render(s, q);
+  render(s, q, hl);
 }
-function render(s, q){
+function render(s, q, hl){
   const c = s.coverage, cat = s.catalog;
   const cards = [
     ['metrics in catalog', cat.total], ['— of which scores', cat.scores],
@@ -84,8 +86,26 @@ function render(s, q){
       `<tr><td colspan=4 class="stale">stale: ${f.detail||('newest '+f.latest_dt+', '+f.age_days+'d old')}</td></tr>`
     ).join('') || '<tr><td colspan=4 class="ok">no issues</td></tr>';
 
+  let health = '';
+  if (hl) {
+    const badge = hl.healthy ? '<span class="ok">all healthy</span>'
+      : `<span class="err">${hl.problems.length} problem(s) — ${hl.status}</span>`;
+    const hrows = hl.checks.map(c => {
+      const cls = c.state==='ok' ? 'ok' : (c.state==='failing' ? 'err' : 'stale');
+      const age = c.age_minutes==null ? '—'
+        : (c.age_minutes < 90 ? c.age_minutes+'m' : (c.age_minutes/60).toFixed(1)+'h');
+      return `<tr><td>${c.job}</td><td class="${cls}">${c.state}</td>`+
+             `<td class="num">${age}</td><td class="num">${c.sla_minutes}m</td>`+
+             `<td>${c.detail||''}</td></tr>`;
+    }).join('');
+    health = `<h2>pipeline health &nbsp; ${badge}</h2><table>`+
+      `<tr><th>job</th><th>state</th><th class="num">since ok</th>`+
+      `<th class="num">SLA</th><th>detail</th></tr>${hrows}</table>`;
+  }
+
   document.getElementById('app').innerHTML =
     `<div class="cards">${cards}</div>`+
+    health+
     `<h2>data quality &nbsp; ${qhdr}</h2><table><tr><th>symbol</th><th>metric</th><th class="num">value</th><th class="num">plausible band</th></tr>${qrows}</table>`+
     `<h2>datasets (row counts)</h2><table><tr><th>table</th><th class="num">rows</th></tr>${tbl}</table>`+
     `<h2>jobs</h2><table><tr><th>job</th><th>last</th><th class="num">rows</th><th>finished</th><th>since ok</th></tr>${jobs}</table>`+

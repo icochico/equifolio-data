@@ -221,6 +221,18 @@ def _ingest_activist(pg_conn, as_of: str) -> int:
     return ingest_activist(_DEFAULT_ACTIVIST_CIKS, cusip_map=cmap, as_of=as_of)
 
 
+def _check_health(pg_conn) -> int:
+    """Evaluate pipeline health and alert on state changes. Returns alerts sent."""
+    from src.api import alerts
+    from src.api.health import evaluate
+    from src.db import pg
+    from src.scheduler import JOBS
+
+    report = evaluate(pg.job_status(pg_conn), pg.last_success_map(pg_conn),
+                      expected=list(JOBS))
+    return len(alerts.dispatch(report))
+
+
 def _compute_metrics(ch_client) -> int:
     from src.load import compute
 
@@ -281,6 +293,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         # ch_client may be None (ingest-only); when present the poller also loads +
         # recomputes the affected symbols, so metrics update minutes after a filing.
         runners["ingest:realtime"] = lambda: _ingest_realtime(pg_conn, as_of(), ch_client)
+        runners["ops:health"] = lambda: _check_health(pg_conn)
         runners["ingest:13f"] = lambda: _ingest_13f(pg_conn, as_of())
         runners["ingest:activist"] = lambda: _ingest_activist(pg_conn, as_of())
     if ch_client is not None:
