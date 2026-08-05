@@ -194,16 +194,27 @@ def _chunks(seq: list, n: int):
         yield seq[i:i + n]
 
 
+def ownership_metric_ids(reg: R.Registry | None = None) -> list[str]:
+    """Metrics derived from the ownership gold tables (13F / Form 4 / 13D-G)."""
+    reg = reg or R.load()
+    return sorted(m for m, meta in reg.metrics.items() if meta.source_inputs())
+
+
 def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
-                *, symbols=None, batch_size: int = 400) -> int:
+                *, symbols=None, metrics=None, batch_size: int = 400) -> int:
     """(Re)compute metrics + scores into metric_values.
 
-    Full rebuild when `symbols` is None (TRUNCATE + all symbols); otherwise an
-    incremental refresh of just those symbols (their rows are deleted then rebuilt).
-    Per-symbol metrics run in symbol batches so memory stays bounded regardless of
-    universe size. Ownership metrics (gold-table aggregations) run once, and scores
-    are cross-sectional so they always run over the full universe. Returns the count
-    of distinct metrics/scores materialized."""
+    Scope, narrowest first:
+      metrics=[...]  refresh only those metric ids (their rows are deleted and
+                     rebuilt) — used by the real-time poller for ownership, so a
+                     5-minute job never touches the rest of the table.
+      symbols=[...]  refresh only those symbols.
+      neither        FULL rebuild: TRUNCATE + everything.
+
+    NOTE the full path truncates, so the serving table is briefly empty while it
+    rebuilds — only run it as a deliberate batch job, never on a frequent trigger.
+    Per-symbol metrics run in symbol batches so memory stays bounded. Returns the
+    count of distinct metrics/scores materialized."""
     from datetime import UTC, datetime
 
     reg = reg or R.load()
@@ -214,8 +225,18 @@ def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
     pctile = [s for s in score_ids if reg.metrics[s].raw.get("kind") != "avg"]
     avg = [s for s in score_ids if reg.metrics[s].raw.get("kind") == "avg"]
 
+    metric_filter = set(metrics) if metrics else None
+    if metric_filter:
+        order = [m for m in order if m in metric_filter]
+        pctile = [s for s in pctile if s in metric_filter]
+        avg = [s for s in avg if s in metric_filter]
+
     targets = sorted(symbols) if symbols is not None else _distinct_symbols(client)
-    if symbols is None:
+    if metric_filter:
+        ids = ", ".join(f"'{m}'" for m in sorted(metric_filter))
+        client.command(f"ALTER TABLE metric_values DELETE WHERE metric IN ({ids}) "
+                       "SETTINGS mutations_sync = 1")
+    elif symbols is None:
         client.command("TRUNCATE TABLE metric_values")
     elif targets:
         ids = ", ".join(f"'{s}'" for s in targets)

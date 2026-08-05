@@ -111,14 +111,17 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
                 clickhouse.load(ch_client, dataset, as_of)
             except FileNotFoundError:
                 continue
-        # Ownership metrics are as-of snapshots over the whole universe, so any
-        # ownership filing needs the once-metrics pass; fundamentals only need the
-        # symbols that actually changed.
+        # Ownership metrics are universe-wide as-of snapshots, so they can't be
+        # refreshed per-symbol — but they must NOT trigger a full rebuild either:
+        # this runs every 5 minutes, and the full path truncates metric_values,
+        # leaving the serving table empty for the length of each rebuild. Refresh
+        # just the ownership metric ids instead; fundamentals stay per-symbol.
         ownership_touched = any(d != "financials_std" for d in datasets)
         try:
             if ownership_touched:
-                compute.materialize(ch_client, as_of=as_of)
-            elif dirty:
+                compute.materialize(ch_client, as_of=as_of,
+                                    metrics=compute.ownership_metric_ids())
+            if dirty:
                 compute.materialize(ch_client, as_of=as_of, symbols=sorted(dirty))
         except Exception as exc:  # noqa: BLE001 - ingest already succeeded; don't lose it
             print(f"[realtime] compute failed: {str(exc).splitlines()[0][:120]}")

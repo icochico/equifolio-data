@@ -86,16 +86,38 @@ def test_realtime_closes_loop_incrementally_for_fundamentals(monkeypatch):
     assert rec["materialize"] == [["AAPL"]]             # incremental: only the filer
 
 
-def test_realtime_ownership_triggers_full_pass(monkeypatch):
+def test_realtime_ownership_refreshes_only_ownership_metrics(monkeypatch):
+    """The 5-minute poller must NEVER trigger a full rebuild: the full path
+    truncates metric_values, so the serving table would be empty for the length of
+    every rebuild (and stay empty if one failed)."""
     feed = [{"form": "4", "company": "COOK", "cik": "0001214156",
              "accession": "b-2", "filed": "2026-07-31", "updated": ""}]
-    rec = _realtime_env(monkeypatch, feed=feed)
+    rec = {"loaded": [], "kwargs": []}
+    monkeypatch.setenv("REALTIME_FORMS", "4")
+    monkeypatch.setattr("src.ingest.realtime.fetch_current", lambda form, count: feed)
+    monkeypatch.setattr("src.db.pg.seen_accessions", lambda conn, limit=5000: set())
+    monkeypatch.setattr("src.db.pg.mark_seen", lambda conn, filings: len(filings))
+    monkeypatch.setattr("src.db.pg.cusip_map", lambda conn: {})
+    monkeypatch.setattr("src.db.pg.all_symbols", lambda conn: [])
+    monkeypatch.setattr("src.ingest.form4.ingest_insider_filings",
+                        lambda filings, as_of=None: len(filings))
+    monkeypatch.setattr("src.load.clickhouse.load",
+                        lambda c, dataset, dt: rec["loaded"].append(dataset))
+
+    def fake_mat(c, as_of=None, symbols=None, metrics=None, **kw):
+        rec["kwargs"].append({"symbols": symbols, "metrics": metrics})
+        return 1
+
+    monkeypatch.setattr("src.load.compute.materialize", fake_mat)
+    monkeypatch.setattr("src.load.compute.ownership_metric_ids",
+                        lambda reg=None: ["insider_buy_sell_ratio"])
 
     runtime._ingest_realtime(object(), "2026-07-31", ch_client=object())
 
     assert rec["loaded"] == ["insider_transactions"]
-    # ownership metrics are universe-wide as-of snapshots -> full materialize
-    assert rec["materialize"] == [None]
+    # scoped to ownership metric ids — never a full (symbols=None, metrics=None) pass
+    assert rec["kwargs"] == [{"symbols": None, "metrics": ["insider_buy_sell_ratio"]}]
+    assert not any(k["symbols"] is None and k["metrics"] is None for k in rec["kwargs"])
 
 
 def test_realtime_without_clickhouse_only_ingests(monkeypatch):

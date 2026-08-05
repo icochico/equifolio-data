@@ -49,8 +49,8 @@ class EdgarFundamentalsScraper(BaseScraper):
 
 
 def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] | None = None,
-                        data_dir=None, chunk_size: int = 250,
-                        keep_bronze: bool = True) -> tuple[int, list[str], dict[str, str]]:
+                        data_dir=None, chunk_size: int = 250, keep_bronze: bool = True,
+                        full_rebuild: bool = False) -> tuple[int, list[str], dict[str, str]]:
     """Batch EDGAR ingest -> financials_std silver partition.
 
     `symbols` is [{cik, ticker}]. For each, fetch companyfacts and standardize;
@@ -75,14 +75,14 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
         bronze.mkdir(parents=True, exist_ok=True)
     outdir = root / "silver" / "financials_std" / f"dt={as_of}"
     outdir.mkdir(parents=True, exist_ok=True)
-    # Only a FULL run (no watermarks -> every filer re-emitted) may rewrite the
-    # partition. An incremental run emits just the changed filers, so clearing would
-    # silently drop everything an earlier run wrote for this date.
-    incremental = bool(state)
-    if not incremental:
+    # Only an EXPLICIT full rebuild may clear the partition. This must not be
+    # inferred from `state` being empty: the real-time poller passes state={} to
+    # force a re-fetch of a handful of filers, and treating that as a full rebuild
+    # wiped the whole partition every 5 minutes. A partial run only ever ADDS parts.
+    if full_rebuild:
         for stale in outdir.glob("*.parquet"):
             stale.unlink()
-    run_tag = datetime.now(UTC).strftime("%H%M%S") if incremental else "full"
+    run_tag = "full" if full_rebuild else datetime.now(UTC).strftime("%H%M%S")
 
     rows: list[dict] = []
     changed: list[str] = []
@@ -125,7 +125,7 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
             flush()
 
     flush()
-    if parts == 0 and not incremental:
-        # a full run with nothing to emit still needs a (empty) partition to exist
+    if parts == 0 and full_rebuild:
+        # a full rebuild with nothing to emit still needs an (empty) partition
         pl.DataFrame(rows).write_parquet(outdir / "part-full-0000.parquet")
     return total, changed, new_state

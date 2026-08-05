@@ -52,6 +52,32 @@ def test_chunked_ingest_writes_multiple_parts_and_loads_as_one(tmp_path, monkeyp
     assert {t for f in files for t in pl.read_parquet(f)["symbol"]} == {f"T{i}" for i in range(5)}
 
 
+def test_partial_run_never_clears_the_partition(tmp_path, monkeypatch):
+    """The real-time poller passes state={} to force a re-fetch of a few filers.
+    That must NOT be read as 'full rebuild' — doing so wiped the whole silver
+    partition every 5 minutes, destroying a full-universe load."""
+    import polars as pl
+
+    monkeypatch.setattr("src.transform.normalize._fetch", lambda cik: _CF)
+    from src.ingest.edgar import ingest_fundamentals
+    from src.load.clickhouse import silver_files
+
+    # a full universe rebuild
+    universe = [{"cik": str(2000 + i), "ticker": f"U{i}"} for i in range(4)]
+    ingest_fundamentals(universe, "2026-08-05", state={}, data_dir=str(tmp_path),
+                        chunk_size=2, full_rebuild=True)
+    after_full = len(silver_files(str(tmp_path), "financials_std", "2026-08-05"))
+    assert after_full == 2
+
+    # a realtime-style partial run (state={} but NOT a rebuild) must only ADD
+    ingest_fundamentals([{"cik": "9999", "ticker": "RT"}], "2026-08-05", state={},
+                        data_dir=str(tmp_path))
+    files = silver_files(str(tmp_path), "financials_std", "2026-08-05")
+    assert len(files) == after_full + 1
+    syms = {s for f in files for s in pl.read_parquet(f)["symbol"]}
+    assert syms == {"U0", "U1", "U2", "U3", "RT"}   # universe survived
+
+
 def test_keep_bronze_false_skips_raw_json(tmp_path, monkeypatch):
     monkeypatch.setattr("src.transform.normalize._fetch", lambda cik: _CF)
     from src.ingest.edgar import ingest_fundamentals

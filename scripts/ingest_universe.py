@@ -48,7 +48,8 @@ def main() -> int:
 
     t0 = time.time()
     rows, changed, new_state = ingest_fundamentals(
-        syms, as_of, state=state, chunk_size=250, keep_bronze=keep_bronze)
+        syms, as_of, state=state, chunk_size=250, keep_bronze=keep_bronze,
+        full_rebuild=True)
     t_ingest = time.time() - t0
     print(f"[universe] INGEST {rows:,} rows from {len(changed):,} filers "
           f"in {t_ingest/60:.1f} min", flush=True)
