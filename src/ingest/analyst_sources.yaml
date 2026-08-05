@@ -1,0 +1,49 @@
+# Candidate sources for analyst "Leader" placements, per symbol.
+#
+# Tried in listed order; the first that returns usable HTML wins, the rest are
+# recorded as fallbacks. Kinds:
+#   vendor_hub    - a vendor page aggregating many placements (highest yield:
+#                   one CrowdStrike page carried 54 rows across 2022-2026)
+#   press_release - a single announcement (one placement)
+#   syndicated    - a third-party copy of a vendor release (Yahoo, Seeking
+#                   Alpha, PR wires). Essential for vendors whose own site
+#                   blocks automated clients.
+#
+# Verified 2026-08-05: crowdstrike.com serves the hub fine; servicenow.com
+# returns HTTP 403 site-wide to identified clients, so it needs syndicated
+# fallbacks rather than a vendor_hub.
+
+symbols:
+  CRWD:
+    - url: https://www.crowdstrike.com/en-us/why-crowdstrike/crowdstrike-industry-validation/
+      kind: vendor_hub
+
+  PANW:
+    - url: https://www.paloaltonetworks.com/company/analyst-recognition
+      kind: vendor_hub
+
+  NOW:
+    # servicenow.com blocks identified clients (403, whole site) — keep the hub
+    # listed so the outcome is recorded, but expect syndicated to carry it.
+    - url: https://www.servicenow.com/company/analyst-reports.html
+      kind: vendor_hub
+
+  CRM:
+    - url: https://www.salesforce.com/company/analyst-reports/
+      kind: vendor_hub
+
+  MSFT:
+    - url: https://news.microsoft.com/analyst-reports/
+      kind: vendor_hub
+
+  ZS:
+    - url: https://www.zscaler.com/company/analyst-recognition
+      kind: vendor_hub
+
+  SNOW:
+    - url: https://www.snowflake.com/en/why-snowflake/analyst-reports/
+      kind: vendor_hub
+
+  DDOG:
+    - url: https://www.datadoghq.com/analyst-reports/
+      kind: vendor_hub

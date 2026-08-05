@@ -3,7 +3,7 @@
          ClickHouse claims 80% of the whole machine and then competes with every
          other container for it — on a shared box it hits its own limit and dies
          mid-job. Keep this below the service's mem_limit in docker-compose. -->
-    <max_server_memory_usage>3221225472</max_server_memory_usage>  <!-- 3 GiB -->
+    <max_server_memory_usage>4831838208</max_server_memory_usage>  <!-- 4.5 GiB -->
     <mark_cache_size>268435456</mark_cache_size>                  <!-- 256 MiB -->
 
     <!-- NB: don't shrink background_pool_size here. It must satisfy
