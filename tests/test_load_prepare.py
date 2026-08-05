@@ -38,6 +38,20 @@ def test_prepare_aligns_to_dest_order_drops_extras_coerces_dates():
     assert rows[1] == ["BBB", date(2025, 9, 30), 2.0]
 
 
+def test_coerce_fills_nulls_for_non_nullable_columns():
+    # a Form 4 gift/vesting has no price -> None into a plain Float64 would raise
+    assert _coerce("Float64")(None) == 0.0
+    assert _coerce("UInt64")(None) == 0
+    assert _coerce("LowCardinality(String)")(None) == ""
+    assert _coerce("Date")(None) is None            # dates stay None (no sane default)
+    # Nullable columns keep their None
+    assert _coerce("Nullable(Float64)")(None) is None
+    assert _coerce("Nullable(String)")(None) is None
+    # real values still pass through / parse
+    assert _coerce("Float64")(1.5) == 1.5
+    assert _coerce("Nullable(Date)")("2025-12-31") == date(2025, 12, 31)
+
+
 def test_prepare_errors_when_no_columns_overlap():
     with pytest.raises(ValueError):
         _prepare(pa.table({"foo": [1]}), [("bar", "Float64")])

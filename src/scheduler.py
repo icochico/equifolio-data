@@ -158,7 +158,20 @@ if __name__ == "__main__":  # pragma: no cover
         from src.runtime import default_runners, pg_recorder, unwired_jobs
 
         conn = pg.connect()
-        runners = default_runners(pg_conn=conn)  # ch_client wired when serving layer is up
+        # Connect to ClickHouse so load/compute run too; without it the pipeline
+        # would ingest but never reach the serving layer. Optional so an
+        # ingest-only deployment still starts.
+        ch = None
+        try:
+            from src.cli import _ch_client
+
+            ch = _ch_client()
+            ch.query("SELECT 1")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[scheduler] ClickHouse unavailable ({str(exc).splitlines()[0][:80]}); "
+                  "load/compute jobs disabled")
+            ch = None
+        runners = default_runners(pg_conn=conn, ch_client=ch)
         unwired = unwired_jobs(runners)
         if unwired:
             print(f"[scheduler] scheduled but not yet wired (skipped): {unwired}")

@@ -30,14 +30,40 @@ def silver_file(data_dir: str, dataset: str, date: str) -> Path:
 
 
 def _coerce(ch_type: str):
-    """Return a converter for one ClickHouse column type (dates from strings)."""
-    if ch_type.startswith("DateTime"):
-        return lambda v: v if v is None or isinstance(v, datetime) \
-            else datetime.fromisoformat(str(v).replace("Z", "").strip())
-    if ch_type.startswith("Date"):
-        return lambda v: v if v is None or isinstance(v, date) \
-            else date.fromisoformat(str(v)[:10])
-    return lambda v: v
+    """Return a converter for one ClickHouse column type.
+
+    Besides parsing dates from strings, this fills nulls for NON-nullable
+    destination columns: a source can legitimately omit a value (a Form 4 gift or
+    vesting has no price), but inserting None into a plain Float64/Int/String
+    raises. Nullable(...) columns keep their None.
+    """
+    nullable = ch_type.startswith("Nullable")
+    inner = ch_type[9:-1] if nullable else ch_type
+
+    if inner.startswith("DateTime"):
+        def conv(v):
+            if v is None or isinstance(v, datetime):
+                return v
+            return datetime.fromisoformat(str(v).replace("Z", "").strip())
+    elif inner.startswith("Date"):
+        def conv(v):
+            if v is None or isinstance(v, date):
+                return v
+            return date.fromisoformat(str(v)[:10])
+    else:
+        def conv(v):
+            return v
+
+    if nullable:
+        return conv
+
+    if inner.startswith(("Float", "Decimal")):
+        return lambda v: 0.0 if v is None else conv(v)
+    if inner.startswith(("Int", "UInt")):
+        return lambda v: 0 if v is None else conv(v)
+    if "String" in inner:
+        return lambda v: "" if v is None else conv(v)
+    return conv
 
 
 def _prepare(arrow_tbl, dest_schema: list[tuple[str, str]]) -> tuple[list[str], list[list]]:
