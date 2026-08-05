@@ -8,6 +8,7 @@ polars is imported lazily (only at parse/write) so the module stays import-light
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -74,8 +75,14 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
         bronze.mkdir(parents=True, exist_ok=True)
     outdir = root / "silver" / "financials_std" / f"dt={as_of}"
     outdir.mkdir(parents=True, exist_ok=True)
-    for stale in outdir.glob("*.parquet"):   # rewrite the partition from scratch
-        stale.unlink()
+    # Only a FULL run (no watermarks -> every filer re-emitted) may rewrite the
+    # partition. An incremental run emits just the changed filers, so clearing would
+    # silently drop everything an earlier run wrote for this date.
+    incremental = bool(state)
+    if not incremental:
+        for stale in outdir.glob("*.parquet"):
+            stale.unlink()
+    run_tag = datetime.now(UTC).strftime("%H%M%S") if incremental else "full"
 
     rows: list[dict] = []
     changed: list[str] = []
@@ -87,7 +94,7 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
         nonlocal rows, total, parts
         if not rows:
             return
-        pl.DataFrame(rows).write_parquet(outdir / f"part-{parts:04d}.parquet")
+        pl.DataFrame(rows).write_parquet(outdir / f"part-{run_tag}-{parts:04d}.parquet")
         total += len(rows)
         parts += 1
         rows = []
@@ -118,6 +125,7 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
             flush()
 
     flush()
-    if parts == 0:  # nothing ingested: leave an empty partition the loader can skip
-        pl.DataFrame(rows).write_parquet(outdir / "part-0000.parquet")
+    if parts == 0 and not incremental:
+        # a full run with nothing to emit still needs a (empty) partition to exist
+        pl.DataFrame(rows).write_parquet(outdir / "part-full-0000.parquet")
     return total, changed, new_state

@@ -78,6 +78,10 @@ services:
     command: uvicorn src.api.main:app --host 0.0.0.0 --port 8000
     env_file: [.env]
     environment: *app-env
+    # The API reads the silver lake (load/compute triggered via admin or a CLI exec),
+    # so it must share the same DATA_DIR as the scheduler. Without this the path is
+    # container-local: writes vanish when the container is recreated.
+    volumes: ["./data:/app/data"]
     ports: ["${API_HOST_PORT:-8000}:8000"]
     healthcheck:
       test: ["CMD", "python", "-c",
