@@ -125,6 +125,26 @@ def build_valuation_grid(client) -> None:
     client.command(f"CREATE OR REPLACE VIEW fundamentals_snapshot AS {_fundamentals_snapshot_sql()}")
 
 
+def _metric_select(mid: str, reg: R.Registry, producer: str, as_of: str) -> str | None:
+    """The SELECT that yields one metric's rows in metric_values column order.
+
+    Kept separate from the INSERT so many metrics can share a single insert: one
+    INSERT per metric meant ~6,400 tiny inserts for a universe compute, and the
+    resulting thousands of parts produced a merge too large to complete."""
+    ins = _insert_metric(mid, reg, producer, as_of)
+    if ins is None:
+        return None
+    body = ins.split("\n", 1)[1]                     # drop the INSERT INTO ... line
+    return body.replace(_INSERT_SETTINGS, "")        # settings belong on the insert
+
+
+def _combined_insert(selects: list[str]) -> str:
+    """One INSERT feeding many metric SELECTs via UNION ALL — far fewer parts."""
+    return ("INSERT INTO metric_values (symbol, metric, dt, period_type, value)\n"
+            + "\nUNION ALL\n".join(f"SELECT * FROM (\n{s}\n)" for s in selects)
+            + _INSERT_SETTINGS)
+
+
 def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str) -> str | None:
     if reg.metrics[mid].source_inputs():
         # ownership aggregations (13F/Form4/13D-G): PIT-bound to as_of. Institutional
@@ -201,7 +221,8 @@ def ownership_metric_ids(reg: R.Registry | None = None) -> list[str]:
 
 
 def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
-                *, symbols=None, metrics=None, batch_size: int = 400) -> int:
+                *, symbols=None, metrics=None, batch_size: int = 400,
+                metrics_per_insert: int = 25) -> int:
     """(Re)compute metrics + scores into metric_values.
 
     Scope, narrowest first:
@@ -253,6 +274,22 @@ def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
         except Exception as exc:  # noqa: BLE001 - isolate one metric's failure
             failures.append((mid, str(exc).splitlines()[0][:120]))
 
+    def _run_group(mids: list[str]) -> None:
+        """Insert a group of metrics in ONE statement. On failure, retry them
+        individually so a single bad metric doesn't cost the whole group."""
+        pairs = [(m, _metric_select(m, reg, plan[m]["producer"], as_of)) for m in mids]
+        pairs = [(m, s) for m, s in pairs if s is not None]
+        if not pairs:
+            return
+        try:
+            client.command(_combined_insert([s for _, s in pairs]))
+            produced.update(m for m, _ in pairs)
+        except Exception:  # noqa: BLE001 - fall back to per-metric isolation
+            for m, _ in pairs:
+                ins = _insert_metric(m, reg, plan[m]["producer"], as_of)
+                if ins is not None:
+                    _run(m, ins)
+
     # Metrics that read a shared table directly (not the symbol-scoped views) run
     # once, over the whole universe: ownership gold tables, and Tier-2 valuation
     # (eod_bars ASOF fundamentals_snapshot). Everything else is batched by symbol.
@@ -263,20 +300,18 @@ def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
     batched = [m for m in order if m not in score_ids and not _runs_once(m)]
     once = [m for m in order if m not in score_ids and _runs_once(m)]
 
-    # per-symbol metrics, one symbol batch at a time (bounded memory)
+    # per-symbol metrics, one symbol batch at a time (bounded memory), and within a
+    # batch grouped into few large inserts (bounded PART COUNT — thousands of tiny
+    # inserts created merges too big to complete).
     for batch in _chunks(targets, batch_size):
         build_views(client, reg, symbols=batch)
-        for mid in batched:
-            ins = _insert_metric(mid, reg, plan[mid]["producer"], as_of)
-            if ins is not None:
-                _run(mid, ins)
+        for group in _chunks(batched, metrics_per_insert):
+            _run_group(group)
 
     # once-metrics read shared tables directly -> full-universe views, run once
     build_valuation_grid(client)
-    for mid in once:
-        ins = _insert_metric(mid, reg, plan[mid]["producer"], as_of)
-        if ins is not None:
-            _run(mid, ins)
+    for group in _chunks(once, metrics_per_insert):
+        _run_group(group)
 
     # cross-sectional scores over the full metric_values
     for sid in pctile:
