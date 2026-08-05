@@ -28,7 +28,11 @@ services:
     volumes:
       - clickhouse_data:/var/lib/clickhouse
       - ./deploy/clickhouse/low-mem.xml:/etc/clickhouse-server/config.d/low-mem.xml:ro
+      - ./deploy/clickhouse/users-low-mem.xml:/etc/clickhouse-server/users.d/low-mem.xml:ro
     ulimits: { nofile: { soft: 262144, hard: 262144 } }
+    # Hard container ceiling above max_server_memory_usage (3 GiB) so ClickHouse
+    # self-limits and errors gracefully instead of being OOM-killed by the host.
+    mem_limit: ${CLICKHOUSE_MEM_LIMIT:-4g}
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:8123/ping"]
       interval: 10s

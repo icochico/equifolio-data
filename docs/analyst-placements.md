@@ -1,0 +1,192 @@
+# Analyst Leader Placements — source plan
+
+Dataset: for each company, the market categories in which leading analyst firms
+(Gartner, Forrester, Omdia, IDC, ISG, KuppingerCole) named it a **Leader**, by
+year. Consumed by `stock-comparison-api` to render a "Research" tab showing
+whether a company is becoming more or less of a market leader over time.
+
+## Why this is a scraper problem, not an API problem
+
+None of the six firms exposes a public API — the reports *are* the subscription
+product, and Gartner restricts reuse of Magic Quadrant content and marks. Two
+fallbacks were tested and rejected:
+
+- **Financial news feeds**: 0 hits for placement language across ~1,200 articles
+  covering 5 large enterprise vendors (NOW, CRM, MSFT, PANW, CRWD) over 30 days.
+  These announcements go out on PR wires and vendor sites, not stock-news feeds.
+- **LLM recall** ("which categories did X lead in 2023?"): unacceptable
+  fabrication risk for a dataset whose whole purpose is exact counts.
+
+What *is* public: vendors publicise these placements themselves — being named a
+Leader is a marketing event. The data exists as unstructured text on vendor
+sites, press releases and syndicated copies. So this is an **extraction**
+pipeline: fetch real documents, extract structured rows from them, keep a
+citation for every row.
+
+## Prototype results (measured, 2026-08-05)
+
+Run against live sources before writing this plan.
+
+**Vendor "analyst recognition" hub pages are the highest-yield source.** One
+fetch of CrowdStrike's industry-validation page yielded **54 structured rows
+spanning 2022–2026**, each with firm, category, year and tier. That single page
+covers five years of history — which removes the historical-backfill problem
+that would otherwise sink this dataset.
+
+Extraction quality was good, including on the part that matters most: it
+correctly distinguished **non-Leader tiers** that must not be counted —
+Gartner *Visionary* (SIEM 2025), Forrester *Strong Performer* (Unified VM 2025),
+IDC *Major Player* (SIEM 2024).
+
+Filtering that page to the six in-scope firms and Leader-tier only gives a
+directly plottable series:
+
+| Year | Leader categories |
+|---|---|
+| 2023 | 2 |
+| 2024 | 7 |
+| 2025 | 6 |
+| 2026 | 4 (partial year) |
+
+**Not every vendor hub is reachable.** servicenow.com returns **HTTP 403
+site-wide** (bot protection) — both the index and individual report pages. The
+fallback works: search-result snippets and syndicated copies (Yahoo Finance,
+Seeking Alpha, PR wires, partner blogs) carried the same placements in readable
+form. So the fetch layer needs several source types per company, not one.
+
+### Consequences for the design
+
+1. **Firm filtering is mandatory.** Hub pages mix in out-of-scope evaluators —
+   Frost & Sullivan, GigaOm, AV-Test, SE Labs, AV-Comparatives, MITRE. Keep an
+   explicit allow-list; store the rest but exclude from counts.
+2. **Gartner Peer Insights "Customers' Choice" must be excluded.** It is a
+   review-based award, not a Magic Quadrant. The CrowdStrike page carried five
+   of them; counting them would inflate the number badly.
+3. **Category normalisation is the real engineering.** Observed on one page:
+   - `Magic Quadrant—Endpoint Protection Platforms` vs `Endpoint Protection Platforms`
+   - `Managed Detection and Response Services Wave` vs `Managed Detection and Response Wave`
+   - regional variants: `MDR Services` vs `MDR Services in Europe`
+   Since the unit is **distinct categories per year**, a bad normaliser directly
+   distorts the headline number.
+4. **Coverage is self-selecting.** Companies that publicise get counted; a quiet
+   leader does not. The consumer UI should say so.
+
+## Architecture
+
+Follows the existing medallion model; nothing new operationally.
+
+```
+vendor hub pages ─┐
+press releases    ├─▶ bronze (raw HTML/JSON, immutable)
+syndicated copies ─┘        │
+                            ▼
+                     LLM extraction  ──▶ silver/analyst_placements/dt=…/*.parquet
+                     (reads the fetched        │
+                      document, never recalls) ▼
+                                        ClickHouse analyst_placements
+                                               │
+                                    FastAPI /research/{symbol}
+                                               │
+                                    stock-comparison-api Research tab
+```
+
+The LLM step is **extraction from a document in hand**, not recall — ordinary
+information extraction, with the source URL retained per row. Rows below a
+confidence threshold land in a review queue rather than the served table.
+
+### Bronze
+
+`data/bronze/analyst/{source_kind}/dt=YYYY-MM-DD/{symbol}__{sha1(url)}.html`
+where `source_kind ∈ {vendor_hub, press_release, syndicated}`. Raw response
+bytes plus a sidecar `.meta.json` (url, status, fetched_at, symbol).
+
+### Silver — `analyst_placements`
+
+| column | type | notes |
+|---|---|---|
+| `symbol` | str | resolved via the existing symbol master |
+| `company_name` | str | as it appeared in the source |
+| `firm` | str | normalised: Gartner / Forrester / Omdia / IDC / ISG / KuppingerCole / other |
+| `report_type` | str | Magic Quadrant / Wave / MarketScape / Provider Lens / Leadership Compass / Peer Insights / other |
+| `category_raw` | str | verbatim from the source |
+| `category` | str | normalised (see below) |
+| `year` | int32 | report year |
+| `tier` | str | Leader / Visionary / Challenger / Niche / Strong Performer / Major Player / Contender / other |
+| `is_leader` | bool | `tier` is a leader-equivalent **and** `report_type` is a ranked evaluation (excludes Peer Insights) |
+| `region` | str | `global` unless the source names one |
+| `source_url` | str | required — no row without a citation |
+| `source_kind` | str | vendor_hub / press_release / syndicated |
+| `confidence` | float32 | extractor confidence |
+| `extracted_at` | datetime | |
+
+Partitioned by `dt`; `ReplacingMergeTree` on
+`(symbol, firm, category, year, region)` so re-runs are idempotent.
+
+### Category normalisation
+
+The step that decides whether the headline number is right.
+
+1. Strip report-type prefixes/suffixes (`Magic Quadrant—`, `… Wave`, `… Radar`,
+   `… MarketScape`, `… Leadership Compass`).
+2. Strip scope qualifiers into `region` (`Worldwide`, `in Europe`, `Global`,
+   `for Enterprise`).
+3. Expand known acronyms against a maintained map (`EPP` → Endpoint Protection
+   Platforms, `CNAPP`, `ITSM`, `MDR`, `XDR`, `SIEM`, `AIOps`, …).
+4. Map to a canonical slug via an explicit YAML alias table checked into the
+   repo — **not** fuzzy matching, so the mapping is reviewable and diffable.
+5. Anything unmapped goes to the review queue rather than silently becoming its
+   own category (which would inflate counts).
+
+### Serving
+
+`GET /research/{symbol}` → per-year Leader counts from the first year with any
+lead, the known categories per year, contributing firms, and coverage metadata
+(`sources_used`, `last_refreshed`). `stock-comparison-api` already renders this
+shape; it currently reads its own curated SQLite tables and would switch to this
+endpoint behind its existing cache, keeping the local tables as fallback.
+
+## Universe
+
+Not the full 15k symbols — analyst quadrants only cover enterprise B2B
+technology. Realistic addressable set is **~300–800 public companies**, of which
+**~150–300** will have a multi-year series worth plotting. Target list: software
+/ IT-services / semiconductor / cybersecurity constituents (e.g. IGV, XLK, and
+hand-added names), stored as a seed list and expanded as hits are found.
+
+## Effort
+
+Revised **down** after the prototype: the hub-page yield removes most of the
+backfill cost.
+
+| Phase | Work | Estimate |
+|---|---|---|
+| 1 | Hub discovery + fetch (bronze), incl. 403/bot-block fallbacks | 3–4 days |
+| 2 | LLM extraction + schema validation + confidence scoring | 3–4 days |
+| 3 | Category normaliser + alias table + review queue | 3–5 days |
+| 4 | Silver → ClickHouse DDL → `/research` route | 2 days |
+| 5 | `stock-comparison-api` consumer (no integration exists today) | 1 day |
+| 6 | Seed universe run + accuracy spot-check | 2–3 days |
+| | **Total** | **~2.5–3.5 weeks** |
+
+Ongoing: **~2–4 hrs/week** clearing the review queue and adding aliases; a
+quarterly refresh cadence is sufficient since reports publish on annual cycles.
+
+## Risks
+
+| Risk | Mitigation |
+|---|---|
+| Bot protection (ServiceNow 403, confirmed) | Multiple source kinds per company; syndicated copies; browser-like headers; accept partial coverage rather than scraping aggressively |
+| Category normalisation errors distort counts | Explicit reviewable alias table; unmapped → review queue, never auto-created |
+| Peer Insights / non-ranked awards inflating counts | `is_leader` requires a ranked `report_type`; Peer Insights excluded by rule |
+| Extraction drift on unusual page layouts | Confidence threshold + review queue; bronze is immutable so any row is re-derivable |
+| Legal | Store the *fact* of a placement with a citation to the vendor's own announcement — public news they promote. Never reproduce report content, scores or quadrant graphics |
+| Self-selecting coverage | Surface `sources_used` / coverage caveat in the consuming UI |
+
+## Open decisions
+
+1. Refresh cadence — quarterly is proposed; monthly costs more LLM calls for
+   little gain given annual report cycles.
+2. Whether to store and expose non-Leader tiers (useful context: "Visionary in
+   SIEM"), or keep the dataset Leader-only.
+3. Whether `stock-comparison-api` proxies this endpoint or replicates the table
+   locally for offline resilience.

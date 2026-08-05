@@ -66,6 +66,22 @@ def _coerce(ch_type: str):
     return conv
 
 
+# ClickHouse Date supports 1970-01-01 .. 2149-06-06. At universe scale a few
+# filings carry periods outside that (ancient or mis-tagged), and one bad value
+# fails the whole insert — so those rows are dropped rather than clamped, which
+# would invent a fake period.
+_CH_DATE_MIN = date(1970, 1, 1)
+_CH_DATE_MAX = date(2149, 6, 6)
+
+
+def _date_ok(v) -> bool:
+    if v is None:
+        return True
+    if isinstance(v, datetime):
+        v = v.date()
+    return isinstance(v, date) and _CH_DATE_MIN <= v <= _CH_DATE_MAX
+
+
 def _prepare(arrow_tbl, dest_schema: list[tuple[str, str]]) -> tuple[list[str], list[list]]:
     """Align an Arrow table to the destination (name, ch_type) schema.
 
@@ -79,9 +95,14 @@ def _prepare(arrow_tbl, dest_schema: list[tuple[str, str]]) -> tuple[list[str], 
         raise ValueError("no overlapping columns between silver file and destination table")
     names = [n for n, _ in cols]
     convs = [_coerce(t) for _, t in cols]
+    date_idx = [i for i, (_, t) in enumerate(cols) if "Date" in t]
     data = arrow_tbl.select(names).to_pydict()
     n = arrow_tbl.num_rows
-    rows = [[convs[c](data[names[c]][i]) for c in range(len(names))] for i in range(n)]
+    rows = []
+    for i in range(n):
+        row = [convs[c](data[names[c]][i]) for c in range(len(names))]
+        if all(_date_ok(row[c]) for c in date_idx):
+            rows.append(row)
     return names, rows
 
 

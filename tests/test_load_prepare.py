@@ -52,6 +52,20 @@ def test_coerce_fills_nulls_for_non_nullable_columns():
     assert _coerce("Nullable(Date)")("2025-12-31") == date(2025, 12, 31)
 
 
+def test_prepare_drops_rows_with_out_of_range_dates():
+    """ClickHouse Date is 1970..2149; one bad value fails the whole insert, so at
+    universe scale those rows are dropped rather than sinking the batch."""
+    tbl = pa.table({
+        "symbol": ["OK", "ANCIENT", "FUTURE"],
+        "period_end": ["2025-12-31", "1830-06-30", "2200-01-01"],
+        "value": [1.0, 2.0, 3.0],
+    })
+    dest = [("symbol", "String"), ("period_end", "Date"), ("value", "Float64")]
+    names, rows = _prepare(tbl, dest)
+    assert names == ["symbol", "period_end", "value"]
+    assert [r[0] for r in rows] == ["OK"]      # both out-of-range rows dropped
+
+
 def test_prepare_errors_when_no_columns_overlap():
     with pytest.raises(ValueError):
         _prepare(pa.table({"foo": [1]}), [("bar", "Float64")])
