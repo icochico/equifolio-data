@@ -44,7 +44,11 @@ def _in_clause(symbols) -> str:
 
 def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
     facts = list(reg.facts)
-    cols = ",\n".join(f"    anyIf(v, field = '{f}') AS {f}" for f in facts)
+    # anyIfOrNull, NOT anyIf: with no matching row anyIf returns the type default
+    # (0.0), which silently turns a MISSING fact into a ZERO fact — breaking
+    # coalesce chains (`gross_profit ?? revenue - cost_of_revenue` picks the 0) and
+    # reporting unknowns as real values. OrNull yields NULL so the metric is NULL.
+    cols = ",\n".join(f"    anyIfOrNull(v, field = '{f}') AS {f}" for f in facts)
     return (
         "SELECT symbol, period_end, period_type,\n" + cols + "\n"
         "FROM (\n"
@@ -89,7 +93,7 @@ _SNAP_Q_FIELDS = ["shares_diluted", "debt_current", "debt_noncurrent", "cash_and
 
 
 def _fundamentals_snapshot_sql() -> str:
-    q_cols = ",\n".join(f"    anyIf(v, field = '{f}') AS {f}" for f in _SNAP_Q_FIELDS)
+    q_cols = ",\n".join(f"    anyIfOrNull(v, field = '{f}') AS {f}" for f in _SNAP_Q_FIELDS)
     ttm = ",\n".join(f"    sum({expr}) OVER w4 AS {name}" for name, expr in _SNAP_TTM.items())
     return (
         "SELECT symbol, filed, period_end,\n"
@@ -169,7 +173,8 @@ def _insert_score(sid: str, reg: R.Registry) -> str:
 
 
 def _scores_wide_sql(pctile_scores: list[str]) -> str:
-    cols = ",\n".join(f"    anyIf(value, metric = '{s}') AS {s}" for s in pctile_scores)
+    # OrNull so a company missing a sub-score doesn't get a phantom 0 averaged in
+    cols = ",\n".join(f"    anyIfOrNull(value, metric = '{s}') AS {s}" for s in pctile_scores)
     ids = ", ".join(f"'{s}'" for s in pctile_scores)
     return (f"SELECT symbol, dt,\n{cols}\nFROM metric_values "
             f"WHERE metric IN ({ids})\nGROUP BY symbol, dt")

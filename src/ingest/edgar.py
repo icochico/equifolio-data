@@ -48,13 +48,21 @@ class EdgarFundamentalsScraper(BaseScraper):
 
 
 def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] | None = None,
-                        data_dir=None) -> tuple[int, list[str], dict[str, str]]:
-    """Batch EDGAR ingest -> ONE combined financials_std silver partition.
+                        data_dir=None, chunk_size: int = 250,
+                        keep_bronze: bool = True) -> tuple[int, list[str], dict[str, str]]:
+    """Batch EDGAR ingest -> financials_std silver partition.
 
     `symbols` is [{cik, ticker}]. For each, fetch companyfacts and standardize;
     include a company ONLY if its latest filing is newer than `state[ticker]`
-    (change detection -> incremental load + compute). Returns
-    (row_count, changed_symbols, new_state {ticker: latest_filed})."""
+    (change detection -> incremental load + compute).
+
+    Rows are flushed to `part-NNNN.parquet` every `chunk_size` companies so memory
+    stays bounded — a full ~10k-symbol universe would otherwise hold millions of
+    row dicts (multiple GB) before the single write. `keep_bronze=False` skips
+    persisting the raw companyfacts JSON (~1.7MB/company, ~17GB per universe run)
+    for disk-constrained hosts.
+
+    Returns (row_count, changed_symbols, new_state {ticker: latest_filed})."""
     import os
 
     import polars as pl
@@ -62,20 +70,39 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
     state = state or {}
     root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
     bronze = root / "bronze" / "edgar" / "financials_std" / f"dt={as_of}"
-    bronze.mkdir(parents=True, exist_ok=True)
+    if keep_bronze:
+        bronze.mkdir(parents=True, exist_ok=True)
+    outdir = root / "silver" / "financials_std" / f"dt={as_of}"
+    outdir.mkdir(parents=True, exist_ok=True)
+    for stale in outdir.glob("*.parquet"):   # rewrite the partition from scratch
+        stale.unlink()
 
     rows: list[dict] = []
     changed: list[str] = []
     new_state: dict[str, str] = {}
-    for s in symbols:
+    total = 0
+    parts = 0
+
+    def flush() -> None:
+        nonlocal rows, total, parts
+        if not rows:
+            return
+        pl.DataFrame(rows).write_parquet(outdir / f"part-{parts:04d}.parquet")
+        total += len(rows)
+        parts += 1
+        rows = []
+
+    for i, s in enumerate(symbols, 1):
         cik = str(s["cik"]).zfill(10)
         tkr = str(s["ticker"]).upper()
         try:
             cf = normalize._fetch(cik)
         except Exception:  # noqa: BLE001 - one company's fetch failure isn't fatal
             continue
-        (bronze / f"CIK{cik}.json").write_text(json.dumps(cf))
+        if keep_bronze:
+            (bronze / f"CIK{cik}.json").write_text(json.dumps(cf))
         std = normalize.standardize_company(cf)
+        del cf                                  # release the (large) raw payload
         if not std:
             continue
         max_filed = max((r["filed"] for r in std if r.get("filed")), default="")
@@ -87,8 +114,10 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
         changed.append(tkr)
         if max_filed:
             new_state[tkr] = max_filed
+        if i % chunk_size == 0:
+            flush()
 
-    out = root / "silver" / "financials_std" / f"dt={as_of}" / "data.parquet"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    pl.DataFrame(rows).write_parquet(out)
-    return len(rows), changed, new_state
+    flush()
+    if parts == 0:  # nothing ingested: leave an empty partition the loader can skip
+        pl.DataFrame(rows).write_parquet(outdir / "part-0000.parquet")
+    return total, changed, new_state

@@ -19,7 +19,8 @@ CORE = [
 
 
 def financials_q_sql(parquet_glob: str, symbol_literal: str, period_type: str = "quarterly") -> str:
-    cols = ",\n".join(f"  anyIf(value, field = '{f}') AS {f}" for f in CORE)
+    # OrNull: anyIf returns 0.0 for a missing fact, which reads as a real zero
+    cols = ",\n".join(f"  anyIfOrNull(value, field = '{f}') AS {f}" for f in CORE)
     return (
         f"SELECT '{symbol_literal}' AS symbol, period_end,\n{cols}\n"
         f"FROM file('{parquet_glob}', 'Parquet')\n"

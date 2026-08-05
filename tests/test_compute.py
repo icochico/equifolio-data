@@ -140,6 +140,44 @@ def test_materialize_produces_metrics_and_scores():
     assert int(q("SELECT count(*) FROM metric_values WHERE metric='market_cap'")) == 2
 
 
+def test_missing_fact_is_null_not_zero():
+    """A fact the filer didn't report must be NULL, never 0.
+
+    ClickHouse's anyIf returns the type default (0.0) when no row matches, which
+    silently turned a MISSING fact into a ZERO fact: it broke coalesce chains
+    (gross_profit ?? revenue - cost_of_revenue picked the phantom 0, so
+    gross_margin came out 0% instead of ~55%) and reported unknowns as real values.
+    """
+    from chdb import session as chs
+
+    sess = chs.Session()
+    for ddl in _DDL:
+        sess.query(ddl)
+    # a filer reporting revenue + cost_of_revenue but NO gross_profit and NO
+    # operating_cash_flow/capex (exactly SPCX's Q2-2026 shape)
+    vals = []
+    for q in QUARTERS:
+        for field, v in (("revenue", 1000), ("cost_of_revenue", 400),
+                         ("net_income", 100), ("total_assets", 5000),
+                         ("stockholders_equity", 2000)):
+            vals.append(f"('ZZZ','{q}','quarterly','{field}',{v},'{q}')")
+    sess.query("INSERT INTO financials_std VALUES " + ",".join(vals))
+    compute.materialize(_Client(sess))
+
+    def q(sql: str) -> str:
+        return str(sess.query(sql, "CSV")).strip()
+
+    # gross_profit is absent -> the coalesce must fall through to revenue - cost
+    assert float(q("SELECT round(value,1) FROM metric_values WHERE metric='gross_profit_calc' "
+                   "AND symbol='ZZZ' ORDER BY dt DESC LIMIT 1")) == 600.0
+    assert float(q("SELECT round(value,1) FROM metric_values WHERE metric='gross_margin' "
+                   "AND symbol='ZZZ' ORDER BY dt DESC LIMIT 1")) == 60.0
+
+    # operating_cash_flow/capex absent -> free_cash_flow must be ABSENT, not 0
+    assert q("SELECT count() FROM metric_values WHERE metric='free_cash_flow' "
+             "AND symbol='ZZZ'") == "0"
+
+
 def test_batching_and_incremental_refresh():
     from chdb import session as chs
 
