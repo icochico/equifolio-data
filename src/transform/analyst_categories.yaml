@@ -1,0 +1,52 @@
+# Category aliases -> canonical name.
+#
+# The dataset counts DISTINCT categories per year, so this table moves the
+# headline number directly: if "Endpoint Protection" and "Endpoint Protection
+# Platforms" don't collapse, a company appears to lead two markets instead of
+# one. Kept as explicit data (not fuzzy matching) so every merge is reviewable
+# in a diff.
+#
+# Keys are matched case-insensitively after normalisation. Add an alias only
+# when the two names genuinely denote the same market.
+
+aliases:
+  # Endpoint
+  endpoint protection: Endpoint Protection Platforms
+  endpoint protection platform: Endpoint Protection Platforms
+  epp: Endpoint Protection Platforms
+  endpoint security: Endpoint Protection Platforms
+
+  # Detection & response
+  extended detection and response platforms: Extended Detection and Response
+  managed detection and response services: Managed Detection and Response
+  mdr services: Managed Detection and Response
+  endpoint detection and response: Endpoint Detection and Response
+
+  # Cloud
+  cloud-native application protection platform: Cloud-Native Application Protection Platforms
+  cloud native application protection platforms: Cloud-Native Application Protection Platforms
+  cloud workload protection platform: Cloud Workload Protection Platforms
+  cloud workload security: Cloud Workload Protection Platforms
+  cloud / application runtime security: Cloud and Application Runtime Security
+  cloud/application runtime security: Cloud and Application Runtime Security
+
+  # Security ops
+  security information and event management: Security Information and Event Management
+  siem for enterprise: Security Information and Event Management
+  cyberthreat intelligence: Cyberthreat Intelligence Technologies
+  external threat intelligence services: Cyberthreat Intelligence Technologies
+  attack surface management solutions: Attack Surface Management
+  external attack surface management: Attack Surface Management
+  unified vulnerability management solutions: Unified Vulnerability Management
+  cybersecurity incident response services: Incident Response
+  identity threat detection and response: Identity Threat Detection and Response
+
+  # ITSM / platform (ServiceNow-shaped markets)
+  ai applications in itsm: AI Applications in ITSM
+  it service management platforms: IT Service Management
+  itsm: IT Service Management
+  enterprise low-code application platforms: Enterprise Low-Code Application Platforms
+  low-code application platforms: Enterprise Low-Code Application Platforms
+  low-code application platforms for professional developers: Enterprise Low-Code Application Platforms
+  customer service solutions: Customer Service Management
+  crm customer engagement center: Customer Relationship Management
