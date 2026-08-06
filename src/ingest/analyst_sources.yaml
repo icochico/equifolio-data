@@ -19,8 +19,10 @@ symbols:
       kind: vendor_hub
 
   PANW:
-    - url: https://www.paloaltonetworks.com/company/analyst-recognition
+    - url: https://www.paloaltonetworks.com/about-us/awards
       kind: vendor_hub
+    - url: https://www.paloaltonetworks.com/blog/tag/gartner-magic-quadrant/
+      kind: press_release
 
   NOW:
     # servicenow.com blocks identified clients (403, whole site) — keep the hub
@@ -36,14 +38,10 @@ symbols:
     - url: https://news.microsoft.com/analyst-reports/
       kind: vendor_hub
 
-  ZS:
-    - url: https://www.zscaler.com/company/analyst-recognition
-      kind: vendor_hub
-
-  SNOW:
-    - url: https://www.snowflake.com/en/why-snowflake/analyst-reports/
-      kind: vendor_hub
-
-  DDOG:
-    - url: https://www.datadoghq.com/analyst-reports/
-      kind: vendor_hub
+# Every URL above was fetched and confirmed to return a real document (or, for
+# NOW, a confirmed 403) on 2026-08-05. Do not add a symbol on a guessed URL —
+# ZS, SNOW and DDOG were initially added on plausible-looking paths and all
+# three returned 404. Verify with:
+#   python -c "from src.ingest.analyst import AnalystSourceScraper as S, SourceCandidate as C; \
+#              print(S('TICK',[C('https://…','vendor_hub')]).fetch('YYYY-MM-DD'))"
+# then read the manifest before committing the entry.
