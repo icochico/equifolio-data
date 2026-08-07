@@ -34,9 +34,10 @@ symbols:
     - url: https://www.salesforce.com/company/analyst-reports/
       kind: vendor_hub
 
-  MSFT:
-    - url: https://news.microsoft.com/analyst-reports/
-      kind: vendor_hub
+  # MSFT is intentionally absent: news.microsoft.com/analyst-reports/ returns 200
+  # but serves the Microsoft Source news index — zero mentions of "Leader" or
+  # any analyst firm. A 200 is not evidence a page is the right page; check the
+  # extracted text before registering a hub.
 
 # Every URL above was fetched and confirmed to return a real document (or, for
 # NOW, a confirmed 403) on 2026-08-05. Do not add a symbol on a guessed URL —
