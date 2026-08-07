@@ -133,7 +133,7 @@ _CATEGORY_STOP = re.compile(
     r"(?:[“”\"]"                       # a pull-quote starts the next block
     r"|\s(?:named|names|recognized|positioned|placed|download|learn\s+more|read\s+the"
     r"|see\s+why|discover|explore|get\s+the|has\s+been|is\s+the|earns|wins"
-    r"|according\s+to|which\s+|where\s+|this\s+recognition|\d+%)\b).*$",
+    r"|according\s+to|which\s+|where\s+|this\s+recognition|read\s+more|click|\d+%)\b).*$",
     re.I,
 )
 
@@ -194,6 +194,11 @@ def normalize_category(raw: str, company_aliases: tuple[str, ...] = ()) -> tuple
             s = re.split(rf"\s{re.escape(alias)}\b", s, maxsplit=1, flags=re.I)[0] + " "
     s = re.split(r"[.!?]", s, maxsplit=1)[0] + " "  # a category never spans a sentence
     s = _CATEGORY_STOP.sub(" ", s)
+    s = re.sub(
+        r"^\s*(?:customers[’']?\s*choice|overall\s+leader|strong\s+performer|major\s+player"
+        r"|leader|visionary|challenger|contender|niche\s+player)\b",
+        " ", s, flags=re.I,
+    )
     s = re.sub(r"^\s*(?:for|in|the)\s+", " ", s, flags=re.I)
     region = "global"
     for name, pat in _REGION_PATTERNS:
