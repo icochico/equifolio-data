@@ -136,3 +136,21 @@ class UsageResponse(BaseModel):
     used_today: int
     remaining: int
     history_years: int | None = None
+
+
+class ResearchYear(BaseModel):
+    year: int
+    categories: int
+    known_categories: list[str] = []
+
+
+class ResearchResponse(BaseModel):
+    """Analyst "Leader" placements per year for one company."""
+
+    symbol: str
+    years: list[ResearchYear] = []
+    latest_year: int | None = None
+    latest_categories: int = 0
+    change_vs_prior: int | None = None
+    first_year: int | None = None
+    firms: list[str] = []

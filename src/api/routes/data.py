@@ -191,3 +191,34 @@ def usage(x_api_key: str = Header(None, alias="X-API-Key"),
     return {"plan": plan.name, "daily_requests": plan.daily_requests,
             "used_today": used, "remaining": max(plan.daily_requests - used, 0),
             "history_years": plan.history_years}
+
+
+@router.get("/research/{symbol}", response_model=models.ResearchResponse)
+def research(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Market categories a company is named a Leader in, by year.
+
+    Curated dataset — no analyst firm publishes an API — so coverage is limited
+    to companies whose sources have been registered and reviewed. An unknown
+    symbol returns an empty series rather than an error.
+    """
+    sym = symbol.strip().upper()
+
+    def producer():
+        from src.transform.analyst_extract import Placement
+        from src.transform.analyst_normalize import summarize
+
+        sql = (
+            "SELECT firm, report_type, category, year, tier, region, is_leader "
+            "FROM analyst_placements WHERE symbol = %(symbol)s"
+        )
+        rows = _rows(client, sql, {"symbol": sym})
+        placements = [
+            Placement(
+                firm=f, report_type=rt, category=c, category_raw=c, year=int(y), tier=t,
+                region=rg, is_leader=bool(lead), in_scope=True, confidence=1.0, evidence="",
+            )
+            for f, rt, c, y, t, rg, lead in rows
+        ]
+        return summarize(sym, placements).to_dict()
+
+    return _cached(["research", sym], producer)

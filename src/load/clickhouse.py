@@ -22,6 +22,7 @@ DATASET_TABLE = {
     "activist_positions": "activist_positions",
     "crypto_ohlcv": "crypto_ohlcv",
     "fx": "fx_rates",
+    "analyst_placements": "analyst_placements",
 }
 
 

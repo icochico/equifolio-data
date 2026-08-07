@@ -169,9 +169,14 @@ class AnalystSourceScraper(BaseScraper):
     dataset = "analyst_placements"
 
     def __init__(self, symbol: str, candidates: list[SourceCandidate] | None = None,
-                 data_dir=None) -> None:
+                 data_dir=None, company_aliases: tuple[str, ...] | None = None) -> None:
         super().__init__(data_dir)
         self.symbol = symbol.upper()
+        #: Names the company is written as on its own pages, used to stop a
+        #: category running into the next claim.
+        self.company_aliases: tuple[str, ...] = tuple(company_aliases or ())
+        #: Rows held by the review gate after the last parse().
+        self.pending_review: list = []
         if candidates is None:
             candidates = load_registry().get(self.symbol, [])
         self.candidates = candidates
@@ -240,11 +245,48 @@ class AnalystSourceScraper(BaseScraper):
         (bdir / f"{self.symbol}__manifest.json").write_text(json.dumps(manifest, indent=2))
         return bdir
 
-    def parse(self, bronze_dir: Path) -> "pl.DataFrame":  # pragma: no cover
-        raise NotImplementedError(
-            "Phase 2: LLM extraction of placements from bronze documents. "
-            "See docs/analyst-placements.md."
+    def parse(self, bronze_dir: Path) -> "pl.DataFrame":
+        """Bronze documents for this symbol -> reviewed silver rows.
+
+        Every fetched document is extracted, the results are merged across
+        sources, and only rows that clear the review gate are returned. Held
+        rows are available via `pending_review` for the review partition.
+        """
+        from src.transform.analyst_extract import extract_placements, html_to_text
+        from src.transform.analyst_normalize import merge_documents, partition_for_review
+        from src.transform.analyst_silver import placement_rows, to_frame
+
+        manifest_path = bronze_dir / f"{self.symbol}__manifest.json"
+        manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+        kind_by_file = {
+            o.get("path"): o.get("kind", "vendor_hub")
+            for o in manifest.get("outcomes", []) if o.get("path")
+        }
+        url_by_file = {
+            o.get("path"): o.get("url", "")
+            for o in manifest.get("outcomes", []) if o.get("path")
+        }
+
+        per_doc: dict[str, list] = {}
+        for path in sorted(bronze_dir.glob("*.html")):
+            if not path.name.startswith(f"{self.symbol}__"):
+                continue
+            text = html_to_text(path.read_text(encoding="utf-8"))
+            per_doc[path.name] = extract_placements(text, self.company_aliases)
+
+        merged = merge_documents(per_doc)
+        accepted, pending = partition_for_review(self.symbol, merged)
+        self.pending_review = pending
+
+        # Rows are attributed to the strongest source for the symbol; the full
+        # per-candidate outcome list stays in the bronze manifest.
+        best = (manifest.get("best") or {})
+        rows = placement_rows(
+            self.symbol, accepted,
+            source_url=best.get("url", ""),
+            source_kind=best.get("kind", "vendor_hub"),
         )
+        return to_frame(rows)
 
 
 def fetch_sources(symbols: list[str] | None = None, as_of: str | None = None,
