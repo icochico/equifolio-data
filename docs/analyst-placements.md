@@ -188,5 +188,11 @@ quarterly refresh cadence is sufficient since reports publish on annual cycles.
    little gain given annual report cycles.
 2. Whether to store and expose non-Leader tiers (useful context: "Visionary in
    SIEM"), or keep the dataset Leader-only.
-3. Whether `stock-comparison-api` proxies this endpoint or replicates the table
-   locally for offline resilience.
+3. ~~Whether `stock-comparison-api` proxies this endpoint or replicates the table
+   locally for offline resilience.~~ **Decided (Phase 5): it proxies**, reading
+   `/v1/research/{symbol}` behind a ~6h cache and falling back to its own
+   curated tables when this API is unconfigured, unreachable, or has no rows.
+   Replicating was rejected — it would need a second sync path for a dataset
+   that changes a few times a year, and the fallback already covers the outage
+   case. It also keeps the companies this pipeline cannot reach (ServiceNow
+   blocks identified clients) serviceable by hand.

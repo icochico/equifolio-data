@@ -10,7 +10,9 @@ from src.ingest.analyst import (
     FetchOutcome,
     SourceCandidate,
     bronze_filename,
+    build_silver,
     is_blocked,
+    load_aliases,
     load_registry,
     looks_like_document,
     select_best,
@@ -22,7 +24,9 @@ CLOUDFLARE_CHALLENGE = (
     "<div id='cf-browser-verification'>Checking your browser before accessing…</div>"
     "</body></html>"
 )
-REAL_PAGE = "<html><body>" + ("CrowdStrike named a Leader in the 2025 Gartner MQ. " * 40) + "</body></html>"
+REAL_PAGE = ("<html><body>"
+             + ("CrowdStrike named a Leader in the 2025 Gartner MQ. " * 40)
+             + "</body></html>")
 
 
 def test_status_based_blocks():
@@ -151,3 +155,55 @@ def test_shipped_registry_is_valid():
         assert cands, f"{symbol} has no candidate sources"
         for c in cands:
             assert c.url.startswith("https://"), f"{symbol}: {c.url} must be https"
+
+
+def test_every_registered_symbol_has_aliases():
+    """Extraction needs aliases to find where a category name ends. A symbol
+    registered without them parses into run-on categories that all fail review,
+    which looks like "no placements found" rather than a registry mistake."""
+    reg, aliases = load_registry(), load_aliases()
+    for symbol in reg:
+        assert aliases.get(symbol), f"{symbol} has sources but no aliases"
+
+
+def test_aliases_default_from_the_registry():
+    # Callers must not have to know the alias list to parse correctly.
+    assert "CrowdStrike" in AnalystSourceScraper("CRWD", []).company_aliases
+    assert AnalystSourceScraper("ZZZZ", []).company_aliases == ()
+
+
+def test_build_silver_combines_symbols_and_skips_missing_bronze(tmp_path, monkeypatch):
+    for sym, alias in (("CRWD", "CrowdStrike"), ("PANW", "Palo Alto Networks")):
+        s = AnalystSourceScraper(sym, [SourceCandidate(url=f"https://{sym}.example/hub",
+                                                       kind="vendor_hub")], data_dir=tmp_path)
+        page = (f"{alias} Named a Leader in the 2025 Gartner Magic Quadrant for "
+                f"Endpoint Protection Platforms Download report" + " " * 600)
+        monkeypatch.setattr(AnalystSourceScraper, "_get", lambda self, url, p=page: (200, p))
+        s.fetch("2026-08-05")
+
+    # NOW and CRM are in the registry but were never fetched here.
+    out = build_silver(as_of="2026-08-05", data_dir=tmp_path)
+    assert out["symbols"]["NOW"]["note"] == "no bronze", "a blocked source is not a failure"
+    assert out["rows"] >= 2, "both fetched symbols land in one partition"
+
+    import polars as pl
+    df = pl.read_parquet(out["path"])
+    assert set(df["symbol"].to_list()) == {"CRWD", "PANW"}
+
+
+def test_build_silver_writes_held_rows_to_a_separate_dataset(tmp_path, monkeypatch):
+    """Held rows must be inspectable without being served."""
+    s = AnalystSourceScraper("CRWD", [SourceCandidate(url="https://c.example/hub",
+                                                      kind="vendor_hub")], data_dir=tmp_path)
+    page = ("CrowdStrike Named a Leader in the 2025 Gartner Magic Quadrant for "
+            "Some Unreviewed Market Download report" + " " * 600)
+    monkeypatch.setattr(AnalystSourceScraper, "_get", lambda self, url: (200, page))
+    s.fetch("2026-08-05")
+
+    out = build_silver(symbols=["CRWD"], as_of="2026-08-05", data_dir=tmp_path)
+    assert out["rows"] == 0, "an unreviewed category is not served"
+    assert out["held"] >= 1 and out["review_path"], "but it is recorded for review"
+
+    import polars as pl
+    review = pl.read_parquet(out["review_path"])
+    assert "Some Unreviewed Market" in review["category"].to_list()

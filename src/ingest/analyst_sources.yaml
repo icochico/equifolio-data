@@ -46,3 +46,14 @@ symbols:
 #   python -c "from src.ingest.analyst import AnalystSourceScraper as S, SourceCandidate as C; \
 #              print(S('TICK',[C('https://…','vendor_hub')]).fetch('YYYY-MM-DD'))"
 # then read the manifest before committing the entry.
+
+# How each company writes its own name on its pages. Extraction needs these to
+# know where a category name ends: a hub lists claims back to back, so without
+# an alias "…Magic Quadrant for Endpoint Protection Platforms CrowdStrike Named
+# a Leader in…" reads as one very long category. Registering a symbol without
+# its aliases yields rows that all fail review as unknown categories.
+aliases:
+  CRWD: [CrowdStrike]
+  PANW: [Palo Alto Networks, Palo Alto]
+  NOW: [ServiceNow]
+  CRM: [Salesforce]

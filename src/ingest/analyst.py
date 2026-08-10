@@ -119,6 +119,21 @@ def load_registry(path: str | os.PathLike[str] | None = None) -> dict[str, list[
     return out
 
 
+def load_aliases(path: str | os.PathLike[str] | None = None) -> dict[str, tuple[str, ...]]:
+    """Symbol -> the names the company writes itself as, from the registry.
+
+    Extraction uses these as boundaries between back-to-back claims on a hub
+    page; a symbol with no aliases still parses, but its categories run together
+    and are held by the review gate.
+    """
+    p = Path(path) if path else _REGISTRY_PATH
+    raw = yaml.safe_load(p.read_text()) or {}
+    return {
+        str(sym).upper(): tuple(names or [])
+        for sym, names in (raw.get("aliases") or {}).items()
+    }
+
+
 def is_blocked(status: int, body: str) -> bool:
     """Whether a response is a bot wall rather than the document we asked for.
 
@@ -173,8 +188,11 @@ class AnalystSourceScraper(BaseScraper):
         super().__init__(data_dir)
         self.symbol = symbol.upper()
         #: Names the company is written as on its own pages, used to stop a
-        #: category running into the next claim.
-        self.company_aliases: tuple[str, ...] = tuple(company_aliases or ())
+        #: category running into the next claim. Falls back to the registry so
+        #: callers cannot silently parse a hub without them.
+        if company_aliases is None:
+            company_aliases = load_aliases().get(self.symbol, ())
+        self.company_aliases: tuple[str, ...] = tuple(company_aliases)
         #: Rows held by the review gate after the last parse().
         self.pending_review: list = []
         if candidates is None:
@@ -258,15 +276,6 @@ class AnalystSourceScraper(BaseScraper):
 
         manifest_path = bronze_dir / f"{self.symbol}__manifest.json"
         manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
-        kind_by_file = {
-            o.get("path"): o.get("kind", "vendor_hub")
-            for o in manifest.get("outcomes", []) if o.get("path")
-        }
-        url_by_file = {
-            o.get("path"): o.get("url", "")
-            for o in manifest.get("outcomes", []) if o.get("path")
-        }
-
         per_doc: dict[str, list] = {}
         for path in sorted(bronze_dir.glob("*.html")):
             if not path.name.startswith(f"{self.symbol}__"):
@@ -287,6 +296,67 @@ class AnalystSourceScraper(BaseScraper):
             source_kind=best.get("kind", "vendor_hub"),
         )
         return to_frame(rows)
+
+
+def build_silver(symbols: list[str] | None = None, as_of: str | None = None,
+                 data_dir=None) -> dict:
+    """Parse already-fetched bronze for `symbols` into one silver partition.
+
+    Separate from `fetch_sources` so silver can be rebuilt after an extraction
+    or category-registry change without re-fetching (and re-loading) vendor
+    sites. Symbols whose fetch produced no bronze are skipped, not failed —
+    a blocked hub is an expected steady state, not an error.
+
+    Rows held by the review gate are written to a parallel `_review` dataset so
+    they are inspectable without being served.
+    """
+    import polars as pl
+
+    from src.transform.analyst_silver import review_rows, to_frame
+
+    registry = load_registry()
+    targets = [s.upper() for s in (symbols or registry.keys())]
+    as_of = as_of or datetime.now(UTC).strftime("%Y-%m-%d")
+
+    frames: list[pl.DataFrame] = []
+    review: list[dict] = []
+    per_symbol: dict[str, dict] = {}
+    scraper: AnalystSourceScraper | None = None
+
+    for sym in targets:
+        scraper = AnalystSourceScraper(sym, registry.get(sym, []), data_dir=data_dir)
+        bdir = scraper.bronze_dir(as_of)
+        if not bdir.exists() or not any(bdir.glob(f"{sym}__*.html")):
+            per_symbol[sym] = {"served": 0, "held": 0, "note": "no bronze"}
+            continue
+        df = scraper.parse(bdir)
+        frames.append(df)
+        review.extend(review_rows(scraper.pending_review))
+        per_symbol[sym] = {"served": df.height, "held": len(scraper.pending_review)}
+
+    if scraper is None:
+        return {"symbols": per_symbol, "rows": 0, "held": 0, "path": None}
+
+    combined = pl.concat(frames) if frames else to_frame([])
+    out = scraper.write_silver(combined, as_of)
+
+    review_path = None
+    if review:
+        review_path = (Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+                       / "silver" / f"{AnalystSourceScraper.dataset}_review"
+                       / f"dt={as_of}" / "data.parquet")
+        review_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = review_path.with_suffix(".parquet.tmp")
+        pl.DataFrame(review).write_parquet(tmp)
+        os.replace(tmp, review_path)
+
+    return {
+        "symbols": per_symbol,
+        "rows": combined.height,
+        "held": len(review),
+        "path": str(out),
+        "review_path": str(review_path) if review_path else None,
+    }
 
 
 def fetch_sources(symbols: list[str] | None = None, as_of: str | None = None,
