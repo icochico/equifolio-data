@@ -121,3 +121,45 @@ def test_segments_without_a_firm_or_year_are_skipped():
     # No invented rows: a claim missing the firm or the year is not a placement.
     assert extract_placements("Acme Named a Leader in the Magic Quadrant for Widgets") == []
     assert extract_placements("Acme Named a Leader in 2025") == []
+
+
+def test_a_claim_cannot_borrow_the_next_cards_category():
+    """Verbatim from fortinet.com/solutions/analyst-reports.
+
+    The Leader claim names SOAR and carries no "for <category>", so extraction
+    ran forward past the card boundary and took the NEXT card's title — turning
+    a market Fortinet was named a *Challenger* in into a Leader row. A hub page
+    puts several reports between two "named a …" markers, so the claim has to
+    end at its own card.
+    """
+    text = (
+        "Fortinet was named a #1 Innovator and a Leader in SOAR again in 2024. "
+        "Published: 10/8/2024 Download Report "
+        "Gartner Magic Quadrant for CPS Protection Platforms Position: A Challenger Fortinet"
+    )
+    cats = [p.category for p in extract_placements(text, ("Fortinet",)) if p.is_leader]
+    assert not any("CPS Protection Platforms" in c for c in cats), \
+        "a Challenger market must never surface as a Leader row"
+
+
+def test_a_claim_that_names_no_report_takes_no_category():
+    """Verbatim from pega.com/analyst-reports.
+
+    The claim sentence is just "…named a Leader." — it never says which market.
+    Reading past the period takes the next card's headline, inventing a category
+    the claim never made. Pega really is a Leader there, so this costs a true
+    row; an invented category would corrupt the count itself.
+    """
+    text = ("Pegasystems was named a Leader. Featured Gartner Magic Quadrant for "
+            "BOAT Platforms 2025 Pegasystems has been")
+    assert extract_placements(text, ("Pega", "Pegasystems")) == []
+
+
+def test_card_boundary_keeps_the_real_claim_intact():
+    # The cut must not swallow a category that legitimately precedes the CTA.
+    text = ("Acme Named a Leader in the 2025 Gartner Magic Quadrant for Observability "
+            "Platforms Download Report Acme Named a Leader in the 2024 Forrester Wave "
+            "for Cloud Security")
+    cats = {p.category for p in extract_placements(text, ("Acme",)) if p.is_leader}
+    assert "Observability Platforms" in cats
+    assert "Cloud Security" in cats

@@ -151,7 +151,35 @@ Not the full 15k symbols — analyst quadrants only cover enterprise B2B
 technology. Realistic addressable set is **~300–800 public companies**, of which
 **~150–300** will have a multi-year series worth plotting. Target list: software
 / IT-services / semiconductor / cybersecurity constituents (e.g. IGV, XLK, and
-hand-added names), stored as a seed list and expanded as hits are found.
+hand-added names), stored as a seed list (`src/ingest/analyst_universe.yaml`)
+and expanded as hits are found.
+
+### Measured hit rate (Phase 6, 2026-08-13)
+
+26 candidate URLs across 25 seed symbols were probed. Result: **2 registerable**
+(FTNT, PEGA), 3 thin (a single placement), 7 reachable-but-wrong-page, 11
+missing, 3 blocked. That is an **~8% hit rate on pattern-guessed URLs** — which
+is why `analyst_discover.py` judges a candidate on extraction yield rather than
+on status code, and why nothing reaches the source registry without that
+evidence.
+
+The dominant failure is **client-side rendering**, and it revises the addressable
+set downward. cloudflare.com/analysts/, tenable.com/analyst-research and
+checkpoint.com/analyst-reports/ each return 200 with 100–400 KB of HTML whose
+extracted text contains the word "Gartner" **zero times** — the placements exist
+only after JavaScript runs. An honest HTTP client cannot reach them, and the
+project's rule against impersonating a browser means a headless renderer is a
+deliberate decision, not a quiet workaround. Until that decision is taken, the
+reachable universe is the subset of vendors that server-render their hubs — on
+this sample roughly **a third**, not the ~300–800 originally assumed.
+
+Phrasing variance is the second limit. Zscaler's hub states placements as
+"A Leader in the 2026 Gartner Magic Quadrant Reports for SASE and SSE" (no
+company prefix, two categories in one claim) and "Forrester Wave : Secure Access
+Service Edge Solutions, Q3 2025" (year trailing, after the category). The
+extractor is built around "<company> named a Leader in the <year> <firm>
+<report> for <category>" and reads 1 of ~6 placements there. Widening it is the
+highest-yield extraction work left.
 
 ## Effort
 
@@ -170,6 +198,35 @@ backfill cost.
 
 Ongoing: **~2–4 hrs/week** clearing the review queue and adding aliases; a
 quarterly refresh cadence is sufficient since reports publish on annual cycles.
+
+## Accuracy spot-check (Phase 6, 2026-08-13)
+
+Every served Leader row was audited against the evidence span it was extracted
+from. 24 rows, **2 defects, both the same root cause**: a claim reading past its
+own card into the next one's headline.
+
+1. Fortinet — `"…a Leader in SOAR again in 2024. Published: … Download Report
+   Gartner Magic Quadrant for CPS Protection Platforms Position: A Challenger"`
+   produced a **Leader row in a market Fortinet was named a Challenger in**.
+2. Palo Alto — `"…Leader … in Frost & Sullivan's inaugural evaluation for CSPM.
+   Read More Prisma Cloud The Forrester Wave : Cloud Workload Security, Q1
+   2024"` produced a Forrester CWPP row from a Frost & Sullivan claim.
+
+Both are fixed by bounding a claim at its own card (`_SEGMENT_END`) and by
+refusing a category when the claim's own sentence names no report. The second
+rule costs a true row (Pega really is a Leader in Gartner's BOAT Platforms MQ)
+and that trade is deliberate: this dataset's output *is* a count, so a category
+it invented is worse than one it missed.
+
+Post-fix: **22 Leader rows, all grounded in their own evidence.** Tier handling
+was already correct — 5 of Fortinet's Challenger placements were properly
+excluded, which matters because Fortinet publishes its non-Leader positions too.
+
+Note for operators: a fix like this does **not** retract rows already in
+ClickHouse. `ReplacingMergeTree` replaces on `(symbol, firm, category, year,
+region)`, and a row with a *wrong category* has a different key, so it survives
+every subsequent load. Correcting extraction requires truncating and reloading,
+not just re-running.
 
 ## Risks
 

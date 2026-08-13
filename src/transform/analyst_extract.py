@@ -127,6 +127,25 @@ _CATEGORY_NOISE = re.compile(
     re.I,
 )
 
+#: End of the hub-page card a claim belongs to. Cards are separated by
+#: call-to-action and metadata text, not by punctuation, so without this a claim
+#: reads into the NEXT card's report title: Fortinet's "a Leader in SOAR again
+#: in 2024. Published: … Download Report Gartner Magic Quadrant for CPS
+#: Protection Platforms" yielded a Leader row in the CPS category — a market
+#: Fortinet was named a Challenger in. Bounding the segment is what keeps a
+#: claim's category its own.
+_SEGMENT_END = re.compile(
+    r"\s(?:published\s*:|download\s+(?:the\s+)?report|get\s+the\s+report"
+    r"|read\s+the\s+report|view\s+the\s+report|watch\s+the"
+    # Bare "Read More" / "Learn more" are the most common card separators of
+    # all. Palo Alto's "…Leader … in Frost & Sullivan's evaluation for CSPM.
+    # Read More Prisma Cloud The Forrester Wave : Cloud Workload Security…"
+    # otherwise reports a Frost & Sullivan claim as a Forrester CWPP row.
+    r"|read\s+more|learn\s+more|see\s+how|explore\s+"
+    r"|position\s*:)\b",
+    re.I,
+)
+
 #: Stripped HTML runs headings into body copy with no sentence break, so a
 #: category would otherwise swallow the start of the next claim. Cut there.
 _CATEGORY_STOP = re.compile(
@@ -289,6 +308,20 @@ def extract_placements(text: str, company_aliases: tuple[str, ...] = (),
         start = m.end()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
         seg = text[start:min(end, start + 200)].strip()
+        # A claim also ends at its own card's boundary, not just at the next
+        # claim — hub pages put several reports between two "named a …" markers.
+        cut = _SEGMENT_END.search(seg)
+        if cut:
+            seg = seg[:cut.start()].strip()
+        # A claim whose own sentence names no report ("… named a Leader.") has
+        # not stated which market it leads. Reading on would take the category
+        # from whatever headline follows, which is how Pega's bare "Leader."
+        # picked up the next card's "Gartner Magic Quadrant for BOAT Platforms".
+        # Dropping it loses a real placement, but an invented category inflates
+        # the count — and the count is the number this dataset exists to report.
+        first_sentence, sep, _ = seg.partition(". ")
+        if sep and not _first(_REPORT_PATTERNS, first_sentence):
+            seg = first_sentence
         if not seg:
             continue
         tier = _first(_TIER_PATTERNS, seg[:60])  # the tier sits right after "named a"

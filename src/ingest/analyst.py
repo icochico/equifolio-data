@@ -134,6 +134,37 @@ def load_aliases(path: str | os.PathLike[str] | None = None) -> dict[str, tuple[
     }
 
 
+_UNIVERSE_PATH = Path(__file__).with_name("analyst_universe.yaml")
+
+
+def load_universe(path: str | os.PathLike[str] | None = None) -> dict[str, dict]:
+    """The seed universe: symbol -> {name, aliases, candidates}.
+
+    Membership is a hypothesis that a company publishes its placements, not
+    coverage — a symbol only earns a registry entry once a probe shows its page
+    yields rows. Kept separate from the registry so the two cannot be confused.
+    """
+    p = Path(path) if path else _UNIVERSE_PATH
+    raw = yaml.safe_load(p.read_text()) or {}
+    out: dict[str, dict] = {}
+    for symbol, meta in (raw.get("symbols") or {}).items():
+        meta = meta or {}
+        cands = []
+        for c in (meta.get("candidates") or []):
+            if not (c or {}).get("url"):
+                continue
+            kind = c.get("kind", "vendor_hub")
+            if kind not in SOURCE_KINDS:
+                raise ValueError(f"{symbol}: unknown source kind {kind!r}")
+            cands.append({"url": c["url"], "kind": kind})
+        out[str(symbol).upper()] = {
+            "name": meta.get("name", ""),
+            "aliases": tuple(meta.get("aliases") or ()),
+            "candidates": cands,
+        }
+    return out
+
+
 def is_blocked(status: int, body: str) -> bool:
     """Whether a response is a bot wall rather than the document we asked for.
 

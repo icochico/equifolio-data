@@ -50,3 +50,21 @@ aliases:
   low-code application platforms for professional developers: Enterprise Low-Code Application Platforms
   customer service solutions: Customer Service Management
   crm customer engagement center: Customer Relationship Management
+  customer relationship management software: Customer Relationship Management
+
+  # Network / infrastructure security (added with the FTNT + PEGA sources)
+  hybrid mesh firewall: Hybrid Mesh Firewall
+  hybrid mesh firewall platforms: Hybrid Mesh Firewall
+  network detection and response (ndr): Network Detection and Response
+  network detection and response: Network Detection and Response
+  ndr: Network Detection and Response
+  sase platforms: Secure Access Service Edge
+  security service edge: Security Service Edge
+  sd-wan: SD-WAN
+  email security: Email Security
+  # Gartner's "Business Orchestration and Automation Technologies" market.
+  boat platforms: Business Orchestration and Automation Technologies
+  business orchestration and automation technologies: Business Orchestration and Automation Technologies
+  # Gartner renamed the hyperconverged/HCI market in 2024.
+  distributed hybrid infrastructure: Distributed Hybrid Infrastructure
+  distributed hybrid infrastructure products: Distributed Hybrid Infrastructure

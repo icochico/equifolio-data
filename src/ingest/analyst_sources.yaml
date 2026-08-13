@@ -34,6 +34,21 @@ symbols:
     - url: https://www.salesforce.com/company/analyst-reports/
       kind: vendor_hub
 
+  # Added in the Phase 6 seed run. Both earned their entry by probe: the URL was
+  # fetched and the extractor got real placements out of it (analyst_discover).
+  FTNT:
+    # 8 placements across 2024-2026 (3 Leader, 5 Challenger — Fortinet publishes
+    # its non-Leader positions too, which is why tier filtering matters here).
+    - url: https://www.fortinet.com/solutions/analyst-reports
+      kind: vendor_hub
+    - url: https://www.fortinet.com/solutions/gartner-magic-quadrants
+      kind: vendor_hub
+
+  PEGA:
+    # 2 Leader placements, 2025.
+    - url: https://www.pega.com/analyst-reports
+      kind: vendor_hub
+
   # MSFT is intentionally absent: news.microsoft.com/analyst-reports/ returns 200
   # but serves the Microsoft Source news index — zero mentions of "Leader" or
   # any analyst firm. A 200 is not evidence a page is the right page; check the
@@ -57,3 +72,5 @@ aliases:
   PANW: [Palo Alto Networks, Palo Alto]
   NOW: [ServiceNow]
   CRM: [Salesforce]
+  FTNT: [Fortinet]
+  PEGA: [Pega, Pegasystems]

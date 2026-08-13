@@ -1,0 +1,213 @@
+# Seed universe for analyst "Leader" placements.
+#
+# Analyst quadrants only cover enterprise B2B technology, so this is a
+# hand-curated list of software / security / infrastructure / IT-services names
+# rather than the full symbol universe. Membership here is a HYPOTHESIS that a
+# company publishes its placements; it is not coverage. A symbol only reaches
+# `analyst_sources.yaml` after a probe shows the page actually yields rows
+# (see analyst_discover.py) — a 200 is not evidence a page is the right page.
+#
+# `candidates` are URLs to try. Guessing them is fine HERE because the probe
+# rejects wrong pages on extraction yield; what is not fine is committing a
+# guessed URL to the source registry without that evidence.
+#
+# `aliases` are how the company writes its own name — extraction needs them to
+# find where a category name ends. Fill them in when adding a symbol.
+
+symbols:
+  ZS:
+    name: Zscaler
+    aliases: [Zscaler]
+    candidates:
+      # Found via search, not guessed: the analyst-reports hub.
+      - url: https://www.zscaler.com/company/analyst-reports
+        kind: vendor_hub
+
+  FTNT:
+    name: Fortinet
+    aliases: [Fortinet]
+    candidates:
+      - url: https://www.fortinet.com/solutions/gartner-magic-quadrants
+        kind: vendor_hub
+      - url: https://www.fortinet.com/solutions/analyst-reports
+        kind: vendor_hub
+
+  OKTA:
+    name: Okta
+    aliases: [Okta]
+    candidates:
+      - url: https://www.okta.com/resources/analyst-reports/
+        kind: vendor_hub
+
+  DDOG:
+    name: Datadog
+    aliases: [Datadog]
+    candidates:
+      - url: https://www.datadoghq.com/about/analyst-reports/
+        kind: vendor_hub
+
+  NET:
+    name: Cloudflare
+    aliases: [Cloudflare]
+    candidates:
+      - url: https://www.cloudflare.com/analysts/
+        kind: vendor_hub
+
+  DT:
+    name: Dynatrace
+    aliases: [Dynatrace]
+    candidates:
+      - url: https://www.dynatrace.com/news/analyst-reports/
+        kind: vendor_hub
+
+  MDB:
+    name: MongoDB
+    aliases: [MongoDB]
+    candidates:
+      - url: https://www.mongodb.com/company/analyst-reports
+        kind: vendor_hub
+
+  SNOW:
+    name: Snowflake
+    aliases: [Snowflake]
+    candidates:
+      - url: https://www.snowflake.com/en/resources/analyst-report/
+        kind: vendor_hub
+
+  S:
+    name: SentinelOne
+    aliases: [SentinelOne]
+    candidates:
+      - url: https://www.sentinelone.com/lp/analyst-reports/
+        kind: vendor_hub
+
+  CYBR:
+    name: CyberArk
+    aliases: [CyberArk]
+    candidates:
+      - url: https://www.cyberark.com/resources/analyst-reports
+        kind: vendor_hub
+
+  TENB:
+    name: Tenable
+    aliases: [Tenable]
+    candidates:
+      - url: https://www.tenable.com/analyst-research
+        kind: vendor_hub
+
+  CHKP:
+    name: Check Point
+    aliases: [Check Point]
+    candidates:
+      - url: https://www.checkpoint.com/analyst-reports/
+        kind: vendor_hub
+
+  NTNX:
+    name: Nutanix
+    aliases: [Nutanix]
+    candidates:
+      - url: https://www.nutanix.com/analyst-reports
+        kind: vendor_hub
+
+  PSTG:
+    name: Pure Storage
+    aliases: [Pure Storage]
+    candidates:
+      - url: https://www.purestorage.com/analyst-reports.html
+        kind: vendor_hub
+
+  NTAP:
+    name: NetApp
+    aliases: [NetApp]
+    candidates:
+      - url: https://www.netapp.com/analyst-reports/
+        kind: vendor_hub
+
+  WDAY:
+    name: Workday
+    aliases: [Workday]
+    candidates:
+      - url: https://www.workday.com/en-us/why-workday/analyst-reports.html
+        kind: vendor_hub
+
+  PEGA:
+    name: Pegasystems
+    aliases: [Pega, Pegasystems]
+    candidates:
+      - url: https://www.pega.com/analyst-reports
+        kind: vendor_hub
+
+  ESTC:
+    name: Elastic
+    aliases: [Elastic]
+    candidates:
+      - url: https://www.elastic.co/analyst-reports
+        kind: vendor_hub
+
+  AKAM:
+    name: Akamai
+    aliases: [Akamai]
+    candidates:
+      - url: https://www.akamai.com/why-akamai/analyst-reports
+        kind: vendor_hub
+
+  JNPR:
+    name: Juniper Networks
+    aliases: [Juniper Networks, Juniper]
+    candidates:
+      - url: https://www.juniper.net/us/en/analyst-reports.html
+        kind: vendor_hub
+
+  GTLB:
+    name: GitLab
+    aliases: [GitLab]
+    candidates:
+      - url: https://about.gitlab.com/analysts/
+        kind: vendor_hub
+
+  BOX:
+    name: Box
+    aliases: [Box]
+    candidates:
+      - url: https://www.box.com/analyst-reports
+        kind: vendor_hub
+
+  VRNS:
+    name: Varonis
+    aliases: [Varonis]
+    candidates:
+      - url: https://www.varonis.com/analyst-reports
+        kind: vendor_hub
+
+  ZM:
+    name: Zoom
+    aliases: [Zoom]
+    candidates:
+      - url: https://www.zoom.com/en/analyst-reports/
+        kind: vendor_hub
+
+  HUBS:
+    name: HubSpot
+    aliases: [HubSpot]
+    candidates:
+      - url: https://www.hubspot.com/analyst-reports
+        kind: vendor_hub
+
+  # Already registered in analyst_sources.yaml; listed so the universe reads as
+  # the full target set rather than only the gaps.
+  CRWD:
+    name: CrowdStrike
+    aliases: [CrowdStrike]
+    candidates: []
+  PANW:
+    name: Palo Alto Networks
+    aliases: [Palo Alto Networks, Palo Alto]
+    candidates: []
+  NOW:
+    name: ServiceNow
+    aliases: [ServiceNow]
+    candidates: []
+  CRM:
+    name: Salesforce
+    aliases: [Salesforce]
+    candidates: []
