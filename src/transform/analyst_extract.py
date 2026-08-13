@@ -152,7 +152,17 @@ _CATEGORY_STOP = re.compile(
     r"(?:[“”\"]"                       # a pull-quote starts the next block
     r"|\s(?:named|names|recognized|positioned|placed|download|learn\s+more|read\s+the"
     r"|see\s+why|discover|explore|get\s+the|has\s+been|is\s+the|earns|wins"
-    r"|according\s+to|which\s+|where\s+|this\s+recognition|read\s+more|click|\d+%)\b).*$",
+    r"|according\s+to|which\s+|where\s+|this\s+recognition|read\s+more|click|\d+%)\b"
+    # Filing prose continues past the market name far more often than a hub
+    # headline does: "… for Observability Platforms and the Gartner Magic
+    # Quadrant for Digital Experience Monitoring", "… for Hybrid Mesh Firewall,
+    # ranking highest in ability to execute", "Managed Network Services • Wipro
+    # was". Each of these becomes its own bogus category without a cut.
+    r"|\s*[•·|]"
+    r"|,\s*(?:ranking|ranked|positioned|placed|scoring|with|for\s+the\s+\d)"
+    r"|\s+and\s+the\s+(?:gartner|forrester|idc|omdia|isg|kuppingercole)"
+    r"|,\s*\d+\s+and\s+the"
+    r").*$",
     re.I,
 )
 

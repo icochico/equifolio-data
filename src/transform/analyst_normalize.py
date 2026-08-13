@@ -133,6 +133,45 @@ def partition_for_review(
     return accepted, pending
 
 
+def propose_categories(placements: list, min_companies: int = 2,
+                       symbol_by_placement: dict | None = None,
+                       known: set[str] | None = None) -> list[tuple[str, int]]:
+    """Unknown categories worth adding, most-corroborated first.
+
+    Registering markets one company at a time is the rate limiter once discovery
+    is market-wide, so this turns a pile of held rows into one reviewable batch.
+    Ranking by the number of DISTINCT COMPANIES naming a market — not by row
+    count — is what keeps a single vendor's idiosyncratic phrasing from
+    promoting itself: a real market has several vendors claiming it, an
+    extraction artefact has one.
+
+    Returns (category, company_count); the caller still decides what to accept.
+    """
+    by_cat: dict[str, set[str]] = {}
+    for p in placements:
+        if not getattr(p, "is_leader", False) or not getattr(p, "in_scope", False):
+            continue
+        if review_reason(p, known) != "unknown-category":
+            continue
+        who = (symbol_by_placement or {}).get(id(p), "")
+        by_cat.setdefault(p.category, set()).add(who)
+    ranked = [(c, len(w)) for c, w in by_cat.items() if len(w) >= min_companies]
+    return sorted(ranked, key=lambda x: (-x[1], x[0]))
+
+
+def categories_yaml(proposals: list[tuple[str, int]]) -> str:
+    """The `aliases:` block to paste into analyst_categories.yaml.
+
+    Emitted rather than written: the alias table is the number this dataset
+    reports, so every addition stays a reviewable diff.
+    """
+    lines = []
+    for category, n in proposals:
+        lines.append(f"  # named by {n} companies")
+        lines.append(f"  {category.lower()}: {category}")
+    return "\n".join(lines)
+
+
 def summarize(symbol: str, placements: list[Placement],
               sources_used: list[str] | None = None) -> SymbolSummary:
     """Per-year leader counts, from the first year with any lead.

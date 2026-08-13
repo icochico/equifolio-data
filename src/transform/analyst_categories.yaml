@@ -72,3 +72,21 @@ aliases:
   # Gartner renamed the hyperconverged/HCI market in 2024.
   distributed hybrid infrastructure: Distributed Hybrid Infrastructure
   distributed hybrid infrastructure products: Distributed Hybrid Infrastructure
+
+  # Observability / ops markets. Added from the market-wide EDGAR run, which
+  # surfaced them repeatedly — the registry until now only covered security and
+  # ITSM, so every non-security filer was held at the review gate.
+  observability platforms: Observability Platforms
+  digital experience monitoring: Digital Experience Monitoring
+  application performance monitoring: Application Performance Monitoring
+  application performance monitoring suites: Application Performance Monitoring
+  aiops platforms: AIOps
+  aiops: AIOps
+
+  # Work management / HCM / CX markets.
+  collaborative work management: Collaborative Work Management
+  marketing work management platforms: Marketing Work Management
+  cloud hcm suites: Cloud HCM Suites
+  cloud hcm suites for 1,000+ employee enterprises: Cloud HCM Suites
+  journey orchestration platforms: Journey Orchestration
+  attack surface management solutions: Attack Surface Management

@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from src.transform.analyst_extract import Placement
 from src.transform.analyst_normalize import (
+    categories_yaml,
     merge_documents,
     partition_for_review,
     pending_categories,
+    propose_categories,
     review_reason,
     summarize,
 )
@@ -126,3 +128,37 @@ def test_pending_categories_ranks_the_reviewer_worklist():
     assert work[0]["category"] == "Mystery Market" and work[0]["occurrences"] == 2
     assert work[0]["symbols"] == ["CRWD"]
     assert [w["category"] for w in work] == ["Mystery Market", "Other Market"]
+
+
+def test_proposals_rank_by_how_many_companies_corroborate_a_market():
+    """A real market has several vendors claiming it; an extraction artefact has
+    one. Ranking by rows instead would let one loud filer promote its own noise.
+    """
+    a1, a2 = p("Observability Platforms", 2025), p("Observability Platforms", 2024)
+    b = p("Observability Platforms", 2025)
+    solo = p("Emea Industrial Iot For Oil And Gas", 2025)
+    owner = {id(a1): "DDOG", id(a2): "DDOG", id(b): "DT", id(solo): "WIT"}
+
+    props = propose_categories([a1, a2, b, solo], symbol_by_placement=owner, known=KNOWN)
+    assert props == [("Observability Platforms", 2)], "two companies, not three rows"
+    assert all(c != "Emea Industrial Iot For Oil And Gas" for c, _ in props)
+
+
+def test_a_known_category_is_never_proposed():
+    known = p("Endpoint Protection Platforms", 2025)
+    assert propose_categories([known], min_companies=1, known=KNOWN,
+                              symbol_by_placement={id(known): "CRWD"}) == []
+
+
+def test_non_leader_and_out_of_scope_rows_do_not_drive_the_registry():
+    chal = p("Some Market", 2025, tier="Challenger", leader=False)
+    out = p("Other Market", 2025, in_scope=False)
+    owner = {id(chal): "FTNT", id(out): "X"}
+    assert propose_categories([chal, out], min_companies=1, known=KNOWN,
+                              symbol_by_placement=owner) == []
+
+
+def test_proposals_render_as_a_pasteable_reviewable_block():
+    out = categories_yaml([("Observability Platforms", 3)])
+    assert "observability platforms: Observability Platforms" in out
+    assert "named by 3 companies" in out, "the evidence travels with the diff"
