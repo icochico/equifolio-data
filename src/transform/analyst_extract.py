@@ -260,7 +260,9 @@ def normalize_category(raw: str, company_aliases: tuple[str, ...] = ()) -> tuple
 def _category_from_segment(seg: str, report_type: str) -> str:
     """Slice the category out of a segment using the report's own phrasing."""
     if report_type == "Magic Quadrant":
-        m = re.search(r"magic\s+quadrant\s*(?:for|:)?\s*(.+)$", seg, re.I)
+        # "Magic Quadrant Reports for X" when a vendor was placed in several at
+        # once; without "reports?" the category reads as "Reports for X".
+        m = re.search(r"magic\s+quadrant\s*(?:reports?)?\s*(?:for|:)?\s*(.+)$", seg, re.I)
     elif report_type == "Wave":
         m = re.search(r"wave\s*:?\s*(.+)$", seg, re.I)
     elif report_type == "MarketScape":
@@ -282,12 +284,43 @@ def _category_from_segment(seg: str, report_type: str) -> str:
     return m.group(1) if m else ""
 
 
+def _is_known_market(name: str) -> bool:
+    """Whether a name is one this project already recognises as a market."""
+    aliases = category_aliases()
+    n = name.strip().lower()
+    return (n in aliases or n in {v.lower() for v in aliases.values()}
+            or name.strip().upper() in _ACRONYMS)
+
+
+def _split_joint_categories(category: str) -> list[str]:
+    """Split "SASE and SSE" into two categories — but only when both halves are
+    markets we already know.
+
+    A vendor placed in several quadrants at once states them in one sentence,
+    and the dataset counts distinct categories, so leaving them joined
+    undercounts. The both-halves-known rule is what keeps this from butchering a
+    single market whose real name contains "and" ("Cloud and Application Runtime
+    Security", "Security Information and Event Management") — those never split
+    because their halves are not themselves markets.
+    """
+    parts = [p.strip() for p in re.split(r"\s+and\s+", category, flags=re.I)]
+    if len(parts) < 2 or not all(_is_known_market(p) for p in parts):
+        return [category]
+    return [_ACRONYMS.get(p.upper(), p) for p in parts]
+
+
 #: Marks the start of a placement claim: "<company> named a …".
 #: Deliberately matches ONLY the marker and consumes no body text — a pattern
 #: that swallowed the following 200 characters would make `finditer` skip every
 #: claim inside that window, since matches cannot overlap.
 _CLAIM_RE = re.compile(
-    r"\b(?:named|recognized|positioned|placed)\s+(?:as\s+)?(?:a|an|the)\s+",
+    r"\b(?:named|recognized|positioned|placed)\s+(?:as\s+)?(?:a|an|the)\s+"
+    # Hubs also state placements with no verb at all, as a headline:
+    # "Zscaler: A Leader in the 2026 Gartner Magic Quadrant Reports for SASE".
+    # Safe to admit because a row still needs a firm, a ranked report type, a
+    # year and a category — marketing prose ("the leader in zero trust") has
+    # none of those and is dropped downstream.
+    r"|:\s*(?:a|an|the)\s+(?=leader\b)",
     re.I,
 )
 
@@ -362,17 +395,19 @@ def extract_placements(text: str, company_aliases: tuple[str, ...] = (),
         if confidence < min_confidence:
             continue
 
-        key = (firm, category.lower(), year, region)
-        cand = Placement(
-            firm=firm, report_type=report_type, category=category, category_raw=raw_cat.strip(),
-            year=year, tier=tier, region=region, is_leader=leader, in_scope=in_scope,
-            confidence=confidence, evidence=seg[:180],
-        )
-        prev = out.get(key)
-        # Keep the strongest reading of a repeated claim, but never let a
-        # non-leader mention overwrite a leader one for the same category/year.
-        if prev is None or (cand.is_leader, cand.confidence) > (prev.is_leader, prev.confidence):
-            out[key] = cand
+        for cat in _split_joint_categories(category):
+            key = (firm, cat.lower(), year, region)
+            cand = Placement(
+                firm=firm, report_type=report_type, category=cat, category_raw=raw_cat.strip(),
+                year=year, tier=tier, region=region, is_leader=leader, in_scope=in_scope,
+                confidence=confidence, evidence=seg[:180],
+            )
+            prev = out.get(key)
+            # Keep the strongest reading of a repeated claim, but never let a
+            # non-leader mention overwrite a leader one for the same category/year.
+            if prev is None or (cand.is_leader, cand.confidence) > (prev.is_leader,
+                                                                    prev.confidence):
+                out[key] = cand
     return sorted(out.values(), key=lambda p: (-p.year, p.firm, p.category))
 
 

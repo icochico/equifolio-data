@@ -173,13 +173,26 @@ deliberate decision, not a quiet workaround. Until that decision is taken, the
 reachable universe is the subset of vendors that server-render their hubs — on
 this sample roughly **a third**, not the ~300–800 originally assumed.
 
-Phrasing variance is the second limit. Zscaler's hub states placements as
-"A Leader in the 2026 Gartner Magic Quadrant Reports for SASE and SSE" (no
-company prefix, two categories in one claim) and "Forrester Wave : Secure Access
-Service Edge Solutions, Q3 2025" (year trailing, after the category). The
-extractor is built around "<company> named a Leader in the <year> <firm>
-<report> for <category>" and reads 1 of ~6 placements there. Widening it is the
-highest-yield extraction work left.
+Phrasing variance was the second limit, and has since been addressed. Zscaler's
+hub states placements as headlines with **no claim verb at all** ("Zscaler: A
+Leader in the 2026 Gartner Magic Quadrant Reports for SASE and SSE"), which the
+"<company> named a Leader in …" pattern could not see. Three changes fixed it:
+
+- a headline claim form (`: A Leader in …`), safe to admit because a row still
+  requires a firm, a ranked report type, a year and a category — marketing copy
+  ("universally recognized as the leader in zero trust") has none of those;
+- "Magic Quadrant **Reports** for X", which otherwise read as a category named
+  "Reports for X";
+- splitting a joint claim ("… for SASE and SSE") into one row per market, but
+  **only when both halves are independently known markets** — which is what
+  stops "Security Information and Event Management" being torn in half.
+
+That took Zscaler from 1 extractable placement to 3 and made it registerable.
+The remaining known gap is the claim-after-title form ("IDC MarketScape
+Worldwide DLP 2025 Vendor Assessment — Zscaler DLP is recognized as a Leader"),
+where the category precedes the claim. Reading backwards would conflict with the
+rule that a claim naming no report takes no category, so it is left unsupported
+rather than weakened.
 
 ## Effort
 

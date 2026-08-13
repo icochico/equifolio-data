@@ -49,6 +49,13 @@ symbols:
     - url: https://www.pega.com/analyst-reports
       kind: vendor_hub
 
+  ZS:
+    # 3 Leader placements, 2025-2026. Only became extractable once the claim
+    # patterns covered the verbless headline form this hub uses
+    # ("Zscaler: A Leader in the 2026 Gartner Magic Quadrant Reports for …").
+    - url: https://www.zscaler.com/company/analyst-reports
+      kind: vendor_hub
+
   # MSFT is intentionally absent: news.microsoft.com/analyst-reports/ returns 200
   # but serves the Microsoft Source news index — zero mentions of "Leader" or
   # any analyst firm. A 200 is not evidence a page is the right page; check the
@@ -74,3 +81,4 @@ aliases:
   CRM: [Salesforce]
   FTNT: [Fortinet]
   PEGA: [Pega, Pegasystems]
+  ZS: [Zscaler]

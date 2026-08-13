@@ -142,6 +142,38 @@ def test_a_claim_cannot_borrow_the_next_cards_category():
         "a Challenger market must never surface as a Leader row"
 
 
+def test_headline_form_without_a_claim_verb_is_read():
+    """Verbatim from zscaler.com/company/analyst-reports — the hub states
+    placements as headlines, with no "named"/"recognized" anywhere."""
+    text = "Zscaler: A Leader in the 2025 Gartner Magic Quadrant for Security Service Edge"
+    ps = extract_placements(text, ("Zscaler",))
+    assert [p.category for p in ps] == ["Security Service Edge"]
+
+
+def test_marketing_prose_is_still_not_a_placement():
+    """The headline form must not open the door to "the leader in X" copy —
+    a row still needs a firm, a ranked report and a year."""
+    text = ("Zscaler is universally recognized as the leader in zero trust. "
+            "Leveraging the largest security cloud on the planet")
+    assert extract_placements(text, ("Zscaler",)) == []
+
+
+def test_a_joint_claim_becomes_one_row_per_market():
+    # Counting distinct categories means "SASE and SSE" left joined undercounts.
+    text = "Zscaler: A Leader in the 2026 Gartner Magic Quadrant Reports for SASE and SSE"
+    cats = sorted(p.category for p in extract_placements(text, ("Zscaler",)))
+    assert cats == ["Secure Access Service Edge", "Security Service Edge"]
+
+
+def test_markets_whose_own_name_contains_and_are_never_split():
+    """The split only fires when both halves are themselves known markets, so a
+    single market keeps its name."""
+    for market in ("Security Information and Event Management",
+                   "Cloud and Application Runtime Security"):
+        text = f"Acme Named a Leader in the 2025 Gartner Magic Quadrant for {market}"
+        assert [p.category for p in extract_placements(text, ("Acme",))] == [market]
+
+
 def test_a_claim_that_names_no_report_takes_no_category():
     """Verbatim from pega.com/analyst-reports.
 

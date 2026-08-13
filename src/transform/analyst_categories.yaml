@@ -59,7 +59,11 @@ aliases:
   network detection and response: Network Detection and Response
   ndr: Network Detection and Response
   sase platforms: Secure Access Service Edge
+  # Forrester names the market "… Solutions"; Gartner does not. Without this the
+  # same placement counts twice in a year.
+  secure access service edge solutions: Secure Access Service Edge
   security service edge: Security Service Edge
+  security service edge solutions: Security Service Edge
   sd-wan: SD-WAN
   email security: Email Security
   # Gartner's "Business Orchestration and Automation Technologies" market.
