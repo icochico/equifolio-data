@@ -195,3 +195,27 @@ def test_card_boundary_keeps_the_real_claim_intact():
     cats = {p.category for p in extract_placements(text, ("Acme",)) if p.is_leader}
     assert "Observability Platforms" in cats
     assert "Cloud Security" in cats
+
+
+def test_press_release_furniture_is_not_part_of_the_market_name():
+    """Verbatim shapes from the market-wide EDGAR run. Each of these became its
+    own "market" in the review queue, which is how a count gets inflated."""
+    cases = {
+        "DevOps platforms2": "DevOps Platforms",                       # footnote marker
+        "Digital Commerce 1": "Digital Commerce",
+        "Application Performance Monitoring NEW YORK": "Application Performance Monitoring",
+        "Content Services Platforms Waterloo, ON, November": "Content Services Platforms",
+        "s for Primary Storage Platforms, marking its": "Primary Storage",
+        "Unified Communications as a Service,": "Unified Communications as a Service",
+    }
+    for raw, expected in cases.items():
+        assert normalize_category(raw)[0] == expected, raw
+
+
+def test_a_lone_all_caps_token_is_an_acronym_not_a_dateline():
+    """The dateline cut is case-sensitive and needs two shouted words. One is an
+    acronym — eating it deleted "EPP" outright and halved "SASE and SSE"."""
+    assert normalize_category("EPP")[0] == "Endpoint Protection Platforms"
+    assert normalize_category("SSE")[0] == "Security Service Edge"
+    # And ordinary title-case words are never mistaken for shouting.
+    assert normalize_category("Endpoint Protection Platforms")[0] == "Endpoint Protection Platforms"

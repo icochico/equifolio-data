@@ -146,6 +146,32 @@ _SEGMENT_END = re.compile(
     re.I,
 )
 
+#: Leading debris left when a segment starts mid-phrase or after a bullet:
+#: "* reports for Robotic Process Automation", "s for Primary Storage Platforms".
+_LEADING_JUNK = re.compile(r"^\s*(?:[*•·]+\s*|s\s+for\s+|TM\s*:\s*|reports?\s+for\s+)+", re.I)
+
+#: A press-release dateline follows the market name with no punctuation:
+#: "Content Services Platforms Waterloo, ON, November", "… Monitoring NEW YORK".
+#: Two or more capitalised words at the end, or a city/state/month run.
+#: CASE-SENSITIVE on purpose: the signal is that the words are shouted, and
+#: re.I would make "[A-Z][A-Z]{2,}" match any ordinary word — which silently
+#: deleted "Endpoint Protection Platforms" down to nothing.
+#: Two or more shouted words, never one: a lone all-caps token at the end is an
+#: acronym, and eating it deleted "EPP" and the "SSE" half of "SASE and SSE".
+_DATELINE = re.compile(
+    r"\s+(?:[A-Z]{3,}(?:\s+[A-Z]{2,})+"                           # NEW YORK, SAN JOSE
+    r"|[A-Z][a-z]+,\s*[A-Z]{2},\s*[A-Z][a-z]+)\s*$"               # Waterloo, ON, November
+)
+
+#: Trailing prose after the market name, in any case.
+_TRAILING_CLAUSE = re.compile(
+    r",?\s+(?:marking|while|dated|multiregional|announced)\b.*?\s*$", re.I
+)
+
+#: Footnote markers glued to the market name: "DevOps platforms2",
+#: "IT Service Management Platforms³", "Digital Commerce 1".
+_FOOTNOTE = re.compile(r"(?<=[a-z])[¹²³⁰-₟\d]{1,2}\s*$|\s+\d\s*$")
+
 #: Stripped HTML runs headings into body copy with no sentence break, so a
 #: category would otherwise swallow the start of the next claim. Cut there.
 _CATEGORY_STOP = re.compile(
@@ -223,6 +249,16 @@ def normalize_category(raw: str, company_aliases: tuple[str, ...] = ()) -> tuple
             s = re.split(rf"\s{re.escape(alias)}\b", s, maxsplit=1, flags=re.I)[0] + " "
     s = re.split(r"[.!?]", s, maxsplit=1)[0] + " "  # a category never spans a sentence
     s = _CATEGORY_STOP.sub(" ", s)
+    # Press-release furniture, which filings carry far more of than hub pages.
+    # These produced 50 near-duplicate "markets" in the first market-wide run —
+    # "DevOps platforms2", "IT Service Management Platforms³", "Content Services
+    # Platforms Waterloo, ON, November", "s for Primary Storage Platforms,
+    # marking its". Aliasing those one by one would enshrine the noise as
+    # markets; cutting it here fixes every future run too.
+    s = _LEADING_JUNK.sub(" ", s)
+    s = _DATELINE.sub(" ", s)
+    s = _TRAILING_CLAUSE.sub(" ", s)
+    s = _FOOTNOTE.sub(" ", s)
     s = re.sub(
         r"^\s*(?:customers[’']?\s*choice|overall\s+leader|strong\s+performer|major\s+player"
         r"|leader|visionary|challenger|contender|niche\s+player)\b",

@@ -116,6 +116,17 @@ aliases:
   robotic process automation: Robotic Process Automation
   primary storage: Primary Storage
   primary storage arrays: Primary Storage
+  primary storage platforms: Primary Storage
+  # Variants of markets already in this table, found by the batch review.
+  unified communications as a service (ucaas): Unified Communications as a Service
+  collaborative work management tools: Collaborative Work Management
+  collaborative work management (cwm): Collaborative Work Management
+  artificial intelligence for it operations (aiops): AIOps
+  it service management platforms: IT Service Management
+  ai applications in it service management: AI Applications in ITSM
+  marketing work management platforms: Marketing Work Management
+  managed detection and response services: Managed Detection and Response
+  cloud database management systems (dbms): Cloud Database Management Systems
   public cloud it transformation services: Public Cloud IT Transformation Services
   cloud professional services: Cloud Professional Services
   saas human resource management systems: SaaS Human Resource Management
