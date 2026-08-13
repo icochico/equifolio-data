@@ -23,6 +23,10 @@ DATASET_TABLE = {
     "crypto_ohlcv": "crypto_ohlcv",
     "fx": "fx_rates",
     "analyst_placements": "analyst_placements",
+    # Vendor hubs and SEC filings are separate silver lineages that serve one
+    # table: keeping the partitions apart stops one run overwriting the other,
+    # and ReplacingMergeTree collapses a placement both sources carry.
+    "analyst_placements_edgar": "analyst_placements",
 }
 
 

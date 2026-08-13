@@ -194,7 +194,11 @@ SOURCE_KIND = "sec_filing"
 
 #: Where filing documents land, mirroring the hub scraper's layout.
 SOURCE = "analyst_edgar"
-DATASET = "analyst_placements"
+
+#: Its own silver dataset, deliberately NOT the hubs' one: both feed the same
+#: ClickHouse table (see load.clickhouse.DATASET_TABLE), but sharing a partition
+#: path would mean whichever source ran last silently erased the other.
+DATASET = "analyst_placements_edgar"
 
 
 def _bronze_dir(data_dir, date: str):
