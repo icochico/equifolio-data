@@ -154,7 +154,32 @@ technology. Realistic addressable set is **~300–800 public companies**, of whi
 hand-added names), stored as a seed list (`src/ingest/analyst_universe.yaml`)
 and expanded as hits are found.
 
-### Measured hit rate (Phase 6, 2026-08-13)
+### Market-wide discovery (EDGAR full-text search)
+
+Hub curation is not how this scales, and the numbers say so. Asking "who
+announced a placement?" instead of "where does company X publish?" turns
+discovery into one query. Uncapped run over all of EDGAR full-text search
+(2026-08-13, phrases: Magic Quadrant / Forrester Wave / IDC MarketScape /
+Leadership Compass / Provider Lens):
+
+| | |
+|---|---|
+| Documents | 4,412 |
+| Distinct CIKs | 539 |
+| Mapped to tickers | **191** |
+| Filings mapped to those tickers | 2,249 |
+| Coverage | 2002–2026, rising from ~20/yr (2006) to ~200/yr (2024–26) |
+
+191 companies against 5 from hand curation, with no per-company work at all.
+Only 539 → 191 map to tickers because the symbol master carries current US
+listings: the remainder are foreign private issuers, delisted names and private
+filers. Those are a symbol-mastering gap, not a discovery one.
+
+The deep history matters as much as the breadth — the Research tab plots a
+series over time, and filings go back to 2002 where a vendor hub shows only what
+the vendor currently wants to advertise.
+
+### Measured hit rate on vendor hubs (Phase 6, 2026-08-13)
 
 26 candidate URLs across 25 seed symbols were probed. Result: **2 registerable**
 (FTNT, PEGA), 3 thin (a single placement), 7 reachable-but-wrong-page, 11

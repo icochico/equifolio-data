@@ -26,6 +26,7 @@ import json
 import re
 import urllib.parse
 from dataclasses import dataclass
+from pathlib import Path
 
 from src.ingest import sec
 
@@ -188,7 +189,102 @@ def placements_from_hit(hit: Hit, name: str = "", fetcher=None) -> list:
     return extract_placements(text, company_aliases(name or hit.display_name))
 
 
+#: How a filing-sourced row is attributed, alongside the hub kinds.
+SOURCE_KIND = "sec_filing"
+
+#: Where filing documents land, mirroring the hub scraper's layout.
+SOURCE = "analyst_edgar"
+DATASET = "analyst_placements"
+
+
+def _bronze_dir(data_dir, date: str):
+    import os as _os
+
+    root = Path(data_dir or _os.environ.get("DATA_DIR", "./data"))
+    return root / "bronze" / SOURCE / DATASET / f"dt={date}"
+
+
+def build_edgar_silver(as_of: str | None = None, data_dir=None, start: str | None = None,
+                       end: str | None = None, max_results: int = MAX_FROM,
+                       symbols: list[str] | None = None) -> dict:
+    """Market-wide harvest: search -> bronze filings -> reviewed silver rows.
+
+    Mirrors `analyst.build_silver` so both acquisition strategies land in the
+    same dataset with the same review gate. Documents are written to bronze
+    exactly as received, so every row stays re-derivable after an extraction fix
+    — which matters more here than for hubs, since a filing cannot be re-fetched
+    once EDGAR reorganises a path.
+    """
+    import json as _json
+    import os as _os
+    from datetime import UTC, datetime
+
+    import polars as pl
+
+    from src.ingest.symbols import fetch_symbols
+    from src.transform.analyst_extract import extract_placements, html_to_text
+    from src.transform.analyst_normalize import merge_documents, partition_for_review
+    from src.transform.analyst_silver import placement_rows, review_rows, to_frame
+
+    as_of = as_of or datetime.now(UTC).strftime("%Y-%m-%d")
+    bdir = _bronze_dir(data_dir, as_of)
+    bdir.mkdir(parents=True, exist_ok=True)
+
+    master = cik_to_symbol(fetch_symbols())
+    wanted = {s.upper() for s in symbols} if symbols else None
+
+    hits = [h for h in search_all(start=start, end=end, max_results=max_results)
+            if h.cik in master]
+    if wanted:
+        hits = [h for h in hits if master[h.cik][0] in wanted]
+
+    per_symbol_docs: dict[str, dict[str, list]] = {}
+    url_by_symbol: dict[str, str] = {}
+    fetched = errors = 0
+    for h in hits:
+        ticker, name = master[h.cik]
+        try:
+            raw = sec.get_text(h.url)
+        except Exception:
+            errors += 1
+            continue
+        fetched += 1
+        # Bronze is written exactly as received and never mutated.
+        fname = f"{ticker}__{h.accession}__{h.document}".replace("/", "_")
+        (bdir / fname).write_text(raw, encoding="utf-8")
+        per_symbol_docs.setdefault(ticker, {})[fname] = extract_placements(
+            html_to_text(raw), company_aliases(name or h.display_name))
+        url_by_symbol.setdefault(ticker, h.url)
+
+    frames, review, per_symbol = [], [], {}
+    for ticker, docs in sorted(per_symbol_docs.items()):
+        accepted, pending = partition_for_review(ticker, merge_documents(docs))
+        rows = placement_rows(ticker, accepted, source_url=url_by_symbol.get(ticker, ""),
+                              source_kind=SOURCE_KIND)
+        frames.append(to_frame(rows))
+        review.extend(review_rows(pending))
+        per_symbol[ticker] = {"served": len(rows), "held": len(pending)}
+
+    combined = pl.concat(frames) if frames else to_frame([])
+    out = (Path(data_dir or _os.environ.get("DATA_DIR", "./data"))
+           / "silver" / DATASET / f"dt={as_of}" / "data.parquet")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".parquet.tmp")
+    combined.write_parquet(tmp)
+    _os.replace(tmp, out)
+
+    (bdir / "_manifest.json").write_text(_json.dumps({
+        "as_of": as_of, "hits": len(hits), "fetched": fetched, "errors": errors,
+        "symbols": len(per_symbol_docs),
+    }, indent=2))
+
+    return {"hits": len(hits), "fetched": fetched, "errors": errors,
+            "symbols": per_symbol, "rows": combined.height, "held": len(review),
+            "path": str(out)}
+
+
 __all__ = [
-    "FTS_URL", "QUERIES", "PAGE_SIZE", "MAX_FROM", "Hit", "company_aliases",
-    "parse_results", "search", "search_all", "cik_to_symbol", "placements_from_hit",
+    "FTS_URL", "QUERIES", "PAGE_SIZE", "MAX_FROM", "SOURCE_KIND", "Hit",
+    "company_aliases", "parse_results", "search", "search_all", "cik_to_symbol",
+    "placements_from_hit", "build_edgar_silver",
 ]

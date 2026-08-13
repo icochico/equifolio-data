@@ -90,3 +90,40 @@ aliases:
   cloud hcm suites for 1,000+ employee enterprises: Cloud HCM Suites
   journey orchestration platforms: Journey Orchestration
   attack surface management solutions: Attack Surface Management
+
+  # Batch review of the market-wide EDGAR run: every category below was named by
+  # at least TWO independent companies, which is what separates a real market
+  # from one vendor's phrasing. Near-duplicates are collapsed here rather than
+  # left as separate markets — "Primary Storage" and "Primary Storage Arrays"
+  # are one market, and counting them twice is exactly the inflation this table
+  # exists to prevent.
+  artificial intelligence services: Artificial Intelligence Services
+  business automation platforms: Business Automation Platforms
+  application performance monitoring and observability: Observability Platforms
+  cloud database management systems (dbms): Cloud Database Management Systems
+  cloud database management systems: Cloud Database Management Systems
+  content services platforms: Content Services Platforms
+  intelligent content services: Content Services Platforms
+  data and analytics service providers: Data and Analytics Services
+  devops platforms: DevOps Platforms
+  digital commerce: Digital Commerce
+  retail commerce platform service providers: Digital Commerce
+  enterprise wired and wireless lan infrastructure: Enterprise LAN Infrastructure
+  finance and accounting bpo services: Finance and Accounting BPO
+  finance and accounting business process outsourcing: Finance and Accounting BPO
+  it infrastructure outsourcing: IT Infrastructure Outsourcing
+  intelligent automation services: Intelligent Automation Services
+  robotic process automation: Robotic Process Automation
+  primary storage: Primary Storage
+  primary storage arrays: Primary Storage
+  public cloud it transformation services: Public Cloud IT Transformation Services
+  cloud professional services: Cloud Professional Services
+  saas human resource management systems: SaaS Human Resource Management
+  unified communications as a service: Unified Communications as a Service
+  omni-channel marketing platforms for b2c enterprises: Omni-Channel Marketing Platforms
+  oracle implementation services: Oracle Implementation Services
+  # Deliberately NOT added: region- or vertical-scoped ISG Provider Lens slices
+  # ("Asia/Pacific Salesforce Implementation Services", "Consulting … for the
+  # Upstream Oil and Gas Industry", "Life Science R&D ITO Services"). Each is a
+  # cut of a market rather than a market, so admitting them would let one
+  # company's placement count several times over.

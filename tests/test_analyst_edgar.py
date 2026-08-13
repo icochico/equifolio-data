@@ -102,3 +102,58 @@ def test_hit_url_uses_the_shared_sec_archive_layout():
             form="EX-99.1", filed="2025-01-01", display_name="APPLE INC")
     assert h.url == ("https://www.sec.gov/Archives/edgar/data/320193/"
                      "000032019325000001/ex99.htm")
+
+
+def test_build_edgar_silver_writes_bronze_and_gated_silver(tmp_path, monkeypatch):
+    """The market-wide path lands in the same dataset, behind the same gate."""
+    import polars as pl
+
+    from src.ingest import analyst_edgar as mod
+
+    doc = ("<html><body>Acme Corporation was named a Leader in the 2025 Gartner "
+           "Magic Quadrant for Endpoint Protection Platforms. Acme was also named a "
+           "Leader in the 2025 Gartner Magic Quadrant for Some Unreviewed Market."
+           "</body></html>")
+    hit = Hit(cik="99", accession="0000099-25-000001", document="ex99.htm",
+              form="EX-99.1", filed="2025-02-02", display_name="ACME CORPORATION")
+
+    monkeypatch.setattr(mod, "search_all", lambda **kw: [hit])
+    monkeypatch.setattr("src.ingest.symbols.fetch_symbols",
+                        lambda: [{"cik": 99, "ticker": "ACME", "name": "ACME CORPORATION"}])
+    monkeypatch.setattr(mod.sec, "get_text", lambda url: doc)
+
+    out = mod.build_edgar_silver(as_of="2026-08-13", data_dir=tmp_path)
+
+    assert out["fetched"] == 1 and out["errors"] == 0
+    bronze = list((tmp_path / "bronze" / mod.SOURCE).rglob("ACME__*"))
+    assert bronze and bronze[0].read_text() == doc, "bronze is byte-for-byte as received"
+
+    df = pl.read_parquet(out["path"])
+    served = set(df["category"].to_list())
+    assert "Endpoint Protection Platforms" in served
+    assert "Some Unreviewed Market" not in served, "the review gate still applies"
+    assert set(df["source_kind"].to_list()) == {mod.SOURCE_KIND}
+    assert df["source_url"].to_list()[0].startswith("https://www.sec.gov/Archives/")
+
+
+def test_build_edgar_silver_survives_an_unfetchable_filing(tmp_path, monkeypatch):
+    from src.ingest import analyst_edgar as mod
+
+    hits = [Hit("99", "0000099-25-000001", "ok.htm", "EX-99.1", "2025-01-01", "ACME CORP"),
+            Hit("99", "0000099-25-000002", "gone.htm", "EX-99.1", "2025-01-02", "ACME CORP")]
+    good = ("<html>Acme was named a Leader in the 2025 Gartner Magic Quadrant for "
+            "Endpoint Protection Platforms.</html>")
+
+    def flaky(url):
+        if "gone" in url:
+            raise OSError("404")
+        return good
+
+    monkeypatch.setattr(mod, "search_all", lambda **kw: hits)
+    monkeypatch.setattr("src.ingest.symbols.fetch_symbols",
+                        lambda: [{"cik": 99, "ticker": "ACME", "name": "ACME CORP"}])
+    monkeypatch.setattr(mod.sec, "get_text", flaky)
+
+    out = mod.build_edgar_silver(as_of="2026-08-13", data_dir=tmp_path)
+    assert out["fetched"] == 1 and out["errors"] == 1, "one bad document is not fatal"
+    assert out["rows"] >= 1
