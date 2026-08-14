@@ -222,3 +222,29 @@ def research(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depend
         return summarize(sym, placements).to_dict()
 
     return _cached(["research", sym], producer)
+
+
+@router.get("/profile/{symbol}", response_model=models.ProfileResponse)
+def profile(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Sector, industry, exchange and fiscal year-end for one symbol.
+
+    Sourced from the company's own SEC submissions, so it agrees with the
+    filings the rest of this API is built from. An unknown symbol returns an
+    empty profile rather than an error.
+    """
+    sym = symbol.strip().upper()
+
+    def producer():
+        sql = ("SELECT symbol, cik, name, sic, industry, sector, exchange, fiscal_year_end "
+               "FROM company_profiles WHERE symbol = %(symbol)s LIMIT 1")
+        rows = _rows(client, sql, {"symbol": sym})
+        if not rows:
+            return models.ProfileResponse(symbol=sym).model_dump()
+        # _rows yields positional tuples, matching the SELECT above.
+        symbol, cik, name, sic, industry, sector, exchange, fy_end = rows[0]
+        return models.ProfileResponse(
+            symbol=symbol, cik=cik, name=name, sic=sic, industry=industry,
+            sector=sector, exchange=exchange, fiscal_year_end=fy_end,
+        ).model_dump()
+
+    return _cached(["profile", sym], producer)

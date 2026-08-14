@@ -27,6 +27,7 @@ DATASET_TABLE = {
     # table: keeping the partitions apart stops one run overwriting the other,
     # and ReplacingMergeTree collapses a placement both sources carry.
     "analyst_placements_edgar": "analyst_placements",
+    "company_profiles": "company_profiles",
 }
 
 

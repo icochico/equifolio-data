@@ -154,3 +154,16 @@ class ResearchResponse(BaseModel):
     change_vs_prior: int | None = None
     first_year: int | None = None
     firms: list[str] = []
+
+
+class ProfileResponse(BaseModel):
+    """Company profile from SEC submissions (sector/industry without a vendor)."""
+
+    symbol: str
+    cik: int | None = None
+    name: str = ""
+    sic: str = ""
+    industry: str = ""
+    sector: str = "Unknown"
+    exchange: str = ""
+    fiscal_year_end: str = ""
