@@ -1,0 +1,147 @@
+"""Yahoo Finance EOD adapter: raw fetch + pure parse (an `eod.EodProvider`).
+
+    GET https://query1.finance.yahoo.com/v8/finance/chart/{symbol}
+        ?period1=<epoch>&period2=<epoch>&interval=1d&events=div,split
+    -> {"chart":{"result":[{"timestamp":[...],
+                            "indicators":{"quote":[{open,high,low,close,volume}],
+                                          "adjclose":[{"adjclose":[...]}]}}]}}
+
+Chosen because it needs no account and returns full daily OHLCV plus a real
+adjusted close and corporate actions — enough to unblock EOD history, moving
+averages and every price-derived metric.
+
+LICENSING: registered `redistributable=False`. Yahoo's terms grant no
+redistribution right, so this is usable for internal serving and gated out of
+anything sold onward. A redistributable product needs a licensed feed
+(Databento's 24-hour delayed redistribution or an EODHD/QUODD agreement); that
+adapter registers `redistributable=True` and nothing else has to change.
+
+NOTE: `range=max` silently downsamples — AAPL returns ~168 quarterly bars rather
+than daily. Always request an explicit period1/period2 window with interval=1d.
+"""
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.request
+from datetime import UTC, datetime, timedelta
+
+BASE = "https://query1.finance.yahoo.com/v8/finance/chart/"
+
+#: Yahoo serves an empty body to obviously-scripted clients; identify as a
+#: browser-ish client but do not pretend to be a specific real browser build.
+UA = "Mozilla/5.0 (compatible; findata/0.1; +eod-ingest)"
+
+#: How far back a full-history request reaches. 1970 is before any listing, so
+#: Yahoo returns everything it holds.
+_EPOCH_START = int(datetime(1970, 1, 2, tzinfo=UTC).timestamp())
+
+#: Politeness between requests; Yahoo publishes no documented rate limit, so
+#: this is deliberately conservative rather than tuned to the edge of failure.
+REQUEST_DELAY_SECONDS = 0.4
+
+_MAX_ATTEMPTS = 3
+
+
+def _window(as_of: str, full_history: bool) -> tuple[int, int]:
+    """(period1, period2) epochs for a request.
+
+    A daily run still asks for a short trailing window rather than a single day:
+    a market holiday or a late correction would otherwise leave a permanent hole.
+    """
+    end = datetime.fromisoformat(as_of).replace(tzinfo=UTC) + timedelta(days=1)
+    if full_history:
+        return _EPOCH_START, int(end.timestamp())
+    return int((end - timedelta(days=10)).timestamp()), int(end.timestamp())
+
+
+def build_url(symbol: str, as_of: str, full_history: bool) -> str:
+    p1, p2 = _window(as_of, full_history)
+    return (f"{BASE}{symbol.upper()}?period1={p1}&period2={p2}"
+            f"&interval=1d&events=div%2Csplit")
+
+
+def _get(symbol: str, as_of: str, full_history: bool) -> str:
+    url = build_url(symbol, as_of, full_history)
+    last: Exception | None = None
+    for attempt in range(_MAX_ATTEMPTS):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                body = r.read().decode("utf-8", "replace")
+            time.sleep(REQUEST_DELAY_SECONDS)
+            return body
+        except urllib.error.HTTPError as e:
+            # 404 means "no such symbol" — a fact, not a transient failure.
+            if e.code == 404:
+                return json.dumps({"chart": {"result": None, "error": "not found"}})
+            last = e
+        except Exception as e:  # noqa: BLE001 - network flakiness is expected
+            last = e
+        time.sleep(1.5 * (attempt + 1))
+    raise last if last else RuntimeError("yahoo eod fetch failed")
+
+
+def parse_yahoo_json(doc: dict, symbol: str) -> list[dict]:
+    """Chart payload -> canonical EOD rows. Pure, so it is fixture-testable.
+
+    Yahoo pads its arrays with nulls for sessions it has no data for (halts,
+    partial days). A row is emitted only when a close exists — a bar with no
+    close is not a bar, and inserting zero would corrupt every derived metric.
+    """
+    chart = (doc or {}).get("chart") or {}
+    results = chart.get("result")
+    if not results:
+        return []
+    r = results[0] or {}
+    stamps = r.get("timestamp") or []
+    indicators = r.get("indicators") or {}
+    quote = (indicators.get("quote") or [{}])[0] or {}
+    adj_list = (indicators.get("adjclose") or [{}])[0] or {}
+
+    opens = quote.get("open") or []
+    highs = quote.get("high") or []
+    lows = quote.get("low") or []
+    closes = quote.get("close") or []
+    vols = quote.get("volume") or []
+    adjs = adj_list.get("adjclose") or []
+
+    def at(seq, i):
+        return seq[i] if i < len(seq) else None
+
+    rows: list[dict] = []
+    for i, ts in enumerate(stamps):
+        close = at(closes, i)
+        if close is None:
+            continue
+        adj = at(adjs, i)
+        volume = at(vols, i)
+        rows.append({
+            "symbol": symbol.upper(),
+            # Yahoo stamps each bar at the session open in exchange time; UTC
+            # is what the rest of the pipeline stores.
+            "dt": datetime.fromtimestamp(ts, UTC).date().isoformat(),
+            "open": at(opens, i),
+            "high": at(highs, i),
+            "low": at(lows, i),
+            "close": close,
+            "volume": int(volume) if volume is not None else 0,
+            # Fall back to close when Yahoo omits adjclose, so the column is
+            # always populated; it means "unadjusted", not "missing".
+            "adj_close": adj if adj is not None else close,
+            "source": "yahoo",
+        })
+    return rows
+
+
+def fetch_raw(symbol: str, as_of: str, full_history: bool) -> str:
+    return _get(symbol, as_of, full_history)
+
+
+def parse(text: str, symbol: str) -> list[dict]:
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return []
+    return parse_yahoo_json(doc, symbol)

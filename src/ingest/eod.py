@@ -66,6 +66,18 @@ def _tiingo_parse(text: str, symbol: str) -> list[dict]:
     return parse_tiingo_json(json.loads(text), symbol)
 
 
+def _yahoo_raw(symbol: str, date: str, full_history: bool) -> str:
+    from src.ingest.yahoo_eod import fetch_raw
+
+    return fetch_raw(symbol, date, full_history)
+
+
+def _yahoo_parse(text: str, symbol: str) -> list[dict]:
+    from src.ingest.yahoo_eod import parse
+
+    return parse(text, symbol)
+
+
 def _stooq_raw(symbol: str, date: str, full_history: bool) -> str:
     from src.ingest.stooq import BASE, _get
 
@@ -83,6 +95,11 @@ PROVIDERS: dict[str, EodProvider] = {
                           _tiingo_raw, _tiingo_parse, ext="json"),
     "stooq": EodProvider("stooq", False, "Stooq personal-use; endpoint PoW-gated",
                          _stooq_raw, _stooq_parse, ext="csv"),
+    # No account needed and it actually works, unlike stooq. Internal serving
+    # only: Yahoo grants no redistribution right, so the paid tier must never
+    # be backed by this — see redistributable_providers().
+    "yahoo": EodProvider("yahoo", False, "Yahoo Finance ToS: no redistribution",
+                         _yahoo_raw, _yahoo_parse, ext="json"),
 }
 
 
