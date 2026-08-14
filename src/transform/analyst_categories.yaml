@@ -89,7 +89,6 @@ aliases:
   cloud hcm suites: Cloud HCM Suites
   cloud hcm suites for 1,000+ employee enterprises: Cloud HCM Suites
   journey orchestration platforms: Journey Orchestration
-  attack surface management solutions: Attack Surface Management
 
   # Batch review of the market-wide EDGAR run: every category below was named by
   # at least TWO independent companies, which is what separates a real market
@@ -122,17 +121,40 @@ aliases:
   collaborative work management tools: Collaborative Work Management
   collaborative work management (cwm): Collaborative Work Management
   artificial intelligence for it operations (aiops): AIOps
-  it service management platforms: IT Service Management
   ai applications in it service management: AI Applications in ITSM
-  marketing work management platforms: Marketing Work Management
-  managed detection and response services: Managed Detection and Response
-  cloud database management systems (dbms): Cloud Database Management Systems
   public cloud it transformation services: Public Cloud IT Transformation Services
   cloud professional services: Cloud Professional Services
   saas human resource management systems: SaaS Human Resource Management
   unified communications as a service: Unified Communications as a Service
   omni-channel marketing platforms for b2c enterprises: Omni-Channel Marketing Platforms
   oracle implementation services: Oracle Implementation Services
+
+  # Batch 3. The >=2-company rule was exhausted, so these clear a second bar:
+  # one company claiming the same market across TWO OR MORE YEARS. A market a
+  # vendor is placed in year after year is real; a single-year one-off is the
+  # shape an extraction artefact takes. Contact Center as a Service leads the
+  # list with 8 distinct years from 2 firms.
+  contact center as a service: Contact Center as a Service
+  contact center as a service (ccaas): Contact Center as a Service
+  ccaas: Contact Center as a Service
+  hyperconverged infrastructure: Hyperconverged Infrastructure
+  data center networking: Data Center Networking
+  workforce engagement management: Workforce Engagement Management
+  customer engagement center workforce optimization: Workforce Engagement Management
+  account-based marketing (abm) platforms: Account-Based Marketing Platforms
+  cloud erp services: Cloud ERP Services
+  sap implementation services: SAP Implementation Services
+  application testing services: Application Testing Services
+  digital banking engagement platforms: Digital Banking Engagement Platforms
+  application security testing: Application Security Testing
+  cloud data warehouse: Cloud Data Warehouse
+  enterprise backup and recovery software solutions: Enterprise Backup and Recovery
+  enterprise content management: Enterprise Content Management
+  enterprise service management: Enterprise Service Management
+  financial planning software: Financial Planning Software
+  multichannel marketing hubs: Multichannel Marketing Hubs
+  outsourced digital workplace services: Digital Workplace Services
+  international retail core banking (ircb): International Retail Core Banking
   # Deliberately NOT added: region- or vertical-scoped ISG Provider Lens slices
   # ("Asia/Pacific Salesforce Implementation Services", "Consulting … for the
   # Upstream Oil and Gas Industry", "Life Science R&D ITO Services"). Each is a

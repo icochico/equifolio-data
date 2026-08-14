@@ -162,3 +162,18 @@ def test_proposals_render_as_a_pasteable_reviewable_block():
     out = categories_yaml([("Observability Platforms", 3)])
     assert "observability platforms: Observability Platforms" in out
     assert "named by 3 companies" in out, "the evidence travels with the diff"
+
+
+def test_the_alias_table_has_no_duplicate_keys():
+    """YAML keeps the LAST duplicate silently, so a second definition of a key
+    can quietly override the first. Three review batches introduced five."""
+    import re
+    from pathlib import Path
+
+    import src.transform.analyst_extract as ex
+
+    text = Path(ex._ALIAS_PATH).read_text()
+    keys = [m.group(1).strip()
+            for m in re.finditer(r"^  ([^#\s][^:]*):", text, re.M)]
+    dupes = {k for k in keys if keys.count(k) > 1}
+    assert not dupes, f"duplicate alias keys: {sorted(dupes)}"
