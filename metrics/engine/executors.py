@@ -334,8 +334,13 @@ EXECUTORS.update({
 #  ttm_dividends)` is built by the derived engine. The ASOF join takes, for each
 # price date, the latest snapshot with filed <= dt (the look-ahead guard).
 
+# `prices`, NOT eod_bars. The view is where the symbol batch, the history window
+# and the sampling frequency are applied, so reading the base table here made
+# these executors ignore all three: a three-symbol batch recomputed ~1,900
+# symbols on a full daily grid, producing 13.5M rows and exhausting the server.
+# Every relation a metric reads must go through the view that scopes it.
 _VAL_FROM = (
-    "FROM eod_bars AS p\n"
+    "FROM prices AS p\n"
     "ASOF LEFT JOIN fundamentals_snapshot AS f\n"
     "  ON p.symbol = f.symbol AND p.dt >= f.filed"
 )

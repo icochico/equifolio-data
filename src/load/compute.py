@@ -63,6 +63,67 @@ def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
     )
 
 
+#: How far back price-derived metrics are computed, in years.
+#:
+#: eod_bars holds full history (some symbols reach 1970) because charts want it
+#: and 8.6M rows is cheap. Metrics are different: the registry emits one row per
+#: metric per symbol per price date, so an unbounded window multiplies decades of
+#: daily bars by ~109 metrics and produced 128M+ rows — enough to exhaust the
+#: server mid-rebuild. A P/E from 1974 has no analytical use; ten years does.
+METRIC_HISTORY_YEARS = int(os.environ.get("METRIC_HISTORY_YEARS", "10"))
+
+#: Sampling frequency for price-derived metrics: 'daily', 'weekly' or 'monthly'.
+#:
+#: Valuation ratios move slowly, so a daily grid is mostly redundant detail at
+#: ~5x (weekly) or ~21x (monthly) the storage. The most recent bar always
+#: survives sampling — whichever bucket it falls in, it is that bucket's last —
+#: so the latest value stays exact.
+METRIC_PRICE_FREQUENCY = os.environ.get("METRIC_PRICE_FREQUENCY", "weekly")
+
+_FREQ_BUCKETS = {
+    "daily": None,
+    "weekly": "toMonday(dt)",
+    "monthly": "toStartOfMonth(dt)",
+}
+
+
+def _prices_sql(symbols=None, years: int | None = None, frequency: str | None = None) -> str:
+    """The `prices` relation the price executors read, windowed and downsampled."""
+    years = METRIC_HISTORY_YEARS if years is None else years
+    frequency = (frequency or METRIC_PRICE_FREQUENCY).lower()
+    if frequency not in _FREQ_BUCKETS:
+        raise ValueError(
+            f"unknown METRIC_PRICE_FREQUENCY {frequency!r}; "
+            f"expected one of {sorted(_FREQ_BUCKETS)}"
+        )
+
+    where = _in_clause(symbols)
+    if years > 0:
+        floor = f"dt >= subtractYears(today(), {years})"
+        where = f"{where} AND {floor}" if where else f" WHERE {floor}"
+
+    cols = "symbol, dt, close, adj_close, high, low, volume"
+    bucket = _FREQ_BUCKETS[frequency]
+    if bucket is None:
+        return f"SELECT {cols} FROM eod_bars{where}"
+    # Keep only the last bar of each bucket, selected by membership rather than
+    # by aggregation.
+    #
+    # The obvious formulation — SELECT argMax(dt, dt) AS dt ... GROUP BY bucket —
+    # cannot be used, even wrapped in a subquery. Executors filter and ASOF-join
+    # on `dt`, ClickHouse pushes those predicates down into the subquery, and
+    # every one of them fails with "Aggregate function argMax(dt, dt) AS dt is
+    # found in WHERE" (ILLEGAL_AGGREGATION). Selecting whole rows by an IN set
+    # leaves `dt` an ordinary column, so pushdown is harmless.
+    keys = (
+        f"SELECT symbol, max(dt) FROM eod_bars{where} "
+        f"GROUP BY symbol, {bucket}"
+    )
+    membership = f"(symbol, dt) IN ({keys})"
+    outer_where = f"{where} AND {membership}" if where else f" WHERE {membership}"
+    return f"SELECT {cols} FROM eod_bars{outer_where}"
+
+
 def build_views(client, reg: R.Registry, symbols=None) -> None:
     """Base relations, optionally scoped to a symbol batch (bounded-memory compute)."""
     client.command(f"CREATE OR REPLACE VIEW facts_wide AS {_facts_wide_sql(reg, symbols)}")
@@ -70,9 +131,7 @@ def build_views(client, reg: R.Registry, symbols=None) -> None:
                    "SELECT * FROM facts_wide WHERE period_type = 'quarterly'")
     client.command("CREATE OR REPLACE VIEW financials_a AS "
                    "SELECT * FROM facts_wide WHERE period_type = 'annual'")
-    client.command("CREATE OR REPLACE VIEW prices AS "
-                   "SELECT symbol, dt, close, adj_close, high, low, volume "
-                   f"FROM eod_bars{_in_clause(symbols)}")
+    client.command(f"CREATE OR REPLACE VIEW prices AS {_prices_sql(symbols)}")
 
 
 # fundamentals_snapshot(symbol, filed, ...): one row per filed quarter, with the
