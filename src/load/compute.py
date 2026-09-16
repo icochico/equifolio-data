@@ -494,8 +494,22 @@ def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
             _merge_destination(client)
 
     # once-metrics read shared tables directly -> full-universe views, run once
+    #
+    # Run them ONE PER INSERT, unlike the batched family above. Combining exists
+    # to bound part count, and that reasoning does not reach here: the batched
+    # metrics produce ~6,400 tiny inserts across every symbol batch, while these
+    # produce one insert each for eleven metrics. Combining saves eleven parts
+    # and costs eleven simultaneous passes over `fundamentals_snapshot`, whose
+    # TTM columns are window functions recomputed per branch of the UNION ALL.
+    #
+    # That is what exhausted the 3 GiB per-query limit, and it failed as
+    # "Memory limit (total) exceeded" — which reads like too much data and is
+    # not. Every one of the eleven runs on its own in under two seconds; the
+    # relations behind them hold 41k and 213k rows. Neither raising the limit
+    # nor shrinking --batch-size would have helped, the latter because the
+    # valuation family is explicitly excluded from symbol batching above.
     build_valuation_grid(client)
-    for group in _chunks(once, metrics_per_insert):
+    for group in _chunks(once, 1):
         _run_group(group)
 
     # Scores scan the entire table, so merge before they start: this is the
