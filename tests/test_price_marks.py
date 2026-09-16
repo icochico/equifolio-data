@@ -1,0 +1,143 @@
+"""Quarter-end price marks derived from 13F filings."""
+from __future__ import annotations
+
+import pytest
+
+from src.api import licensing, queries
+from src.ingest.eod import DERIVED_SOURCES, redistributable_providers
+from src.load.compute import _price_period_type, _prices_sql
+
+pl = pytest.importorskip("polars")
+
+from src.transform.price_marks import SOURCE_13F, SOURCE_NPORT, derive_marks  # noqa: E402
+
+
+def _holdings(symbol: str, period: str, price: float, n: int, **overrides):
+    rows = [{"symbol": symbol, "period_end": period, "shares": 100.0,
+             "value": price * 100.0} for _ in range(n)]
+    for k, v in overrides.items():
+        rows[0][k] = v
+    return rows
+
+
+def test_the_median_recovers_the_closing_price():
+    """A filer reports value and shares for the same quarter-end, so their ratio
+    is that filer's arithmetic on the close."""
+    out = derive_marks(pl.DataFrame(_holdings("AAPL", "2026-03-31", 253.79, 25)))
+    assert out["close"].to_list() == [253.79]
+    assert out["filers"].to_list() == [25]
+    assert out["source"].to_list() == ["sec_13f"]
+
+
+def test_one_mistaken_filer_does_not_move_the_answer():
+    """The estimator is a median precisely so a filing in the wrong units is
+    outvoted rather than averaged in."""
+    rows = _holdings("AAPL", "2026-03-31", 253.79, 25)
+    rows.append({"symbol": "AAPL", "period_end": "2026-03-31",
+                 "shares": 100.0, "value": 253.79 * 100_000})  # thousands, not dollars
+    out = derive_marks(pl.DataFrame(rows))
+    assert out["close"].to_list() == [253.79]
+
+
+def test_a_thinly_held_security_produces_no_mark():
+    """Below the floor one mistaken filing *is* the answer, so no answer is
+    given — a wrong price silently corrupts every valuation metric downstream."""
+    out = derive_marks(pl.DataFrame(_holdings("THIN", "2026-03-31", 10.0, 3)))
+    assert len(out) == 0
+
+
+def test_disagreeing_filers_produce_no_mark():
+    """A wide spread means they are not all reporting the same thing. The median
+    of that is not a price."""
+    rows = ([{"symbol": "X", "period_end": "2026-03-31", "shares": 100.0, "value": 100.0 * i}
+             for i in range(1, 26)])
+    out = derive_marks(pl.DataFrame(rows))
+    assert len(out) == 0, "half the filers disagreeing by 2x is not a consensus"
+
+
+def test_agreeing_filers_pass_the_spread_guard():
+    """Real filings differ in the last decimal, not in magnitude."""
+    rows = [{"symbol": "X", "period_end": "2026-03-31", "shares": 100.0,
+             "value": 25379.0 + i} for i in range(25)]
+    out = derive_marks(pl.DataFrame(rows))
+    assert len(out) == 1
+    assert out["spread"].to_list()[0] < 0.01
+
+
+def test_rows_without_a_price_are_dropped_before_the_median():
+    rows = _holdings("AAPL", "2026-03-31", 253.79, 25)
+    rows += [{"symbol": "AAPL", "period_end": "2026-03-31", "shares": 0.0, "value": 100.0},
+             {"symbol": "AAPL", "period_end": "2026-03-31", "shares": 100.0, "value": 0.0},
+             {"symbol": "", "period_end": "2026-03-31", "shares": 1.0, "value": 1.0}]
+    out = derive_marks(pl.DataFrame(rows))
+    assert out["filers"].to_list() == [25], "unpriceable rows never reach the median"
+
+
+def test_each_quarter_gets_its_own_mark():
+    rows = (_holdings("AAPL", "2026-03-31", 253.79, 25)
+            + _holdings("AAPL", "2025-12-31", 271.86, 25))
+    out = derive_marks(pl.DataFrame(rows)).sort("dt")
+    assert out["dt"].to_list() == ["2025-12-31", "2026-03-31"]
+    assert out["close"].to_list() == [271.86, 253.79]
+
+
+# --- how the rest of the platform sees them --------------------------------
+
+def test_filings_derived_prices_are_redistributable():
+    """13F filings are public domain, so a price computed from them is too —
+    this is the only US equity price data the paid tier can be built on."""
+    assert "sec_13f" in DERIVED_SOURCES
+    assert "sec_13f" in redistributable_providers()
+    assert licensing.dataset_is_redistributable("price_marks")
+
+
+def test_the_metric_engine_reads_marks_by_default():
+    sql = _prices_sql()
+    assert "FROM price_marks" in sql
+    assert "FROM eod_bars" not in sql, "the default must not be the vendor bars"
+
+
+def test_a_mark_is_not_reported_as_a_daily_bar():
+    """There is one per fiscal quarter; a consumer asking for period=daily
+    expects a daily series."""
+    assert _price_period_type() == "quarterly"
+
+
+def test_marks_carry_no_intraday_columns():
+    """A mark is one closing price. Reporting 0 for open/high/low would state a
+    falsehood, so they are NULL and the analytics that need them drop out."""
+    sql = _prices_sql()
+    assert "NULL AS high" in sql and "NULL AS low" in sql and "NULL AS volume" in sql
+
+
+def test_marks_are_not_split_adjusted():
+    """adj_close mirrors close: these are as-traded prices, which is what an
+    as-reported share count and EPS belong beside."""
+    assert "close AS adj_close" in _prices_sql()
+
+
+def test_the_marks_query_is_newest_first():
+    sql, params = queries.price_marks("aapl", limit=8)
+    assert "ORDER BY dt DESC" in sql
+    assert params == {"symbol": "AAPL", "lim": 8}
+
+
+
+def test_the_same_arithmetic_works_on_fund_holdings():
+    """13F and N-PORT report the same two numbers about the same securities: a
+    market value and a share count as of one date. N-PORT's funds report monthly,
+    which is what fills in the months between quarter ends."""
+    rows = [{"symbol": "AAPL", "period_end": "2026-04-30", "shares": 100.0,
+             "value": 27135.0} for _ in range(25)]
+    out = derive_marks(pl.DataFrame(rows), source=SOURCE_NPORT)
+    assert out["close"].to_list() == [271.35]
+    assert out["source"].to_list() == [SOURCE_NPORT]
+    assert out["dt"].to_list() == ["2026-04-30"], "a month end, not a quarter end"
+
+
+def test_both_derived_sources_are_redistributable():
+    """Both are public domain, so both may back the paid tier."""
+    from src.ingest.eod import DERIVED_SOURCES, redistributable_providers
+
+    assert {SOURCE_13F, SOURCE_NPORT} <= set(DERIVED_SOURCES)
+    assert {SOURCE_13F, SOURCE_NPORT} <= set(redistributable_providers())

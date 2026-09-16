@@ -45,8 +45,16 @@ per-symbol EDGAR/FMP calls for everything else. This is not incremental; it is
 the difference between a feature that works for a handful of names and one that
 works for the market.
 
-**Data the dashboard does not have at all.** `insider_transactions` covers 446
-symbols; the dashboard has no insider data of any kind.
+**Data the dashboard does not have at all.** `insider_transactions` now covers
+**5,108 symbols and 273k transactions** (Sept 2026), from the SEC's quarterly
+Form 3/4/5 data sets — the daily-index crawl it replaced had reached 90. The
+dashboard still has no insider panel, which is now the gap rather than the data.
+
+Two source-quality traps handled on the way in: issuers with no listed security
+file Section 16 too and put "NONE" in the ticker field (1,556 rows), and one
+filer entered a position's whole value in the price-per-share box — $24,035,774
+for a stock trading at $0.24 — which outweighed every other company in the
+net-insider-value ranking by six orders of magnitude.
 
 **Data that is already served but not obviously.** The empty
 `shares_outstanding` table is a red herring: the data lives in `financials_std`
@@ -77,8 +85,38 @@ of the pipeline is built from. Computers and software are promoted out of
 otherwise unusable. An unmapped code stays `Unknown`; a wrong sector silently
 corrupts every sector aggregate, an absent one does not.
 
-**Institutional holdings — low effort.** `thirteenf.py` exists and works; the
-table holds one symbol because the job has not been run at scale.
+**Institutional holdings — done (Sep 2026).** The table held one symbol, and the
+cause was not scale: 13F identifies securities by CUSIP, the CUSIP→ticker map was
+bootstrapped from the holdings' own issuer names, so the first ingest of every
+filing wrote `symbol = ""`. Because the serving table sorts on
+`(symbol, period_end, holder_cik)`, blank symbols collapsed each filer-quarter to
+a single row — 177k silver rows served 2,831.
+
+Three fixes: SEC's fails-to-deliver files now supply an authoritative CUSIP↔ticker
+map (`ingest/ftd.py`, 20,344 entries, 77% of held CUSIPs vs name-matching's 24%);
+`backfill:ownership-symbols` re-stamps already-ingested silver; and repeated
+info-table lines are summed rather than left for the merge to discard. Name
+matching survives only as a fallback — it was also *wrong* 42% of the time,
+handing 339 iShares ETFs Suncor's ticker because a fund family files every
+product under one issuer name.
+
+A fourth fix followed, because the first three exposed the real limit: the
+per-filer crawl had reached **342 of ~9,200 managers**, without Vanguard,
+BlackRock or State Street. Ownership computed from that sample put Apple at 4.0%
+against a true 63.8%. `ingest/thirteenf_bulk.py` reads the SEC's quarterly bulk
+windows instead — every 13F-HR in a three-month filing window, one ZIP.
+
+**Now: 9.2M rows, 14,624 symbols, 9,247 filers, 79 quarters.** Apple's top
+holders are BlackRock, Vanguard, State Street, Geode and FMR, and
+`institutional_ownership_pct` reads 63.8% (AAPL), 71.7% (MSFT), 73.9% (KO),
+41.7% (TSLA — correctly lower, given insider ownership).
+
+Two scale problems came with it, both now fixed: `institutional_closed_positions`
+built a (symbol × holder × quarter) grid, ~10 billion rows at this size, and died
+on the memory limit — it now detects gaps in each holder's own quarter sequence.
+And every ownership metric was reading the newest quarter present, which is
+always a thin slice of early filers; they now skip any quarter whose filer
+coverage is under half that symbol's best-covered quarter.
 
 **Short interest — moderate.** FINRA publishes bi-monthly files free. The table
 is already defined; only the ingest is missing. The dashboard currently has 678

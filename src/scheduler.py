@@ -77,7 +77,39 @@ JOBS: dict[str, Schedule] = {
 
     "load:all": Schedule(hour=7, minute=0),
     "compute:metrics": Schedule(hour=7, minute=30),  # after load -> materialize metric_values
+    # The SEC publishes each half-month of fails-to-deliver a couple of weeks
+    # later, so a weekly pull is as fresh as the source gets. Ahead of the CUSIP
+    # bootstrap, which consumes it.
+    # Short interest settles twice a month and publishes on the 7th business day
+    # after, so a weekly pull always lands inside the lag.
+    "ingest:short-interest": Schedule(hour=5, minute=30, weekdays=frozenset({6})),
+    # Daily, unlike the rest: an event feed a day stale is not an event feed.
+    # The rolling window re-reads recent days, so a missed run self-heals.
+    "ingest:8k": Schedule(hour=2, minute=0),
+    # After the US close (20:00 UTC) so the day's volume is final, and before
+    # the filing jobs start. A chain fetched mid-session measures half a day.
+    "ingest:options-sentiment": Schedule(hour=21, minute=0, weekdays=WEEKDAYS),
+    "ingest:ftd": Schedule(hour=6, minute=30, weekdays=frozenset({6})),
+    # The bulk windows are published quarterly, so a weekly check is ample. After
+    # the CUSIP map is rebuilt (08:30) because holdings resolve tickers through
+    # it at ingest time.
+    "ingest:13f-bulk": Schedule(hour=9, minute=0, weekdays=frozenset({6})),
+    # N-PORT is published quarterly and needs the CUSIP map, so it follows the
+    # bootstrap. ~440 MB a quarter, hence its own slot.
+    "ingest:nport": Schedule(hour=10, minute=0, weekdays=frozenset({6})),
+    # Reads both 13F and N-PORT holdings, so it follows both.
+    "derive:price-marks": Schedule(hour=11, minute=0, weekdays=frozenset({6})),
+    # Quarterly sets, ~14 MB each and no identifier resolution needed — the
+    # filings name their issuer's ticker directly.
+    "ingest:form4-bulk": Schedule(hour=12, minute=0, weekdays=frozenset({6})),
+    # One 10-K per company: the heaviest ingest per row here, and the slowest,
+    # so it gets the tail of the Sunday window.
+    "ingest:narrative": Schedule(hour=13, minute=0, weekdays=frozenset({6})),
     "bootstrap:cusip": Schedule(hour=7, minute=30, weekdays=frozenset({6})),
+    # Runs after the CUSIP map is refreshed: every 13F ingest resolves tickers
+    # against the map as it stood at ingest time, so a newly-mapped CUSIP only
+    # reaches the already-written rows when this re-stamps them.
+    "backfill:ownership-symbols": Schedule(hour=8, minute=0, weekdays=frozenset({6})),
 }
 
 # A runner returns the number of rows it produced. A recorder persists the outcome.
@@ -155,22 +187,20 @@ if __name__ == "__main__":  # pragma: no cover
         print(f"due at {at.isoformat()}: {due(at) or '(none)'}")
     else:
         from src.db import pg
-        from src.runtime import default_runners, pg_recorder, unwired_jobs
+        from src.runtime import (default_runners, lazy_ch_client, pg_recorder,
+                                 unwired_jobs)
 
         conn = pg.connect()
-        # Connect to ClickHouse so load/compute run too; without it the pipeline
-        # would ingest but never reach the serving layer. Optional so an
-        # ingest-only deployment still starts.
-        ch = None
-        try:
-            from src.cli import _ch_client
-
-            ch = _ch_client()
-            ch.query("SELECT 1")
-        except Exception as exc:  # noqa: BLE001
-            print(f"[scheduler] ClickHouse unavailable ({str(exc).splitlines()[0][:80]}); "
-                  "load/compute jobs disabled")
-            ch = None
+        # Connect to ClickHouse LAZILY so load/compute always exist as jobs.
+        #
+        # The previous version connected once here and, on failure, dropped
+        # load/compute from the runner map for the life of the process. Since
+        # the scheduler and ClickHouse start together, losing that race disabled
+        # the serving-layer load indefinitely — silver accumulated for nine days
+        # while the API served August. A per-call resolve turns the race into a
+        # retry, and a real outage into a recorded job failure that is visible in
+        # `job_runs` rather than a job that quietly does not exist.
+        ch = lazy_ch_client()
         runners = default_runners(pg_conn=conn, ch_client=ch)
         unwired = unwired_jobs(runners)
         if unwired:

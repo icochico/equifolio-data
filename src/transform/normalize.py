@@ -60,19 +60,29 @@ def _duration_ok(p: dict, period_type: str) -> bool:
 
 
 def _component_sum(source: dict, comps: list[str], unit_key: str) -> list[dict]:
-    """Sum component tags aligned on (end, fp); used when no combined tag exists."""
-    per_key: dict[tuple[str, str], dict] = {}
+    """Sum component tags aligned on (start, end, fp).
+
+    Alignment includes `start`, and the result carries it, for one reason:
+    companyfacts reports a three-month AND a year-to-date value against the same
+    `end` and `fp`. Keying on (end, fp) alone let a nine-month cost pair with a
+    nine-month operating income and emerge labelled as a quarter — CleanSpark's
+    Q3 FY2026 came back as $455.6M, the nine-month figure, instead of $138.0M.
+    Carrying `start` is also what lets `_duration_ok` drop the YTD rows
+    downstream; without it every derived flow silently bypassed that guard.
+    """
+    per_key: dict[tuple[str, str, str], dict] = {}
     for i, tag in enumerate(comps):
         pts = _points(source, tag, unit_key)
-        latest: dict[tuple[str, str], dict] = {}
+        latest: dict[tuple[str, str, str], dict] = {}
         for p in pts:
-            k = (p.get("end"), p.get("fp"))
+            k = (p.get("start"), p.get("end"), p.get("fp"))
             if k not in latest or p.get("filed", "") > latest[k].get("filed", ""):
                 latest[k] = p
         for k, p in latest.items():
             if i == 0:
-                per_key[k] = {"end": k[0], "fp": p.get("fp"), "fy": p.get("fy"),
-                              "filed": p.get("filed", ""), "val": p["val"]}
+                per_key[k] = {"start": k[0], "end": k[1], "fp": p.get("fp"),
+                              "fy": p.get("fy"), "filed": p.get("filed", ""),
+                              "val": p["val"]}
             elif k in per_key:  # require the key in every component (intersection)
                 per_key[k]["val"] += p["val"]
                 per_key[k]["filed"] = max(per_key[k]["filed"], p.get("filed", ""))
@@ -88,6 +98,11 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None) -> list[dict]:
     usgaap, dei = facts.get("us-gaap", {}), facts.get("dei", {})
 
     raw: list[dict] = []
+    derived_rows: list[dict] = []
+    #: Fields whose `components` are an accounting identity rather than a
+    #: decomposition, and so must be checked against the filer's own reported
+    #: values before being trusted. Declared in the registry, not inferred.
+    verify_fields = {f["field"] for f in gmap if f.get("components_verify")}
     for field in gmap:
         source = dei if field.get("taxonomy") == "dei" else usgaap
         unit_key = _UNIT_KEY.get(field.get("unit", "currency"), "USD")
@@ -95,23 +110,42 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None) -> list[dict]:
         # Union data points across ALL fallback tags (a filer may switch tags
         # mid-history, leaving the old tag with stale data). The PIT dedupe below
         # then picks the best value per period across tags.
-        collected: list[tuple[str, dict]] = []
-        for tag in field["tags"]:
-            collected += [(tag, p) for p in _points(source, tag, unit_key)]
-        if not collected and field.get("components"):
-            label = "+".join(field["components"])
-            collected = [(label, p) for p in _component_sum(source, field["components"], unit_key)]
-        if not collected:
+        collected: list[tuple[str, int, dict]] = []
+        for rank, tag in enumerate(field["tags"]):
+            collected += [(tag, rank, p) for p in _points(source, tag, unit_key)]
+
+        # Components fill GAPS, not just total absence.
+        #
+        # This used to run only when no tag matched at all, which missed the
+        # case that actually bites: a filer that reports a field in its 10-K but
+        # uses a custom extension tag in its 10-Qs. SEC companyfacts omits
+        # custom tags entirely, so CleanSpark had annual revenue and ten
+        # quarters of nothing — and every margin, multiple and valuation built
+        # on revenue was silently wrong for two years.
+        #
+        # Derived points are marked and applied only where the filer reported
+        # nothing, never in place of a real tag. A reported number is the
+        # company's own statement; an identity is our inference, and inference
+        # must not overwrite testimony even when it arrives in a later filing.
+        derived: list[dict] = []
+        if field.get("components"):
+            derived = _component_sum(source, field["components"], unit_key)
+
+        if not collected and not derived:
             continue
 
-        for tag, p in collected:
+        label = "+".join(field.get("components") or [])
+        for tag, rank, p, is_derived in (
+            [(t, r, pt_, False) for t, r, pt_ in collected]
+            + [(label, len(field["tags"]), d, True) for d in derived]
+        ):
             pt = _period_type(p.get("fp"))
             if pt is None or "end" not in p:
                 continue
             if not _duration_ok(p, pt):  # drop YTD/partial durations for flows
                 continue
             val = abs(p["val"]) if field.get("sign") == "abs" else p["val"]
-            raw.append({
+            (derived_rows if is_derived else raw).append({
                 "cik": cik,
                 "field": field["field"],
                 "statement": field.get("statement", "income"),
@@ -122,13 +156,159 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None) -> list[dict]:
                 "filed": p.get("filed", ""),
                 "value": float(val),
                 "tag": tag,
+                # Position in the field's fallback list. Carried through so the
+                # dedupe can prefer the tag the map ranks first.
+                "tag_rank": rank,
             })
 
-    # PIT dedupe: keep the latest-filed value per (field, period_end, period_type).
+    # PIT dedupe: keep the latest-filed value per (field, period_end, period_type),
+    # and among facts from the SAME filing prefer the tag the map ranks first.
+    #
+    # Sorting on `filed` alone left the winner to sort stability, which meant the
+    # LAST tag in the fallback list won — the exact inverse of the priority the
+    # map declares. NVE Corporation files both `Revenues` (11,034,057) and
+    # `RevenueFromContractWithCustomerIncludingAssessedTax` (299,322, one revenue
+    # stream) in the same 10-Q; the fallback won, and a 19%-margin business was
+    # served at a 2996% gross margin.
+    #
+    # `-tag_rank` puts the highest-priority tag LAST within a filing, so the
+    # assignment below leaves it in place. Later filings still supersede earlier
+    # ones, which is what makes this point-in-time.
+    # A field may instead declare `select: max`, which ranks by VALUE within a
+    # filing rather than by tag position. Revenue is the case it exists for.
+    #
+    # Every tag in revenue's fallback list means the same thing — total revenue —
+    # and the failure mode in both directions is a filer putting ONE stream under
+    # one of them. MARA reports `Revenues` of $907.1M for 2025 alongside
+    # `RevenueFromContractWithCustomerExcludingAssessedTax` of $58.7M, because
+    # bitcoin block rewards are not contracts with customers under ASC 606; rank
+    # order took the $58.7M and served a $907M miner as a $59M one. The same
+    # shape hits REITs, utilities and insurers, whose revenue is largely rents,
+    # regulated tariffs and premiums: Rexford Industrial reported $589K against a
+    # real $1.0B, LifeStance $1.4M against $667M. 410 filers were affected.
+    #
+    # Reordering the list would only move the damage: 128 filers have the ASC 606
+    # tag LARGER because it is `Revenues` that holds their partial figure
+    # (Peoples Bancorp: $61.4M against $197K). Taking the larger is right in both
+    # directions, and strictly improves on rank order — where rank already picks
+    # the bigger value nothing changes at all.
+    #
+    # It is not a licence to take the biggest number on the page: the candidates
+    # are fixed by the registry, and all of them are total-revenue concepts.
+    max_select = {f["field"] for f in gmap if f.get("select") == "max"}
+
+    def _rank(r: dict) -> float:
+        return r["value"] if r["field"] in max_select else -r["tag_rank"]
+
     best: dict[tuple, dict] = {}
-    for r in sorted(raw, key=lambda x: x["filed"]):
+    for r in sorted(raw, key=lambda x: (x["filed"], _rank(x))):
         best[(r["field"], r["period_end"], r["period_type"])] = r
-    return sorted(best.values(), key=lambda r: (r["field"], r["period_end"]))
+
+    # Derived values go in last and only where nothing was reported, so a real
+    # tag always wins regardless of which was filed later — and only for fields
+    # where this filer's own filings prove the identity holds.
+    for r in sorted(_validated_derived(best, derived_rows, verify_fields),
+                    key=lambda x: x["filed"]):
+        best.setdefault((r["field"], r["period_end"], r["period_type"]), r)
+
+    dei_fields = {f["field"] for f in gmap if f.get("taxonomy") == "dei"}
+    rows = _drop_cover_page_periods(list(best.values()), dei_fields)
+    return sorted(rows, key=lambda r: (r["field"], r["period_end"]))
+
+
+def _drop_cover_page_periods(rows: list[dict], dei_fields: set[str]) -> list[dict]:
+    """Remove periods that exist only because of a cover-page date.
+
+    `dei:EntityCommonStockSharesOutstanding` is dated the day the filing was
+    SIGNED, not the day the fiscal period ended. Treated like any other fact it
+    invents a period: Lumentum gained quarters at 2025-10-28, 2026-01-27 and
+    2026-04-30 holding one field each and no income statement at all.
+
+    Across the platform 225,735 of 632,571 periods — 35.7%, touching 6,667
+    symbols — were these. They put blank columns in statement charts and, worse,
+    won `max(period_end)`, so a company's data looked a quarter fresher than the
+    newest figures it had actually reported.
+
+    A period is dropped only when EVERY field in it is a cover-page one. Where
+    the same fact lands on a genuine period end alongside real statement lines,
+    it is kept — the share count is wanted, just not as a period of its own.
+    """
+    by_period: dict[tuple, list[dict]] = {}
+    for r in rows:
+        by_period.setdefault((r["period_end"], r["period_type"]), []).append(r)
+
+    out: list[dict] = []
+    for group in by_period.values():
+        if all(r["field"] in dei_fields for r in group):
+            continue
+        out.extend(group)
+    return out
+
+
+#: How far a derived value may sit from the reported one and still count as
+#: confirming the identity. Half a percent absorbs rounding in filings that
+#: report to the thousand; anything larger is a different quantity.
+_IDENTITY_TOLERANCE = 0.005
+
+
+def _validated_derived(best: dict, derived_rows: list[dict],
+                       verify_fields: set[str]) -> list[dict]:
+    """Keep derived rows, verifying the ones that are identities rather than sums.
+
+    Two different things share the `components` mechanism, and only one of them
+    can be wrong:
+
+    * A SUM decomposes a field into its own parts — `Depreciation +
+      AmortizationOfIntangibleAssets` is depreciation and amortisation, by
+      definition. Nothing to verify; the parts are the whole.
+    * An IDENTITY rearranges the income statement to recover a field that was
+      never tagged — `CostsAndExpenses + OperatingIncomeLoss` for revenue. Its
+      truth depends on how the filer scoped `CostsAndExpenses`, which varies.
+
+    Fields in `verify_fields` are identities and must earn their use per filer.
+
+    A component identity is an accounting assumption, and filers do not all tag
+    to it. `CostsAndExpenses + OperatingIncomeLoss` recovers revenue for
+    CleanSpark exactly, 30 periods out of 30 — but for Marvell the same
+    arithmetic lands almost exactly half the true figure, because Marvell's
+    `CostsAndExpenses` excludes cost of revenue, making the identity yield gross
+    profit instead. Marvell is unharmed today only because it reports revenue
+    directly and reported values win.
+
+    That safety is accidental, and the combination that breaks it is ordinary:
+    a filer who tags like Marvell and has a gap like CleanSpark would be served
+    gross profit labelled as revenue, with nothing to signal it.
+
+    So the identity has to earn its use per company and per field. Where the
+    filer reports the field directly for some periods, those periods are the
+    test: every overlap must agree, and there must be at least one, or the
+    derived values for that field are discarded entirely. A company that never
+    reports the field offers no way to check the assumption, so the assumption
+    is not made.
+    """
+    by_field: dict[str, list[dict]] = {}
+    for r in derived_rows:
+        by_field.setdefault(r["field"], []).append(r)
+
+    out: list[dict] = []
+    for field, rows in by_field.items():
+        if field not in verify_fields:
+            out.extend(rows)   # a sum of parts needs no proof
+            continue
+        checks = agreements = 0
+        for r in rows:
+            reported = best.get((field, r["period_end"], r["period_type"]))
+            if reported is None:
+                continue
+            checks += 1
+            denom = max(abs(reported["value"]), 1.0)
+            if abs(r["value"] - reported["value"]) / denom <= _IDENTITY_TOLERANCE:
+                agreements += 1
+        # Every overlap must agree, and silence is not consent: with no overlap
+        # at all there is no evidence the identity applies to this filer.
+        if checks > 0 and agreements == checks:
+            out.extend(rows)
+    return out
 
 
 def _fetch(cik: str) -> dict:

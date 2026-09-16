@@ -57,6 +57,8 @@ class CompareResponse(BaseModel):
 class MetricPoint(BaseModel):
     dt: str
     value: float | None = None
+    #: which grid the point was computed on (quarterly/annual/ttm/daily/snapshot)
+    period_type: str | None = None
 
 
 class MetricSeriesResponse(BaseModel):
@@ -100,9 +102,222 @@ class EodBar(BaseModel):
     adj_close: float | None = None
 
 
+class LicenseNotice(BaseModel):
+    """Why some rows are absent. Present only when the licence withheld data."""
+
+    withheld_rows: int
+    reason: str
+    servable_sources: list[str] = []
+    detail: str = ""
+
+
 class EodResponse(BaseModel):
     symbol: str
     bars: list[EodBar]
+    #: Set when the caller's licence excluded rows we hold. Absent otherwise.
+    license: LicenseNotice | None = None
+
+
+class ShortInterestPoint(BaseModel):
+    settlement_date: str
+    short_interest: int | None = None
+    avg_daily_volume: int | None = None
+    days_to_cover: float | None = None
+
+
+class ShortInterestResponse(BaseModel):
+    symbol: str
+    points: list[ShortInterestPoint]
+    #: FINRA's terms require it be named wherever this data is shown.
+    attribution: str = "Source: FINRA"
+
+
+class PriceMark(BaseModel):
+    dt: str
+    close: float | None = None
+    #: how many 13F filers the median was taken over
+    filers: int | None = None
+    source: str = ""
+
+
+class PriceMarksResponse(BaseModel):
+    symbol: str
+    marks: list[PriceMark]
+    #: These are as-traded quarter-end prices, never split-adjusted.
+    adjusted: bool = False
+
+
+class EtfHolding(BaseModel):
+    ticker: str = ""
+    issuer: str = ""
+    cusip: str = ""
+    shares: float | None = None
+    value: float | None = None
+    #: percent of the fund's net assets
+    pct: float | None = None
+
+
+class EtfHoldingsResponse(BaseModel):
+    symbol: str
+    fund_name: str = ""
+    period_end: str = ""
+    holdings: list[EtfHolding]
+
+
+class EtfExposure(BaseModel):
+    fund_ticker: str = ""
+    fund_name: str = ""
+    shares: float | None = None
+    value: float | None = None
+    pct: float | None = None
+    period_end: str = ""
+
+
+class EtfExposureResponse(BaseModel):
+    symbol: str
+    funds: list[EtfExposure]
+
+
+class SymbolListing(BaseModel):
+    symbol: str
+    name: str = ""
+    exchange: str = ""
+    #: Stock | ETF | Fund
+    asset_type: str = ""
+
+
+class SymbolsResponse(BaseModel):
+    count: int
+    symbols: list[SymbolListing]
+
+
+class InsiderTransaction(BaseModel):
+    txn_date: str
+    insider_name: str = ""
+    insider_role: str = ""
+    #: Section 16 transaction code — P purchase, S sale, A grant, M option
+    #: exercise, F tax withholding, G gift.
+    code: str = ""
+    shares: float | None = None
+    #: Absent where the filing reports no price (a gift has none) or where the
+    #: reported price was not a share price.
+    price: float | None = None
+    value: float | None = None
+    filed: str = ""
+
+
+class InsiderTransactionsResponse(BaseModel):
+    symbol: str
+    transactions: list[InsiderTransaction]
+
+
+class Peer(BaseModel):
+    symbol: str
+    name: str = ""
+    sic: str = ""
+    industry: str = ""
+    sector: str = ""
+    market_cap: float | None = None
+    #: True when the peer shares the exact SIC code rather than only the sector.
+    same_industry: bool = False
+
+
+class PeersResponse(BaseModel):
+    symbol: str
+    sic: str = ""
+    industry: str = ""
+    peers: list[Peer]
+
+
+class MaterialEvent(BaseModel):
+    filed: str
+    #: The date of the event itself, which can precede the filing.
+    period: str = ""
+    accepted_at: str = ""
+    #: The triggering items in the SEC's own wording, joined with " · ".
+    items: str = ""
+    url: str = ""
+    accession: str = ""
+
+
+class EventsResponse(BaseModel):
+    symbol: str
+    events: list[MaterialEvent]
+
+
+class SentimentPoint(BaseModel):
+    """One day of per-stock sentiment inputs.
+
+    Every field is optional and independently so. The two families have
+    different histories — price measures are recomputable years back from
+    `eod_bars`, options measures exist only from the day capture began — and a
+    missing value means "not measured", never "neutral". Rendering a null as a
+    midpoint would invent calm that was never observed.
+    """
+    dt: str
+    # Price-derived: recomputable for any past date.
+    rsi_14: float | None = None
+    volatility_30d: float | None = None
+    volatility_1y: float | None = None
+    pct_off_52w_high: float | None = None
+    pct_above_52w_low: float | None = None
+    price_vs_sma_50: float | None = None
+    price_vs_sma_200: float | None = None
+    momentum_12_1: float | None = None
+    return_1m: float | None = None
+    return_3m: float | None = None
+    avg_dollar_volume_30d: float | None = None
+    # Options-derived: forward-accumulating only, no history before capture.
+    put_call_volume: float | None = None
+    put_call_oi: float | None = None
+    iv_atm_put: float | None = None
+    iv_atm_call: float | None = None
+    iv_skew: float | None = None
+
+
+class FearGreedComponent(BaseModel):
+    key: str
+    label: str
+    family: str
+    #: The raw measurement in its own units, so a reader can check the score.
+    raw: float
+    #: 0-100: 0 extreme fear, 100 extreme greed.
+    score: float
+    #: Past observations the percentile was taken against.
+    observations: int
+
+
+class FearGreedPoint(BaseModel):
+    dt: str
+    score: float
+    label: str
+
+
+class FearGreedResponse(BaseModel):
+    symbol: str
+    #: None when nothing could be scored — distinct from a neutral 50.
+    score: float | None
+    label: str
+    components: list[FearGreedComponent]
+    #: Components that reported nothing, named. An absent input should be
+    #: visible rather than quietly shrinking the average.
+    missing: list[str]
+    #: Share of components that reported, 0-100. Seven of seven is a reading;
+    #: two of seven is an indication.
+    confidence: float
+    #: Point-in-time history: each score uses only what was known that day.
+    history: list[FearGreedPoint]
+    #: Always false — every input derives from vendor EOD bars or Cboe delayed
+    #: quotes.
+    redistributable: bool = False
+
+
+class SentimentResponse(BaseModel):
+    symbol: str
+    points: list[SentimentPoint]
+    #: Which component families actually returned data, so a caller can say
+    #: "options history starts here" instead of drawing a line from zero.
+    coverage: dict[str, int]
 
 
 class LineageSource(BaseModel):
@@ -167,3 +382,20 @@ class ProfileResponse(BaseModel):
     sector: str = "Unknown"
     exchange: str = ""
     fiscal_year_end: str = ""
+    #: Business address as the registrant files it.
+    hq_city: str = ""
+    hq_state: str = ""
+    hq_street: str = ""
+    hq_zip: str = ""
+    phone: str = ""
+    state_of_incorporation: str = ""
+    entity_type: str = ""
+    #: Read off the officer titles on the company's own Form 4 filings.
+    ceo: str = ""
+    ceo_title: str = ""
+    #: Item 1 of the latest 10-K, and the headcount from its human-capital
+    #: disclosure. Both are prose in the filing, so both can be absent.
+    description: str = ""
+    employees: int | None = None
+    #: The 10-K the two above were read from.
+    description_source: str = ""

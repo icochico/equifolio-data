@@ -1,0 +1,206 @@
+"""SEC fails-to-deliver files — an authoritative, free CUSIP↔ticker map.
+
+There is no free CUSIP↔ticker feed, which is why 13F holdings were being
+resolved by matching issuer names. That does not work: a fund family files every
+one of its products under one abbreviated name ("ISHARES TR" covers 339 distinct
+CUSIPs), so name-matching hands them all whichever company shares the name, and
+an issuer with CUSIP variants (Apple files under three) is unresolvable in the
+other direction. Measured against our own 13F universe, name-matching resolves
+~24% of CUSIPs and did so wrongly 42% of the time before it was tightened.
+
+The SEC publishes the missing join for free. Twice a month it releases every
+security with an open fails-to-deliver balance in NSCC's CNS system, as
+`SETTLEMENT DATE|CUSIP|SYMBOL|QUANTITY|DESCRIPTION|PRICE`. Two half-month files
+resolve ~72% of our CUSIPs, exactly — `464287200` is IVV, not Suncor. Public
+domain, so it is redistributable like the rest of the EDGAR-derived lake.
+
+Coverage is a side effect of trading activity rather than a register: a security
+with no settlement fails in a period simply is not listed, so breadth grows by
+ingesting more periods rather than by asking for more of one. Since Sept 2008
+the files carry every security with any fails balance at all, which is most of
+what anyone holds.
+
+CLI:  python -m src.ingest.ftd 2026-08   # ingest both halves of a month
+"""
+from __future__ import annotations
+
+import io
+import os
+import urllib.error
+import urllib.request
+import zipfile
+from pathlib import Path
+
+from src.ingest.base import BaseScraper
+
+BASE = "https://www.sec.gov/files/data/fails-deliver-data"
+
+#: Canonical silver columns.
+COLUMNS = ("settlement_date", "cusip", "symbol", "quantity", "description", "price")
+
+
+def file_names(month: str) -> list[str]:
+    """The two half-month file stems for a `YYYY-MM` month, first half first."""
+    ym = month.replace("-", "")[:6]
+    return [f"cnsfails{ym}a", f"cnsfails{ym}b"]
+
+
+def parse_pipe_file(text: str) -> list[dict]:
+    """Parse one pipe-delimited FTD file into canonical rows.
+
+    Tolerant by design: these are operational files, and a malformed line at the
+    tail (the footer, a truncated record) must not cost the ~30k good rows above
+    it. A row without both a 9-character CUSIP and a symbol carries no mapping
+    and is dropped.
+    """
+    rows: list[dict] = []
+    for line in text.splitlines():
+        parts = line.split("|")
+        if len(parts) < 5:
+            continue
+        settlement, cusip, symbol = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        if len(cusip) != 9 or not symbol or not settlement.isdigit() or len(settlement) != 8:
+            continue  # header row, footer, or an incomplete record
+        rows.append({
+            "settlement_date": f"{settlement[:4]}-{settlement[4:6]}-{settlement[6:]}",
+            "cusip": cusip,
+            "symbol": symbol.upper(),
+            "quantity": _int(parts[3]),
+            "description": parts[4].strip()[:64],
+            "price": _float(parts[5]) if len(parts) > 5 else None,
+        })
+    return rows
+
+
+def _int(v: str) -> int:
+    try:
+        return int(v.strip() or 0)
+    except ValueError:
+        return 0
+
+
+def _float(v: str) -> float | None:
+    try:
+        return float(v.strip())
+    except ValueError:
+        return None  # the files use "." for an unavailable price
+
+
+def cusip_symbol_map(rows: list[dict]) -> dict[str, str]:
+    """CUSIP → its most recent ticker.
+
+    Tickers are reassigned and companies re-ticker, so a CUSIP can carry more
+    than one symbol across a history. The newest settlement date wins, which is
+    the symbol a holding should display today.
+    """
+    latest: dict[str, tuple[str, str]] = {}
+    for r in rows:
+        cusip, seen = r["cusip"], r["settlement_date"]
+        prev = latest.get(cusip)
+        if prev is None or seen >= prev[0]:
+            latest[cusip] = (seen, r["symbol"])
+    return {cusip: symbol for cusip, (_, symbol) in latest.items()}
+
+
+def map_rows(rows: list[dict]) -> list[dict]:
+    """Mapping rows shaped for `pg.upsert_cusip_map`.
+
+    `confidence` is 0.99 rather than 1.0: the pairing is the SEC's own and is not
+    a guess, but the file states which ticker a CUSIP traded under during one
+    period, which is a fact about that period and not a permanent identity.
+    """
+    by_cusip = {r["cusip"]: r for r in rows}
+    return [
+        {"cusip": cusip, "ticker": symbol,
+         "issuer": by_cusip[cusip]["description"],
+         "source": "sec_ftd", "confidence": 0.99}
+        for cusip, symbol in cusip_symbol_map(rows).items()
+    ]
+
+
+class FtdScraper(BaseScraper):
+    source = "sec"
+    dataset = "ftd"
+
+    def __init__(self, months: list[str], data_dir=None) -> None:
+        super().__init__(data_dir)
+        self.months = months
+
+    def fetch(self, date: str) -> Path:
+        bdir = self.bronze_dir(date)
+        bdir.mkdir(parents=True, exist_ok=True)
+        for month in self.months:
+            for stem in file_names(month):
+                target = bdir / f"{stem}.txt"
+                if target.exists():
+                    continue  # bronze is immutable; a re-run re-reads it
+                payload = _download(f"{BASE}/{stem}.zip")
+                if payload is None:
+                    # The current half-month is published mid-way through the
+                    # next one, so a 404 here is a calendar fact, not a failure.
+                    continue
+                target.write_text(payload, encoding="utf-8")
+        return bdir
+
+    def parse(self, bronze_dir: Path) -> object:
+        import polars as pl
+
+        rows: list[dict] = []
+        for f in sorted(bronze_dir.glob("*.txt")):
+            rows += parse_pipe_file(f.read_text(encoding="utf-8"))
+        return pl.DataFrame(rows, schema={
+            "settlement_date": pl.Utf8, "cusip": pl.Utf8, "symbol": pl.Utf8,
+            "quantity": pl.Int64, "description": pl.Utf8, "price": pl.Float64,
+        })
+
+
+def _download(url: str) -> str | None:
+    """Fetch and unzip one FTD archive; `None` when it is not published yet."""
+    ua = os.environ.get("SEC_USER_AGENT", "findata/0.1 (contact: dev@example.com)")
+    req = urllib.request.Request(url, headers={"User-Agent": ua})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            blob = resp.read()
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        # One member per archive; latin-1 because issuer names carry stray bytes
+        # that are not valid UTF-8 and must not fail the whole file.
+        return z.read(z.namelist()[0]).decode("latin-1")
+
+
+def recent_months(count: int, today=None) -> list[str]:
+    """The `count` most recent `YYYY-MM` months, newest first."""
+    from datetime import UTC, datetime
+
+    today = today or datetime.now(UTC).date()
+    out, y, m = [], today.year, today.month
+    for _ in range(count):
+        out.append(f"{y:04d}-{m:02d}")
+        m -= 1
+        if m == 0:
+            y, m = y - 1, 12
+    return out
+
+
+def ingest_ftd(months: list[str] | None = None, as_of: str | None = None,
+               data_dir: str | None = None) -> int:  # pragma: no cover - network
+    """Ingest FTD months to silver and return the row count."""
+    from datetime import UTC, datetime
+
+    as_of = as_of or datetime.now(UTC).date().isoformat()
+    months = months or recent_months(2)
+    scraper = FtdScraper(months, data_dir=data_dir)
+    df = scraper.parse(scraper.fetch(as_of))
+    scraper.write_silver(df, as_of)
+    return len(df)
+
+
+if __name__ == "__main__":  # pragma: no cover - operator entry point
+    import sys
+
+    months = sys.argv[1:] or recent_months(2)
+    print(f"ingesting FTD months: {months}")
+    print(f"rows -> silver: {ingest_ftd(months)}")

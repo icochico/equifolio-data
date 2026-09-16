@@ -33,6 +33,10 @@ _DDL = [
     "field String, value Float64, filed Date) ENGINE=MergeTree ORDER BY (symbol, period_end, field, filed)",
     "CREATE TABLE eod_bars (symbol String, dt Date, close Float64, adj_close Float64, "
     "high Float64, low Float64, volume Float64) ENGINE=MergeTree ORDER BY (symbol, dt)",
+    # The default price relation for metrics: 13F-derived quarter-end marks, the
+    # only price data the platform may redistribute.
+    "CREATE TABLE price_marks (symbol String, dt Date, close Float64, filers UInt32, "
+    "spread Float64, source String) ENGINE=MergeTree ORDER BY (symbol, dt)",
     "CREATE TABLE metric_values (symbol String, metric String, dt Date, period_type String, "
     "value Float64) ENGINE=MergeTree ORDER BY (metric, symbol, dt)",
     "CREATE TABLE shares_outstanding (symbol String, period_end Date, basic Float64, "
@@ -89,9 +93,12 @@ def test_materialize_produces_metrics_and_scores():
     # 13D/G fixture: an activist 5.63% stake in AAA.
     sess.query("INSERT INTO activist_positions VALUES "
                "('AAA','ICAHN','13D',5.63,4036163,'2025-01-10')")
-    # price bar after the last filing -> Tier-2 valuation grid (market_cap, pe, ...)
+    # price after the last filing -> Tier-2 valuation grid (market_cap, pe, ...)
     sess.query("INSERT INTO eod_bars VALUES "
                "('AAA','2026-01-15',50,50,51,49,1000),('BBB','2026-01-15',30,30,31,29,1000)")
+    sess.query("INSERT INTO price_marks VALUES "
+               "('AAA','2026-01-15',50,120,0.0,'sec_13f'),"
+               "('BBB','2026-01-15',30,120,0.0,'sec_13f')")
 
     passes = compute.materialize(_Client(sess))
     assert passes > 30  # auto + executors + scores all ran
@@ -202,3 +209,134 @@ def test_batching_and_incremental_refresh():
     compute.materialize(c, symbols=["AAA"])
     assert nm("AAA") == 40.0    # 400/1000 -> updated
     assert nm("BBB") == 5.0     # untouched by the AAA-only refresh
+
+
+# --- scoped recompute must not redefine the scores view --------------------
+
+class _RecordingClient:
+    """Captures commands; every query returns nothing."""
+
+    def __init__(self):
+        self.commands: list[str] = []
+
+    def command(self, sql, *a, **kw):
+        self.commands.append(sql)
+
+    def query(self, sql, *a, **kw):
+        class _R:
+            result_rows: list = []
+        return _R()
+
+
+def test_a_metric_scoped_run_leaves_the_scores_view_alone():
+    """`metrics=[...]` refreshes those ids only. Rebuilding scores_wide from that
+    subset would narrow the view; with no scores in the subset it emits
+    `WHERE metric IN ()` and replaces a working view with a broken one."""
+    from src.load import compute
+
+    client = _RecordingClient()
+    compute.materialize(client, metrics=["institutional_ownership_pct"])
+
+    views = [c for c in client.commands if "scores_wide" in c]
+    assert views == [], "a scoped run must not redefine the view"
+    assert not any("IN ()" in c for c in client.commands)
+
+
+def test_a_full_run_still_rebuilds_the_scores_view():
+    from src.load import compute
+
+    client = _RecordingClient()
+    compute.materialize(client)
+
+    views = [c for c in client.commands if "CREATE OR REPLACE VIEW scores_wide" in c]
+    assert len(views) == 1
+    assert "IN ()" not in views[0]
+
+
+def test_a_ttm_figure_requires_four_real_quarters():
+    """`ROWS BETWEEN 3 PRECEDING` does not require four rows, and `sum()` skips
+    NULLs, so a single positive quarter could be published as a full year's EPS.
+    365 of 2,097 symbols carried a positive P/E against negative trailing income
+    — Core Scientific at 39x on a $2.58B loss.
+    """
+    from src.load import compute
+
+    sql = compute._fundamentals_snapshot_sql()
+    for name in compute._SNAP_TTM:
+        assert f"= 4, sum(" in sql, "every TTM column must demand four quarters"
+        assert f"AS {name}" in sql
+    # count() ignores NULLs, which is what makes the guard mean "four quarters
+    # that actually reported this field" rather than "four rows".
+    assert sql.count("count(") == len(compute._SNAP_TTM)
+    assert "ROWS BETWEEN 3 PRECEDING AND CURRENT ROW" in sql, "the frame itself is right"
+
+
+def test_every_ttm_column_is_guarded_not_just_eps():
+    """The bug was in the window, not in one metric, so revenue, EBITDA, EBIT,
+    FCF and dividends were all exposed to the same partial-year arithmetic."""
+    from src.load import compute
+
+    sql = compute._fundamentals_snapshot_sql()
+    for name, expr in compute._SNAP_TTM.items():
+        assert f"if(count({expr}) OVER w4 = 4, sum({expr}) OVER w4, NULL) AS {name}" in sql, name
+
+
+def test_a_pre_revenue_company_is_not_excluded_from_metrics():
+    """Requiring a revenue line discarded companies that have none yet.
+
+    The `HAVING revenue IS NOT NULL` guard was there to drop phantom quarters
+    built from dei cover-page dates; those are now removed in normalize.py, so
+    the test only excluded pre-revenue filers. Oklo reports a $48.5m quarterly
+    loss, total assets and equity every quarter and had 21 of its 23 quarters
+    thrown away — 131,846 periods across 7,440 symbols platform-wide, with
+    2,162 symbols getting no metrics at all.
+    """
+    from src.load import compute
+
+    wide = compute._facts_wide_sql(compute_registry())
+    # Revenue may be one way to qualify; it must not be the ONLY way, or a
+    # company that has not started selling is erased.
+    assert "net_income IS NOT NULL" in wide, "a loss-making filer must qualify"
+    assert "operating_income IS NOT NULL" in wide
+    assert "total_assets IS NOT NULL" not in wide, (
+        "a balance sheet alone cannot feed income-derived metrics, and admitting "
+        "those periods grew the working set 35% on a memory-bound box"
+    )
+
+    # The snapshot projects a narrower column set, so its guard must only name
+    # columns that query actually selects.
+    snap = compute._fundamentals_snapshot_sql()
+    assert "operating_income IS NOT NULL" in snap, (
+        "the snapshot needs its own non-revenue route to qualifying"
+    )
+    assert "net_income IS NOT NULL" not in snap, (
+        "the snapshot does not project net_income; naming it is an error"
+    )
+
+
+def compute_registry():
+    import sys, os
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "metrics", "engine"))
+    import registry as R
+    return R.load()
+
+
+def test_the_destination_is_merged_during_a_full_rebuild():
+    """Parts accumulate across batches and the score phase reads all of them.
+
+    A full universe run left 5,294 active parts in `metric_values`; the
+    percentile scores then hold one stream per part and the run fails from the
+    middle onward. It looks like a batch-size problem and is not — shrinking
+    batches produced 4,038 failures against 363 at the larger size, because
+    more batches mean more parts.
+    """
+    import inspect
+    from src.load import compute
+
+    src = inspect.getsource(compute.materialize)
+    assert "_merge_destination(client)" in src, "the run must merge as it goes"
+    assert "_MERGE_EVERY_N_BATCHES" in src
+
+    # And a merge failure must not abort the rebuild.
+    merge_src = inspect.getsource(compute._merge_destination)
+    assert "except Exception" in merge_src

@@ -30,9 +30,13 @@ def build() -> list[dict]:
                 "sign": f.get("sign", "as_reported"),
                 # taxonomy: dei tags live under facts.dei, everything else us-gaap.
                 "taxonomy": "dei" if f.get("statement") == "dei" else "us-gaap",
-                "tags": f["xbrl"],  # ordered; first present wins
+                "tags": f["xbrl"],  # ordered; first present wins, unless select: max
                 # optional component-sum fallback (e.g. MSFT splits D&A)
                 **({"components": f["components"]} if f.get("components") else {}),
+                **({"components_verify": True} if f.get("components_verify") else {}),
+                # `select: max` ranks candidate tags by value rather than by
+                # position — see the dedupe in normalize.py.
+                **({"select": f["select"]} if f.get("select") else {}),
             }
         )
     return out

@@ -12,8 +12,24 @@ def test_holders_count_distinct() -> None:
 
 def test_ownership_pct_asof_join_on_shares() -> None:
     sql = E.render("institutional_ownership_pct")
-    assert "ASOF LEFT JOIN shares_outstanding" in sql
+    assert "ASOF LEFT JOIN so AS s" in sql
     assert "a.period_end >= s.period_end" in sql  # latest shares <= quarter
+
+
+def test_ownership_pct_reads_shares_from_the_filings_not_the_empty_table() -> None:
+    """`shares_outstanding` the table was never populated; the figure is a
+    standardised fact from every filer's cover page. Joining the table gave
+    every symbol zero rows with the input one WHERE clause away."""
+    sql = E.render("institutional_ownership_pct")
+    assert "FROM financials_std" in sql
+    assert "statement = 'dei'" in sql and "field = 'shares_outstanding'" in sql
+    assert "ASOF LEFT JOIN shares_outstanding" not in sql
+
+
+def test_ownership_pct_denominator_is_point_in_time() -> None:
+    """A restated cover-page share count supersedes the original."""
+    sql = E.render("institutional_ownership_pct")
+    assert "argMax(value, filed)" in sql
 
 
 def test_net_flow_is_qoq_lag() -> None:
@@ -25,3 +41,23 @@ def test_concentration_top10() -> None:
     sql = E.render("ownership_concentration")
     assert "row_number()" in sql
     assert "rn <= 10" in sql
+
+
+# --- quarters still filling up ---------------------------------------------
+
+def test_ownership_metrics_skip_a_quarter_that_is_still_filling_up() -> None:
+    """13F-HR is due 45 days after quarter-end and the bulk windows lag further,
+    so the newest quarter present holds a handful of early filers. Computing
+    over it reported Apple at 4.0% institutional ownership against a true 63.8%."""
+    for metric in ("institutional_holders_count", "institutional_ownership_pct",
+                   "institutional_net_flow", "ownership_concentration",
+                   "institutional_new_positions", "institutional_closed_positions"):
+        sql = E.render(metric)
+        assert "filers >= peak / 2" in sql, f"{metric} reads unsettled quarters"
+
+
+def test_settledness_is_measured_per_symbol() -> None:
+    """Coverage differs by security — a thinly held name has fewer filers in
+    every quarter, so a global filer threshold would erase it entirely."""
+    sql = E.render("institutional_ownership_pct")
+    assert "max(filers) OVER (PARTITION BY symbol)" in sql

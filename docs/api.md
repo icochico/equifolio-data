@@ -31,10 +31,14 @@ Missing or invalid key → **401**:
 
 ## Plans & rate limits
 
-| Plan  | Requests / day | History window |
-|-------|----------------|----------------|
-| free  | 100            | last 1 year    |
-| pro   | 10,000         | full history   |
+| Plan  | Requests / day | History window | Price feeds |
+|-------|----------------|----------------|-------------|
+| free  | 100            | last 1 year    | licensed sources only |
+| pro   | 10,000         | full history   | licensed sources only |
+
+`internal` is a first-party plan, not for sale: it is exempt from the price-feed
+licence filter because our own products are covered by the internal-use terms a
+customer is not. See [`docs/sources.md`](sources.md).
 
 - Limits are counted **per key, per UTC day**. Every response includes:
   - `X-RateLimit-Limit` — your plan's daily allowance
@@ -187,17 +191,32 @@ the newest filing any input came from — i.e. when the value became knowable.
 
 ### `GET /metrics/{symbol}` — one metric's time series
 
-Query `?metric=<id>`. Points are `(dt, value)`, oldest→newest, clamped to the
-plan's history window.
+| Param    | Type | Default | Notes |
+|----------|------|---------|-------|
+| `metric` | str  | —       | required; must be a catalog id |
+| `period` | str  | *all*   | `quarterly` \| `annual` \| `ttm` \| `daily` \| `snapshot` |
+
+Points are `(dt, value, period_type)`, oldest→newest, clamped to the plan's
+history window.
+
+**A metric lives on more than one grid.** Its registry entry declares which —
+most fundamentals are computed on both the quarterly and the annual grid, and
+the price-derived (Tier 2) metrics land on a `daily` grid instead. Without
+`period` you get all of them interleaved, which reads as a company reporting
+twice in one quarter. Pass `period` for a single coherent series; every point
+carries its own `period_type` either way.
 
 ```bash
-curl "https://api.findata.example/v1/metrics/AAPL?metric=net_margin" -H "X-API-Key: $KEY"
+curl "https://api.findata.example/v1/metrics/AAPL?metric=net_margin&period=quarterly" \
+  -H "X-API-Key: $KEY"
 ```
 ```json
 { "symbol": "AAPL", "metric": "net_margin",
-  "points": [ { "dt": "2025-12-27", "value": 29.28 },
-              { "dt": "2026-03-28", "value": 26.60 } ] }
+  "points": [ { "dt": "2025-12-27", "value": 29.28, "period_type": "quarterly" },
+              { "dt": "2026-03-28", "value": 26.60, "period_type": "quarterly" } ] }
 ```
+
+An unknown `period` is a **400**.
 
 ### `GET /statements/{symbol}` — standardized financials
 
@@ -225,6 +244,21 @@ Latest reported quarter's largest 13F holders. `?limit=` (default 25, ≤ 100).
 
 Requires `from` and `to` (YYYY-MM-DD); clamped to the plan's history window.
 
+**Licensing.** Bars are filtered to the price feeds your key is licensed to
+receive. Some of what we hold is under an internal-use-only vendor licence and
+backs our own products; those rows are withheld from customer keys. When that
+happens the response carries a `license` block, so an empty series is never
+ambiguous:
+
+```json
+{ "symbol": "AAPL", "bars": [],
+  "license": { "withheld_rows": 412,
+               "reason": "source not licensed for redistribution",
+               "servable_sources": [] } }
+```
+
+The `license` field is absent when nothing was withheld.
+
 ```bash
 curl "https://api.findata.example/v1/eod/AAPL?from=2026-01-01&to=2026-03-31" -H "X-API-Key: $KEY"
 ```
@@ -232,6 +266,131 @@ curl "https://api.findata.example/v1/eod/AAPL?from=2026-01-01&to=2026-03-31" -H 
 { "symbol": "AAPL", "bars": [ { "dt": "2026-01-02", "open": 210.0, "high": 212.5,
   "low": 209.1, "close": 211.8, "volume": 45000000.0, "adj_close": 211.3 } ] }
 ```
+
+### `GET /events/{symbol}` — material events from Form 8-K
+
+The events a company was legally obliged to announce, newest first, named in the
+SEC's own wording rather than paraphrased.
+
+```json
+{ "symbol": "LOW", "events": [
+  { "filed": "2026-09-02", "period": "2026-09-01",
+    "accepted_at": "2026-09-02 07:03:51",
+    "items": "Departure of Directors or Certain Officers; Election of Directors",
+    "url": "https://www.sec.gov/Archives/edgar/data/60667/.../-index.htm" } ] }
+```
+
+One row per filing, not per item: an 8-K is a single event that may cite several
+triggers. `period` is the date of the event, which can precede the filing.
+
+This is not a news feed and does not replace one — it is the filings-derived
+analogue, and unlike a newswire it carries no licence.
+
+### `GET /insider-transactions/{symbol}` — Section 16 filings
+
+Insider buys, sales, grants and exercises from the SEC's own Form 3/4/5 data
+sets. `limit` defaults to 100 (≤ 1000).
+
+```json
+{ "symbol": "NVDA", "transactions": [
+  { "txn_date": "2026-03-20", "insider_name": "Kress Colette",
+    "insider_role": "EVP & Chief Financial Officer", "code": "S",
+    "shares": 18020, "price": 175.78, "value": 3167555.6, "filed": "2026-03-24" } ] }
+```
+
+`code` is the Section 16 transaction code — P purchase, S sale, A grant, M
+option exercise, F tax withholding, G gift. Only P and S are decisions; the rest
+are compensation mechanics, and the derived metrics filter accordingly. `price`
+is absent where the filing reports none (a gift has no price) or where the
+reported figure was not a share price.
+
+### `GET /symbols` — the tradable universe
+
+Operating companies from their own SEC submissions, plus fund share classes from
+the SEC's ticker file. Public domain, so unlike a vendor listing feed it may be
+redistributed.
+
+| Param        | Type | Default | Notes |
+|--------------|------|---------|-------|
+| `exchange`   | str  | —       | `Nasdaq` \| `NYSE` \| `OTC` \| `CBOE` |
+| `asset_type` | str  | —       | comma-separated subset of `Stock,ETF,Fund` |
+| `limit`      | int  | 50000   | ≤ 100000 |
+
+```json
+{ "count": 15510, "symbols": [
+  { "symbol": "QQQ", "name": "Invesco QQQ Trust, Series 1",
+    "exchange": "Nasdaq", "asset_type": "ETF" } ] }
+```
+
+A symbol present in both lineages is merged, not listed twice — Invesco's QQQ
+trust files submissions *and* is a fund share class. Funds carry no exchange: a
+share class is not listed on one.
+
+### `GET /etf-holdings/{symbol}` — a fund's portfolio
+
+Equity holdings from the fund's own Form N-PORT filing, largest first. Accepts an
+ETF ticker or a mutual-fund one — both name a share class of a series, and the
+series is the portfolio.
+
+```json
+{ "symbol": "IVV", "fund_name": "iShares Core S&P 500 ETF", "period_end": "2026-03-31",
+  "holdings": [ { "ticker": "NVDA", "issuer": "NVIDIA Corp.", "cusip": "67066G104",
+                  "shares": 158000000, "value": 54500000000, "pct": 7.56 } ] }
+```
+
+`pct` is percent of the fund's net assets. Equity positions only: a fund's bond
+and derivative holdings are real but answer a different question.
+
+### `GET /etf-exposure/{symbol}` — which funds hold a stock
+
+The inverse, largest position first. A fund is named by its exchange-traded share
+class where it has one.
+
+```json
+{ "symbol": "AAPL",
+  "funds": [ { "fund_ticker": "VTI", "fund_name": "VANGUARD TOTAL STOCK MARKET INDEX",
+               "value": 118320000000, "pct": 5.94, "period_end": "2026-03-31" } ] }
+```
+
+### `GET /price-marks/{symbol}` — quarter-end prices from filings
+
+One closing price per reporting date, derived from filings: each holding reports
+a market value and a share count for the same date, so their ratio is that
+filer's arithmetic on the close, and the median across filers recovers it. 13F
+supplies fiscal quarter ends (`source: sec_13f`, thousands of filers) and N-PORT
+the months between (`source: sec_nport`, funds report monthly).
+
+```json
+{ "symbol": "AAPL", "adjusted": false,
+  "marks": [ { "dt": "2026-03-31", "close": 253.79, "filers": 6012,
+               "source": "sec_13f" } ] }
+```
+
+Public domain, so unlike `/v1/eod` this is available on every plan. `filers` is
+how many filings the median was taken over — a mark is only published where
+enough of them agree.
+
+**`adjusted` is always false.** These are prices as traded, never adjusted
+backwards through later splits, so they sit correctly beside the share counts and
+earnings reported for the same quarter.
+
+### `GET /short-interest/{symbol}` — semi-monthly short interest
+
+Consolidated FINRA short interest for exchange-listed and OTC securities, newest
+settlement first. Points carry `short_interest`, `avg_daily_volume` and
+`days_to_cover`.
+
+```json
+{ "symbol": "GME", "attribution": "Source: FINRA",
+  "points": [ { "settlement_date": "2026-08-14", "short_interest": 54036583,
+                "avg_daily_volume": 10171317, "days_to_cover": 5.31 } ] }
+```
+
+**Not available on `free` or `pro`** — a **403**. FINRA's Equity Data terms permit
+redistribution for non-commercial use only and forbid charging an end user for
+it, so this dataset backs first-party products alone. Wherever it is displayed,
+FINRA must be named as the source; the `attribution` field carries the required
+wording.
 
 ### `GET /usage` — your plan & remaining quota
 

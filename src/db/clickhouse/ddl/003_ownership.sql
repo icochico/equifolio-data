@@ -17,6 +17,11 @@ CREATE TABLE IF NOT EXISTS short_interest (
 ) ENGINE = ReplacingMergeTree(ingested_at)
 ORDER BY (symbol, settlement_date);
 
+-- The sort key carries code, price and shares because one insider genuinely
+-- transacts several times in a day: NVIDIA's CFO reported 715 shares at 172.01
+-- and 18,020 at 175.78 on the same date. Keyed on (symbol, txn_date,
+-- insider_name) alone, ReplacingMergeTree kept one of them and 39% of a bulk
+-- load disappeared on merge.
 CREATE TABLE IF NOT EXISTS insider_transactions (
     symbol LowCardinality(String), insider_name String,
     insider_role LowCardinality(String),
@@ -24,7 +29,7 @@ CREATE TABLE IF NOT EXISTS insider_transactions (
     shares Float64, price Float64, value Float64,
     filed Date, ingested_at DateTime DEFAULT now()
 ) ENGINE = ReplacingMergeTree(ingested_at)
-ORDER BY (symbol, txn_date, insider_name);
+ORDER BY (symbol, txn_date, insider_name, code, price, shares);
 
 CREATE TABLE IF NOT EXISTS activist_positions (
     symbol LowCardinality(String), filer_name String,

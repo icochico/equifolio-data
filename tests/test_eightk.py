@@ -1,0 +1,70 @@
+"""Material events from Form 8-K."""
+from __future__ import annotations
+
+from datetime import date
+
+from src.api import queries
+from src.ingest.eightk import filing_url, header_url, index_url, parse_header, recent_days
+
+_HEADER = """<pre>&lt;ACCEPTANCE-DATETIME&gt;20260902070351
+CONFORMED SUBMISSION TYPE:\t8-K
+CONFORMED PERIOD OF REPORT:\t20260901
+ITEM INFORMATION:\t\tResults of Operations and Financial Condition
+ITEM INFORMATION:\t\tFinancial Statements and Exhibits
+COMPANY CONFORMED NAME:\t\t\tLOWES COMPANIES INC</pre>"""
+
+
+def test_the_header_names_the_items_in_the_secs_own_words():
+    """No paraphrasing: the wording is the SEC's, which is what makes this
+    usable without an editorial layer."""
+    info = parse_header(_HEADER)
+    assert info["items"] == ["Results of Operations and Financial Condition",
+                            "Financial Statements and Exhibits"]
+    assert info["company"] == "LOWES COMPANIES INC"
+
+
+def test_the_event_date_can_precede_the_filing():
+    """A company reports on the 2nd what happened on the 1st."""
+    info = parse_header(_HEADER)
+    assert info["period"] == "2026-09-01"
+    assert info["accepted_at"] == "2026-09-02 07:03:51"
+
+
+def test_a_repeated_item_line_is_one_item():
+    """A filing repeats an item line per exhibit; the event happened once."""
+    doubled = _HEADER.replace(
+        "ITEM INFORMATION:\t\tFinancial Statements and Exhibits",
+        "ITEM INFORMATION:\t\tResults of Operations and Financial Condition")
+    assert parse_header(doubled)["items"] == ["Results of Operations and Financial Condition"]
+
+
+def test_a_header_with_no_items_yields_none():
+    assert parse_header("<pre>CONFORMED SUBMISSION TYPE:\t8-K</pre>")["items"] == []
+
+
+def test_missing_fields_are_empty_not_invented():
+    info = parse_header("<pre>ITEM INFORMATION:\t\tOther Events</pre>")
+    assert info["items"] == ["Other Events"]
+    assert info["period"] == "" and info["accepted_at"] == "" and info["company"] == ""
+
+
+def test_weekends_are_not_requested():
+    """There is no daily index on a Saturday — asking is a guaranteed 404."""
+    days = recent_days(4, date(2026, 9, 7))          # a Monday
+    assert days == [date(2026, 9, 7), date(2026, 9, 4),
+                    date(2026, 9, 3), date(2026, 9, 2)]
+    assert all(d.weekday() < 5 for d in days)
+
+
+def test_urls_are_built_from_the_accession():
+    assert index_url(2026, 3, date(2026, 9, 2)).endswith("QTR3/form.20260902.idx")
+    assert header_url("1600641", "0001600641-26-000040").endswith(
+        "data/1600641/000160064126000040/0001600641-26-000040-index-headers.html")
+    # The filing page, for the card to link a reader to the source.
+    assert filing_url("1600641", "0001600641-26-000040").endswith("-index.htm")
+
+
+def test_events_are_newest_first():
+    sql, params = queries.events("low", limit=5)
+    assert "ORDER BY filed DESC" in sql
+    assert params == {"symbol": "LOW", "lim": 5}

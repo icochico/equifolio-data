@@ -1,0 +1,150 @@
+"""What a given API key is entitled to be served, by data licence.
+
+The platform is itself a data vendor, so the question "may this customer legally
+receive this row?" has to be answered by code rather than by remembering. Price
+data is where it bites: US end-of-day prices at least one trading day old need no
+exchange licence and no SIP entitlement — that part is free — but every *vendor*
+attaches its own contract, and most free ones (Yahoo, Stooq, Tiingo's free tier)
+forbid redistribution outright. Bars from those sources are perfectly fine
+behind our own dashboard and must never reach a paying customer.
+
+`ingest/eod.py` already records the licence status per provider; this module is
+the serving-side half of that same fact, so there is one place to change when a
+licence is signed. The rule is deliberately conservative: a source we cannot
+prove is redistributable is withheld.
+
+Entitlement rides on the plan, not the endpoint. An `internal` key — the one our
+own dashboard uses — sees everything; `free` and `pro` are external customers
+and see only redistributable sources.
+"""
+from __future__ import annotations
+
+#: Datasets held under terms that forbid resale, and why. A dataset absent from
+#: this map is redistributable — everything derived from SEC filings is public
+#: domain, which is most of what the platform holds.
+#:
+#: Free is not the same as redistributable, and this is where that distinction
+#: is recorded rather than remembered.
+NON_REDISTRIBUTABLE: dict[str, dict[str, str]] = {
+    "short_interest": {
+        "license": "FINRA Equity Data terms",
+        "reason": "FINRA permits redistribution for non-commercial use only and "
+                  "forbids charging an end user any fee for it",
+        "attribution": "Source: FINRA",
+    },
+    # Derived data inherits its source's licence. These are computed from
+    # `eod_bars` because 24 quarterly price marks cannot produce a 14-day RSI or
+    # a 30-day realised volatility — and `eod_bars` is vendor-scraped, so the
+    # arithmetic on top is no more redistributable than the prices under it.
+    "price_analytics": {
+        "license": "Vendor EOD terms (Yahoo Finance ToS)",
+        "reason": "Computed from scraped end-of-day bars, which may be displayed "
+                  "but not redistributed; a derived value carries its source's "
+                  "licence",
+        "attribution": "Derived from delayed vendor EOD data",
+    },
+    "options_sentiment": {
+        "license": "Cboe delayed-quote terms",
+        "reason": "Put/call ratios and implied volatility aggregated from Cboe's "
+                  "delayed feed — aggregation does not release vendor data for "
+                  "redistribution",
+        "attribution": "Derived from Cboe delayed quotes",
+    },
+}
+
+
+def dataset_is_redistributable(dataset: str) -> bool:
+    """Whether a dataset may be served to a paying customer."""
+    return dataset not in NON_REDISTRIBUTABLE
+
+
+def servable_dataset(plan, dataset: str) -> bool:
+    """Whether this plan may receive `dataset` at all.
+
+    Internal keys see everything; a customer key sees only what we may legally
+    pass on. Refusing the whole dataset — rather than filtering rows as `/v1/eod`
+    does — is right when the restriction is on the source itself and not on which
+    provider a row came from.
+    """
+    return bool(getattr(plan, "internal", False)) or dataset_is_redistributable(dataset)
+
+
+def dataset_refusal(dataset: str) -> str:
+    """The message a refused dataset returns. Names the terms, not just 'no'."""
+    meta = NON_REDISTRIBUTABLE.get(dataset, {})
+    return (f"{dataset} is not available on this plan: "
+            f"{meta.get('reason', 'the source forbids redistribution')} "
+            f"({meta.get('license', 'source terms')})")
+
+
+def attribution(dataset: str) -> str | None:
+    """Attribution the source's terms require wherever the data is shown."""
+    return NON_REDISTRIBUTABLE.get(dataset, {}).get("attribution")
+
+
+def redistributable_sources() -> list[str]:
+    """EOD `source` values a paying customer may legally be served.
+
+    Read from the ingest provider registry so a newly-licensed feed becomes
+    servable by registering it there, with no second list to keep in step.
+    """
+    from src.ingest.eod import redistributable_providers
+
+    return redistributable_providers()
+
+
+def servable_eod_sources(plan) -> list[str] | None:
+    """Sources this plan may receive, or `None` for "no restriction".
+
+    `None` rather than "every source" so the caller can skip the SQL filter
+    entirely for internal keys — an unfiltered query is both faster and
+    unambiguous about intent.
+    """
+    return None if getattr(plan, "internal", False) else redistributable_sources()
+
+
+def price_data_is_redistributable() -> bool:
+    """Whether price-derived metrics may be served to a customer.
+
+    Metric rows carry no source column, so this asks the coarser question: which
+    price relation did the compute engine read? `price_marks` is derived from
+    13F filings and is public domain, so everything computed from it — market
+    cap, P/E, EV/EBITDA and the rest of Tier 2 — may be resold. `eod_bars` holds
+    vendor-scraped prices, and a derived value does not launder its input's
+    licence, so that setting withholds the whole price-derived grid.
+
+    Coarse on purpose: it reads the current configuration, not the provenance of
+    each stored row, so flipping `METRIC_PRICE_SOURCE` changes the answer for
+    rows computed under the old one. Erring toward withholding is the only safe
+    direction for a licensing check, and the fix for the other direction is to
+    recompute.
+    """
+    import os
+
+    from src.ingest.eod import DERIVED_SOURCES, PROVIDERS
+
+    source = os.environ.get("METRIC_PRICE_SOURCE", "price_marks")
+    if source == "price_marks":
+        return True  # 13F-derived; see transform/price_marks.py
+    if source in DERIVED_SOURCES:
+        return True
+    provider = PROVIDERS.get(os.environ.get("EOD_PROVIDER", "tiingo"))
+    return bool(provider and provider.redistributable)
+
+
+def withheld_notice(plan, withheld: int) -> dict | None:
+    """The `license` block on a response, or `None` when nothing was withheld.
+
+    An empty `bars` list is otherwise indistinguishable from "we have no data
+    for this symbol", which would be a lie about our coverage and would send a
+    customer hunting for a bug on their side.
+    """
+    if withheld <= 0:
+        return None
+    return {
+        "withheld_rows": withheld,
+        "reason": "source not licensed for redistribution",
+        "servable_sources": servable_eod_sources(plan) or [],
+        "detail": "These bars come from a provider whose terms forbid "
+                  "redistribution. They back internal use only.",
+    }

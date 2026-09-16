@@ -1,6 +1,8 @@
 """Data-quality checks: range bands + staleness + report/endpoint."""
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from src.api import quality
@@ -58,9 +60,16 @@ def test_quality_endpoint_admin_gated(monkeypatch):
     client = TestClient(app)
     assert client.get("/v1/admin/quality").status_code == 401
 
-    app.dependency_overrides[deps.get_client] = lambda: _CH([("G", "net_margin", 145.0)], "2026-07-20")
+    # The route reads the real clock, so the fixture's "latest metric date" has
+    # to move with it. Hardcoding one made this test pass until the day it fell
+    # past STALE_DAYS, then fail with a staleness finding nobody asked for.
+    fresh = date.today().isoformat()
+    app.dependency_overrides[deps.get_client] = lambda: _CH([("G", "net_margin", 145.0)], fresh)
     try:
         r = client.get("/v1/admin/quality", headers={"X-Admin-Token": "s3cret"})
     finally:
         app.dependency_overrides.pop(deps.get_client, None)
-    assert r.status_code == 200 and r.json()["finding_count"] == 1
+    assert r.status_code == 200
+    body = r.json()
+    assert body["finding_count"] == 1
+    assert body["findings"][0]["kind"] == "out_of_range", "the implausible margin, not staleness"

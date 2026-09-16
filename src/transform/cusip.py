@@ -58,9 +58,35 @@ def _index_symbols(symbols: list[dict]) -> dict[str, dict]:
     return by_name
 
 
+def _ambiguous_issuer_names(holdings: list[dict]) -> set[str]:
+    """Normalised issuer names that cover more than one CUSIP.
+
+    A fund family files every one of its products under one abbreviated issuer
+    name: 339 distinct CUSIPs arrive as "ISHARES TR", 91 as "SPDR SERIES". Matching
+    those on name alone hands every product the ticker of whichever company shares
+    the name — 339 iShares ETFs became SU (Suncor), 91 SPDR funds became STT.
+
+    The symbol side of the match was already guarded against this; the holdings
+    side was not. One name over many securities cannot be resolved by name, so
+    every CUSIP under it is dropped: a blank symbol is a gap, a wrong ticker is
+    someone else's position.
+    """
+    by_name: dict[str, set[str]] = {}
+    for h in holdings:
+        by_name.setdefault(normalize_name(h["issuer"]), set()).add(h["cusip"])
+    return {name for name, cusips in by_name.items() if len(cusips) > 1}
+
+
 def bootstrap(holdings: list[dict], symbols: list[dict]) -> tuple[list[dict], list[dict]]:
-    """Return (mapping rows [cusip,ticker,issuer], unmatched rows [cusip,issuer])."""
+    """Return (mapping rows [cusip,ticker,issuer], unmatched rows [cusip,issuer]).
+
+    Only names that identify exactly one security on both sides are mapped. That
+    is a deliberately small yield — the ETF families and the abbreviated tail
+    ("BANK AMERICA", "OCCIDENTAL PETE") stay unmatched until a licensed CUSIP
+    feed or a `titleOfClass`-aware match resolves them.
+    """
     by_name = _index_symbols(symbols)
+    ambiguous = _ambiguous_issuer_names(holdings)
 
     mapping: dict[str, dict] = {}
     unmatched: dict[str, dict] = {}
@@ -68,7 +94,8 @@ def bootstrap(holdings: list[dict], symbols: list[dict]) -> tuple[list[dict], li
         cusip = h["cusip"]
         if cusip in mapping:
             continue
-        m = by_name.get(normalize_name(h["issuer"]))
+        name = normalize_name(h["issuer"])
+        m = None if name in ambiguous else by_name.get(name)
         if m:
             mapping[cusip] = {"cusip": cusip, "ticker": m["ticker"], "issuer": h["issuer"]}
         else:

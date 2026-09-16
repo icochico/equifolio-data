@@ -53,3 +53,45 @@ def test_preferred_shares_do_not_block_common_stock_match():
     mapped, _ = bootstrap(
         [{"cusip": "14040H105", "issuer": "CAPITAL ONE FINL CORP"}], symbols)
     assert mapped[0]["ticker"] == "COF"
+
+
+# --- one issuer name over many securities ----------------------------------
+
+_SYMS = [{"ticker": "SU", "cik": 1, "name": "Suncor Energy Inc"},
+         {"ticker": "STT", "cik": 2, "name": "State Street Corp"},
+         {"ticker": "AAPL", "cik": 3, "name": "Apple Inc"}]
+
+
+def test_a_fund_family_name_maps_to_nothing_rather_than_the_wrong_company():
+    """iShares files 339 distinct ETFs as issuer "ISHARES TR". Name-matching
+    handed all of them Suncor's ticker, because "ISHARES TR" normalises to
+    something that collided. One name over many CUSIPs is unresolvable."""
+    holdings = [
+        {"cusip": "46432F339", "issuer": "SUNCOR ENERGY INC"},
+        {"cusip": "464287200", "issuer": "ISHARES TR"},
+        {"cusip": "464287655", "issuer": "ISHARES TR"},
+        {"cusip": "464288000", "issuer": "ISHARES TR"},
+    ]
+    mapped, unmatched = bootstrap(holdings, _SYMS)
+    tickers = {m["cusip"]: m["ticker"] for m in mapped}
+    assert tickers == {"46432F339": "SU"}, "only the unambiguous name maps"
+    assert {u["cusip"] for u in unmatched} == {"464287200", "464287655", "464288000"}
+
+
+def test_the_same_security_filed_twice_still_maps():
+    """Two filers naming one CUSIP is not ambiguity — it is agreement."""
+    holdings = [
+        {"cusip": "037833100", "issuer": "APPLE INC"},
+        {"cusip": "037833100", "issuer": "Apple Inc."},
+    ]
+    mapped, unmatched = bootstrap(holdings, _SYMS)
+    assert [m["ticker"] for m in mapped] == ["AAPL"]
+    assert unmatched == []
+
+
+def test_dropping_the_ambiguous_tail_never_invents_a_ticker():
+    """Every mapped CUSIP must be the sole holder of its normalised name."""
+    holdings = [{"cusip": f"CUSIP{i:04d}", "issuer": "SPDR SERIES TRUST"} for i in range(50)]
+    mapped, unmatched = bootstrap(holdings, _SYMS)
+    assert mapped == []
+    assert len(unmatched) == 50

@@ -90,3 +90,48 @@ def test_keep_bronze_false_skips_raw_json(tmp_path, monkeypatch):
 
 def silver_any(root, dt) -> bool:
     return any((root / "silver" / "financials_std" / f"dt={dt}").glob("*.parquet"))
+
+
+def _facts(filed: str) -> dict:
+    return {
+        "cik": 320193,
+        "facts": {"us-gaap": {"Revenues": {"units": {"USD": [{
+            "start": "2026-04-01", "end": "2026-06-30", "val": 100,
+            "fy": 2026, "fp": "Q2", "form": "10-Q", "filed": filed,
+        }]}}}},
+    }
+
+
+def test_bronze_is_not_rewritten_for_a_company_that_filed_nothing(tmp_path, monkeypatch):
+    """companyfacts is cumulative, so re-storing an unchanged company writes a
+    near-copy of the last one. Nine full-universe runs left 52,252 files and
+    86 GB of duplicates against 12 GB of distinct content — the change detection
+    existed, it just ran after the write."""
+    from src.ingest import edgar
+    from src.transform import normalize
+
+    monkeypatch.setattr(normalize, "_fetch", lambda cik: _facts("2026-08-05"))
+    syms = [{"cik": "0000320193", "ticker": "AAPL"}]
+
+    # First run: nothing known, so the payload is stored.
+    edgar.ingest_fundamentals(syms, "2026-09-01", state={}, data_dir=str(tmp_path))
+    first = list((tmp_path / "bronze" / "edgar" / "financials_std").rglob("CIK*.json"))
+    assert len(first) == 1, "a new company must be stored"
+
+    # Second run, same latest filing: no new bronze copy.
+    edgar.ingest_fundamentals(
+        syms, "2026-09-02", state={"AAPL": "2026-08-05"}, data_dir=str(tmp_path))
+    after = list((tmp_path / "bronze" / "edgar" / "financials_std").rglob("CIK*.json"))
+    assert len(after) == 1, f"unchanged company was stored again: {after}"
+
+
+def test_bronze_is_written_when_something_new_was_filed(tmp_path, monkeypatch):
+    from src.ingest import edgar
+    from src.transform import normalize
+
+    monkeypatch.setattr(normalize, "_fetch", lambda cik: _facts("2026-11-01"))
+    syms = [{"cik": "0000320193", "ticker": "AAPL"}]
+    edgar.ingest_fundamentals(
+        syms, "2026-11-02", state={"AAPL": "2026-08-05"}, data_dir=str(tmp_path))
+    stored = list((tmp_path / "bronze" / "edgar" / "financials_std").rglob("CIK*.json"))
+    assert len(stored) == 1, "a new filing must still be captured"

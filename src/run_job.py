@@ -17,6 +17,19 @@ from src.runtime import default_runners, pg_recorder
 from src.scheduler import run_jobs
 
 
+def _ch_or_none():
+    """ClickHouse client for the runner map, resolved on first use.
+
+    Without this `load:all` and `compute:metrics` are absent from the runner map
+    entirely, so the one-shot entrypoint can ingest but never move a row into the
+    serving layer — the failure reads as "job not runnable here", which sounds
+    like the job does not exist.
+    """
+    from src.runtime import lazy_ch_client
+
+    return lazy_ch_client()
+
+
 def run(job: str) -> int:
     now = datetime.now(UTC).replace(second=0, microsecond=0)
     conn = None
@@ -24,7 +37,7 @@ def run(job: str) -> int:
         from src.db import pg
 
         conn = pg.connect()
-    runners = default_runners(pg_conn=conn)
+    runners = default_runners(pg_conn=conn, ch_client=_ch_or_none())
     record = pg_recorder(conn) if conn is not None else (lambda *a: None)
 
     if job not in runners:

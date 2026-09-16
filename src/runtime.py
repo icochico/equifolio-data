@@ -138,6 +138,42 @@ def _ingest_eod(pg_conn, as_of: str) -> int:
     return pq.read_metadata(silver).num_rows
 
 
+def _ingest_options_sentiment(as_of: str) -> int:
+    """Per-stock put/call and IV, for the universe worth paying CBOE requests for.
+
+    Bounded deliberately. A chain is ~1.5MB and the useful signal is a handful of
+    numbers, so this takes the largest names by market cap rather than all 8,000
+    symbols — most of which have no listed options at all. `OPTIONS_UNIVERSE`
+    raises or lowers it without a code change.
+    """
+    from src.ingest.options_sentiment import OptionsSentimentScraper
+
+    limit = int(os.environ.get("OPTIONS_UNIVERSE", "500"))
+    symbols = _optionable_universe(limit)
+    if not symbols:
+        raise RuntimeError("no symbols selected for options sentiment")
+    silver = OptionsSentimentScraper(symbols).run(as_of)
+    return pq.read_metadata(silver).num_rows
+
+
+def _optionable_universe(limit: int) -> list[str]:
+    """Largest companies by the market cap we already compute, best first.
+
+    Market cap comes from our own metric rather than a vendor field, so the
+    universe is reproducible from the same filings everything else here uses.
+    """
+    from src.cli import _ch_client
+
+    ch = _ch_client()
+    rows = ch.query(
+        "SELECT symbol FROM (SELECT symbol, argMax(value, dt) AS mc FROM metric_values "
+        "WHERE metric = 'market_cap' GROUP BY symbol) WHERE mc > 0 "
+        "ORDER BY mc DESC LIMIT {lim:UInt32}",
+        parameters={"lim": limit},
+    ).result_rows
+    return [r[0] for r in rows]
+
+
 def _ingest_crypto(as_of: str) -> int:
     from src.ingest.crypto import DEFAULT_PAIRS, CryptoScraper
 
@@ -255,28 +291,254 @@ def _compute_metrics(ch_client) -> int:
     return compute.materialize(ch_client, symbols=dirty)
 
 
+#: How many days back `load:all` looks for silver partitions it has not loaded.
+#:
+#: One day is not enough, and the reason is the clock rather than any failure:
+#: `ingest:eod` runs after the US close, writing a partition dated THAT evening,
+#: while `load:all` runs at 07:00 the next morning and asked only for `as_of()`
+#: — the new day, whose partition does not exist yet. The evening's file was
+#: never loaded by anyone. `eod_bars` sat five days behind with 2026-09-14
+#: waiting on disk, and `price_analytics` with it, so the Fear & Greed gauge was
+#: scoring week-old prices.
+#:
+#: Re-loading a partition already in ClickHouse is harmless: every serving table
+#: is a ReplacingMergeTree keyed so a second copy of a row collapses into the
+#: first. Cheap insurance against a missed run.
+LOAD_LOOKBACK_DAYS = 7
+
+
 def _load_all(ch_client, as_of: str) -> int:
+    """Load every silver partition from the last few days, not just today's."""
+    from datetime import date, timedelta
+
     from src.load import clickhouse, migrate
 
     migrate.apply(ch_client)
+    anchor = date.fromisoformat(as_of)
+    dates = [(anchor - timedelta(days=n)).isoformat() for n in range(LOAD_LOOKBACK_DAYS)]
+
     total = 0
     for dataset in clickhouse.DATASET_TABLE:
-        try:
-            total += clickhouse.load(ch_client, dataset, as_of)
-        except FileNotFoundError:
-            continue  # nothing produced for this dataset/date
+        for dt in dates:
+            try:
+                total += clickhouse.load(ch_client, dataset, dt)
+            except FileNotFoundError:
+                continue  # nothing produced for this dataset/date
+            except Exception as exc:  # noqa: BLE001 - one dataset-day is not the run
+                print(f"[load] {dataset} {dt}: {str(exc).splitlines()[0][:100]}", flush=True)
     return total
 
 
-def _bootstrap_cusip(pg_conn, ch_client) -> int:
+def _bootstrap_cusip(pg_conn, ch_client, data_dir: str | None = None) -> int:
+    """Build the CUSIP→ticker map from the issuer names 13F filings carry.
+
+    Sourced from silver, not ClickHouse. The serving table is keyed on
+    `(symbol, period_end, holder_cik)`, so while symbols are still blank it has
+    collapsed each filer-quarter to one row and holds a small fraction of the
+    distinct CUSIPs — bootstrapping from it would see only what its own gap left
+    behind. ClickHouse stays the fallback for a deployment whose silver is not
+    mounted.
+    """
     from src.db import pg
     from src.transform.cusip import bootstrap
+    from src.transform.remap import distinct_issuers
 
-    res = ch_client.query(
-        "SELECT DISTINCT cusip, issuer FROM institutional_holdings WHERE issuer != ''")
-    holdings = [{"cusip": c, "issuer": i} for c, i in res.result_rows]
-    mapped, _ = bootstrap(holdings, pg.all_symbols(pg_conn))
-    return pg.upsert_cusip_map(pg_conn, mapped)
+    data_dir = data_dir or os.environ.get("DATA_DIR", "./data")
+
+    # 1. SEC fails-to-deliver: the authoritative pairing, published by the SEC
+    #    itself. Written first so a name guess can never overwrite it.
+    n = pg.upsert_cusip_map(pg_conn, _ftd_map_rows(data_dir))
+
+    # 2. Name matching for what FTD has not listed. A security with no
+    #    settlement fails in any ingested period simply is not in those files.
+    holdings = distinct_issuers(data_dir, "institutional_holdings")
+    if not holdings and ch_client is not None:
+        res = ch_client.query(
+            "SELECT DISTINCT cusip, issuer FROM institutional_holdings WHERE issuer != ''")
+        holdings = [{"cusip": c, "issuer": i} for c, i in res.result_rows]
+    known = set(pg.cusip_map(pg_conn))
+    guessed = [m for m in bootstrap(holdings, pg.all_symbols(pg_conn))[0]
+               if m["cusip"] not in known]
+    return n + pg.upsert_cusip_map(pg_conn, guessed)
+
+
+def _ftd_map_rows(data_dir: str) -> list[dict]:
+    """CUSIP→ticker rows from every FTD partition in silver."""
+    import glob
+
+    from src.ingest.ftd import map_rows
+
+    rows: list[dict] = []
+    files = sorted(glob.glob(os.path.join(data_dir, "silver", "ftd", "dt=*", "*.parquet")))
+    if not files:
+        return rows
+    import polars as pl
+
+    df = pl.scan_parquet(files).select(
+        ["cusip", "symbol", "settlement_date", "description"]).collect()
+    return map_rows(df.to_dicts())
+
+
+def _ingest_ftd(as_of: str, data_dir: str | None = None) -> int:
+    from src.ingest.ftd import ingest_ftd
+
+    return ingest_ftd(as_of=as_of, data_dir=data_dir)
+
+
+def _ingest_eightk(as_of: str, data_dir: str | None = None) -> int:
+    """Material events from Form 8-K, over a rolling window of recent days."""
+    from src.ingest.eightk import ingest_eightk
+
+    return ingest_eightk(days=5, as_of=as_of, data_dir=data_dir)
+
+
+def _ingest_narrative(as_of: str, data_dir: str | None = None) -> int:
+    """Business description and headcount from each company's latest 10-K.
+
+    The heaviest ingest per row in the pipeline — one annual report fetched per
+    company — so it runs weekly rather than nightly, and bronze makes a re-run
+    resume rather than refetch.
+    """
+    from src.ingest.company_narrative import ingest_narrative
+
+    return ingest_narrative(as_of=as_of, data_dir=data_dir)
+
+
+def _ingest_form4_bulk(as_of: str, data_dir: str | None = None) -> int:
+    """Whole-universe insider transactions from the quarterly Form 3/4/5 sets.
+
+    Separate from `ingest:form4`, which crawls the daily index to stay current
+    between quarters. This is what makes the dataset a universe: the crawl had
+    reached 90 symbols.
+    """
+    from src.ingest.form4_bulk import ingest_bulk_form4
+
+    return ingest_bulk_form4(as_of=as_of, data_dir=data_dir)
+
+
+def _ingest_nport(pg_conn, as_of: str, data_dir: str | None = None) -> int:
+    """Fund holdings from SEC Form N-PORT.
+
+    Takes the CUSIP map because N-PORT populates `IDENTIFIER_TICKER` on only a
+    minority of rows while `ISSUER_CUSIP` is on all of them.
+    """
+    from src.db import pg
+    from src.ingest.nport import ingest_nport
+
+    return ingest_nport(cusip_map=pg.cusip_map(pg_conn), as_of=as_of,
+                        data_dir=data_dir)
+
+
+def _build_price_marks(as_of: str, data_dir: str | None = None) -> int:
+    """Derive quarter-end price marks from the 13F silver.
+
+    Runs after `ingest:13f-bulk`, since it reads what that writes.
+    """
+    from src.transform.price_marks import build
+
+    return build(data_dir=data_dir, as_of=as_of)
+
+
+def _ingest_short_interest(as_of: str, data_dir: str | None = None) -> int:
+    from src.ingest.short_interest import ingest_short_interest
+
+    return ingest_short_interest(as_of=as_of, data_dir=data_dir)
+
+
+def _ingest_13f_bulk(pg_conn, as_of: str, data_dir: str | None = None) -> int:
+    """Whole-universe 13F from the SEC's quarterly bulk windows.
+
+    Separate from `ingest:13f`, which crawls the daily index to stay current
+    between windows. This is the one that makes the dataset a universe rather
+    than a sample — the crawl had reached 342 of ~9,200 filers, without
+    Vanguard, BlackRock or State Street.
+    """
+    from src.db import pg
+    from src.ingest.thirteenf_bulk import ingest_bulk_13f
+
+    return ingest_bulk_13f(cusip_map=pg.cusip_map(pg_conn), as_of=as_of,
+                           data_dir=data_dir)
+
+
+def _remap_ownership_symbols(pg_conn, ch_client, data_dir: str | None = None) -> int:
+    """Fill blank symbols on already-ingested ownership silver, then reload.
+
+    The CUSIP map is bootstrapped from the holdings themselves, so the first
+    ingest of any filing always ran against an incomplete map and wrote
+    `symbol = ""`. Without this job those rows stay blank forever — and because
+    the serving table's sort key starts with `symbol`, blank rows collapse into
+    each other and the data is not merely unlabelled, it is gone.
+
+    Rebuilding the map first means a newly-listed issuer gets picked up on the
+    same pass. Returns the number of rows filled.
+    """
+    from src.db import pg
+    from src.load import clickhouse, rebuild
+    from src.transform import remap
+
+    data_dir = data_dir or os.environ.get("DATA_DIR", "./data")
+    _bootstrap_cusip(pg_conn, ch_client, data_dir)
+    cmap = pg.cusip_map(pg_conn)
+    if not cmap:
+        return 0
+
+    filled = 0
+    for dataset in remap.REMAPPABLE:
+        touched = remap.remap_dataset(data_dir, dataset, cmap)
+        filled += sum(touched.values())
+        if not touched or ch_client is None:
+            continue
+        table = clickhouse.DATASET_TABLE.get(dataset)
+        if table is None:
+            continue
+        # The blank-symbol rows are not replaced by the corrected ones — they
+        # sort to a different key — so they are deleted rather than left to
+        # double-count a holder's position.
+        ch_client.command(f"ALTER TABLE {table} DELETE WHERE symbol = ''")
+        # Reload every partition, not only the remapped ones. The delete above
+        # is table-wide, so reloading just `touched` would drop the still-blank
+        # rows of partitions this pass did not need to rewrite — silver keeps
+        # them, but the serving layer would quietly hold less than the lake.
+        for dt in rebuild.partitions(data_dir, dataset):
+            clickhouse.load(ch_client, dataset, dt, data_dir)
+    return filled
+
+
+class LazyClickHouse:
+    """A ClickHouse client that connects on first use, not at import.
+
+    The scheduler and ClickHouse start together. Connecting once at boot means
+    that whenever ClickHouse is the slower of the two, the single attempt fails
+    and `load:all` / `compute:metrics` are absent from the runner map for the
+    entire life of the process — the pipeline then ingests into silver for days
+    with nothing reaching the serving layer. That is exactly what happened: a
+    boot-time `ClickHouse unavailable` left load and compute disabled from 26
+    August, and nine days of partitions piled up unloaded.
+
+    Resolving per call turns a startup race into a retry, and a genuine outage
+    into a recorded job failure rather than a silent absence.
+    """
+
+    def __init__(self, factory: Callable[[], object]) -> None:
+        self._factory = factory
+        self._client: object | None = None
+
+    def _resolve(self):
+        if self._client is None:
+            client = self._factory()
+            client.query("SELECT 1")
+            self._client = client
+        return self._client
+
+    def __getattr__(self, name: str):
+        return getattr(self._resolve(), name)
+
+
+def lazy_ch_client() -> LazyClickHouse:
+    """ClickHouse client for the job runners, connected on first use."""
+    from src.cli import _ch_client
+
+    return LazyClickHouse(_ch_client)
 
 
 def default_runners(*, pg_conn=None, ch_client=None,
@@ -288,6 +550,12 @@ def default_runners(*, pg_conn=None, ch_client=None,
         "ingest:crypto": lambda: _ingest_crypto(as_of()),
         "ingest:fx": lambda: _ingest_fx(as_of()),
         "ingest:form4": lambda: _ingest_form4(as_of()),
+        "ingest:ftd": lambda: _ingest_ftd(as_of()),
+        "ingest:short-interest": lambda: _ingest_short_interest(as_of()),
+        "derive:price-marks": lambda: _build_price_marks(as_of()),
+        "ingest:form4-bulk": lambda: _ingest_form4_bulk(as_of()),
+        "ingest:narrative": lambda: _ingest_narrative(as_of()),
+        "ingest:8k": lambda: _ingest_eightk(as_of()),
     }
     if pg_conn is not None:
         runners["ingest:symbols"] = lambda: _ingest_symbols(pg_conn)
@@ -298,11 +566,16 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:realtime"] = lambda: _ingest_realtime(pg_conn, as_of(), ch_client)
         runners["ops:health"] = lambda: _check_health(pg_conn)
         runners["ingest:13f"] = lambda: _ingest_13f(pg_conn, as_of())
+        runners["ingest:13f-bulk"] = lambda: _ingest_13f_bulk(pg_conn, as_of())
+        runners["ingest:nport"] = lambda: _ingest_nport(pg_conn, as_of())
         runners["ingest:activist"] = lambda: _ingest_activist(pg_conn, as_of())
     if ch_client is not None:
+        runners["ingest:options-sentiment"] = lambda: _ingest_options_sentiment(as_of())
         runners["load:all"] = lambda: _load_all(ch_client, as_of())
         runners["compute:metrics"] = lambda: _compute_metrics(ch_client)
         runners["bootstrap:cusip"] = lambda: _bootstrap_cusip(pg_conn, ch_client)
+        runners["backfill:ownership-symbols"] = lambda: _remap_ownership_symbols(
+            pg_conn, ch_client)
     return runners
 
 

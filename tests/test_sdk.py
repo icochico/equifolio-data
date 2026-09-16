@@ -35,7 +35,7 @@ class _FakeCH:
             return _Res([("AAA", "roe", 40.0), ("AAA", "net_margin", 25.0)])
         if "argMax(value" in sql:
             return _Res([("AAA", 40.0), ("BBB", 31.0)])
-        return _Res([("2025-12-31", 26.6)])
+        return _Res([("2025-12-31", 26.6, "quarterly")])
 
 
 def _client() -> FindataClient:

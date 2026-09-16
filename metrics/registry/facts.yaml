@@ -8,8 +8,26 @@
   statement: income
   unit: currency
   xbrl: [RevenueFromContractWithCustomerExcludingAssessedTax, Revenues, SalesRevenueNet, RevenueFromContractWithCustomerIncludingAssessedTax]
+  # Pick the LARGEST of those tags for a period, not the first one present.
+  # Every one of them means total revenue, so a smaller sibling is a filer
+  # tagging one stream: MARA's ASC 606 tag holds $58.7M of its $907.1M because
+  # mined bitcoin is not a contract with a customer.
+  select: max
+  components: [CostsAndExpenses, OperatingIncomeLoss]
+  # An identity, not a decomposition: only trusted for a filer whose own
+  # reported periods confirm it. Marvell's CostsAndExpenses excludes cost
+  # of revenue, so the same arithmetic yields gross profit there.
+  components_verify: true
   sign: as_reported
-  notes: "ASC606 tag is the modern default; older filers use Revenues/SalesRevenueNet."
+  notes: >-
+    ASC606 tag is the modern default; older filers use Revenues/SalesRevenueNet.
+    The component fallback recovers revenue for filers that report it under a
+    CUSTOM extension tag, which SEC companyfacts omits entirely — CleanSpark
+    tags revenue normally in its 10-K but not in its 10-Qs, leaving ten quarters
+    blank. Operating income is revenue minus total costs and expenses, so
+    CostsAndExpenses + OperatingIncomeLoss reconstructs it; verified against 30
+    CleanSpark periods where the real tag is present, matching all 30 exactly.
+    Used only where the filer reported nothing.
 
 - id: cost_of_revenue
   name: Cost of Revenue
@@ -202,7 +220,8 @@
   name: Current Debt
   statement: balance
   unit: currency
-  xbrl: [DebtCurrent, LongTermDebtCurrent, ShortTermBorrowings]
+  xbrl: [DebtCurrent, LongTermDebtCurrent, ShortTermBorrowings, LoansPayableCurrent,
+         NotesPayableCurrent, OtherShortTermBorrowings, ShortTermBankLoansAndNotesPayable]
   sign: as_reported
 
 - id: debt_noncurrent

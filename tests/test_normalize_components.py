@@ -1,0 +1,150 @@
+"""Component-derived fields: they fill gaps, and only where the filer proves them.
+
+The identity `CostsAndExpenses + OperatingIncomeLoss = revenue` recovers ten
+quarters for CleanSpark and would produce gross profit for Marvell. Both
+behaviours are pinned here, because the failure mode is silent: a wrong revenue
+looks exactly like a right one downstream.
+"""
+from __future__ import annotations
+
+from src.transform.normalize import standardize_company
+
+
+def _facts(tags: dict) -> dict:
+    return {"cik": 1, "facts": {"us-gaap": tags, "dei": {}}}
+
+
+def _usd(points: list[dict]) -> dict:
+    return {"units": {"USD": points}}
+
+
+def _q(start, end, val, fy=2026, fp="Q1", filed="2026-05-01"):
+    return {"start": start, "end": end, "val": val, "fy": fy, "fp": fp, "filed": filed}
+
+
+def test_a_gap_is_filled_when_the_identity_checks_out():
+    """One quarter reported, one missing; the identity agrees on the reported one."""
+    cf = _facts({
+        "Revenues": _usd([_q("2026-01-01", "2026-03-31", 100)]),
+        "CostsAndExpenses": _usd([
+            _q("2026-01-01", "2026-03-31", 130),
+            _q("2026-04-01", "2026-06-30", 140, fp="Q2", filed="2026-08-01"),
+        ]),
+        "OperatingIncomeLoss": _usd([
+            _q("2026-01-01", "2026-03-31", -30),
+            _q("2026-04-01", "2026-06-30", -20, fp="Q2", filed="2026-08-01"),
+        ]),
+    })
+    rev = {r["period_end"]: r for r in standardize_company(cf) if r["field"] == "revenue"}
+    assert rev["2026-03-31"]["value"] == 100, "the reported value must be kept as filed"
+    assert "2026-06-30" in rev, "the missing quarter should be recovered"
+    assert rev["2026-06-30"]["value"] == 120  # 140 + (-20)
+
+
+def test_nothing_is_derived_when_the_identity_disagrees():
+    """Marvell's shape: CostsAndExpenses excludes cost of revenue.
+
+    The identity yields roughly half the true figure, so it must be rejected
+    for this filer rather than used on the periods it cannot be checked against.
+    """
+    cf = _facts({
+        "Revenues": _usd([_q("2026-01-01", "2026-03-31", 100)]),
+        "CostsAndExpenses": _usd([
+            _q("2026-01-01", "2026-03-31", 60),   # 60 + (-10) = 50, not 100
+            _q("2026-04-01", "2026-06-30", 70, fp="Q2", filed="2026-08-01"),
+        ]),
+        "OperatingIncomeLoss": _usd([
+            _q("2026-01-01", "2026-03-31", -10),
+            _q("2026-04-01", "2026-06-30", -5, fp="Q2", filed="2026-08-01"),
+        ]),
+    })
+    rev = {r["period_end"]: r for r in standardize_company(cf) if r["field"] == "revenue"}
+    assert rev["2026-03-31"]["value"] == 100
+    assert "2026-06-30" not in rev, "an identity this filer contradicts must not be used"
+
+
+def test_an_unverifiable_identity_is_not_used():
+    """No reported period means no way to check — so the assumption is not made."""
+    cf = _facts({
+        "CostsAndExpenses": _usd([_q("2026-04-01", "2026-06-30", 140)]),
+        "OperatingIncomeLoss": _usd([_q("2026-04-01", "2026-06-30", -20)]),
+    })
+    assert [r for r in standardize_company(cf) if r["field"] == "revenue"] == []
+
+
+def test_a_reported_value_is_never_replaced_by_a_derived_one():
+    """Even when the derived value arrives in a later filing.
+
+    A reported number is the company's own statement; an identity is our
+    inference, and inference must not overwrite testimony.
+    """
+    cf = _facts({
+        "Revenues": _usd([_q("2026-01-01", "2026-03-31", 100, filed="2026-05-01")]),
+        "CostsAndExpenses": _usd([_q("2026-01-01", "2026-03-31", 130, filed="2026-09-01")]),
+        "OperatingIncomeLoss": _usd([_q("2026-01-01", "2026-03-31", -30, filed="2026-09-01")]),
+    })
+    rev = [r for r in standardize_company(cf) if r["field"] == "revenue"]
+    assert len(rev) == 1
+    assert rev[0]["value"] == 100
+    assert "+" not in rev[0]["tag"], "the reported tag must remain the source"
+
+
+def test_a_year_to_date_component_pair_never_becomes_a_quarter():
+    """companyfacts carries a 3-month AND a YTD figure against the same fp.
+
+    Keying components on (end, fp) alone paired a nine-month cost with a
+    nine-month operating income and labelled the result a quarter: CleanSpark's
+    Q3 FY2026 came back as $455.6M instead of $138.0M.
+    """
+    cf = _facts({
+        "Revenues": _usd([_q("2026-01-01", "2026-03-31", 100)]),
+        "CostsAndExpenses": _usd([
+            _q("2026-01-01", "2026-03-31", 130),
+            _q("2026-04-01", "2026-06-30", 140, fp="Q2", filed="2026-08-01"),
+            _q("2025-10-01", "2026-06-30", 400, fp="Q2", filed="2026-08-01"),  # YTD
+        ]),
+        "OperatingIncomeLoss": _usd([
+            _q("2026-01-01", "2026-03-31", -30),
+            _q("2026-04-01", "2026-06-30", -20, fp="Q2", filed="2026-08-01"),
+            _q("2025-10-01", "2026-06-30", -60, fp="Q2", filed="2026-08-01"),  # YTD
+        ]),
+    })
+    rev = {r["period_end"]: r["value"] for r in standardize_company(cf)
+           if r["field"] == "revenue" and r["period_type"] == "quarterly"}
+    assert rev["2026-06-30"] == 120, "the quarter, not the 340 year-to-date figure"
+
+
+def test_a_cover_page_date_does_not_become_a_period():
+    """`dei:EntityCommonStockSharesOutstanding` is dated when the filing was
+    signed, not when the period ended.
+
+    Lumentum gained quarters at 2025-10-28, 2026-01-27 and 2026-04-30 holding
+    one field each; platform-wide 35.7% of all periods were these.
+    """
+    cf = {
+        "cik": 1,
+        "facts": {
+            "us-gaap": {
+                "Revenues": _usd([_q("2026-01-01", "2026-03-28", 100, filed="2026-04-30")]),
+            },
+            "dei": {
+                "EntityCommonStockSharesOutstanding": {
+                    "units": {"shares": [
+                        # The real period end, alongside the income statement.
+                        {"end": "2026-03-28", "val": 96_200_000, "fy": 2026, "fp": "Q1",
+                         "filed": "2026-04-30"},
+                        # The cover-page date: no statement lines anywhere near it.
+                        {"end": "2026-04-30", "val": 96_500_000, "fy": 2026, "fp": "Q1",
+                         "filed": "2026-04-30"},
+                    ]}
+                }
+            },
+        },
+    }
+    rows = standardize_company(cf)
+    periods = {r["period_end"] for r in rows}
+    assert "2026-03-28" in periods, "the real quarter must survive"
+    assert "2026-04-30" not in periods, "a cover-page date is not a fiscal period"
+    # The share count on the real period end is still wanted.
+    assert any(r["field"] == "shares_outstanding" and r["period_end"] == "2026-03-28"
+               for r in rows)

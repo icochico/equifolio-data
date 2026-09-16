@@ -57,9 +57,28 @@ def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
         "    GROUP BY symbol, period_end, period_type, field\n"
         ")\n"
         "GROUP BY symbol, period_end, period_type\n"
-        # drop phantom quarters (dei cover-page dates with no income statement),
-        # which otherwise pollute the latest-value pick with mismatched ratios.
-        "HAVING revenue IS NOT NULL"
+        # Keep any period carrying real statement content.
+        #
+        # This used to require `revenue IS NOT NULL`, to drop phantom quarters
+        # built from dei cover-page dates. Those are now removed at source in
+        # `transform/normalize.py`, so the revenue test no longer defends
+        # anything — it only excluded companies that HAVE no revenue line.
+        #
+        # A pre-revenue filer is not an empty one: Oklo reports a $48.5m
+        # quarterly loss every quarter and had 21 of its 23 quarters discarded.
+        # Platform-wide that was 131,846 periods across 7,440 symbols, and 2,162
+        # symbols excluded outright — 27% of the universe getting no metrics
+        # because they do not sell anything yet.
+        #
+        # The test is for an INCOME-STATEMENT signal, not statement content of
+        # any kind. Accepting a balance sheet alone kept 300,447 periods against
+        # 222,052 here — a 35% larger working set on a box whose ClickHouse
+        # already runs at 82% of its ceiling, and it blew the memory budget:
+        # 2,242 batch failures and 79 of 89 metrics materialised. Those extra
+        # periods carry no income line, so they cannot feed the income-derived
+        # metrics this relation exists for.
+        "HAVING revenue IS NOT NULL OR net_income IS NOT NULL "
+        "OR operating_income IS NOT NULL"
     )
 
 
@@ -71,6 +90,16 @@ def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
 #: daily bars by ~109 metrics and produced 128M+ rows — enough to exhaust the
 #: server mid-rebuild. A P/E from 1974 has no analytical use; ten years does.
 METRIC_HISTORY_YEARS = int(os.environ.get("METRIC_HISTORY_YEARS", "10"))
+
+#: Which price relation the price-dependent metrics read.
+#:
+#: `price_marks` (the default) is derived from 13F filings and is public domain,
+#: so every metric computed from it may be resold. `eod_bars` holds vendor-scraped
+#: prices that may not be redistributed — selecting it gives daily granularity and
+#: the full price-analytics family, but everything computed from it is then
+#: internal-use only, and `metric_values` carries no source column to say so.
+#: Change it deliberately.
+METRIC_PRICE_SOURCE = os.environ.get("METRIC_PRICE_SOURCE", "price_marks")
 
 #: Sampling frequency for price-derived metrics: 'daily', 'weekly' or 'monthly'.
 #:
@@ -87,9 +116,17 @@ _FREQ_BUCKETS = {
 }
 
 
-def _prices_sql(symbols=None, years: int | None = None, frequency: str | None = None) -> str:
-    """The `prices` relation the price executors read, windowed and downsampled."""
+def _prices_sql(symbols=None, years: int | None = None, frequency: str | None = None,
+                source: str | None = None) -> str:
+    """The `prices` relation the price executors read, windowed and downsampled.
+
+    `source` selects the relation: `price_marks` (13F-derived, quarterly, public
+    domain) or `eod_bars` (vendor bars, daily, internal use). It is a parameter
+    and not only an env read so a caller — a test, or an internal recompute —
+    can pin it without reaching through the environment.
+    """
     years = METRIC_HISTORY_YEARS if years is None else years
+    source = source or METRIC_PRICE_SOURCE
     frequency = (frequency or METRIC_PRICE_FREQUENCY).lower()
     if frequency not in _FREQ_BUCKETS:
         raise ValueError(
@@ -101,6 +138,21 @@ def _prices_sql(symbols=None, years: int | None = None, frequency: str | None = 
     if years > 0:
         floor = f"dt >= subtractYears(today(), {years})"
         where = f"{where} AND {floor}" if where else f" WHERE {floor}"
+
+    if source == "price_marks":
+        # Marks are one closing price per fiscal quarter, derived from 13F
+        # filings — the only US equity price data we may redistribute. They
+        # carry no open/high/low/volume, so the price-analytics family (moving
+        # averages, RSI, dollar volume) yields NULL and is dropped on insert,
+        # which is the honest outcome: those metrics are not computable from a
+        # quarterly mark. The valuation family needs only `close` and works.
+        #
+        # `adj_close` mirrors `close` because a mark is unadjusted by
+        # construction — it is the price as traded on the day, which is what an
+        # as-reported share count and EPS belong beside.
+        cols = ("symbol, dt, close, close AS adj_close, "
+                "NULL AS high, NULL AS low, NULL AS volume")
+        return f"SELECT {cols} FROM price_marks{where}"
 
     cols = "symbol, dt, close, adj_close, high, low, volume"
     bucket = _FREQ_BUCKETS[frequency]
@@ -153,11 +205,29 @@ _SNAP_Q_FIELDS = ["shares_diluted", "debt_current", "debt_noncurrent", "cash_and
 
 def _fundamentals_snapshot_sql() -> str:
     q_cols = ",\n".join(f"    anyIfOrNull(v, field = '{f}') AS {f}" for f in _SNAP_Q_FIELDS)
-    ttm = ",\n".join(f"    sum({expr}) OVER w4 AS {name}" for name, expr in _SNAP_TTM.items())
+    # A trailing-twelve-month figure requires FOUR quarters. `ROWS BETWEEN 3
+    # PRECEDING` does not enforce that — at the start of a company's history the
+    # frame simply holds fewer rows — and `sum()` silently skips NULLs, so a
+    # quarter missing the field counts as zero rather than as unknown. Between
+    # them, one positive quarter could be published as a full year's EPS: 365 of
+    # 2,097 symbols carried a positive P/E while their actual trailing net income
+    # was negative, Core Scientific among them at 39x against a $2.58B loss.
+    #
+    # `count()` ignores NULLs too, so requiring it to equal 4 demands four
+    # quarters that all actually reported the field.
+    ttm = ",\n".join(
+        f"    if(count({expr}) OVER w4 = 4, sum({expr}) OVER w4, NULL) AS {name}"
+        for name, expr in _SNAP_TTM.items()
+    )
     return (
         "SELECT symbol, filed, period_end,\n"
         "    shares_diluted AS shares_outstanding,\n"
-        "    (debt_current + debt_noncurrent - cash_and_equivalents) AS net_debt,\n"
+                # Same rule as total_debt: one missing side must not erase the
+        # figure. `debt_current + debt_noncurrent` is NULL if either is
+        # absent, which silently dropped net_debt for thousands of
+        # filers that report only long-term debt.
+        "    (coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent)\n"
+        "       - cash_and_equivalents) AS net_debt,\n"
         "    stockholders_equity, total_assets, total_liabilities, retained_earnings,\n"
         "    (current_assets - current_liabilities) AS working_capital,\n"
         f"{ttm}\n"
@@ -171,17 +241,40 @@ def _fundamentals_snapshot_sql() -> str:
         "        GROUP BY symbol, period_end, field\n"
         "    )\n"
         "    GROUP BY symbol, period_end\n"
-        "    HAVING revenue IS NOT NULL\n"
+        # Same rule as facts_wide above — presence of a statement, not of sales.
+        # `net_income` is deliberately absent from the test here: this query
+        # selects only `_SNAP_Q_FIELDS`, and referencing a column it does not
+        # project is an UNKNOWN_IDENTIFIER, not a silently ignored condition.
+        "    HAVING revenue IS NOT NULL OR operating_income IS NOT NULL "
+        "OR pretax_income IS NOT NULL\n"
         ")\n"
         "WINDOW w4 AS (PARTITION BY symbol ORDER BY period_end "
         "ROWS BETWEEN 3 PRECEDING AND CURRENT ROW)"
     )
 
 
+def _price_period_type() -> str:
+    """The grid label for price-dependent metrics.
+
+    Calling a mark 'daily' would misdescribe it: there is one per fiscal quarter,
+    and a consumer asking for `period=daily` expects a daily series.
+    """
+    return "quarterly" if METRIC_PRICE_SOURCE == "price_marks" else "daily"
+
+
 def build_valuation_grid(client) -> None:
-    """Full-universe fundamentals_snapshot view (not symbol-scoped — valuation
-    executors read eod_bars + this directly, once)."""
-    client.command(f"CREATE OR REPLACE VIEW fundamentals_snapshot AS {_fundamentals_snapshot_sql()}")
+    """Full-universe views for the metrics that run once over shared tables.
+
+    Both views, not just the snapshot. The batch loop above leaves `prices`
+    scoped to whichever symbols it saw last, and the valuation family runs after
+    it — so every Tier-2 metric was silently computed for the final batch alone.
+    A full rebuild covering 8,600 symbols produced market_cap for 124 of them,
+    and nothing said so, because a metric with no rows looks the same as a metric
+    whose inputs are missing.
+    """
+    client.command(f"CREATE OR REPLACE VIEW prices AS {_prices_sql(None)}")
+    client.command("CREATE OR REPLACE VIEW fundamentals_snapshot AS "
+                   + _fundamentals_snapshot_sql())
 
 
 def _metric_select(mid: str, reg: R.Registry, producer: str, as_of: str) -> str | None:
@@ -197,9 +290,16 @@ def _metric_select(mid: str, reg: R.Registry, producer: str, as_of: str) -> str 
     return body.replace(_INSERT_SETTINGS, "")        # settings belong on the insert
 
 
-def _combined_insert(selects: list[str]) -> str:
-    """One INSERT feeding many metric SELECTs via UNION ALL — far fewer parts."""
-    return ("INSERT INTO metric_values (symbol, metric, dt, period_type, value)\n"
+def _combined_insert(selects: list[str], dest: str = "metric_values") -> str:
+    """One INSERT feeding many metric SELECTs via UNION ALL — far fewer parts.
+
+    `dest` exists so the daily price family can be written to `price_analytics`
+    instead. That is a licensing boundary, not a convenience: `metric_values` is
+    computed from public-domain 13F price marks and is redistributable, while
+    anything derived from scraped daily bars is not, and the two must never
+    share a table where nobody can tell them apart afterwards.
+    """
+    return (f"INSERT INTO {dest} (symbol, metric, dt, period_type, value)\n"
             + "\nUNION ALL\n".join(f"SELECT * FROM (\n{s}\n)" for s in selects)
             + _INSERT_SETTINGS)
 
@@ -216,11 +316,11 @@ def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str) -> str 
         else:
             date, ptype = f"toDate('{as_of}')", "'snapshot'"
     elif producer == "price":
-        sql, date, ptype = PRICE_EXECUTORS[mid](), "dt", "'daily'"
+        sql, date, ptype = PRICE_EXECUTORS[mid](), "dt", f"'{_price_period_type()}'"
     elif producer == "executor":
         sql = EXECUTORS[mid]()
-        if "fundamentals_snapshot" in sql:  # Tier-2 valuation: daily price grid
-            date, ptype = "dt", "'daily'"
+        if "fundamentals_snapshot" in sql:  # Tier-2 valuation: the price grid
+            date, ptype = "dt", f"'{_price_period_type()}'"
         else:
             date = "period_end"
             ptype = "'annual'" if "financials_a" in sql else "'quarterly'"
@@ -277,6 +377,28 @@ def ownership_metric_ids(reg: R.Registry | None = None) -> list[str]:
     """Metrics derived from the ownership gold tables (13F / Form 4 / 13D-G)."""
     reg = reg or R.load()
     return sorted(m for m, meta in reg.metrics.items() if meta.source_inputs())
+
+
+
+#: How many symbol batches may be inserted before the destination is merged.
+#:
+#: Each batch writes one part per metric group, so a full universe run at
+#: batch_size=400 leaves thousands of parts behind — 5,294 on the run that
+#: prompted this. Percentile scores then read the whole of `metric_values`, and
+#: every unmerged part is another stream the aggregator holds open, so the run
+#: fails from the middle onward while looking like a batch-size problem. It is
+#: not: shrinking batches makes it WORSE, because more batches mean more parts
+#: (batch 80 produced 4,038 failures against 363 at batch 400).
+_MERGE_EVERY_N_BATCHES = 6
+
+
+def _merge_destination(client, table: str = "metric_values") -> None:
+    """Collapse accumulated parts. Best-effort: a failed merge is not fatal."""
+    try:
+        client.command(f"OPTIMIZE TABLE {table} FINAL")
+    except Exception as exc:  # noqa: BLE001 - the run can continue unmerged
+        print(f"[compute] merge of {table} skipped: {str(exc).splitlines()[0][:100]}",
+              flush=True)
 
 
 def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
@@ -362,20 +484,36 @@ def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
     # per-symbol metrics, one symbol batch at a time (bounded memory), and within a
     # batch grouped into few large inserts (bounded PART COUNT — thousands of tiny
     # inserts created merges too big to complete).
-    for batch in _chunks(targets, batch_size):
+    for i, batch in enumerate(_chunks(targets, batch_size), start=1):
         build_views(client, reg, symbols=batch)
         for group in _chunks(batched, metrics_per_insert):
             _run_group(group)
+        # Merge as we go, so part count stays bounded across the whole run
+        # rather than peaking at the end where the scores read the full table.
+        if i % _MERGE_EVERY_N_BATCHES == 0:
+            _merge_destination(client)
 
     # once-metrics read shared tables directly -> full-universe views, run once
     build_valuation_grid(client)
     for group in _chunks(once, metrics_per_insert):
         _run_group(group)
 
+    # Scores scan the entire table, so merge before they start: this is the
+    # point where fragmentation actually bites.
+    _merge_destination(client)
+
     # cross-sectional scores over the full metric_values
     for sid in pctile:
         _run(sid, _insert_score(sid, reg))
-    client.command(f"CREATE OR REPLACE VIEW scores_wide AS {_scores_wide_sql(pctile)}")
+    # The view names every percentile score, so it is defined by the registry and
+    # not by which metrics this run happened to touch. Rebuilding it from a
+    # `metrics=`-scoped run would narrow it to that subset — and scoping to
+    # metrics with no scores at all (the ownership refresh the real-time poller
+    # does) leaves the list empty, which is both invalid SQL, `IN ()`, and an
+    # attempt to replace a working view with an empty one.
+    if metric_filter is None:
+        client.command(
+            f"CREATE OR REPLACE VIEW scores_wide AS {_scores_wide_sql(pctile)}")
     for sid in avg:
         _run(sid, _insert_score(sid, reg))
 
@@ -383,3 +521,96 @@ def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
         print(f"[compute] {len(failures)} metric(s) failed: "
               + "; ".join(f"{m}: {e}" for m, e in failures))
     return len(produced)
+
+
+#: The daily price family: metrics that need a dense price series and so cannot
+#: be computed from the 24 quarterly marks in `price_marks`.
+def daily_price_metrics(reg: R.Registry | None = None) -> list[str]:
+    """Price-dependent metrics that are NOT valuation multiples.
+
+    Valuation ratios (P/E, EV/EBITDA, market cap) work fine on quarterly marks
+    and stay in `metric_values`, where they remain redistributable. RSI, realised
+    volatility, moving averages and 52-week ranges need daily bars, so they go to
+    `price_analytics` and inherit that source's licence.
+    """
+    reg = reg or R.load()
+    return sorted(
+        mid for mid, m in reg.metrics.items()
+        if (m.raw or {}).get("needs_price") and (m.raw or {}).get("category") != "valuation"
+    )
+
+
+#: How much daily history the price family keeps.
+#:
+#: Shorter than METRIC_HISTORY_YEARS (10) on purpose. This is a DAILY grid across
+#: 21 metrics, so every extra year costs ~11M rows: ten years came to 81M rows and
+#: 550MB, which alone would have doubled the serving layer's footprint — and it
+#: grows with symbol coverage, so the same window over all 7,035 symbols would be
+#: ~1.6GB. Three years covers what the panel asks of it (yesterday, last week,
+#: last month, last year, and a yearly high/low with a year of margin) and caps
+#: the growth.
+PRICE_ANALYTICS_YEARS = int(os.environ.get("PRICE_ANALYTICS_YEARS", "3"))
+
+
+def materialize_price_analytics(client, reg: R.Registry | None = None,
+                                symbols=None, batch_size: int = 120,
+                                metrics_per_insert: int = 3,
+                                years: int | None = None) -> dict:
+    """Compute the daily price family from `eod_bars` into `price_analytics`.
+
+    Deliberately separate from `materialize`: it pins the price source to
+    `eod_bars` and daily frequency regardless of `METRIC_PRICE_SOURCE`, and
+    writes to a table registered non-redistributable. Nothing here touches
+    `metric_values`.
+
+    Batches are small on purpose. Each one aggregates three years of DAILY bars
+    across every symbol in it, so memory scales with batch x history x metrics
+    rather than with row count: 400 symbols was fine at 2,458-symbol coverage and
+    blew ClickHouse's 4.5GB limit once the healed history took it past 7,000.
+    A failed batch also costs the whole run here, since the delete has already
+    happened — so this errs well under the ceiling.
+
+    Returns {"produced": [...], "failed": [(metric, error)]} rather than a count,
+    because a partially-built family is normal — a symbol with three months of
+    history has an RSI but no 52-week range — and the caller should be able to
+    say which.
+    """
+    reg = reg or R.load()
+    metrics = daily_price_metrics(reg)
+    targets = sorted(symbols) if symbols is not None else _distinct_symbols(client)
+    if not metrics or not targets:
+        return {"produced": [], "failed": []}
+
+    ids = ", ".join(f"'{m}'" for m in metrics)
+    client.command(
+        f"ALTER TABLE price_analytics DELETE WHERE metric IN ({ids}) "
+        "SETTINGS mutations_sync = 1"
+    )
+
+    from datetime import UTC, datetime
+
+    plan_map = classify(reg)
+    as_of = datetime.now(UTC).date().isoformat()
+    produced: list[str] = []
+    failed: list[tuple[str, str]] = []
+
+    for batch in _chunks(targets, batch_size):
+        # Daily bars, pinned: this family is meaningless on quarterly marks.
+        client.command(
+            "CREATE OR REPLACE VIEW prices AS "
+            + _prices_sql(batch, years=years or PRICE_ANALYTICS_YEARS,
+                          frequency="daily", source="eod_bars")
+        )
+        client.command(f"CREATE OR REPLACE VIEW facts_wide AS {_facts_wide_sql(reg, batch)}")
+        for group in _chunks(metrics, metrics_per_insert):
+            pairs = [(m, _metric_select(m, reg, plan_map[m]["producer"], as_of)) for m in group]
+            pairs = [(m, sel) for m, sel in pairs if sel is not None]
+            if not pairs:
+                continue
+            try:
+                client.command(_combined_insert([sel for _, sel in pairs], dest="price_analytics"))
+                produced.extend(m for m, _ in pairs)
+            except Exception as exc:  # noqa: BLE001 - isolate one group's failure
+                failed.append((", ".join(m for m, _ in pairs), str(exc).splitlines()[0][:120]))
+
+    return {"produced": sorted(set(produced)), "failed": failed}

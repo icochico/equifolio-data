@@ -108,8 +108,14 @@ def test_profile_route_unpacks_positional_rows(monkeypatch):
     from src.api.routes import data as route
 
     row = ("MU", 723125, "MICRON TECHNOLOGY INC", "3674",
-           "Semiconductors & Related Devices", "Technology", "Nasdaq", "0903")
-    monkeypatch.setattr(route, "_rows", lambda *a, **k: [row])
+           "Semiconductors & Related Devices", "Technology", "Nasdaq", "0903",
+           "BOISE", "ID", "8000 S FEDERAL WAY", "83716", "208-368-4000", "DE",
+           "operating")
+    # The route makes three reads: the profile row, then the CEO and the
+    # narrative. Only the first is positional-unpacked, which is what this
+    # guards; the others are absent for this fixture.
+    monkeypatch.setattr(route, "_rows",
+                        lambda client, sql, *a, **k: [row] if "company_profiles" in sql else [])
     monkeypatch.setattr(route, "_cached", lambda parts, producer: producer())
 
     out = route.profile("mu", plan=None, client=None)

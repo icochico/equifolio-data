@@ -169,7 +169,39 @@ EXECUTORS = {
 
 # --- 13F institutional family (over institutional_holdings) ------------------
 # Aggregate per (symbol, period_end). PIT: the caller filters filed <= as_of.
-_HOLD = "institutional_holdings"
+#
+# Every executor below reads `_HOLD` rather than the table, because the newest
+# quarter present is never the newest quarter *reported*. 13F-HR is due 45 days
+# after quarter-end and our own ingest of the SEC's bulk windows lags further,
+# so a quarter in progress holds a handful of early filers: Apple's newest
+# quarter carried 244 filers against the 6,013 of the quarter before it, and
+# every metric computed over it was wrong in the same direction — 4.0%
+# institutional ownership against a true 63.8%, an aggregate share count that
+# looks like a mass exodus, a holder count off by an order of magnitude.
+#
+# A quarter counts as settled when its filer coverage is at least half this
+# symbol's best-covered quarter. The gap between a settled quarter and one in
+# progress is an order of magnitude, so the halfway line is a wide margin rather
+# than a tuned threshold. Unsettled quarters produce no rows at all: a metric
+# absent for the most recent quarter is a true statement about what has been
+# filed, while a number computed from 4% of filers is not.
+#
+# Coverage is judged over all filings rather than `filed <= as_of` on purpose —
+# settledness describes what we have ingested, not what was knowable on a date.
+_HOLD = """(
+    SELECT h.symbol, h.holder_cik, h.period_end, h.shares, h.value, h.filed
+    FROM institutional_holdings AS h
+    INNER JOIN (
+        SELECT symbol, period_end FROM (
+            SELECT symbol, period_end, filers,
+                max(filers) OVER (PARTITION BY symbol) AS peak
+            FROM (
+                SELECT symbol, period_end, count(DISTINCT holder_cik) AS filers
+                FROM institutional_holdings GROUP BY symbol, period_end
+            )
+        ) WHERE filers >= peak / 2
+    ) AS s ON h.symbol = s.symbol AND h.period_end = s.period_end
+)"""
 
 
 def institutional_holders_count() -> str:
@@ -183,17 +215,34 @@ def institutional_holders_count() -> str:
 
 
 def institutional_ownership_pct() -> str:
-    # ASOF join grabs the latest shares_outstanding with period_end <= the quarter.
+    """13F shares as a share of shares outstanding.
+
+    The denominator comes from `financials_std`, not the `shares_outstanding`
+    table. That table has never been populated — the figure it would hold is
+    already in the standardised facts, filed by every registrant on the cover
+    page of its 10-K/10-Q as the XBRL `dei` section's `shares_outstanding`
+    (6,071 symbols). Joining the empty table produced zero rows for every symbol
+    while the input sat one `WHERE` clause away.
+
+    `argMax(value, filed)` keeps it point-in-time: a restated cover-page count
+    supersedes the original. The ASOF join then takes the latest count filed at
+    or before the 13F quarter being measured.
+    """
     return (
-        "-- institutional_ownership_pct: 13F shares / shares outstanding\n"
+        "-- institutional_ownership_pct: 13F shares / shares outstanding (dei)\n"
         "WITH agg AS (\n"
         f"    SELECT symbol, period_end, sum(shares) AS insh FROM {_HOLD}\n"
         "    GROUP BY symbol, period_end\n"
+        "), so AS (\n"
+        "    SELECT symbol, period_end, argMax(value, filed) AS shares\n"
+        "    FROM financials_std\n"
+        "    WHERE statement = 'dei' AND field = 'shares_outstanding' AND value > 0\n"
+        "    GROUP BY symbol, period_end\n"
         ")\n"
         "SELECT a.symbol, a.period_end,\n"
-        "    a.insh / nullIf(s.diluted, 0) * 100 AS institutional_ownership_pct\n"
+        "    a.insh / nullIf(s.shares, 0) * 100 AS institutional_ownership_pct\n"
         "FROM agg AS a\n"
-        "ASOF LEFT JOIN shares_outstanding AS s\n"
+        "ASOF LEFT JOIN so AS s\n"
         "  ON a.symbol = s.symbol AND a.period_end >= s.period_end\n"
         "ORDER BY a.symbol, a.period_end"
     )
@@ -562,7 +611,7 @@ def institutional_new_positions() -> str:
         "        lagInFrame(sh > 0) OVER (PARTITION BY symbol, holder_cik ORDER BY period_end) AS held_prev\n"
         "    FROM (\n"
         "        SELECT symbol, holder_cik, period_end, sum(shares) AS sh\n"
-        "        FROM institutional_holdings WHERE filed <= {as_of}\n"
+        f"        FROM {_HOLD} WHERE filed <= {{as_of}}\n"
         "        GROUP BY symbol, holder_cik, period_end\n"
         "    )\n"
         ") t\n"
@@ -628,32 +677,57 @@ EXECUTORS.update({
 })
 
 
-# --- Institutional closed positions (needs a holder x quarter grid) ----------
+# --- Institutional closed positions (gap detection over each holder's series) -
 def institutional_closed_positions() -> str:
-    # A "closed" holder has NO row in the current quarter, so a per-holder lag
-    # alone can't see it. Build the (holder x quarter) grid, left-join actual
-    # holdings, then count holders held last quarter but not this one.
+    """Filers that fully exited a position this quarter.
+
+    A closed position leaves no row, so it has to be inferred from an absence.
+    The obvious way to do that is a (symbol x holder x quarter) grid, and that
+    is what this did — which was affordable at 342 filers and is not at 9,247:
+    14.6k symbols x 9.2k holders x 79 quarters is ~10 billion rows, and the
+    query dies on the memory limit before producing anything.
+
+    The same absence is visible without materialising it. Number the quarters,
+    then walk each (symbol, holder) series: a holder who reports at quarter `i`
+    and next reports later than `i + 1` — or never again — closed at `i + 1`.
+    That is linear in the rows we actually hold.
+
+    A holder whose last report is the newest quarter in the data is *not*
+    counted as having closed: we have no filing yet either way, and a data gap
+    must not read as a sale.
+    """
     return (
         "-- institutional_closed_positions: filers that fully exited this quarter\n"
         "WITH agg AS (\n"
         "    SELECT symbol, holder_cik, period_end, sum(shares) AS sh\n"
-        "    FROM institutional_holdings WHERE filed <= {as_of}\n"
+        f"    FROM {_HOLD} WHERE filed <= {{as_of}}\n"
         "    GROUP BY symbol, holder_cik, period_end\n"
+        "    HAVING sh > 0\n"
         "),\n"
-        "quarters AS (SELECT DISTINCT period_end FROM agg),\n"
-        "holders AS (SELECT DISTINCT symbol, holder_cik FROM agg),\n"
-        "grid AS (\n"
-        "    SELECT h.symbol AS symbol, h.holder_cik AS holder_cik, q.period_end AS period_end,\n"
-        "        (ifNull(a.sh, 0) > 0) AS held,\n"
-        "        lagInFrame(ifNull(a.sh, 0) > 0)\n"
-        "            OVER (PARTITION BY h.symbol, h.holder_cik ORDER BY q.period_end) AS held_prev\n"
-        "    FROM holders h\n"
-        "    CROSS JOIN quarters q\n"
-        "    LEFT JOIN agg a\n"
-        "      ON a.symbol = h.symbol AND a.holder_cik = h.holder_cik AND a.period_end = q.period_end\n"
-        ")\n"
-        "SELECT symbol, period_end, countIf(held_prev AND NOT held) AS institutional_closed_positions\n"
-        "FROM grid GROUP BY symbol, period_end\nORDER BY symbol, period_end"
+        "qs AS (\n"
+        "    SELECT period_end, row_number() OVER (ORDER BY period_end) AS qi\n"
+        "    FROM (SELECT DISTINCT period_end FROM agg)\n"
+        "),\n"
+        "seq AS (\n"
+        "    SELECT a.symbol AS symbol, a.holder_cik AS holder_cik, q.qi AS qi\n"
+        "    FROM agg AS a INNER JOIN qs AS q ON a.period_end = q.period_end\n"
+        "),\n"
+        "ev AS (\n"
+        "    SELECT symbol, qi,\n"
+        "        leadInFrame(qi, 1, 0) OVER (PARTITION BY symbol, holder_cik ORDER BY qi\n"
+        "            ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS nxt\n"
+        "    FROM seq\n"
+        "),\n"
+        "last_q AS (SELECT max(qi) AS mq FROM qs)\n"
+        "SELECT q.period_end AS period_end, e.symbol AS symbol,\n"
+        "    count() AS institutional_closed_positions\n"
+        "FROM ev AS e\n"
+        "INNER JOIN qs AS q ON q.qi = e.qi + 1\n"
+        # A next report two or more quarters later is a gap; none at all is an
+        # exit, unless this is simply the newest quarter we hold.
+        "WHERE (e.nxt = 0 AND e.qi < (SELECT mq FROM last_q)) OR e.nxt > e.qi + 1\n"
+        "GROUP BY e.symbol, q.period_end\n"
+        "ORDER BY symbol, period_end"
     )
 
 

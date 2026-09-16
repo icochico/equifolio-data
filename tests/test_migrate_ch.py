@@ -33,10 +33,39 @@ def test_every_real_ddl_table_is_emitted():
     ddl_dir = os.path.join(os.path.dirname(migrate.__file__), "..", "db", "clickhouse", "ddl")
     declared, emitted = set(), set()
     for path in glob.glob(os.path.join(ddl_dir, "*.sql")):
-        declared |= set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", open(path).read()))
+        # Strip comments before scanning: a DDL comment that quotes the phrase
+        # ("CREATE TABLE IF NOT EXISTS cannot widen an existing table") would
+        # otherwise register as a table named "cannot".
+        declared |= set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)",
+                                   migrate.strip_comments(open(path).read())))
         for stmt in migrate.statements(path):
             emitted |= set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", stmt))
     # the tables that were silently dropped by the old splitter
     assert {"financials_std", "metric_values", "eod_bars",
             "institutional_holdings"} <= emitted
     assert declared == emitted
+
+def test_a_trailing_comment_cannot_split_a_statement(tmp_path):
+    """`col Type, -- note; more` used to split there, delivering a CREATE TABLE
+    with unmatched parentheses."""
+    from src.load.migrate import statements
+
+    f = tmp_path / "001_x.sql"
+    f.write_text(
+        "CREATE TABLE t (\n"
+        "    a String,   -- resolved from CUSIP; \"\" when unmapped\n"
+        "    b Float64\n"
+        ") ENGINE = MergeTree ORDER BY a;\n"
+    )
+    stmts = statements(str(f))
+    assert len(stmts) == 1
+    assert stmts[0].count("(") == stmts[0].count(")")
+    assert "resolved from CUSIP" not in stmts[0]
+
+
+def test_a_semicolon_inside_a_string_literal_is_not_a_comment(tmp_path):
+    from src.load.migrate import strip_comments
+
+    kept = strip_comments("SELECT 'a--b' AS x, 1 -- trailing\n")
+    assert "'a--b'" in kept
+    assert "trailing" not in kept

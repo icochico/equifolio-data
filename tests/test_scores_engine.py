@@ -13,7 +13,10 @@ def test_all_eight_scores_render() -> None:
 
 def test_percentile_score_ranks_and_renormalizes() -> None:
     sql = S.render_score("financial_health_score")
-    assert "rank() OVER (PARTITION BY metric, dt ORDER BY value ASC)" in sql
+    # Ranked over a quarter BUCKET, not the exact fiscal date. Partitioning on
+    # `dt` put NVIDIA — period ending 25 January — in a cohort of three, where
+    # the percentile can only come out 0, 50 or 100.
+    assert "rank() OVER (PARTITION BY metric, bucket ORDER BY value ASC)" in sql
     assert "sum(w * p) / nullIf(sum(w), 0)" in sql       # present-weight renormalization
     assert "metric IN ('interest_coverage', 'current_ratio', 'debt_to_ebitda', 'debt_to_equity')" in sql
 

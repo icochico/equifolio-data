@@ -4,7 +4,9 @@ ClickHouse SQL.
 Two kinds (declared in metrics/registry/scores.yaml):
 
 - percentile: each component metric is percentile-ranked WITHIN the universe for
-  each snapshot date, oriented by weight sign (negative weight => 1 - percentile,
+  each snapshot QUARTER (fiscal ends are shifted 45 days and truncated, so a
+  31 July year-end ranks beside 30 June ones rather than against the four other
+  companies sharing its exact date), oriented by weight sign (negative weight => 1 - percentile,
   i.e. the factor is bad), then combined with ABS weights. Present weights are
   renormalized so a company missing a component isn't unfairly penalized. Reads
   the long `metric_values(symbol, metric, dt, value)` store.
@@ -45,8 +47,23 @@ def _percentile_score(score_id: str, weights: dict[str, float]) -> str:
         f"-- {score_id}: cross-sectional percentile blend (0..100)\n"
         f"WITH ranked AS (\n"
         f"    SELECT symbol, dt, metric, value,\n"
-        f"        (rank() OVER (PARTITION BY metric, dt ORDER BY value ASC) - 1)\n"
-        f"          / nullIf(count() OVER (PARTITION BY metric, dt) - 1, 0) AS pctile\n"
+        f"        toStartOfQuarter(dt + INTERVAL 45 DAY) AS bucket,\n"
+        # Ranked within a QUARTER BUCKET, not an exact date.
+        #
+        # Partitioning on `dt` alone ranked a company only against others whose
+        # fiscal period ended on precisely the same day. Most filers use a
+        # calendar quarter-end, so they landed in cohorts of thousands — but
+        # anyone with an unusual year-end was ranked against a handful, where
+        # `(rank-1)/(count-1)` can only return 0 or 1. NVIDIA's period ends
+        # 25 January and was scored against TWO other companies, so its growth
+        # percentile was a coin flip; it scored 70 while Lumentum, growing
+        # revenue a fifth as fast with EPS shrinking 48% a year, scored 100.
+        #
+        # Shifting by 45 days before truncating groups each fiscal end with the
+        # calendar quarter it actually reports on: 31 July and 27 June both join
+        # the 30 June cohort, and 25 January joins 31 December.
+        f"        (rank() OVER (PARTITION BY metric, bucket ORDER BY value ASC) - 1)\n"
+        f"          / nullIf(count() OVER (PARTITION BY metric, bucket) - 1, 0) AS pctile\n"
         f"    FROM metric_values\n"
         f"    WHERE value IS NOT NULL AND metric IN ({_quote_list(metrics)})\n"
         f")\n"

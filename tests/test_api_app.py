@@ -25,7 +25,7 @@ class _FakeClient:
                                 ("BBB", "roe", 31.0)])
         if "argMax(value" in sql:                      # /rank (symbol, value)
             return _FakeResult([("AAA", 40.0), ("BBB", 31.0)])
-        return _FakeResult([("2024-12-31", 0.32)])     # /metrics
+        return _FakeResult([("2024-12-31", 0.32, "quarterly")])  # /metrics
 
 
 app.dependency_overrides[deps.get_client] = lambda: _FakeClient()

@@ -7,15 +7,30 @@ handlers pass these to the client.
 from __future__ import annotations
 
 
-def metric_series(symbol: str, metric: str, since: str | None = None) -> tuple[str, dict]:
+def metric_series(symbol: str, metric: str, since: str | None = None,
+                  period_type: str | None = None) -> tuple[str, dict]:
+    """One metric's history for a symbol.
+
+    `metric_values` holds a metric on several grids at once — the same id can
+    carry quarterly rows, annual rows, and (for price-derived metrics) a daily
+    row per trading day. Without `period_type` the series interleaves them,
+    which reads as a company reporting twice in one quarter. Callers that want
+    a coherent series pass the grid they mean; the parameter stays optional so
+    an exploratory caller can still see everything, and every point carries its
+    own `period_type` either way.
+    """
     params = {"symbol": symbol.upper(), "metric": metric}
     floor = ""
     if since:
         floor = " AND dt >= {since:Date}"
         params["since"] = since
-    sql = ("SELECT dt, value FROM metric_values "
+    grid = ""
+    if period_type:
+        grid = " AND period_type = {ptype:String}"
+        params["ptype"] = period_type
+    sql = ("SELECT dt, value, period_type FROM metric_values "
            "WHERE symbol = {symbol:String} AND metric = {metric:String}"
-           f"{floor} ORDER BY dt")
+           f"{floor}{grid} ORDER BY dt")
     return sql, params
 
 
@@ -26,23 +41,56 @@ def statements(symbol: str, statement: str, period_type: str,
     if since:
         floor = " AND period_end >= {since:Date}"
         params["since"] = since
-    sql = ("SELECT period_end, field, value FROM financials_std "
+    sql = ("SELECT period_end, field, value FROM financials_std FINAL "
            "WHERE symbol = {symbol:String} AND statement = {statement:String} "
            "AND period_type = {ptype:String}"
            f"{floor} ORDER BY period_end DESC, field")
     return sql, params
 
 
-def eod(symbol: str, frm: str, to: str, since: str | None = None) -> tuple[str, dict]:
+def eod(symbol: str, frm: str, to: str, since: str | None = None,
+        sources: list[str] | None = None) -> tuple[str, dict]:
+    """EOD bars in a date range.
+
+    `sources` restricts the query to feeds the caller is licensed to receive
+    (see `api/licensing.py`). The filter is applied in SQL rather than after the
+    fetch so unlicensed rows never leave the database — an unlicensed byte that
+    reaches the API process is already further than it should have travelled.
+    An empty list is a real restriction meaning "nothing is servable", not a
+    missing argument; `None` means no restriction.
+    """
     # history windowing: clamp the start to the plan's floor
     if since and since > frm:
         frm = since
+    params = {"symbol": symbol.upper(), "frm": frm, "to": to}
+    licence = ""
+    if sources is not None:
+        licence = " AND source IN {sources:Array(String)}"
+        params["sources"] = sources
     sql = (
-        "SELECT dt, open, high, low, close, volume, adj_close FROM eod_bars "
-        "WHERE symbol = {symbol:String} AND dt >= {frm:Date} AND dt <= {to:Date} "
-        "ORDER BY dt"
+        "SELECT dt, open, high, low, close, volume, adj_close FROM eod_bars FINAL "
+        "WHERE symbol = {symbol:String} AND dt >= {frm:Date} AND dt <= {to:Date}"
+        f"{licence} ORDER BY dt"
     )
-    return sql, {"symbol": symbol.upper(), "frm": frm, "to": to}
+    return sql, params
+
+
+def eod_withheld_count(symbol: str, frm: str, to: str, since: str | None = None,
+                       sources: list[str] | None = None) -> tuple[str, dict]:
+    """How many bars in the range the caller's licence excludes.
+
+    Reported rather than silently dropped: an empty `bars` list otherwise reads
+    as "no coverage for this symbol", which misstates what we hold.
+    """
+    if since and since > frm:
+        frm = since
+    sql = (
+        "SELECT count() FROM eod_bars FINAL "
+        "WHERE symbol = {symbol:String} AND dt >= {frm:Date} AND dt <= {to:Date} "
+        "AND source NOT IN {sources:Array(String)}"
+    )
+    return sql, {"symbol": symbol.upper(), "frm": frm, "to": to,
+                 "sources": sources or []}
 
 
 def latest_metric_value(symbol: str, metric: str) -> tuple[str, dict]:
@@ -145,12 +193,479 @@ def screen(filters: list[tuple[str, str, float]], order_by: str | None = None,
 
 
 def holders(symbol: str, limit: int = 25) -> tuple[str, dict]:
-    # latest reported quarter's largest institutional holders
+    """The latest reported quarter's largest institutional holders.
+
+    Aggregated per filer rather than selected raw, for two reasons that both
+    produce a wrong answer otherwise:
+
+    - The table is a ReplacingMergeTree, and its dedup happens on a background
+      merge that may not have run. Re-ingesting one filing on three days put
+      three identical Berkshire rows in front of a caller asking for Apple's top
+      holders. A query must not depend on merge timing.
+    - A 13F/A amends an earlier filing for the same quarter. `argMax(..., filed)`
+      makes the newest filing win, which is what "what do they hold" means; the
+      raw rows would show the original and the amendment side by side.
+
+    Grouping is on `holder_cik` alone — the same filer spells its own name
+    differently across filings, and two spellings are not two holders.
+
+    "Latest quarter" is not `max(period_end)`. Filings for a quarter arrive over
+    45+ days and our own ingest lags further, so the newest quarter present is
+    always a thin slice of early filers — Apple's newest quarter held 244 of the
+    6,013 filers the quarter before it. Reporting that as the holder list would
+    show a handful of small managers as the largest holders. The newest quarter
+    carrying at least half the filers of its neighbours is the newest one that
+    means anything; the order-of-magnitude gap between a settled quarter and an
+    in-progress one makes the halfway mark a wide margin rather than a fine one.
+    """
     sql = (
-        "SELECT holder_name, holder_cik, shares, value FROM institutional_holdings "
+        "WITH q AS ("
+        "    SELECT period_end, count(DISTINCT holder_cik) AS filers "
+        "    FROM institutional_holdings WHERE symbol = {symbol:String} "
+        "    GROUP BY period_end ORDER BY period_end DESC LIMIT 8"
+        "), reported AS ("
+        "    SELECT max(period_end) FROM q "
+        "    WHERE filers >= (SELECT max(filers) FROM q) / 2"
+        ") "
+        "SELECT argMax(holder_name, filed) AS holder_name, holder_cik, "
+        "       argMax(shares, filed) AS shares, argMax(value, filed) AS value "
+        "FROM institutional_holdings "
         "WHERE symbol = {symbol:String} "
-        "AND period_end = (SELECT max(period_end) FROM institutional_holdings "
-        "                  WHERE symbol = {symbol:String}) "
+        "AND period_end = (SELECT * FROM reported) "
+        "GROUP BY holder_cik "
         "ORDER BY value DESC LIMIT {lim:UInt32}"
     )
     return sql, {"symbol": symbol.upper(), "lim": limit}
+
+
+def sentiment_components(symbol: str, days: int = 400) -> tuple[str, dict]:
+    """Every per-stock sentiment input we hold, on one timeline.
+
+    Price measures come from `price_analytics` and options measures from
+    `options_sentiment` — both non-redistributable, and separate from
+    `metric_values` for exactly that reason. They also sit on different
+    histories: RSI or 52-week position can be recomputed
+    for any past date from `eod_bars`, while an option chain is a snapshot that
+    only exists from the day we started capturing it. A FULL OUTER JOIN keeps both
+    on one date axis and lets the caller see exactly where each side begins,
+    rather than implying the shorter one was flat before it started.
+    """
+    metrics = ("rsi_14", "volatility_30d", "volatility_1y", "pct_off_52w_high",
+               "pct_above_52w_low", "price_vs_sma_50", "price_vs_sma_200",
+               "momentum_12_1", "return_1m", "return_3m", "avg_dollar_volume_30d")
+    ids = ", ".join(f"'{m}'" for m in metrics)
+    sql = (
+        "WITH px AS ("
+        # price_analytics, NOT metric_values. These metrics need daily bars and
+        # so cannot be computed from the 24 quarterly marks behind metric_values
+        # — they live in a separate table precisely because that table is
+        # redistributable and these are not. Reading the wrong one returns a
+        # column of nulls forever, which is what this endpoint did on its first
+        # day: coverage reported price=0 with the data sitting one table away.
+        f"    SELECT dt, metric, argMax(value, ingested_at) AS v FROM price_analytics FINAL "
+        f"    WHERE symbol = {{symbol:String}} AND metric IN ({ids}) "
+        "      AND dt >= today() - {days:UInt32} "
+        "    GROUP BY dt, metric"
+        "), pivot AS ("
+        "    SELECT dt, "
+        # anyIfOrNull, not anyIf: with no matching row `anyIf` returns the type's
+        # zero, and an RSI of 0.0 reads as maximum oversold — the strongest fear
+        # signal there is — when it means "not measured". A gap must stay a gap.
+        + ", ".join(f"anyIfOrNull(v, metric = '{m}') AS {m}" for m in metrics)
+        + "    FROM px GROUP BY dt"
+        "), opt AS ("
+        "    SELECT dt, put_call_volume, put_call_oi, iv_atm_put, iv_atm_call, iv_skew "
+        "    FROM options_sentiment FINAL "
+        "    WHERE symbol = {symbol:String} AND dt >= today() - {days:UInt32}"
+        ") "
+        "SELECT dt, "
+        + ", ".join(metrics)
+        + ", put_call_volume, put_call_oi, iv_atm_put, iv_atm_call, iv_skew "
+        "FROM pivot FULL OUTER JOIN opt USING (dt) "
+        "ORDER BY dt"
+    )
+    return sql, {"symbol": symbol.upper(), "days": days}
+
+
+def short_interest(symbol: str, since: str | None = None,
+                   limit: int = 60) -> tuple[str, dict]:
+    """A symbol's short-interest history, newest settlement first.
+
+    Semi-monthly, so 60 rows is about two and a half years — comfortably past
+    the free plan's window without paginating.
+    """
+    params: dict = {"symbol": symbol.upper(), "lim": limit}
+    floor = ""
+    if since:
+        floor = " AND settlement_date >= {since:Date}"
+        params["since"] = since
+    sql = ("SELECT settlement_date, short_interest, avg_daily_volume, days_to_cover "
+           "FROM short_interest FINAL WHERE symbol = {symbol:String}"
+           f"{floor} ORDER BY settlement_date DESC LIMIT {{lim:UInt32}}")
+    return sql, params
+
+
+def price_marks(symbol: str, since: str | None = None,
+                limit: int = 60) -> tuple[str, dict]:
+    """A symbol's quarter-end price marks, newest first."""
+    params: dict = {"symbol": symbol.upper(), "lim": limit}
+    floor = ""
+    if since:
+        floor = " AND dt >= {since:Date}"
+        params["since"] = since
+    sql = ("SELECT dt, close, filers, source FROM price_marks "
+           "WHERE symbol = {symbol:String}"
+           f"{floor} ORDER BY dt DESC LIMIT {{lim:UInt32}}")
+    return sql, params
+
+
+#: A fund's portfolio is a *series*; its tickers are share classes of it. When a
+#: series must be named by one ticker, prefer the exchange-traded class: US
+#: mutual-fund classes are conventionally five letters ending in X, ETFs are one
+#: to four and do not. The heuristic only picks a label — every class of a series
+#: holds the same portfolio, so it cannot pick the wrong holdings.
+_ETF_CLASS_RANK = ("if(length(ticker) <= 4 AND NOT endsWith(ticker, 'X'), 0, 1) * 100"
+                   " + length(ticker)")
+
+#: The newest period each fund has reported. N-PORT files monthly inside a
+#: quarterly release, so "latest" is per fund and not global.
+_LATEST_PERIOD = ("SELECT fund_series_id, max(period_end) AS pe "
+                  "FROM etf_holdings GROUP BY fund_series_id")
+
+
+def etf_holdings(symbol: str, limit: int = 50) -> tuple[str, dict]:
+    """A fund's latest reported equity holdings, largest first."""
+    sql = (
+        f"WITH latest AS ({_LATEST_PERIOD}) "
+        "SELECT h.holding_ticker, h.issuer, h.holding_cusip, h.shares, h.value, "
+        "       h.pct, h.period_end, h.fund_name "
+        "FROM etf_holdings AS h FINAL "
+        "INNER JOIN latest AS l "
+        "  ON l.fund_series_id = h.fund_series_id AND l.pe = h.period_end "
+        "WHERE h.fund_series_id IN ("
+        "    SELECT series_id FROM fund_tickers WHERE ticker = {symbol:String}) "
+        "ORDER BY h.value DESC LIMIT {lim:UInt32}"
+    )
+    return sql, {"symbol": symbol.upper(), "lim": limit}
+
+
+def etf_exposure(symbol: str, limit: int = 50) -> tuple[str, dict]:
+    """Which funds hold a stock, largest position first."""
+    sql = (
+        f"WITH latest AS ({_LATEST_PERIOD}) "
+        f"SELECT argMin(f.ticker, {_ETF_CLASS_RANK}) AS fund_ticker, "
+        "       any(h.fund_name) AS fund_name, any(h.shares) AS shares, "
+        "       any(h.value) AS value, any(h.pct) AS pct, any(h.period_end) AS period_end "
+        "FROM etf_holdings AS h "
+        "INNER JOIN latest AS l "
+        "  ON l.fund_series_id = h.fund_series_id AND l.pe = h.period_end "
+        "INNER JOIN fund_tickers AS f ON f.series_id = h.fund_series_id "
+        "WHERE h.holding_ticker = {symbol:String} "
+        "GROUP BY h.fund_series_id "
+        "ORDER BY value DESC LIMIT {lim:UInt32}"
+    )
+    return sql, {"symbol": symbol.upper(), "lim": limit}
+
+
+def symbols(exchange: str | None = None, asset_types: list[str] | None = None,
+            limit: int = 50000) -> tuple[str, dict]:
+    """The tradable symbol master: operating companies plus fund share classes.
+
+    Two lineages, because the SEC keeps them apart. Operating companies come from
+    their own submissions (`company_profiles`, name/exchange/sector included);
+    funds are not filers of that kind and come from the share-class ticker file,
+    with the fund's name recovered from whatever N-PORT holdings we hold for it.
+
+    `asset_type` distinguishes them. Within funds, an exchange-traded class is
+    told from a mutual-fund class by ticker shape — US mutual-fund classes are
+    conventionally five letters ending in X, ETFs one to four and not.
+
+    That shape test is a heuristic and it misfires, so it is no longer the last
+    word: a symbol whose company row carries an operating SIC is a Stock however
+    the fund file labels it. SpaceX trades as SPCX, four letters ending in X,
+    and shares that ticker with a fund share class — it was classified `Fund`
+    and disappeared from search entirely. Trusts carry no SIC, so QQQ and SPY
+    are still resolved by the fund lineage.
+    """
+    params: dict = {"lim": limit}
+    having_parts: list[str] = []
+    if asset_types:
+        # A consumer that shows a symbol picker wants Stock and ETF; the 23,397
+        # mutual-fund share classes are correct data and would bury them.
+        having_parts.append("asset_type IN {types:Array(String)}")
+        params["types"] = asset_types
+    having = ""
+    if exchange:
+        # Applied after the merge: filtering the union would drop a company's
+        # row and leave the blank-exchange fund row behind, mislabelling it.
+        having_parts.append("exchange = {exchange:String}")
+        params["exchange"] = exchange
+    if having_parts:
+        having = " HAVING " + " AND ".join(having_parts)
+    sql = (
+        "SELECT symbol, "
+        # A symbol present in both lineages is one security, not two: Invesco's
+        # QQQ trust is a registrant with submissions *and* a fund share class,
+        # and a master listing it twice is simply wrong.
+        #
+        # The identifying row is the one with an operating SIC where there is
+        # one, then any row with a non-empty value. `max(name)` took whichever
+        # string sorted last, which named SpaceX "The SPAC and New Issue ETF"
+        # after the fund share class it collides with.
+        "       argMax(name, (has_operating_sic, name != '')) AS name, "
+        # "" sorts below any real exchange, so a company's listing venue wins
+        # over the blank a share class carries.
+        "       argMax(exchange, (has_operating_sic, exchange != '')) AS exchange, "
+        # 'ETF' < 'Fund' < 'Stock' alphabetically, which is the precedence we
+        # want: appearing in the fund file settles what a symbol is.
+        # An operating SIC settles it, ahead of the fund file.
+        #
+        # `min(asset_type)` alone let the fund lineage win every collision, and
+        # tickers do collide: SpaceX (SPCX, SIC 7370, Nasdaq, files 10-Ks) shares
+        # its ticker with a fund share class, was labelled `Fund` because it is
+        # four letters ending in X, and then vanished from every `Stock,ETF`
+        # listing — so it could not be found in search at all.
+        #
+        # A registrant that carries an operating SIC is a company whatever else
+        # uses its ticker. Trusts do not: Invesco's QQQ and the SPDR S&P 500
+        # trust both have an EMPTY sic, so the fund lineage still wins for them
+        # and the case the original comment cared about is preserved.
+        "       if(max(has_operating_sic), 'Stock', min(asset_type)) AS asset_type "
+        "FROM ("
+        "    SELECT symbol, name, exchange, 'Stock' AS asset_type, "
+        "           sic != '' AS has_operating_sic "
+        "    FROM company_profiles WHERE symbol != '' "
+        "    UNION ALL "
+        "    SELECT f.ticker AS symbol, "
+        "           coalesce(any(h.fund_name), '') AS name, "
+        "           '' AS exchange, "
+        "           if(length(f.ticker) <= 4 AND NOT endsWith(f.ticker, 'X'), "
+        "              'ETF', 'Fund') AS asset_type, "
+        "           0 AS has_operating_sic "
+        "    FROM fund_tickers AS f "
+        "    LEFT JOIN etf_holdings AS h ON h.fund_series_id = f.series_id "
+        "    WHERE f.ticker != '' "
+        "    GROUP BY f.ticker "
+        ") "
+        "GROUP BY symbol"
+        f"{having} ORDER BY symbol LIMIT {{lim:UInt32}}"
+    )
+    return sql, params
+
+
+def insider_transactions(symbol: str, limit: int = 100,
+                         since: str | None = None) -> tuple[str, dict]:
+    """A company's Section 16 transactions, most recent first.
+
+    Open-market codes are not filtered here: a grant (A), an option exercise (M)
+    and a tax withholding (F) are all real events an insider panel should show,
+    and the derived metrics do their own filtering to P and S.
+    """
+    params: dict = {"symbol": symbol.upper(), "lim": limit}
+    floor = ""
+    if since:
+        floor = " AND txn_date >= {since:Date}"
+        params["since"] = since
+    sql = ("SELECT txn_date, insider_name, insider_role, code, shares, price, "
+           "       value, filed "
+           "FROM insider_transactions FINAL WHERE symbol = {symbol:String}"
+           f"{floor} ORDER BY txn_date DESC, value DESC LIMIT {{lim:UInt32}}")
+    return sql, params
+
+
+def peer_identity(symbol: str) -> tuple[str, dict]:
+    """The subject's own SIC and industry — needed to label peers correctly."""
+    return ("SELECT sic, industry, sector FROM company_profiles "
+            "WHERE symbol = {symbol:String} LIMIT 1"), {"symbol": symbol.upper()}
+
+
+#: Half-width of the comparable-size band, in natural logs. ln(10) ~ 2.303, so
+#: a peer within ten times the subject's market cap either way counts as the
+#: same scale.
+_SIZE_BAND_LOG = 2.303
+
+
+def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
+    """Comparable companies: same SIC industry, nearest in size.
+
+    The two things that make a company comparable are what it does and how big
+    it is. SIC comes from the filer's own submissions, and size from market cap —
+    both already ours, both explainable, where a vendor's peer list is an
+    assertion and an LLM's is a guess that costs money per symbol.
+
+    Three tiers: the exact SIC code, then SIC's three-digit industry GROUP,
+    then the sector as a last filler. The middle tier exists because a
+    four-digit code is finer than an industry — Lumentum is alone in 3669 at
+    its size while Ciena and Fabrinet sit in 3661 — and without it the sector
+    filler matched on size across all of Technology and returned a video-game
+    publisher.
+
+    Same-industry matches come first and sector matches only fill the remainder.
+    Scoring the two together reads as more sophisticated and is worse: with a
+    single score, Coca-Cola's peers picked up Procter & Gamble, GE Vernova and
+    Merck ahead of Keurig Dr Pepper, because a $300bn company in the same broad
+    sector scored better than a $45bn one in the same actual industry.
+
+    Within each tier, closeness is measured on the *log* of market cap, so a
+    $10bn company is as near a $30bn one as $1bn is to $3bn. On a linear scale
+    every megacap's peer list would be the other megacaps and nothing else would
+    rank at all.
+
+    Gross margin is the third tier, between industry and size. Two companies can
+    share a SIC code and sell a completely different dollar of revenue: T1 Energy
+    earns 19.6% gross margin, and its SIC neighbours included one name at 85% and
+    another whose margin is stored as 2996%. Ranking those alongside actual solar
+    manufacturers put an 11x sales multiple on a company the market prices at
+    2.1x. Margin is a TIER, not a filter — an off-band peer still ranks, just
+    below the comparable ones, so a thin industry keeps a usable list.
+
+    Peers are deduplicated by CIK, and the subject's own CIK is excluded. A
+    filer registers every share class, warrant and unit under one CIK, so
+    without this Alphabet is its own peer and Core Scientific fills three slots.
+
+    The honest limitation: SIC is granular, so a thin code gives a thin list.
+    Apple files under 3571 (Electronic Computers) alongside a handful of small
+    firms, and the sector filler is what makes its list usable. That is a
+    property of the classification, not a defect in the query — and unlike a
+    bought list, anyone holding the same filings can reproduce it.
+    """
+    # Percent, as metric_values stores it. The upper bound rejects a stored
+    # margin that cannot be real rather than ranking on it.
+    gm_band = ("(SELECT gm FROM my_gm) > 0 AND g.gm > 1 AND g.gm < 95 "
+               "AND g.gm >= (SELECT gm FROM my_gm) * 0.4 "
+               "AND g.gm <= (SELECT gm FROM my_gm) * 2.5")
+    sql = (
+        "WITH me AS ("
+        "    SELECT sic, sector, cik FROM company_profiles "
+        "    WHERE symbol = {symbol:String} LIMIT 1"
+        "), caps AS ("
+        "    SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
+        "    WHERE metric = 'market_cap' GROUP BY symbol"
+        "), my_cap AS (SELECT mcap FROM caps WHERE symbol = {symbol:String}"
+        "), gms AS ("
+        "    SELECT symbol, argMax(value, dt) AS gm FROM metric_values "
+        "    WHERE metric = 'gross_margin' GROUP BY symbol"
+        "), my_gm AS (SELECT gm FROM gms WHERE symbol = {symbol:String}) "
+        # One row per ISSUER, not per ticker.
+        #
+        # A CIK lists every security it has registered, so the raw join returns
+        # Alphabet as its own peer (GOOG beside GOOGL), Core Scientific three
+        # times (CORZ, CORZZ, CORZW) and Microchip beside its own preferred
+        # (MCHP, MCHPP). None of those is a comparable company — they are the
+        # same company's other share classes, warrants and units, and they
+        # crowded out the real peers inside the LIMIT.
+        #
+        # Deduplicating on CIK fixes both halves at once: `cik != me.cik` drops
+        # the subject's own siblings, and picking one ticker per CIK stops a
+        # single issuer occupying several slots. The survivor is the highest
+        # market cap, which is the common stock — a warrant or a thin second
+        # class never carries the larger capitalisation.
+        "SELECT symbol, name, sic, industry, sector, mcap FROM ("
+        "  SELECT p.symbol AS symbol, p.name AS name, p.sic AS sic, "
+        "         p.industry AS industry, p.sector AS sector, c.mcap AS mcap, "
+        "         p.cik AS cik, "
+        "         row_number() OVER (PARTITION BY p.cik ORDER BY c.mcap DESC, "
+        "                            length(p.symbol) ASC) AS rn, "
+        f"         if({gm_band}, 0, 1) AS gm_tier, "
+        # Three tiers, not two, because SIC's four-digit code is finer than an
+        # industry. Lumentum sits alone in 3669 above $9bn — its real
+        # comparables are Ciena and Fabrinet in 3661 and Coherent in 3827 — so
+        # the exact-code tier was exhausted by seven sub-$10bn names and the
+        # sector filler reached across the whole of Technology on size alone,
+        # returning Electronic Arts, a video-game publisher, as a peer of an
+        # optical-components maker.
+        #
+        # The middle tier is SIC's own three-digit industry GROUP, so this
+        # borrows the classification's existing hierarchy rather than inventing
+        # a similarity measure. It pulls Lumentum's cohort from 8 to 31.
+        "         multiIf(p.sic != '' AND p.sic = (SELECT sic FROM me), 0, "
+        "                 p.sic != '' AND substring(p.sic, 1, 3) "
+        "                   = substring((SELECT sic FROM me), 1, 3), 1, "
+        "                 2) AS sic_code_tier, "
+        # Within an order of magnitude on market cap. Turtle Beach shares
+        # Lumentum's exact SIC code at 0.3% of its size, and a $0.2bn company
+        # does not price like a $67bn one whatever the code says.
+        f"         if(abs(log(c.mcap) - log((SELECT mcap FROM my_cap))) "
+        f"            <= {_SIZE_BAND_LOG}, 0, 1) AS size_tier, "
+        # Industry beats sector absolutely; inside a real industry match, being
+        # the right SIZE beats being the exact code. So a same-group company of
+        # comparable scale (Ciena) outranks a same-code microcap (Turtle Beach),
+        # while a merely same-sector name never outranks either.
+        "         if(sic_code_tier <= 1, size_tier * 2 + sic_code_tier, "
+        "            4 + size_tier) AS sic_tier "
+        "  FROM company_profiles AS p "
+        "  INNER JOIN caps AS c ON c.symbol = p.symbol "
+        "  LEFT JOIN gms AS g ON g.symbol = p.symbol "
+        "  WHERE p.symbol != {symbol:String} "
+        "    AND c.mcap > 0 "
+        "    AND (p.cik = 0 OR p.cik != (SELECT cik FROM me)) "
+        "    AND ((p.sic != '' AND p.sic = (SELECT sic FROM me)) "
+        "         OR (p.sic != '' AND substring(p.sic, 1, 3) "
+        "             = substring((SELECT sic FROM me), 1, 3)) "
+        "         OR p.sector = (SELECT sector FROM me)) "
+        ") WHERE rn = 1 "
+        "ORDER BY sic_tier, gm_tier, "
+        "  abs(log(mcap) - log((SELECT mcap FROM my_cap))) "
+        "LIMIT {lim:UInt32}"
+    )
+    return sql, {"symbol": symbol.upper(), "lim": limit}
+
+
+#: Words that may sit beside "CEO" in a *corporate* chief executive's title.
+#: Anything else after the token names a business unit — "CEO Microsoft
+#: Commercial", "CEO Worldwide Amazon Stores" — and belongs to a divisional
+#: chief executive who also files Form 4s. Taking the most recent CEO-ish filer
+#: returns Judson Althoff for Microsoft and Douglas Herrington for Amazon rather
+#: than Satya Nadella and Andy Jassy.
+_CEO_RANK_WORDS = ("chairman|chair|president|founder|co|director|interim|acting"
+                   "|executive|officer|principal|vice|board|and|the|of")
+
+
+def company_ceo(symbol: str) -> tuple[str, dict]:
+    """The chief executive, derived from Section 16 filings.
+
+    An officer's title is a structured field on every Form 4, so the CEO can be
+    read off filings the platform already holds — no vendor, no NLP, and it
+    updates itself the next time the person files.
+
+    Corporate titles are told from divisional ones by what is left after the
+    "CEO" token is removed: a rank word ("Chairman and CEO") or nothing at all,
+    versus a business unit. Ties break on the most recently filed title, so a
+    succession follows the filings.
+    """
+    sql = (
+        # NB: alias the aggregates away from the column names they read.
+        # `argMax(insider_role, filed) AS insider_role` makes ClickHouse push the
+        # outer WHERE into the aggregate and fail with ILLEGAL_AGGREGATION.
+        "SELECT insider_name, role FROM ("
+        "  SELECT insider_name, argMax(insider_role, filed) AS role, "
+        "         max(filed) AS last_filed, "
+        "         min(if(match("
+        "               replaceRegexpAll("
+        "                 replaceRegexpAll(lower(insider_role), "
+        "                   'chief executive officer|\\\\bceo\\\\b', ' '), "
+        "                 '[^a-z]+', ' '), "
+        f"               '^ *(({_CEO_RANK_WORDS}) *)*$'), 0, 1)) AS divisional "
+        "  FROM insider_transactions "
+        "  WHERE symbol = {symbol:String} "
+        "    AND (positionCaseInsensitive(insider_role, 'chief executive') > 0 "
+        "         OR match(insider_role, '(?i)\\\\bCEO\\\\b')) "
+        "  GROUP BY insider_name"
+        ") ORDER BY divisional, last_filed DESC LIMIT 1"
+    )
+    return sql, {"symbol": symbol.upper()}
+
+
+def company_narrative(symbol: str) -> tuple[str, dict]:
+    """Business description and headcount extracted from the latest 10-K."""
+    return ("SELECT description, employees, accession, filed "
+            "FROM company_narrative FINAL WHERE symbol = {symbol:String} "
+            "ORDER BY filed DESC LIMIT 1"), {"symbol": symbol.upper()}
+
+
+def events(symbol: str, limit: int = 25) -> tuple[str, dict]:
+    """A company's 8-K material events, most recent first."""
+    return ("SELECT filed, period, accepted_at, items, url, accession "
+            "FROM eightk_events FINAL WHERE symbol = {symbol:String} "
+            "ORDER BY filed DESC, accepted_at DESC LIMIT {lim:UInt32}"), \
+           {"symbol": symbol.upper(), "lim": limit}

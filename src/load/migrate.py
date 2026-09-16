@@ -25,15 +25,37 @@ def discover(ddl_dir: str = DDL_DIR) -> list[tuple[int, str]]:
     return sorted(found)
 
 
+def strip_comments(sql: str) -> str:
+    """Remove `--` comments, leaving string literals alone.
+
+    Trailing comments count, not just whole-line ones: a semicolon inside
+    `col Type,  -- note; more note` used to survive stripping and then split the
+    statement in half, so the CREATE TABLE arrived with unmatched parentheses.
+    """
+    out: list[str] = []
+    for line in sql.splitlines():
+        in_string = False
+        cut = None
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if ch == "'":
+                in_string = not in_string
+            elif ch == "-" and not in_string and line.startswith("--", i):
+                cut = i
+                break
+            i += 1
+        out.append(line if cut is None else line[:cut])
+    return "\n".join(out)
+
+
 def statements(path: str) -> list[str]:
     """Split a .sql file into individual statements.
 
     Comments are stripped BEFORE splitting on ';' — a `--` comment may itself
     contain a semicolon, and splitting first would cut mid-comment and emit the
     remainder as bogus SQL."""
-    sql = open(path).read()
-    code = "\n".join(ln for ln in sql.splitlines() if not ln.strip().startswith("--"))
-    return [s.strip() for s in code.split(";") if s.strip()]
+    return [s.strip() for s in strip_comments(open(path).read()).split(";") if s.strip()]
 
 
 def apply(client, ddl_dir: str = DDL_DIR) -> int:  # pragma: no cover - needs ClickHouse

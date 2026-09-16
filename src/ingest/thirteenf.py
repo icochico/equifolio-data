@@ -54,12 +54,45 @@ def _find_infotable_doc(cik: str, accession: str) -> str | None:
     return None
 
 
+def consolidate_positions(entries: list[dict]) -> list[dict]:
+    """Sum an info table's repeated lines into one position per security.
+
+    A 13F info table is not one line per holding. A manager splits a single
+    position across lines by investment discretion (SOLE / DEFINED / OTHER) and
+    by which other manager shares it — Texas Instruments arrives as 24 separate
+    entries from one filer. The position is their sum; any single line
+    understates it, usually severely.
+
+    This matters beyond arithmetic: the serving table is a ReplacingMergeTree
+    keyed on `(symbol, period_end, holder_cik)`, so unsummed lines do not merely
+    sit there being individually small — all but one are silently discarded on
+    merge. Consolidating here is what makes the stored row mean "this filer's
+    position in this security".
+
+    Order is preserved (first appearance wins) so the output stays diffable
+    against the filing.
+    """
+    totals: dict[str, dict] = {}
+    for e in entries:
+        cur = totals.get(e["cusip"])
+        if cur is None:
+            totals[e["cusip"]] = {**e}
+            continue
+        cur["shares"] = (cur["shares"] or 0.0) + (e["shares"] or 0.0)
+        # `value` is optional in a way `shares` is not: keep None + None as None
+        # rather than turning an absent value into a reported zero.
+        if e["value"] is not None:
+            cur["value"] = (cur["value"] or 0.0) + e["value"]
+    return list(totals.values())
+
+
 def holdings_rows(xml: str, *, holder_cik: str, holder_name: str, period_end: str,
                   filed: str, cusip_map: dict[str, str]) -> list[dict]:
     """Info-table XML + filing metadata -> institutional_holdings rows. Pure.
-    CUSIP is resolved to a ticker via cusip_map (blank when unmapped)."""
+    CUSIP is resolved to a ticker via cusip_map (blank when unmapped).
+    Repeated lines for one security are summed — see `consolidate_positions`."""
     out: list[dict] = []
-    for r in parse_13f_infotable(xml):
+    for r in consolidate_positions(parse_13f_infotable(xml)):
         out.append({
             "holder_cik": int(holder_cik),
             "holder_name": holder_name,

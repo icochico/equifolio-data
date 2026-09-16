@@ -7,7 +7,7 @@ import math
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
-from src.api import auth, cache, catalog, models, queries, ratelimit
+from src.api import auth, cache, catalog, licensing, models, queries, ratelimit
 from src.api.deps import get_client, require_plan
 
 router = APIRouter()
@@ -146,13 +146,35 @@ def explain(symbol: str, metric: str, plan: auth.Plan = Depends(require_plan),
     return lineage.build_explanation(symbol, metric, value_row, fact_rows)
 
 
+#: Grids a metric can be computed on. `period` filters to one of them.
+_PERIOD_TYPES = {"quarterly", "annual", "ttm", "daily", "snapshot"}
+
+
 @router.get("/metrics/{symbol}", response_model=models.MetricSeriesResponse)
-def metric_series(symbol: str, metric: str, plan: auth.Plan = Depends(require_plan),
-                  client=Depends(get_client)):
-    sql, params = queries.metric_series(symbol, metric, since=auth.history_floor(plan))
+def metric_series(symbol: str, metric: str, period: str | None = None,
+                  plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """One metric's time series.
+
+    A metric is computed on every grid its registry entry declares, so the same
+    id can hold quarterly and annual rows (and a daily row per trading day for
+    the price-derived ones). Pass `period` to get a single coherent series;
+    omit it to see every grid, distinguished by each point's `period_type`.
+    """
+    if period is not None and period not in _PERIOD_TYPES:
+        raise HTTPException(400, f"unknown period '{period}'")
+    # The daily grid is price-derived (P/E, market cap, EV/EBITDA). A derived
+    # value does not launder its input's licence, so it is withheld from
+    # customer keys while the configured price feed forbids redistribution.
+    if (period == "daily" and not plan.internal
+            and not licensing.price_data_is_redistributable()):
+        raise HTTPException(
+            403, "price-derived metrics are not available on this plan: the "
+                 "current price feed is licensed for internal use only")
+    sql, params = queries.metric_series(
+        symbol, metric, since=auth.history_floor(plan), period_type=period)
     rows = _rows(client, sql, params)
     return {"symbol": symbol.upper(), "metric": metric,
-            "points": [{"dt": str(dt), "value": v} for dt, v in rows]}
+            "points": [{"dt": str(dt), "value": v, "period_type": pt} for dt, v, pt in rows]}
 
 
 @router.get("/statements/{symbol}", response_model=models.StatementsResponse)
@@ -176,12 +198,280 @@ def holders(symbol: str, limit: int = Query(25, le=100),
 @router.get("/eod/{symbol}", response_model=models.EodResponse)
 def eod(symbol: str, frm: str = Query(..., alias="from"), to: str = Query(...),
         plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
-    sql, params = queries.eod(symbol, frm, to, since=auth.history_floor(plan))
+    """End-of-day bars.
+
+    Filtered to the price feeds this key is licensed to receive. Bars we hold
+    under an internal-use-only licence back our own products and are withheld
+    from customer keys — when that happens the response carries a `license`
+    block saying so, so an empty series is never mistaken for missing coverage.
+    """
+    sources = licensing.servable_eod_sources(plan)
+    since = auth.history_floor(plan)
+    sql, params = queries.eod(symbol, frm, to, since=since, sources=sources)
     rows = _rows(client, sql, params)
+
+    notice = None
+    if sources is not None:
+        wsql, wparams = queries.eod_withheld_count(symbol, frm, to, since=since,
+                                                   sources=sources)
+        withheld = _rows(client, wsql, wparams)
+        notice = licensing.withheld_notice(plan, withheld[0][0] if withheld else 0)
+
     return {"symbol": symbol.upper(),
             "bars": [{"dt": str(dt), "open": o, "high": h, "low": lo,
                       "close": c, "volume": vol, "adj_close": ac}
-                     for dt, o, h, lo, c, vol, ac in rows]}
+                     for dt, o, h, lo, c, vol, ac in rows],
+            "license": notice}
+
+
+@router.get("/peers/{symbol}", response_model=models.PeersResponse)
+def peers(symbol: str, limit: int = Query(10, le=50),
+          plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Comparable companies, by SIC industry and size.
+
+    Derived from filings rather than asserted: the industry is the code the
+    company files under and the size is its market cap, both public domain, and
+    the ordering is reproducible by anyone holding the same data.
+    """
+    sym = symbol.strip().upper()
+    # The subject's own classification, read directly — deriving it from the
+    # first peer would label every peer "same industry" whenever the top match
+    # came from the sector filler.
+    ident = _rows(client, *queries.peer_identity(sym))
+    own_sic, own_industry = (ident[0][0], ident[0][1]) if ident else ("", "")
+
+    sql, params = queries.peers(sym, limit=limit)
+    rows = _rows(client, sql, params)
+    return {
+        "symbol": sym,
+        "sic": own_sic,
+        "industry": own_industry,
+        "peers": [{"symbol": s, "name": n, "sic": sic, "industry": ind,
+                   "sector": sec, "market_cap": cap,
+                   "same_industry": bool(sic) and sic == own_sic}
+                  for s, n, sic, ind, sec, cap in rows],
+    }
+
+
+@router.get("/events/{symbol}", response_model=models.EventsResponse)
+def events(symbol: str, limit: int = Query(25, le=200),
+           plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Material events from the company's Form 8-K filings, newest first.
+
+    Not news — the events a company was legally obliged to announce, named in
+    the SEC's own wording. Public domain, so unlike a newswire it may be resold.
+    """
+    sym = symbol.strip().upper()
+    sql, params = queries.events(sym, limit=limit)
+    rows = _rows(client, sql, params)
+    return {"symbol": sym,
+            "events": [{"filed": str(f), "period": str(p or ""),
+                        "accepted_at": str(a or ""), "items": i,
+                        "url": u, "accession": acc}
+                       for f, p, a, i, u, acc in rows]}
+
+
+@router.get("/fear-greed/{symbol}", response_model=models.FearGreedResponse)
+def fear_greed(symbol: str, days: int = Query(400, le=2000),
+               plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """A per-stock Fear & Greed score, 0-100, with the components behind it.
+
+    A translation of CNN's index rather than a copy: four of its seven
+    indicators are market aggregates with no single-stock meaning. What carries
+    over is the part that makes it work — every component is scored against ITS
+    OWN recent normal, so 40% volatility is unremarkable for one company and a
+    panic for another.
+
+    Not redistributable: the inputs are vendor EOD bars and Cboe delayed quotes.
+    """
+    from src.api import fear_greed as FG
+
+    sym = symbol.strip().upper()
+    sql, params = queries.sentiment_components(sym, days=days)
+    rows = _rows(client, sql, params)
+    fields = ["rsi_14", "volatility_30d", "volatility_1y", "pct_off_52w_high",
+              "pct_above_52w_low", "price_vs_sma_50", "price_vs_sma_200",
+              "momentum_12_1", "return_1m", "return_3m", "avg_dollar_volume_30d",
+              "put_call_volume", "put_call_oi", "iv_atm_put", "iv_atm_call",
+              "iv_skew"]
+    series = [
+        {"dt": str(r[0]), **{name: (float(v) if v is not None else None)
+                             for name, v in zip(fields, r[1:])}}
+        for r in rows
+    ]
+    out = FG.compose(series)
+    return {
+        "symbol": sym,
+        "score": out.score,
+        "label": out.label,
+        "components": [c.__dict__ for c in out.components],
+        "missing": out.missing,
+        "confidence": out.confidence,
+        "history": FG.history_scores(series),
+        "redistributable": False,
+    }
+
+
+@router.get("/sentiment/{symbol}", response_model=models.SentimentResponse)
+def sentiment(symbol: str, days: int = Query(400, le=2000),
+              plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Per-stock sentiment inputs: price behaviour and options positioning.
+
+    The COMPONENTS, not a score. A single 0-100 gauge is the easiest thing to
+    read and the hardest to falsify, and the components differ in a way a score
+    would hide: price measures carry years of history, options measures start
+    the day capture began. `coverage` reports how many days each family actually
+    returned so a caller can show where a series begins rather than implying it
+    was flat before.
+
+    Not redistributable. Price measures derive from `eod_bars` (Yahoo) and the
+    options measures from CBOE's delayed feed; both are display-use only.
+    """
+    sym = symbol.strip().upper()
+    sql, params = queries.sentiment_components(sym, days=days)
+    rows = _rows(client, sql, params)
+    fields = ["rsi_14", "volatility_30d", "volatility_1y", "pct_off_52w_high",
+              "pct_above_52w_low", "price_vs_sma_50", "price_vs_sma_200",
+              "momentum_12_1", "return_1m", "return_3m", "avg_dollar_volume_30d",
+              "put_call_volume", "put_call_oi", "iv_atm_put", "iv_atm_call",
+              "iv_skew"]
+    points = []
+    coverage = {"price": 0, "options": 0}
+    for r in rows:
+        pt = {"dt": str(r[0])}
+        for name, value in zip(fields, r[1:]):
+            pt[name] = float(value) if value is not None else None
+        if pt.get("rsi_14") is not None or pt.get("volatility_30d") is not None:
+            coverage["price"] += 1
+        if pt.get("put_call_oi") is not None or pt.get("iv_atm_put") is not None:
+            coverage["options"] += 1
+        points.append(pt)
+    return {"symbol": sym, "points": points, "coverage": coverage}
+
+
+@router.get("/insider-transactions/{symbol}",
+            response_model=models.InsiderTransactionsResponse)
+def insider_transactions(symbol: str, limit: int = Query(100, le=1000),
+                         plan: auth.Plan = Depends(require_plan),
+                         client=Depends(get_client)):
+    """Section 16 insider transactions, most recent first.
+
+    From the SEC's own Form 3/4/5 data sets — public domain, and absent from
+    most vendor tiers at any price.
+    """
+    sym = symbol.strip().upper()
+    sql, params = queries.insider_transactions(
+        sym, limit=limit, since=auth.history_floor(plan))
+    rows = _rows(client, sql, params)
+    return {"symbol": sym,
+            "transactions": [
+                {"txn_date": str(d), "insider_name": n, "insider_role": r,
+                 "code": c, "shares": sh, "price": p, "value": v, "filed": str(f)}
+                for d, n, r, c, sh, p, v, f in rows]}
+
+
+@router.get("/symbols", response_model=models.SymbolsResponse)
+def symbols(exchange: str | None = None, asset_type: str | None = None,
+            limit: int = Query(50000, le=100000),
+            plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """The tradable universe: operating companies and fund share classes.
+
+    Companies come from their own SEC submissions, funds from the SEC's
+    share-class ticker file — both public domain, so unlike a vendor's listing
+    feed this may be redistributed.
+
+    Filter with `?exchange=` (Nasdaq, NYSE, OTC, CBOE) — funds carry no exchange,
+    since a share class is not listed on one — and `?asset_type=` with a
+    comma-separated subset of `Stock,ETF,Fund`.
+    """
+    types = [t.strip() for t in asset_type.split(",") if t.strip()] if asset_type else None
+    if types and not set(types) <= {"Stock", "ETF", "Fund"}:
+        raise HTTPException(400, "asset_type must be a subset of Stock,ETF,Fund")
+    sql, params = queries.symbols(exchange=exchange, asset_types=types, limit=limit)
+    rows = _rows(client, sql, params)
+    return {"count": len(rows),
+            "symbols": [{"symbol": s, "name": n, "exchange": e, "asset_type": a}
+                        for s, n, e, a in rows]}
+
+
+@router.get("/etf-holdings/{symbol}", response_model=models.EtfHoldingsResponse)
+def etf_holdings(symbol: str, limit: int = Query(50, le=500),
+                 plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """A fund's equity holdings, from its own Form N-PORT filing.
+
+    Works for an ETF ticker or a mutual-fund one: both name a share class of a
+    series, and a series is the portfolio. Equity positions only — a fund's bond
+    and derivative holdings are real but answer a different question.
+    """
+    sym = symbol.strip().upper()
+    sql, params = queries.etf_holdings(sym, limit=limit)
+    rows = _rows(client, sql, params)
+    return {
+        "symbol": sym,
+        "fund_name": str(rows[0][7]) if rows else "",
+        "period_end": str(rows[0][6]) if rows else "",
+        "holdings": [{"ticker": t, "issuer": i, "cusip": c, "shares": sh,
+                      "value": v, "pct": p}
+                     for t, i, c, sh, v, p, _pe, _fn in rows],
+    }
+
+
+@router.get("/etf-exposure/{symbol}", response_model=models.EtfExposureResponse)
+def etf_exposure(symbol: str, limit: int = Query(50, le=500),
+                 plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Which funds hold a stock, largest position first."""
+    sym = symbol.strip().upper()
+    sql, params = queries.etf_exposure(sym, limit=limit)
+    rows = _rows(client, sql, params)
+    return {"symbol": sym,
+            "funds": [{"fund_ticker": ft, "fund_name": fn, "shares": sh,
+                       "value": v, "pct": p, "period_end": str(pe)}
+                      for ft, fn, sh, v, p, pe in rows]}
+
+
+@router.get("/price-marks/{symbol}", response_model=models.PriceMarksResponse)
+def price_marks(symbol: str, plan: auth.Plan = Depends(require_plan),
+                client=Depends(get_client)):
+    """Quarter-end closing prices derived from 13F filings.
+
+    Every 13F holding reports a market value and a share count for the same
+    quarter-end, so their ratio is that filer's arithmetic on the closing price;
+    the median across filers recovers it. Public domain, and so the only US
+    equity price data on this platform that may be redistributed.
+
+    One mark per fiscal quarter, **as traded** — never adjusted backwards through
+    later splits, because these are meant to sit beside the share counts and
+    earnings actually reported for that quarter.
+    """
+    sym = symbol.strip().upper()
+    sql, params = queries.price_marks(sym, since=auth.history_floor(plan))
+    rows = _rows(client, sql, params)
+    return {"symbol": sym, "adjusted": False,
+            "marks": [{"dt": str(d), "close": c, "filers": f, "source": s}
+                      for d, c, f, s in rows]}
+
+
+@router.get("/short-interest/{symbol}", response_model=models.ShortInterestResponse)
+def short_interest(symbol: str, plan: auth.Plan = Depends(require_plan),
+                   client=Depends(get_client)):
+    """Semi-monthly short interest, newest settlement first.
+
+    FINRA data. Their terms permit redistribution for non-commercial use only
+    and forbid charging an end user for it, so this backs our own products and
+    is refused on customer plans rather than silently returned. Wherever it is
+    shown, FINRA must be named as the source.
+    """
+    if not licensing.servable_dataset(plan, "short_interest"):
+        raise HTTPException(403, licensing.dataset_refusal("short_interest"))
+
+    sym = symbol.strip().upper()
+    sql, params = queries.short_interest(sym, since=auth.history_floor(plan))
+    rows = _rows(client, sql, params)
+    return {"symbol": sym,
+            "points": [{"settlement_date": str(d), "short_interest": si,
+                        "avg_daily_volume": adv, "days_to_cover": dtc}
+                       for d, si, adv, dtc in rows],
+            "attribution": licensing.attribution("short_interest") or ""}
 
 
 @router.get("/usage", response_model=models.UsageResponse)
@@ -235,16 +525,43 @@ def profile(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends
     sym = symbol.strip().upper()
 
     def producer():
-        sql = ("SELECT symbol, cik, name, sic, industry, sector, exchange, fiscal_year_end "
+        sql = ("SELECT symbol, cik, name, sic, industry, sector, exchange, "
+               "       fiscal_year_end, hq_city, hq_state, hq_street, hq_zip, "
+               "       phone, state_of_incorporation, entity_type "
                "FROM company_profiles WHERE symbol = %(symbol)s LIMIT 1")
         rows = _rows(client, sql, {"symbol": sym})
         if not rows:
             return models.ProfileResponse(symbol=sym).model_dump()
         # _rows yields positional tuples, matching the SELECT above.
-        symbol, cik, name, sic, industry, sector, exchange, fy_end = rows[0]
+        (symbol, cik, name, sic, industry, sector, exchange, fy_end,
+         hq_city, hq_state, hq_street, hq_zip, phone, incorp, entity) = rows[0]
+
+        # The chief executive comes from Section 16 filings rather than the
+        # submissions document, which does not name officers. Its absence is not
+        # an error: a company whose officers have not filed a Form 4 in the
+        # ingested window simply has no CEO on record here.
+        ceo = ceo_title = ""
+        officers = _rows(client, *queries.company_ceo(sym))
+        if officers:
+            ceo, ceo_title = officers[0][0], officers[0][1]
+
+        # Description and headcount are extracted from prose, so a company
+        # whose 10-K did not parse simply has neither.
+        description = employees = None
+        source = ""
+        narrative = _rows(client, *queries.company_narrative(sym))
+        if narrative:
+            description, employees, accession, _filed = narrative[0]
+            source = f"10-K {accession}"
+
         return models.ProfileResponse(
             symbol=symbol, cik=cik, name=name, sic=sic, industry=industry,
             sector=sector, exchange=exchange, fiscal_year_end=fy_end,
+            hq_city=hq_city, hq_state=hq_state, hq_street=hq_street,
+            hq_zip=hq_zip, phone=phone, state_of_incorporation=incorp,
+            entity_type=entity, ceo=ceo, ceo_title=ceo_title,
+            description=description or "", employees=employees,
+            description_source=source,
         ).model_dump()
 
     return _cached(["profile", sym], producer)

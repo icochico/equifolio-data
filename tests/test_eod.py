@@ -23,7 +23,9 @@ def test_free_adapters_are_not_redistributable():
     # Dev feeds must be gated out of the paid tier until a licensed feed is added.
     assert PROVIDERS["tiingo"].redistributable is False
     assert PROVIDERS["stooq"].redistributable is False
-    assert redistributable_providers() == []
+    # No *fetched* feed is redistributable; the only price data we may resell is
+    # derived from filings, which is why it appears here without an adapter.
+    assert redistributable_providers() == ["sec_13f", "sec_nport"]
 
 
 def test_env_selects_provider(monkeypatch):
@@ -31,7 +33,16 @@ def test_env_selects_provider(monkeypatch):
     assert get_provider().name == "stooq"
 
 
-def test_scraper_drives_a_custom_provider_and_filters_to_date(tmp_path):
+def test_scraper_keeps_the_whole_fetched_window(tmp_path):
+    """The fetch asks for a trailing window precisely so a missed session can be
+    recovered; parse used to discard every bar but `as_of`, which defeated that
+    one step later. The job then failed for 26 days, every one of those sessions
+    was downloaded and thrown away, and eod_bars was left with a hole from
+    2026-08-14 to 2026-09-09 that stopped the daily metrics dead.
+
+    Re-inserting a day already held is free — eod_bars is a ReplacingMergeTree
+    keyed on (symbol, dt).
+    """
     pytest.importorskip("polars")
     import polars as pl
 
@@ -51,5 +62,72 @@ def test_scraper_drives_a_custom_provider_and_filters_to_date(tmp_path):
     # bronze written under the provider's name for provenance
     assert (tmp_path / "bronze" / "fake" / "eod" / "dt=2026-07-15" / "AAPL.txt").exists()
     df = pl.read_parquet(silver)
-    assert df.height == 1 and df["dt"][0] == "2026-07-15"  # incremental filter
-    assert df["close"][0] == 2.0 and df["source"][0] == "fake"
+    assert df.height == 2, "both fetched sessions must survive, not just as_of"
+    assert sorted(df["dt"].to_list()) == ["2026-07-14", "2026-07-15"]
+    assert df["source"][0] == "fake"
+
+
+def test_one_bad_symbol_does_not_end_the_run(tmp_path, monkeypatch):
+    """A single raise used to abort all ~8,000 symbols, which is why
+    `ingest:eod` never completed and eod_bars sat 26 days stale while every
+    price-derived metric stayed empty."""
+    from src.ingest import eod
+
+    def flaky(symbol, date, full_history):
+        if symbol == "BOOM":
+            raise RuntimeError("HTTP Error 429: Too Many Requests")
+        return '{"chart": {"result": []}}'
+
+    provider = eod.EodProvider("t", False, "test", flaky, lambda t, s: [], ext="json")
+    sc = eod.EodScraper(["AAA", "BOOM", "ZZZ"], provider=provider, data_dir=str(tmp_path))
+    bdir = sc.fetch("2026-09-09")
+
+    stored = sorted(p.stem for p in bdir.glob("*.json"))
+    assert stored == ["AAA", "ZZZ"], "the good symbols must survive the bad one"
+
+
+def test_a_rerun_resumes_instead_of_refetching(tmp_path):
+    """Bronze is written per symbol, so an interrupted hour-long run should pick
+    up where it stopped rather than re-spending the rate budget that stopped it."""
+    from src.ingest import eod
+
+    calls: list[str] = []
+
+    def counting(symbol, date, full_history):
+        calls.append(symbol)
+        return '{"chart": {"result": []}}'
+
+    provider = eod.EodProvider("t", False, "test", counting, lambda t, s: [], ext="json")
+    sc = eod.EodScraper(["AAA", "BBB"], provider=provider, data_dir=str(tmp_path))
+    sc.fetch("2026-09-09")
+    assert calls == ["AAA", "BBB"]
+
+    sc.fetch("2026-09-09")          # same date again
+    assert calls == ["AAA", "BBB"], "already-stored symbols must not be refetched"
+
+
+def test_a_total_failure_still_raises(tmp_path):
+    """Isolating failures must not turn a real outage into a silent success."""
+    import pytest
+
+    from src.ingest import eod
+
+    def always_fails(symbol, date, full_history):
+        raise RuntimeError("connection refused")
+
+    provider = eod.EodProvider("t", False, "test", always_fails, lambda t, s: [], ext="json")
+    sc = eod.EodScraper(["AAA", "BBB"], provider=provider, data_dir=str(tmp_path))
+    with pytest.raises(RuntimeError, match="got nothing"):
+        sc.fetch("2026-09-09")
+
+
+def test_a_rate_limit_backs_off_in_tens_of_seconds():
+    """The generic ladder burns all three attempts in under five seconds, while
+    Yahoo's 429 is still in force."""
+    from src.ingest import yahoo_eod
+
+    assert yahoo_eod._RATE_LIMIT_BACKOFF_SECONDS[0] >= 5.0
+    assert yahoo_eod._RATE_LIMIT_BACKOFF_SECONDS[-1] >= 30.0
+    assert list(yahoo_eod._RATE_LIMIT_BACKOFF_SECONDS) == sorted(
+        yahoo_eod._RATE_LIMIT_BACKOFF_SECONDS
+    ), "backoff must grow"

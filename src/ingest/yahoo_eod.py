@@ -22,6 +22,7 @@ than daily. Always request an explicit period1/period2 window with interval=1d.
 from __future__ import annotations
 
 import json
+import os
 import time
 import urllib.error
 import urllib.request
@@ -43,6 +44,20 @@ REQUEST_DELAY_SECONDS = 0.4
 
 _MAX_ATTEMPTS = 3
 
+#: How many trailing days a daily run requests.
+#:
+#: The window is what heals gaps: a run recovers any hole shorter than this, so
+#: it needs to exceed the longest plausible outage rather than the longest
+#: weekend. Raise it via the env for a one-off catch-up after a longer failure —
+#: this job was down for 26 days and 10 was not enough to close what it left.
+EOD_WINDOW_DAYS = int(os.environ.get("EOD_WINDOW_DAYS", "10"))
+
+# A rate limit is not a network blip. Yahoo answers 429 for tens of seconds, so
+# the generic 1.5s/3s/4.5s ladder burns all three attempts inside five seconds
+# and reports failure while the limit is still in force. Backing off in tens of
+# seconds is the difference between a symbol recovering and a run losing it.
+_RATE_LIMIT_BACKOFF_SECONDS = (5.0, 20.0, 60.0)
+
 
 def _window(as_of: str, full_history: bool) -> tuple[int, int]:
     """(period1, period2) epochs for a request.
@@ -53,7 +68,7 @@ def _window(as_of: str, full_history: bool) -> tuple[int, int]:
     end = datetime.fromisoformat(as_of).replace(tzinfo=UTC) + timedelta(days=1)
     if full_history:
         return _EPOCH_START, int(end.timestamp())
-    return int((end - timedelta(days=10)).timestamp()), int(end.timestamp())
+    return int((end - timedelta(days=EOD_WINDOW_DAYS)).timestamp()), int(end.timestamp())
 
 
 def build_url(symbol: str, as_of: str, full_history: bool) -> str:
@@ -77,6 +92,9 @@ def _get(symbol: str, as_of: str, full_history: bool) -> str:
             if e.code == 404:
                 return json.dumps({"chart": {"result": None, "error": "not found"}})
             last = e
+            if e.code == 429:
+                time.sleep(_RATE_LIMIT_BACKOFF_SECONDS[min(attempt, len(_RATE_LIMIT_BACKOFF_SECONDS) - 1)])
+                continue
         except Exception as e:  # noqa: BLE001 - network flakiness is expected
             last = e
         time.sleep(1.5 * (attempt + 1))

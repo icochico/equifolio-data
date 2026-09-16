@@ -144,19 +144,31 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
     pg_only = runtime.default_runners(pg_conn=object())
     assert set(pg_only) == {"ingest:symbols", "ingest:edgar", "ingest:eod",
                             "ingest:realtime", "ingest:crypto", "ingest:fx",
-                            "ingest:form4", "ingest:13f", "ingest:activist",
-                            "ops:health"}
+                            "ingest:form4", "ingest:ftd", "ingest:short-interest",
+                            "derive:price-marks", "ingest:form4-bulk",
+                            "ingest:narrative", "ingest:8k", "ingest:13f",
+                            "ingest:13f-bulk", "ingest:nport", "ingest:activist", "ops:health"}
 
     with_ch = runtime.default_runners(pg_conn=object(), ch_client=object())
     assert set(with_ch) == {"ingest:symbols", "ingest:edgar", "ingest:eod",
                             "ingest:realtime", "ingest:crypto", "ingest:fx",
-                            "ingest:form4", "ingest:13f", "ingest:activist",
+                            "ingest:form4", "ingest:ftd", "ingest:short-interest",
+                            "derive:price-marks", "ingest:form4-bulk",
+                            "ingest:narrative", "ingest:8k", "ingest:13f",
+                            "ingest:13f-bulk", "ingest:nport", "ingest:activist",
                             "ops:health", "load:all", "compute:metrics",
-                            "bootstrap:cusip"}
+                            "bootstrap:cusip", "backfill:ownership-symbols",
+                            # Picks its universe from market_cap in ClickHouse,
+                            # so it is gated on the client like load/compute.
+                            "ingest:options-sentiment"}
     assert set(with_ch) <= set(JOBS)  # never schedule what we can't run
 
     # No database (CI / serverless): only the self-contained jobs are available.
-    assert set(runtime.default_runners()) == {"ingest:crypto", "ingest:fx", "ingest:form4"}
+    assert set(runtime.default_runners()) == {"ingest:crypto", "ingest:fx",
+                                              "ingest:form4", "ingest:ftd",
+                                              "ingest:short-interest",
+                                              "derive:price-marks", "ingest:form4-bulk",
+                                              "ingest:narrative", "ingest:8k"}
 
 
 def test_unwired_reports_jobs_without_runners():
@@ -212,3 +224,19 @@ def test_pg_recorder_forwards_to_record_job_run(monkeypatch):
                         lambda conn, *a: seen.setdefault("args", a))
     runtime.pg_recorder(object())("ingest:edgar", date(2026, 7, 15), "ok", 10, None)
     assert seen["args"] == ("ingest:edgar", date(2026, 7, 15), "ok", 10, None)
+
+
+def test_load_all_looks_back_beyond_today():
+    """`ingest:eod` writes after the US close; `load:all` runs at 07:00 the next
+    morning and used to ask only for that morning's date — a partition that does
+    not exist yet. The evening's file was never loaded by anyone, and `eod_bars`
+    fell five days behind with the partition sitting on disk.
+    """
+    import inspect
+
+    from src import runtime
+
+    src = inspect.getsource(runtime._load_all)
+    assert "LOAD_LOOKBACK_DAYS" in src, "a single date cannot self-heal a missed run"
+    assert "timedelta" in src
+    assert runtime.LOAD_LOOKBACK_DAYS >= 2

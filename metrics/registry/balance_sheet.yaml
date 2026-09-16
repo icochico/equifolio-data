@@ -10,7 +10,11 @@
   period_types: [quarterly, annual]
   ttm_default: false
   definition: "Short-term plus long-term interest-bearing debt."
-  formula: "debt_current + debt_noncurrent"
+  # NULL only when BOTH sides are missing. A balance sheet reporting long-term
+  # debt and no current-debt line has no current debt — requiring both dropped
+  # total_debt for 2,146 symbols that had one of them, and left CleanSpark
+  # recorded at $1.2M of debt from 2020 while carrying $1.78B of notes.
+  formula: "coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent)"
   inputs: [{fact: debt_current}, {fact: debt_noncurrent}]
   pit: "Period-end, as-of filing."
   edge_cases: "Missing component treated as 0; both missing -> null."

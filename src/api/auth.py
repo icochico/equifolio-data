@@ -21,11 +21,19 @@ class Plan:
     name: str
     daily_requests: int
     history_years: int | None  # None = full history
+    #: First-party key: our own dashboard and back-office, not a customer.
+    #: Internal keys may be served data we hold under an internal-use-only
+    #: licence; external plans may not. See `api/licensing.py`.
+    internal: bool = False
 
 
 PLANS: dict[str, Plan] = {
     "free": Plan("free", daily_requests=100, history_years=1),
     "pro": Plan("pro", daily_requests=10_000, history_years=None),
+    # Not sold. Minted for the dashboard and internal tooling, which are covered
+    # by the internal-use terms of the free price feeds; a customer key never is.
+    "internal": Plan("internal", daily_requests=1_000_000, history_years=None,
+                     internal=True),
 }
 
 

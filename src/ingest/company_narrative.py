@@ -1,0 +1,253 @@
+"""Business description and headcount from the 10-K.
+
+The dashboard buys "what does this company do" and "how many people work there"
+from a vendor. Both are in every annual report: Item 1 is the business
+description a company writes about itself, and Regulation S-K requires the
+human-capital disclosure that carries the employee count.
+
+Neither is XBRL-tagged — `dei:EntityNumberOfEmployees` does not exist — so this
+is text extraction rather than a field lookup, and it is the only ingest in the
+pipeline that reads prose. Two consequences shape the design:
+
+* **A miss is silence, never a guess.** A company whose 10-K does not parse gets
+  no description and no headcount, and the dashboard falls back. Inventing a
+  summary from the wrong section of a filing would be worse than the vendor.
+* **Bronze holds the stripped text, not the raw HTML.** A 10-K is ~1.5 MB of
+  markup and ~225 KB of words; at universe scale that is the difference between
+  a 15 GB bronze and a 2 GB one. `company_profile.py` makes the same trade for
+  the same reason. Re-parsing without re-fetching still works, which is what
+  bronze is for.
+
+CLI:  python -m src.ingest.company_narrative AAPL MSFT
+"""
+from __future__ import annotations
+
+import html
+import re
+from pathlib import Path
+
+from src.ingest import sec
+from src.ingest.base import BaseScraper
+
+SILVER_COLUMNS = ("symbol", "cik", "description", "employees", "accession",
+                  "filed", "fetched_at")
+
+#: Item 1 runs until Item 1A. The heading appears several times in a 10-K: once
+#: in the table of contents, once as the section, and again wherever the filing
+#: cross-references itself ("see Item 1. Business"). The real one is the first
+#: whose body is substantial — a contents entry is followed immediately by the
+#: next contents line, and a cross-reference sits inside a later section.
+_ITEM_1 = re.compile(r"Item\s*1\.?\s*[-–—:]?\s*Business", re.I)
+_ITEM_1A = re.compile(r"Item\s*1A\.?\s*[-–—:]?\s*Risk\s*Factors", re.I)
+
+#: Not every filer writes "Business" in the heading — Microsoft's section is
+#: headed "PART I Item 1" and opens on forward-looking statements. Tried only
+#: when the explicit form finds nothing, because a bare "Item 1" also matches
+#: page furniture.
+_ITEM_1_BARE = re.compile(r"Item\s*1\b(?!\s*[A-C]\b)", re.I)
+
+#: Filers do not agree on the noun. Walmart has associates, Exxon a workforce,
+#: banks have colleagues. Matching only "employees" silently loses them.
+_HEADCOUNT_NOUN = (r"employees|associates|team\s+members|colleagues|workforce"
+                   r"|persons\s+employed|people\s+employed")
+
+#: The verb form: "we employed 223,000 people". Filers split about evenly
+#: between stating a count next to a noun and stating it after a verb, and
+#: matching only the first loses Microsoft.
+_EMPLOYED_VERB = re.compile(
+    r"employ(?:s|ed|ing)?\s+(?:approximately\s+|about\s+|over\s+|more\s+than\s+)?"
+    r"([\d][\d,]*(?:\.\d+)?)\s*(million|thousand)?",
+    re.I,
+)
+
+#: "approximately 166,000 full-time equivalent employees". The qualifiers are
+#: optional because filers word it a dozen ways; the number and the noun are not.
+_EMPLOYEES = re.compile(
+    r"([\d][\d,]*(?:\.\d+)?)\s*(million|thousand)?\s+"
+    r"(?:full[-\s]?time\s+)?(?:equivalent\s+)?(?:and\s+part[-\s]?time\s+)?"
+    r"(?:global\s+|worldwide\s+)?"
+    rf"(?:{_HEADCOUNT_NOUN})",
+    re.I,
+)
+
+#: A description longer than this is a table of contents or a whole filing that
+#: failed to segment, not a summary.
+MAX_DESCRIPTION = 1_400
+
+#: Below this a candidate section is a contents line, not Item 1.
+MIN_SECTION = 1_500
+
+
+
+def strip_html(raw: str) -> str:
+    """HTML → one line of readable text. Pure."""
+    # Script and style bodies are not prose and would otherwise land mid-sentence.
+    text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", raw)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(text)
+    # Non-breaking spaces survive unescaping as U+00A0 and break word matching.
+    return re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip()
+
+
+def extract_business(text: str) -> str:
+    """The opening of Item 1, trimmed to a readable summary. "" when absent.
+
+    Takes the *last* "Item 1. Business" heading: the first is the table of
+    contents entry, and starting there yields a list of page numbers.
+    """
+    ends = [m.start() for m in _ITEM_1A.finditer(text)]
+
+    def first_substantial(pattern) -> str:
+        """The first Item 1 heading with a real section under it.
+
+        First rather than largest. Both were tried: taking the largest span
+        catches a late cross-reference that runs on to a much later Item 1A, and
+        it broke Coca-Cola and Walmart, which the first-match rule gets right.
+        A contents entry is followed immediately by its own Item 1A line, so the
+        length floor is what excludes it.
+
+        The known cost: a filing whose Item 1 opens with a forward-looking
+        statements notice leads with that notice. Microsoft's does. Skipping it
+        would mean recognising boilerplate by sight, which is a bigger promise
+        than this extractor should make.
+        """
+        for m in pattern.finditer(text):
+            start = m.end()
+            stop = next((e for e in ends if e > start), len(text))
+            body = text[start:stop].strip()
+            if len(body) >= MIN_SECTION:
+                return body
+        return ""
+
+    body = first_substantial(_ITEM_1) or first_substantial(_ITEM_1_BARE)
+    if not body:
+        return ""
+    # Filings open the section with boilerplate before the business itself.
+    body = re.sub(r"^\W+", "", body)
+    return _trim_at_sentence(body, MAX_DESCRIPTION)
+
+
+def _trim_at_sentence(text: str, limit: int) -> str:
+    """Cut at the last sentence end within `limit`, so it never ends mid-word."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    stop = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+    return (cut[:stop + 1] if stop > limit // 3 else cut).strip()
+
+
+def extract_employees(text: str) -> int | None:
+    """Headcount from the human-capital disclosure, or `None`.
+
+    The largest match wins. A 10-K mentions employee numbers in several places —
+    a segment's headcount, a plan's participants — and the company-wide figure is
+    the biggest of them. Absurd values are rejected: no filer employs more than
+    a few million people, and a match that large is a currency figure that
+    happened to precede the word.
+    """
+    best: int | None = None
+    scale = {"million": 1_000_000, "thousand": 1_000}
+    for m in list(_EMPLOYEES.finditer(text)) + list(_EMPLOYED_VERB.finditer(text)):
+        try:
+            value = float(m.group(1).replace(",", ""))
+        except ValueError:
+            continue
+        n = int(value * scale.get((m.group(2) or "").lower(), 1))
+        # A bare number under 100 next to "employees" is a percentage, a plan
+        # participant count or a footnote reference far more often than a
+        # workforce, and taking the maximum means one bad match wins outright.
+        if 100 <= n <= 5_000_000 and (best is None or n > best):
+            best = n
+    return best
+
+
+class CompanyNarrativeScraper(BaseScraper):
+    source = "sec"
+    dataset = "company_narrative"
+
+    def __init__(self, symbols: dict[str, int], data_dir=None) -> None:
+        super().__init__(data_dir)
+        #: {ticker: cik}
+        self.symbols = symbols
+        self.fetch_errors = 0
+
+    def fetch(self, date: str) -> Path:
+        bdir = self.bronze_dir(date)
+        bdir.mkdir(parents=True, exist_ok=True)
+        errors = 0
+        for ticker, cik in sorted(self.symbols.items()):
+            out = bdir / f"{ticker}.txt"
+            if out.exists():          # idempotent: a re-run resumes
+                continue
+            try:
+                filings = sec.recent_filings(str(cik).zfill(10), "10-K", limit=1)
+                if not filings:
+                    continue
+                f = filings[0]
+                raw = sec.get_text(
+                    sec.doc_url(str(cik), f["accession"], f["primary_doc"]))
+            except Exception:  # noqa: BLE001 - one company must not stop the run
+                errors += 1
+                continue
+            # First line is metadata, the rest is the stripped filing.
+            out.write_text(
+                f"{cik}\t{f['accession']}\t{f['filing_date']}\n{strip_html(raw)}",
+                encoding="utf-8")
+        self.fetch_errors = errors
+        return bdir
+
+    def parse(self, bronze_dir: Path) -> object:
+        from datetime import UTC, datetime
+
+        import polars as pl
+
+        ts = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds")
+        rows = []
+        for f in sorted(bronze_dir.glob("*.txt")):
+            head, _, body = f.read_text(encoding="utf-8").partition("\n")
+            parts = head.split("\t")
+            if len(parts) != 3:
+                continue
+            cik, accession, filed = parts
+            description = extract_business(body)
+            employees = extract_employees(body)
+            if not description and employees is None:
+                continue  # nothing extracted is not a row
+            rows.append({
+                "symbol": f.stem, "cik": int(cik), "description": description,
+                "employees": employees, "accession": accession, "filed": filed,
+                "fetched_at": ts,
+            })
+        schema = {"symbol": pl.Utf8, "cik": pl.Int64, "description": pl.Utf8,
+                  "employees": pl.Int64, "accession": pl.Utf8, "filed": pl.Utf8,
+                  "fetched_at": pl.Utf8}
+        return pl.DataFrame(rows, schema=schema) if rows else pl.DataFrame(schema=schema)
+
+
+def ingest_narrative(symbols: dict[str, int] | None = None, as_of: str | None = None,
+                     data_dir: str | None = None) -> int:  # pragma: no cover - network
+    from datetime import UTC, datetime
+
+    as_of = as_of or datetime.now(UTC).date().isoformat()
+    if symbols is None:
+        from src.ingest.symbols import fetch_symbols
+
+        symbols = {r["ticker"].upper(): int(r["cik"])
+                   for r in fetch_symbols() if r.get("ticker") and r.get("cik")}
+    scraper = CompanyNarrativeScraper(symbols, data_dir=data_dir)
+    df = scraper.parse(scraper.fetch(as_of))
+    scraper.write_silver(df, as_of)
+    return len(df)
+
+
+if __name__ == "__main__":  # pragma: no cover - operator entry point
+    import sys
+
+    from src.ingest.symbols import fetch_symbols
+
+    wanted = {s.upper() for s in sys.argv[1:]}
+    all_syms = {r["ticker"].upper(): int(r["cik"])
+                for r in fetch_symbols() if r.get("ticker") and r.get("cik")}
+    picked = {k: v for k, v in all_syms.items() if not wanted or k in wanted}
+    print(f"companies: {len(picked)}")
+    print(f"rows -> silver: {ingest_narrative(picked)}")

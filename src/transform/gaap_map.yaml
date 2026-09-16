@@ -10,6 +10,11 @@
   - Revenues
   - SalesRevenueNet
   - RevenueFromContractWithCustomerIncludingAssessedTax
+  components:
+  - CostsAndExpenses
+  - OperatingIncomeLoss
+  components_verify: true
+  select: max
 - field: cost_of_revenue
   statement: income
   unit: currency
@@ -215,6 +220,10 @@
   - DebtCurrent
   - LongTermDebtCurrent
   - ShortTermBorrowings
+  - LoansPayableCurrent
+  - NotesPayableCurrent
+  - OtherShortTermBorrowings
+  - ShortTermBankLoansAndNotesPayable
 - field: debt_noncurrent
   statement: balance
   unit: currency

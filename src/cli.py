@@ -64,12 +64,26 @@ def load(dataset: str = typer.Argument(...), date: str = typer.Option(...)) -> N
 
 @app.command("create-api-key")
 def create_api_key(plan: str = typer.Option("free"), email: str = typer.Option(...)) -> None:
-    """Mint an API key (shown once); sha256 stored with its plan."""
+    """Mint an API key (shown once); sha256 stored with its plan.
+
+    `--plan internal` mints a first-party key: it is exempt from the price-feed
+    licence gate, so it must only ever be issued to our own services, never to a
+    customer. See `api/licensing.py`.
+    """
     from src.api import auth, keys
+
+    if plan not in auth.PLANS:
+        # An unknown name used to fall through to `free` at lookup time, so a
+        # typo minted a working key on the wrong plan and nothing said so.
+        raise typer.BadParameter(
+            f"unknown plan {plan!r}; have {sorted(auth.PLANS)}", param_hint="--plan")
 
     key, key_hash = auth.mint_key()
     keys.store(key_hash, plan, email)
     typer.echo(f"plan={plan} email={email}")
+    if auth.plan_for(plan).internal:
+        typer.echo("NOTE: internal key — exempt from the redistribution gate. "
+                   "Do not issue to customers.")
     typer.echo(f"API key (shown once): {key}")
 
 

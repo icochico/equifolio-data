@@ -103,6 +103,39 @@ PROVIDERS: dict[str, EodProvider] = {
 }
 
 
+def register_provider(provider: EodProvider) -> EodProvider:
+    """Add a feed to the registry. Returns it, so a module can register at import.
+
+    This is the whole of what signing a price licence costs on our side: write
+    the two pure functions (`fetch_raw`, `parse`), register the provider with
+    `redistributable=True` and the licence name, and point `EOD_PROVIDER` at it.
+    Nothing downstream changes — the serving-side gate in `api/licensing.py`
+    reads this same registry, so the new source becomes servable to customers
+    the moment it is registered, and `license` documents *why* in one place.
+    """
+    if provider.name in PROVIDERS:
+        raise ValueError(f"EOD provider {provider.name!r} is already registered")
+    if provider.redistributable and not provider.license.strip():
+        # An unnamed licence is how a wrong assumption becomes permanent: the
+        # flag is the claim, the string is the evidence for it.
+        raise ValueError(
+            f"provider {provider.name!r} claims redistribution rights but names "
+            "no licence; record the agreement that grants them"
+        )
+    PROVIDERS[provider.name] = provider
+    return provider
+
+
+#: Price sources that are not fetched from a vendor at all, but derived from
+#: filings we already hold. They carry no vendor contract — 13F filings are
+#: public domain — so they are redistributable, and the serving-side gate has to
+#: know that even though they never pass through `PROVIDERS`.
+DERIVED_SOURCES: dict[str, str] = {
+    "sec_13f": "SEC 13F filings (public domain); see transform/price_marks.py",
+    "sec_nport": "SEC Form N-PORT filings (public domain); month-end marks",
+}
+
+
 def get_provider(provider: str | EodProvider | None = None) -> EodProvider:
     if isinstance(provider, EodProvider):
         return provider
@@ -113,8 +146,14 @@ def get_provider(provider: str | EodProvider | None = None) -> EodProvider:
 
 
 def redistributable_providers() -> list[str]:
-    """Providers whose license permits redistribution (safe for the paid tier)."""
-    return sorted(p.name for p in PROVIDERS.values() if p.redistributable)
+    """Price sources we may legally serve to a customer.
+
+    Includes the derived sources: a price computed from public-domain filings is
+    as redistributable as the filings, and omitting them here would withhold the
+    only price data the paid tier can currently be built on.
+    """
+    fetched = (p.name for p in PROVIDERS.values() if p.redistributable)
+    return sorted({*fetched, *DERIVED_SOURCES})
 
 
 class EodScraper(BaseScraper):
@@ -130,12 +169,52 @@ class EodScraper(BaseScraper):
         self._date: str | None = None
 
     def fetch(self, date: str) -> Path:
+        """Fetch every symbol, isolating failures and resuming where it left off.
+
+        Two properties this needs and did not have. It walks ~8,000 symbols at a
+        0.4s delay — the better part of an hour against a public endpoint that
+        rate-limits — so:
+
+        * One symbol must not end the run. A single raise used to abort all 8,000,
+          which is why `ingest:eod` never once completed and `eod_bars` sat 26
+          days stale while every price-derived metric stayed empty.
+        * A rerun must not start from zero. Bronze is written per symbol, so a
+          symbol already stored for this date is skipped: a run interrupted at
+          symbol 5,000 resumes there instead of re-fetching 5,000 payloads and
+          burning the rate budget that caused the interruption.
+
+        Raises only when NOTHING was fetched and nothing was already present —
+        that is a real outage. A partial run is reported and kept.
+        """
         self._date = date
         bdir = self.bronze_dir(date)
         bdir.mkdir(parents=True, exist_ok=True)
+
+        ok = skipped = 0
+        failures: list[tuple[str, str]] = []
         for sym in self.symbols:
-            raw = self.provider.fetch_raw(sym, date, self.full_history)
-            (bdir / f"{sym}.{self.provider.ext}").write_text(raw)
+            dest = bdir / f"{sym}.{self.provider.ext}"
+            if dest.exists() and dest.stat().st_size > 0:
+                skipped += 1
+                continue
+            try:
+                raw = self.provider.fetch_raw(sym, date, self.full_history)
+            except Exception as exc:  # noqa: BLE001 - one symbol is not the run
+                failures.append((sym, f"{type(exc).__name__}: {exc}"))
+                continue
+            dest.write_text(raw)
+            ok += 1
+
+        if failures:
+            head = ", ".join(f"{s} ({e[:60]})" for s, e in failures[:5])
+            print(f"[eod] {len(failures)} of {len(self.symbols)} symbols failed; "
+                  f"first: {head}", flush=True)
+        print(f"[eod] {ok} fetched, {skipped} already present, {len(failures)} failed",
+              flush=True)
+        if ok == 0 and skipped == 0:
+            raise RuntimeError(
+                f"eod fetch got nothing for {date}: {len(failures)} symbols all failed"
+            )
         return bdir
 
     def parse(self, bronze_dir: Path) -> "pl.DataFrame":
@@ -143,8 +222,18 @@ class EodScraper(BaseScraper):
 
         rows: list[dict] = []
         for f in sorted(bronze_dir.glob(f"*.{self.provider.ext}")):
-            bars = self.provider.parse(f.read_text(), f.stem)
-            if not self.full_history and self._date:
-                bars = [b for b in bars if b["dt"] == self._date]
-            rows += bars
+            # KEEP the whole fetched window, not just `as_of`.
+            #
+            # The fetch deliberately asks for a trailing window so "a market
+            # holiday or a late correction would otherwise leave a permanent
+            # hole" — and then this discarded every bar but one, which defeated
+            # it one step later. The job failed for 26 days and every one of
+            # those sessions was downloaded and thrown away; eod_bars ended up
+            # with a hole from 2026-08-14 to 2026-09-09 and the daily metrics
+            # stopped dead at the near edge of it.
+            #
+            # Re-inserting a day already held is free: eod_bars is a
+            # ReplacingMergeTree keyed on (symbol, dt), so a run now heals any
+            # gap shorter than the window instead of only adding today.
+            rows += self.provider.parse(f.read_text(), f.stem)
         return pl.DataFrame(rows, schema=_schema())

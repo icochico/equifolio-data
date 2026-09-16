@@ -90,6 +90,20 @@ def stats(_: None = Depends(require_admin), client=Depends(get_client), conn=Dep
     return build_stats(client, conn)
 
 
+@router.get("/inventory")
+def inventory(_: None = Depends(require_admin), client=Depends(get_client),
+              conn=Depends(get_pg)):
+    """Size, coverage, freshness and licence for every table and metric.
+
+    What the consuming dashboard needs to show provenance without anyone
+    opening ClickHouse: how much we hold, how current it is, and what may be
+    resold.
+    """
+    from src.api.inventory import build_inventory
+
+    return build_inventory(client, conn)
+
+
 @router.get("/quality")
 def quality(_: None = Depends(require_admin), client=Depends(get_client)):
     """Data-quality report: out-of-range metric values + staleness."""

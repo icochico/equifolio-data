@@ -28,6 +28,13 @@ DATASET_TABLE = {
     # and ReplacingMergeTree collapses a placement both sources carry.
     "analyst_placements_edgar": "analyst_placements",
     "company_profiles": "company_profiles",
+    "company_narrative": "company_narrative",
+    "eightk_events": "eightk_events",
+    "short_interest": "short_interest",
+    "price_marks": "price_marks",
+    "etf_holdings": "etf_holdings",
+    "fund_tickers": "fund_tickers",
+    "options_sentiment": "options_sentiment",
 }
 
 

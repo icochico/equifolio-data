@@ -106,14 +106,25 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
             cf = normalize._fetch(cik)
         except Exception:  # noqa: BLE001 - one company's fetch failure isn't fatal
             continue
-        if keep_bronze:
-            (bronze / f"CIK{cik}.json").write_text(json.dumps(cf))
         std = normalize.standardize_company(cf)
-        del cf                                  # release the (large) raw payload
         if not std:
+            del cf
             continue
         max_filed = max((r["filed"] for r in std if r.get("filed")), default="")
-        if max_filed and max_filed <= state.get(tkr, ""):
+        unchanged = bool(max_filed) and max_filed <= state.get(tkr, "")
+
+        # Bronze is written only for a company that actually filed something.
+        #
+        # This used to happen before the check below, so a full-universe run
+        # stored all ~7,000 companyfacts payloads again whether or not anything
+        # had changed — companyfacts is cumulative, so each copy was a near
+        # superset of the last. Nine such runs left 52,252 files and 86 GB of
+        # duplicates against 12 GB of distinct content. The change detection
+        # already existed; it simply ran one step too late.
+        if keep_bronze and not unchanged:
+            (bronze / f"CIK{cik}.json").write_text(json.dumps(cf))
+        del cf                                  # release the (large) raw payload
+        if unchanged:
             continue  # nothing filed since we last ingested this company
         for r in std:
             r["symbol"], r["cik"] = tkr, int(cik)

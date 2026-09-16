@@ -56,7 +56,8 @@ _TECH_SICS: frozenset[int] = frozenset({
 
 SILVER_COLUMNS = (
     "symbol", "cik", "name", "sic", "industry", "sector", "exchange",
-    "fiscal_year_end", "fetched_at",
+    "fiscal_year_end", "hq_city", "hq_state", "hq_street", "hq_zip", "phone",
+    "state_of_incorporation", "entity_type", "fetched_at",
 )
 
 
@@ -70,12 +71,27 @@ class Profile:
     sector: str
     exchange: str
     fiscal_year_end: str
+    #: Business address as filed. The dashboard buys "headquarters" from a
+    #: vendor; the company states it on every filing cover page and the SEC
+    #: serves it structured.
+    hq_city: str = ""
+    hq_state: str = ""
+    hq_street: str = ""
+    hq_zip: str = ""
+    phone: str = ""
+    state_of_incorporation: str = ""
+    entity_type: str = ""
 
     def to_dict(self, fetched_at: str) -> dict:
         return {
             "symbol": self.symbol, "cik": self.cik, "name": self.name,
             "sic": self.sic, "industry": self.industry, "sector": self.sector,
             "exchange": self.exchange, "fiscal_year_end": self.fiscal_year_end,
+            "hq_city": self.hq_city, "hq_state": self.hq_state,
+            "hq_street": self.hq_street, "hq_zip": self.hq_zip,
+            "phone": self.phone,
+            "state_of_incorporation": self.state_of_incorporation,
+            "entity_type": self.entity_type,
             "fetched_at": fetched_at,
         }
 
@@ -109,6 +125,14 @@ def parse_submission(doc: dict, symbol: str = "") -> Profile | None:
         return None
     exchanges = [e for e in (doc.get("exchanges") or []) if e]
     sic = str(doc.get("sic") or "").strip()
+    # `addresses.business` is the registrant's own address. The mailing address
+    # is often a law firm or agent, so it is not a fallback for "where is this
+    # company" — an absent business address stays absent.
+    business = (doc.get("addresses") or {}).get("business") or {}
+
+    def field(key: str) -> str:
+        return str(business.get(key) or "").strip()
+
     return Profile(
         symbol=ticker,
         cik=int(doc.get("cik") or 0),
@@ -119,6 +143,15 @@ def parse_submission(doc: dict, symbol: str = "") -> Profile | None:
         sector=sector_for_sic(sic),
         exchange=(exchanges[0] if exchanges else ""),
         fiscal_year_end=(doc.get("fiscalYearEnd") or "").strip(),
+        hq_city=field("city"),
+        # `stateOrCountry` is a US state code or a country code; the SEC does not
+        # separate them, and neither do we — the label reads the same either way.
+        hq_state=field("stateOrCountry"),
+        hq_street=" ".join(x for x in (field("street1"), field("street2")) if x),
+        hq_zip=field("zipCode"),
+        phone=str(doc.get("phone") or "").strip(),
+        state_of_incorporation=str(doc.get("stateOfIncorporation") or "").strip(),
+        entity_type=str(doc.get("entityType") or "").strip(),
     )
 
 
@@ -157,8 +190,10 @@ class CompanyProfileScraper(BaseScraper):
                 errors += 1
                 continue
             # Submissions carry a long filing history we do not need; keeping
-            # only the profile fields turns ~2 MB per company into ~200 bytes,
-            # which is the difference between a 14 GB bronze and a 1 MB one.
+            # only the profile fields turns ~2 MB per company into well under a
+            # kilobyte, which is the difference between a 14 GB bronze and a few
+            # megabytes. The address block is small and is the whole point of
+            # the "headquarters" field, so it is kept.
             try:
                 doc = json.loads(raw)
             except ValueError:
@@ -166,7 +201,8 @@ class CompanyProfileScraper(BaseScraper):
                 continue
             out.write_text(json.dumps({k: doc.get(k) for k in (
                 "cik", "name", "sic", "sicDescription", "exchanges", "tickers",
-                "fiscalYearEnd")}))
+                "fiscalYearEnd", "addresses", "phone", "stateOfIncorporation",
+                "entityType")}))
         self.fetch_errors = errors
         return Path(bdir)
 
@@ -188,6 +224,9 @@ class CompanyProfileScraper(BaseScraper):
         schema = {
             "symbol": pl.Utf8, "cik": pl.Int64, "name": pl.Utf8, "sic": pl.Utf8,
             "industry": pl.Utf8, "sector": pl.Utf8, "exchange": pl.Utf8,
-            "fiscal_year_end": pl.Utf8, "fetched_at": pl.Utf8,
+            "fiscal_year_end": pl.Utf8, "hq_city": pl.Utf8, "hq_state": pl.Utf8,
+            "hq_street": pl.Utf8, "hq_zip": pl.Utf8, "phone": pl.Utf8,
+            "state_of_incorporation": pl.Utf8, "entity_type": pl.Utf8,
+            "fetched_at": pl.Utf8,
         }
         return pl.DataFrame(rows, schema=schema) if rows else pl.DataFrame(schema=schema)
