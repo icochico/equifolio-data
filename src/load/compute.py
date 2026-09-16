@@ -401,6 +401,26 @@ def _merge_destination(client, table: str = "metric_values") -> None:
               flush=True)
 
 
+def _release_memory(client) -> None:
+    """Drop the server's caches so the next phase starts with headroom.
+
+    The full-universe metrics need a few hundred MB each and get it easily on an
+    idle server — market_cap builds its 22k rows in 2.2 seconds. What defeats
+    them is running after the per-symbol phase, by which point resident memory
+    has climbed near `max_server_memory_usage` and there is nothing left to
+    allocate. They then fail as "Memory limit (total) exceeded", which sounds
+    like the query is too big and is really the server being too full.
+
+    Caches are pure derived state, so dropping them costs a little re-reading and
+    nothing else.
+    """
+    for stmt in ("SYSTEM DROP MARK CACHE", "SYSTEM DROP UNCOMPRESSED CACHE"):
+        try:
+            client.command(stmt)
+        except Exception:  # noqa: BLE001 - advisory only
+            pass
+
+
 def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
                 *, symbols=None, metrics=None, batch_size: int = 400,
                 metrics_per_insert: int = 25) -> int:
@@ -492,6 +512,12 @@ def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
         # rather than peaking at the end where the scores read the full table.
         if i % _MERGE_EVERY_N_BATCHES == 0:
             _merge_destination(client)
+
+    # Settle before the full-universe phase: merge what the per-symbol batches
+    # wrote, then drop caches. See `_release_memory` — these metrics are small
+    # but they run at the point in the job where memory is tightest.
+    _merge_destination(client)
+    _release_memory(client)
 
     # once-metrics read shared tables directly -> full-universe views, run once
     #
