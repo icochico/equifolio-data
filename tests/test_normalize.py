@@ -237,3 +237,36 @@ def test_other_fields_still_rank_by_tag_position():
     rows = norm.standardize_company(cf)
     cost = next(r for r in rows if r["field"] == "cost_of_revenue")
     assert cost["value"] == 10, "first-ranked tag must still win where select is unset"
+
+
+def test_reparse_emits_a_row_set_for_every_ticker_on_a_cik(tmp_path):
+    """A CIK can carry several tickers; all of them need the financials.
+
+    1,435 of 8,022 CIKs map to more than one ticker — common plus preferred
+    series, or two share classes. Keyed by CIK in a dict, only the last survived:
+    Rexford's corrected revenue landed on REXR-PC, a preferred series nobody
+    reads, while the stale figure sat untouched under REXR.
+    """
+    import json as _json
+    from src.ingest import reparse
+
+    bronze = tmp_path / "bronze" / "edgar" / "financials_std" / "dt=2026-01-01"
+    bronze.mkdir(parents=True)
+    (bronze / "CIK0001571283.json").write_text(_json.dumps({
+        "cik": 1571283,
+        "facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+            {"start": "2025-01-01", "end": "2025-12-31", "fp": "FY", "fy": 2025,
+             "form": "10-K", "filed": "2026-02-11", "val": 1_003_133_000},
+        ]}}}},
+    }))
+    reparse.reparse_partition(
+        "2026-01-01",
+        cik_to_ticker={"1571283": ["REXR", "REXR-PB", "REXR-PC"]},
+        data_dir=tmp_path,
+    )
+    import polars as pl
+    out = pl.read_parquet(tmp_path / "silver" / "financials_std" / "dt=2026-01-01")
+    got = set(out["symbol"].to_list())
+    assert got == {"REXR", "REXR-PB", "REXR-PC"}, got
+    rev = out.filter(pl.col("field") == "revenue")
+    assert set(rev["value"].to_list()) == {1_003_133_000.0}

@@ -18,7 +18,7 @@ from pathlib import Path
 from src.transform import normalize
 
 
-def reparse_partition(as_of: str, cik_to_ticker: dict[str, str] | None = None,
+def reparse_partition(as_of: str, cik_to_ticker: dict[str, str | list[str]] | None = None,
                       data_dir=None, chunk_size: int = 250) -> tuple[int, int]:
     """Re-standardize every bronze companyfacts file for `as_of` into silver.
 
@@ -57,10 +57,17 @@ def reparse_partition(as_of: str, cik_to_ticker: dict[str, str] | None = None,
             continue
         if not std:
             continue
-        tkr = cik_to_ticker.get(cik.lstrip("0"), cik_to_ticker.get(cik, ""))
-        for r in std:
-            r["symbol"], r["cik"] = tkr, int(cik)
-        rows += std
+        # A CIK can carry SEVERAL tickers — common plus preferred series, or two
+        # share classes — and 1,435 of 8,022 do. The ingest path emits a row set
+        # per ticker; this one used to take a dict keyed by CIK, which silently
+        # kept whichever ticker happened to come last. Rexford's corrected
+        # revenue landed on REXR-PC, a preferred series nobody reads, while the
+        # stale figure survived untouched under REXR.
+        tkrs = cik_to_ticker.get(cik.lstrip("0"), cik_to_ticker.get(cik, ""))
+        if isinstance(tkrs, str):
+            tkrs = [tkrs]
+        for tkr in tkrs or [""]:
+            rows += [{**r, "symbol": tkr, "cik": int(cik)} for r in std]
         companies += 1
         if i % chunk_size == 0:
             flush()
@@ -74,7 +81,9 @@ def main() -> int:
     from src.ingest.symbols import fetch_symbols
 
     # CIK -> ticker so metrics key on symbol (bronze filenames carry only the CIK)
-    mapping = {str(s["cik"]): s["ticker"] for s in fetch_symbols()}
+    mapping: dict[str, list[str]] = {}
+    for sym in fetch_symbols():
+        mapping.setdefault(str(sym["cik"]), []).append(str(sym["ticker"]).upper())
     rows, companies = reparse_partition(as_of, cik_to_ticker=mapping)
     print(f"[reparse] {companies} companies -> {rows:,} rows into silver dt={as_of}",
           flush=True)
