@@ -270,3 +270,45 @@ def test_reparse_emits_a_row_set_for_every_ticker_on_a_cik(tmp_path):
     assert got == {"REXR", "REXR-PB", "REXR-PC"}, got
     rev = out.filter(pl.col("field") == "revenue")
     assert set(rev["value"].to_list()) == {1_003_133_000.0}
+
+
+def test_revenue_uses_the_lender_top_line_when_it_is_the_largest():
+    """A lender's revenue is mostly interest, not contracts.
+
+    SoFi reports $3,613M under `RevenuesNetOfInterestExpense` and $619M under
+    the ASC 606 tag. Without the lender tag, Wells Fargo, American Express and
+    Goldman Sachs carried no revenue figure at all.
+    """
+    row = _revenue(_cf(
+        RevenueFromContractWithCustomerExcludingAssessedTax=619_000_000,
+        RevenuesNetOfInterestExpense=3_613_000_000,
+    ))
+    assert row["value"] == 3_613_000_000
+    assert row["tag"] == "RevenuesNetOfInterestExpense"
+
+
+def test_revenue_reads_the_ifrs_taxonomy_for_foreign_filers():
+    """Foreign private issuers file under `ifrs-full`, not `us-gaap`.
+
+    423 companies had no financials at all for this reason — Shell, Novartis,
+    GSK, RELX, Kinross, Cameco.
+    """
+    cf = {"cik": 1306965, "facts": {"ifrs-full": {"Revenue": {"units": {"USD": [
+        {"start": "2025-01-01", "end": "2025-12-31", "fp": "FY", "fy": 2025,
+         "form": "20-F", "filed": "2026-03-12", "val": 266_886_000_000},
+    ]}}}}}
+    rows = norm.standardize_company(cf)
+    rev = next(r for r in rows if r["field"] == "revenue")
+    assert rev["value"] == 266_886_000_000
+    assert rev["tag"] == "Revenue"
+
+
+def test_a_non_usd_filer_is_skipped_rather_than_recorded_in_the_wrong_currency():
+    """Cameco reports in CAD. Storing 3.48bn CAD as though it were USD would
+    overstate it by roughly 40% and corrupt every multiple built on it, silently.
+    Absent is the correct answer until FX conversion exists."""
+    cf = {"cik": 1009001, "facts": {"ifrs-full": {"Revenue": {"units": {"CAD": [
+        {"start": "2025-01-01", "end": "2025-12-31", "fp": "FY", "fy": 2025,
+         "form": "40-F", "filed": "2026-03-19", "val": 3_481_933_000},
+    ]}}}}}
+    assert [r for r in norm.standardize_company(cf) if r["field"] == "revenue"] == []

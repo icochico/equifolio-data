@@ -7,12 +7,20 @@
   name: Revenue
   statement: income
   unit: currency
-  xbrl: [RevenueFromContractWithCustomerExcludingAssessedTax, Revenues, SalesRevenueNet, RevenueFromContractWithCustomerIncludingAssessedTax]
+  xbrl: [RevenueFromContractWithCustomerExcludingAssessedTax, Revenues, SalesRevenueNet, RevenueFromContractWithCustomerIncludingAssessedTax, RevenuesNetOfInterestExpense]
   # Pick the LARGEST of those tags for a period, not the first one present.
   # Every one of them means total revenue, so a smaller sibling is a filer
   # tagging one stream: MARA's ASC 606 tag holds $58.7M of its $907.1M because
   # mined bitcoin is not a contract with a customer.
+  #
+  # `RevenuesNetOfInterestExpense` is the top line for a lender, whose revenue is
+  # mostly interest rather than contracts. 127 filers use it and for 40 it beats
+  # every other candidate — Wells Fargo, American Express, Goldman Sachs, Fannie
+  # and Freddie had NO revenue at all without it, not merely an understated one.
   select: max
+  # IFRS filers (20-F/40-F) use the `ifrs-full` taxonomy, where the top line is
+  # simply `Revenue`. Cameco, Novartis, GSK and RELX had no revenue at all.
+  ifrs: [Revenue, RevenueFromContractsWithCustomers]
   components: [CostsAndExpenses, OperatingIncomeLoss]
   # An identity, not a decomposition: only trusted for a filer whose own
   # reported periods confirm it. Marvell's CostsAndExpenses excludes cost

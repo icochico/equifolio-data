@@ -10,11 +10,15 @@
   - Revenues
   - SalesRevenueNet
   - RevenueFromContractWithCustomerIncludingAssessedTax
+  - RevenuesNetOfInterestExpense
   components:
   - CostsAndExpenses
   - OperatingIncomeLoss
   components_verify: true
   select: max
+  ifrs_tags:
+  - Revenue
+  - RevenueFromContractsWithCustomers
 - field: cost_of_revenue
   statement: income
   unit: currency

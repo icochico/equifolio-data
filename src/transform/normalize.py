@@ -96,6 +96,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None) -> list[dict]:
     cik = cf.get("cik", 0)
     facts = cf.get("facts", {})
     usgaap, dei = facts.get("us-gaap", {}), facts.get("dei", {})
+    ifrs = facts.get("ifrs-full", {})
 
     raw: list[dict] = []
     derived_rows: list[dict] = []
@@ -113,6 +114,17 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None) -> list[dict]:
         collected: list[tuple[str, int, dict]] = []
         for rank, tag in enumerate(field["tags"]):
             collected += [(tag, rank, p) for p in _points(source, tag, unit_key)]
+
+        # Foreign private issuers file under `ifrs-full`, not `us-gaap`, and
+        # reading only the latter left 423 companies with no financials at all —
+        # Novartis, GSK, RELX, America Movil, Kinross, and Cameco, whose watchlist
+        # page showed no revenue in any period rather than an error.
+        #
+        # IFRS tags rank after the US ones so a dual filer's us-gaap figures still
+        # lead; where the field selects by value the two simply compete.
+        for offset, tag in enumerate(field.get("ifrs_tags") or []):
+            collected += [(tag, len(field["tags"]) + offset, p)
+                          for p in _points(ifrs, tag, unit_key)]
 
         # Components fill GAPS, not just total absence.
         #
