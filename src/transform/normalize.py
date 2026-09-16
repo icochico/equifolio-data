@@ -41,6 +41,42 @@ def _points(source: dict, tag: str, unit_key: str) -> list[dict]:
     return source.get(tag, {}).get("units", {}).get(unit_key, [])
 
 
+def _currency_of(unit: str, unit_key: str) -> str | None:
+    """The reporting currency of a companyfacts unit key, or None if not money.
+
+    companyfacts names money units by ISO code ("USD", "CAD") and per-share
+    amounts as "CAD/shares". Share counts are not money and must never be
+    translated — a Canadian filer's shares outstanding is a count, not an amount.
+    """
+    if unit_key == "shares":
+        return None
+    if unit_key.endswith("/shares"):
+        head, _, tail = unit.partition("/")
+        return head if tail == "shares" and len(head) == 3 and head.isalpha() else None
+    return unit if len(unit) == 3 and unit.isalpha() else None
+
+
+def _points_any_currency(source: dict, tag: str, unit_key: str, fx) -> list[tuple[dict, str]]:
+    """Points for `tag`, preferring USD and otherwise the filer's own currency.
+
+    Returns (point, currency) so the caller can translate. Without an `fx` table
+    only USD is returned, which is the old behaviour: skipping a foreign filer
+    reports nothing, while recording its figures unconverted would report them as
+    dollars.
+    """
+    units = source.get(tag, {}).get("units", {})
+    if unit_key in units:
+        return [(p, "USD") for p in units[unit_key]]
+    if fx is None:
+        return []
+    known = fx.currencies()
+    for unit, pts in units.items():
+        ccy = _currency_of(unit, unit_key)
+        if ccy and ccy != "USD" and ccy in known:
+            return [(p, ccy) for p in pts]
+    return []
+
+
 def _duration_ok(p: dict, period_type: str) -> bool:
     """Keep only the right-length duration for flow facts: ~1 quarter for
     quarterly, ~1 year for annual. companyfacts reports a 3-month AND a
@@ -91,7 +127,7 @@ def _component_sum(source: dict, comps: list[str], unit_key: str) -> list[dict]:
     return list(per_key.values())
 
 
-def standardize_company(cf: dict, gmap: list[dict] | None = None) -> list[dict]:
+def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> list[dict]:
     gmap = gmap or load_map()
     cik = cf.get("cik", 0)
     facts = cf.get("facts", {})
@@ -111,9 +147,10 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None) -> list[dict]:
         # Union data points across ALL fallback tags (a filer may switch tags
         # mid-history, leaving the old tag with stale data). The PIT dedupe below
         # then picks the best value per period across tags.
-        collected: list[tuple[str, int, dict]] = []
+        collected: list[tuple[str, int, dict, str]] = []
         for rank, tag in enumerate(field["tags"]):
-            collected += [(tag, rank, p) for p in _points(source, tag, unit_key)]
+            collected += [(tag, rank, p, ccy)
+                          for p, ccy in _points_any_currency(source, tag, unit_key, fx)]
 
         # Foreign private issuers file under `ifrs-full`, not `us-gaap`, and
         # reading only the latter left 423 companies with no financials at all —
@@ -123,8 +160,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None) -> list[dict]:
         # IFRS tags rank after the US ones so a dual filer's us-gaap figures still
         # lead; where the field selects by value the two simply compete.
         for offset, tag in enumerate(field.get("ifrs_tags") or []):
-            collected += [(tag, len(field["tags"]) + offset, p)
-                          for p in _points(ifrs, tag, unit_key)]
+            collected += [(tag, len(field["tags"]) + offset, p, ccy)
+                          for p, ccy in _points_any_currency(ifrs, tag, unit_key, fx)]
 
         # Components fill GAPS, not just total absence.
         #
@@ -147,9 +184,9 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None) -> list[dict]:
             continue
 
         label = "+".join(field.get("components") or [])
-        for tag, rank, p, is_derived in (
-            [(t, r, pt_, False) for t, r, pt_ in collected]
-            + [(label, len(field["tags"]), d, True) for d in derived]
+        for tag, rank, p, ccy, is_derived in (
+            [(t, r, pt_, c, False) for t, r, pt_, c in collected]
+            + [(label, len(field["tags"]), d, "USD", True) for d in derived]
         ):
             pt = _period_type(p.get("fp"))
             if pt is None or "end" not in p:
@@ -157,6 +194,15 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None) -> list[dict]:
             if not _duration_ok(p, pt):  # drop YTD/partial durations for flows
                 continue
             val = abs(p["val"]) if field.get("sign") == "abs" else p["val"]
+            # Translate before anything downstream sees it, so `value` is USD
+            # everywhere and no consumer has to know a currency column exists.
+            # A flow carries `start` and takes the period average; an instant
+            # takes the closing rate. See transform/fx.py.
+            if ccy != "USD":
+                conv = fx.to_usd(val, ccy, p["end"], p.get("start")) if fx else None
+                if conv is None:
+                    continue          # uncoverable: absent beats wrong-currency
+                val = conv[0]
             (derived_rows if is_derived else raw).append({
                 "cik": cik,
                 "field": field["field"],

@@ -37,13 +37,29 @@ def _ingest_symbols(pg_conn) -> int:
     return pg.upsert_symbols(pg_conn, fetch_symbols())
 
 
+def _fx():
+    """EUR-referenced rate table for translating foreign filings into USD.
+
+    Best-effort: a missing table must not stop an ingest. Without it the
+    normalizer skips non-USD filers, which is what it did before FX existed.
+    """
+    try:
+        from src.cli import _ch_client
+        from src.transform.fx import load_from_clickhouse
+        return load_from_clickhouse(_ch_client())
+    except Exception as exc:  # noqa: BLE001
+        print(f"[ingest] FX rates unavailable, foreign filers will be skipped: "
+              f"{str(exc).splitlines()[0][:90]}", flush=True)
+        return None
+
+
 def _ingest_edgar(pg_conn, as_of: str) -> int:
     from src.db import pg
     from src.ingest.edgar import ingest_fundamentals
 
     symbols = pg.all_symbols(pg_conn)          # ticker + cik
     state = pg.ingest_state_map(pg_conn)       # last-filed watermark per symbol
-    rows, changed, new_state = ingest_fundamentals(symbols, as_of, state)
+    rows, changed, new_state = ingest_fundamentals(symbols, as_of, state, fx=_fx())
     pg.set_ingest_state(pg_conn, list(new_state.items()))
     return rows
 
@@ -85,7 +101,7 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
         syms = [{"cik": f["cik"], "ticker": by_cik.get(f["cik"], "")}
                 for f in buckets["fundamentals"] if by_cik.get(f["cik"])]
         if syms:
-            _, changed, _ = ingest_fundamentals(syms, as_of, state={})  # force refresh
+            _, changed, _ = ingest_fundamentals(syms, as_of, state={}, fx=_fx())  # force refresh
             dirty.update(changed)
             datasets.append("financials_std")
         ingested += buckets["fundamentals"]

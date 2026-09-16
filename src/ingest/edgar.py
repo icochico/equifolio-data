@@ -50,8 +50,11 @@ class EdgarFundamentalsScraper(BaseScraper):
 
 def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] | None = None,
                         data_dir=None, chunk_size: int = 250, keep_bronze: bool = True,
-                        full_rebuild: bool = False) -> tuple[int, list[str], dict[str, str]]:
+                        full_rebuild: bool = False, fx=None) -> tuple[int, list[str], dict[str, str]]:
     """Batch EDGAR ingest -> financials_std silver partition.
+
+    `fx` translates foreign filers into USD; without it they are skipped rather
+    than recorded in the wrong currency (see transform/fx.py).
 
     `symbols` is [{cik, ticker}]. For each, fetch companyfacts and standardize;
     include a company ONLY if its latest filing is newer than `state[ticker]`
@@ -106,7 +109,7 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
             cf = normalize._fetch(cik)
         except Exception:  # noqa: BLE001 - one company's fetch failure isn't fatal
             continue
-        std = normalize.standardize_company(cf)
+        std = normalize.standardize_company(cf, fx=fx)
         if not std:
             del cf
             continue

@@ -64,7 +64,7 @@ def _realtime_env(monkeypatch, *, feed, changed=("AAPL",)):
     monkeypatch.setattr("src.db.pg.all_symbols",
                         lambda conn: [{"cik": 320193, "ticker": "AAPL"}])
     monkeypatch.setattr("src.ingest.edgar.ingest_fundamentals",
-                        lambda syms, as_of, state=None: (10, list(changed), {}))
+                        lambda syms, as_of, state=None, **kw: (10, list(changed), {}))
     monkeypatch.setattr("src.ingest.form4.ingest_insider_filings",
                         lambda filings, as_of=None: len(filings))
     monkeypatch.setattr("src.load.clickhouse.load",

@@ -19,7 +19,7 @@ from src.transform import normalize
 
 
 def reparse_partition(as_of: str, cik_to_ticker: dict[str, str | list[str]] | None = None,
-                      data_dir=None, chunk_size: int = 250) -> tuple[int, int]:
+                      data_dir=None, chunk_size: int = 250, fx=None) -> tuple[int, int]:
     """Re-standardize every bronze companyfacts file for `as_of` into silver.
 
     Returns (rows_written, companies). Silver is fully rewritten from bronze, so a
@@ -52,7 +52,7 @@ def reparse_partition(as_of: str, cik_to_ticker: dict[str, str | list[str]] | No
     for i, path in enumerate(files, 1):
         cik = path.stem.replace("CIK", "")
         try:
-            std = normalize.standardize_company(json.loads(path.read_text()))
+            std = normalize.standardize_company(json.loads(path.read_text()), fx=fx)
         except Exception:  # noqa: BLE001 - a corrupt bronze file shouldn't stop the rebuild
             continue
         if not std:
@@ -81,10 +81,16 @@ def main() -> int:
     from src.ingest.symbols import fetch_symbols
 
     # CIK -> ticker so metrics key on symbol (bronze filenames carry only the CIK)
+    from src.cli import _ch_client as _ch
+    from src.transform.fx import load_from_clickhouse
+    # Foreign filers report in their own currency; without rates they are skipped
+    # entirely rather than recorded as dollars. See transform/fx.py.
+    fx = load_from_clickhouse(_ch())
+
     mapping: dict[str, list[str]] = {}
     for sym in fetch_symbols():
         mapping.setdefault(str(sym["cik"]), []).append(str(sym["ticker"]).upper())
-    rows, companies = reparse_partition(as_of, cik_to_ticker=mapping)
+    rows, companies = reparse_partition(as_of, cik_to_ticker=mapping, fx=fx)
     print(f"[reparse] {companies} companies -> {rows:,} rows into silver dt={as_of}",
           flush=True)
 
