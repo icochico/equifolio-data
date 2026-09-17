@@ -290,9 +290,19 @@ def find_gaps(ch, symbols: list[str] | None, years: int) -> list[Gap]:
 
 # -------------------------------------------------------------------------- network
 
-def _release_filing(cik: int, fy_end: str) -> dict | None:
-    """The earliest Item 2.02 8-K filed within the window after `fy_end`."""
-    subs = sec.submissions(str(cik))
+def _release_filing(cik: int, fy_end: str, cache: dict | None = None) -> dict | None:
+    """The earliest Item 2.02 8-K filed within the window after `fy_end`.
+
+    `cache` holds each filer's submissions index for the run: it covers every
+    fiscal year at once, and refetching it per year roughly doubled the requests
+    of a universe run against SEC's rate limit.
+    """
+    if cache is not None and cik in cache:
+        subs = cache[cik]
+    else:
+        subs = sec.submissions(str(cik))
+        if cache is not None:
+            cache[cik] = subs
     r = subs.get("filings", {}).get("recent", {})
     end = date.fromisoformat(fy_end)
     best = None
@@ -346,7 +356,10 @@ def _exhibit_url(cik: int, accession: str) -> str | None:
 # ----------------------------------------------------------------------------- run
 
 def run(ch, symbols: list[str] | None, years: int, data_dir: str | Path,
-        as_of: str) -> Outcome:
+        as_of: str, on_flush=None, flush_every: int = 500) -> Outcome:
+    """Fill fourth-quarter gaps. `on_flush(rows)` persists accepted rows in
+    chunks, so a universe run that dies partway keeps everything accepted up to
+    that point instead of holding it all in memory until the end."""
     gaps = find_gaps(ch, symbols, years)
     outcome = Outcome()
     root = Path(data_dir)
@@ -357,9 +370,18 @@ def run(ch, symbols: list[str] | None, years: int, data_dir: str | Path,
     for g in gaps:
         by_year.setdefault((g.cik, g.fy_end), []).append(g)
 
-    for (cik, fy_end), year_gaps in by_year.items():
+    subs_cache: dict = {}
+    pending: list[dict] = []
+    total = len(by_year)
+    for done, ((cik, fy_end), year_gaps) in enumerate(by_year.items(), start=1):
+        if done % 250 == 0 or done == total:
+            print(f"[earnings_release] {done:,}/{total:,} filer-years  "
+                  f"accepted {len(outcome.accepted):,}  "
+                  f"rejected {sum(outcome.rejected.values()):,}", flush=True)
+        if on_flush and len(pending) and done % flush_every == 0:
+            on_flush(pending); pending = []
         try:
-            filing = _release_filing(cik, fy_end)
+            filing = _release_filing(cik, fy_end, subs_cache)
         except Exception:  # noqa: BLE001 - one filer's lookup must not stop the run
             outcome.reject("submissions lookup failed"); continue
         if not filing:
@@ -388,13 +410,20 @@ def run(ch, symbols: list[str] | None, years: int, data_dir: str | Path,
                 outcome.reject(f"{g.field}: not reconciled")
                 continue
             value, _scale = got
-            outcome.accepted.append({
+            row = {
                 "cik": g.cik, "symbol": g.symbol, "field": g.field,
                 "statement": "income", "period_end": g.fy_end,
                 "period_type": "quarterly", "fy": g.fy, "fp": "Q4",
                 "filed": filing["filed"].isoformat(), "value": value,
                 "tag": f"8-K:EX-99.1:{filing['accession']}", "tag_rank": 0,
-            })
+            }
+            outcome.accepted.append(row)
+            pending.append(row)
+        # the submissions index is only needed while this filer's years run
+        if len(subs_cache) > 64:
+            subs_cache.clear()
+    if on_flush and pending:
+        on_flush(pending)
     return outcome
 
 
@@ -412,29 +441,29 @@ def main() -> int:
     as_of = date.today().isoformat()
     data_dir = os.environ.get("DATA_DIR", "./data")
     syms = [s.strip().upper() for s in args.symbols.split(",") if s.strip()] or None
-    out = run(ch, syms, args.years, data_dir, as_of)
+    part = f"{as_of}-earnings"
+    outdir = Path(data_dir) / "silver" / "financials_std" / f"dt={part}"
+    outdir.mkdir(parents=True, exist_ok=True)
+    from datetime import datetime
+    run_id = datetime.now().strftime("%H%M%S")
+    chunks = {"n": 0}
+
+    def flush(rows: list[dict]) -> None:
+        # One file per chunk per run, never overwritten: runs are cumulative in
+        # ClickHouse (each fills gaps, so the next finds only what is left) and
+        # silver must accumulate identically, or a rebuild from silver loses rows.
+        chunks["n"] += 1
+        pl.DataFrame(rows).write_parquet(
+            outdir / f"part-earnings-{run_id}-{chunks['n']:04d}.parquet")
+        # Reloads every file in the partition; identical keys collapse.
+        clickhouse.load(ch, "financials_std", part)
+        print(f"[earnings_release] flushed {len(rows):,} rows (chunk {chunks['n']})", flush=True)
+
+    out = run(ch, syms, args.years, data_dir, as_of, on_flush=flush)
 
     print(f"[earnings_release] accepted {len(out.accepted)}", flush=True)
     for why, n in sorted(out.rejected.items(), key=lambda x: -x[1]):
         print(f"[earnings_release]   rejected {n:>5}  {why}", flush=True)
-    if out.accepted:
-        part = f"{as_of}-earnings"
-        outdir = Path(data_dir) / "silver" / "financials_std" / f"dt={part}"
-        outdir.mkdir(parents=True, exist_ok=True)
-        # One file per run, never overwritten. Runs are cumulative in ClickHouse —
-        # each fills gaps, so the next finds only what is left — and silver must
-        # accumulate the same way. A fixed filename kept only the latest run:
-        # silver held 34 rows while ClickHouse held 90, and a rebuild from silver
-        # (the documented recovery path) would have lost the other 56.
-        from datetime import datetime
-        stamp = datetime.now().strftime("%H%M%S")
-        written = outdir / f"part-earnings-{stamp}.parquet"
-        pl.DataFrame(out.accepted).write_parquet(written)
-        # Reloads every run's file in the partition; earlier rows re-insert on
-        # identical keys and collapse, so this is idempotent.
-        loaded = clickhouse.load(ch, "financials_std", part)
-        print(f"[earnings_release] loaded {loaded} rows", flush=True)
-        print(json.dumps(out.accepted[:6], indent=1, default=str), flush=True)
     return 0
 
 

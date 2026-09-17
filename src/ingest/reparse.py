@@ -75,6 +75,45 @@ def reparse_partition(as_of: str, cik_to_ticker: dict[str, str | list[str]] | No
     return total, companies
 
 
+
+def cik_ticker_map(pg_conn=None) -> dict[str, list[str]]:
+    """CIK -> every ticker we know for it, our own master first.
+
+    SEC's `company_tickers_exchange.json` is not a stable universe: today's copy
+    holds 10,422 rows and lists neither AvalonBay nor 93 other tickers that were
+    in it before. Mapping from it alone left 56 filers unmatched, and their
+    filings landed under an empty symbol — present in the lake, invisible to
+    every consumer that looks a company up by ticker.
+
+    The Postgres `symbols` table is the platform's own accumulated master (10,539
+    rows) and does not lose a company because SEC's file churned. It leads; the
+    live file is unioned in so newly listed tickers still arrive.
+    """
+    from src.ingest.symbols import fetch_symbols
+
+    mapping: dict[str, list[str]] = {}
+
+    def add(cik, ticker) -> None:
+        t = str(ticker).upper().strip()
+        if not t:
+            return
+        got = mapping.setdefault(str(cik), [])
+        if t not in got:
+            got.append(t)
+
+    if pg_conn is not None:
+        try:
+            from src.db import pg
+            for row in pg.all_symbols(pg_conn):
+                add(row["cik"], row["ticker"])
+        except Exception as exc:  # noqa: BLE001 - the SEC file alone still works
+            print(f"[reparse] symbols master unavailable ({exc}); using SEC file only",
+                  flush=True)
+    for row in fetch_symbols():
+        add(row["cik"], row["ticker"])
+    return mapping
+
+
 def main() -> int:
     as_of = sys.argv[1]
     from src.db import pg
@@ -87,9 +126,8 @@ def main() -> int:
     # entirely rather than recorded as dollars. See transform/fx.py.
     fx = load_from_clickhouse(_ch())
 
-    mapping: dict[str, list[str]] = {}
-    for sym in fetch_symbols():
-        mapping.setdefault(str(sym["cik"]), []).append(str(sym["ticker"]).upper())
+    with pg.connect() as pg_conn:
+        mapping = cik_ticker_map(pg_conn)
     rows, companies = reparse_partition(as_of, cik_to_ticker=mapping, fx=fx)
     print(f"[reparse] {companies} companies -> {rows:,} rows into silver dt={as_of}",
           flush=True)

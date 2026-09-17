@@ -312,3 +312,48 @@ def test_a_non_usd_filer_is_skipped_rather_than_recorded_in_the_wrong_currency()
          "form": "40-F", "filed": "2026-03-19", "val": 3_481_933_000},
     ]}}}}}
     assert [r for r in norm.standardize_company(cf) if r["field"] == "revenue"] == []
+
+
+def test_cik_ticker_map_prefers_our_master_over_secs_churning_file(monkeypatch):
+    """SEC's ticker file drops companies; our accumulated master does not.
+
+    Today's copy lists neither AvalonBay nor 93 other tickers that were in it
+    before, which left 56 filers unmatched and their filings stored under an
+    empty symbol — in the lake, invisible to anything that looks up by ticker.
+    """
+    from src.ingest import reparse
+
+    class FakeConn:
+        pass
+
+    monkeypatch.setattr("src.db.pg.all_symbols",
+                        lambda conn: [{"cik": 915912, "ticker": "AVB", "name": "AvalonBay"}])
+    monkeypatch.setattr("src.ingest.symbols.fetch_symbols",
+                        lambda: [{"cik": 320193, "ticker": "AAPL"}])
+    m = reparse.cik_ticker_map(FakeConn())
+    assert m["915912"] == ["AVB"], "a company SEC dropped must survive"
+    assert m["320193"] == ["AAPL"], "newly listed tickers still arrive from SEC"
+
+
+def test_cik_ticker_map_survives_an_unreachable_master(monkeypatch):
+    """A Postgres outage must degrade to the SEC file, not fail the reparse."""
+    from src.ingest import reparse
+
+    def boom(conn):
+        raise RuntimeError("no postgres")
+
+    monkeypatch.setattr("src.db.pg.all_symbols", boom)
+    monkeypatch.setattr("src.ingest.symbols.fetch_symbols",
+                        lambda: [{"cik": 320193, "ticker": "AAPL"}])
+    assert reparse.cik_ticker_map(object()) == {"320193": ["AAPL"]}
+
+
+def test_cik_ticker_map_deduplicates_and_keeps_every_ticker_on_a_cik(monkeypatch):
+    from src.ingest import reparse
+
+    monkeypatch.setattr("src.db.pg.all_symbols",
+                        lambda conn: [{"cik": 1571283, "ticker": "REXR", "name": "Rexford"},
+                                      {"cik": 1571283, "ticker": "REXR-PC", "name": "Rexford"}])
+    monkeypatch.setattr("src.ingest.symbols.fetch_symbols",
+                        lambda: [{"cik": 1571283, "ticker": "rexr"}])
+    assert reparse.cik_ticker_map(object())["1571283"] == ["REXR", "REXR-PC"]
