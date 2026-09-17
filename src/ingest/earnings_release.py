@@ -44,8 +44,15 @@ from src.ingest import sec
 #: Registry fields recovered this way. Flows only: a balance sheet already
 #: reports its year-end instant in the 10-K, so there is no gap to fill.
 FIELD_LABELS: dict[str, re.Pattern] = {
+    # A bare "Total" is included because REIT income statements list revenue
+    # components under a "Revenue:" heading and total them on an unlabelled line
+    # — AvalonBay prints "Total 767,856 ... 3,040,725" and the words "total
+    # revenue" appear nowhere in the filing. It is safe only because the gates
+    # judge the number: a total of anything else (expenses, assets) does not
+    # equal the 10-K's annual revenue AND complete the filed quarters to it.
     "revenue": re.compile(
-        r"^(total\s+)?(net\s+)?(revenues?|sales)(,\s*net)?$|^total\s+net\s+(revenues?|sales)$"),
+        r"^(total\s+)?(net\s+)?(revenues?|sales)(,\s*net)?$|^total\s+net\s+(revenues?|sales)$"
+        r"|^total$"),
     "operating_income": re.compile(
         r"^(total\s+)?(operating\s+income|income\s+from\s+operations)(\s*\(loss\))?$"
         r"|^(operating\s+)?(income|loss)\s*\((loss|income)\)\s+from\s+operations$"
@@ -56,6 +63,8 @@ FIELD_LABELS: dict[str, re.Pattern] = {
 
 #: How long after a fiscal year end the earnings 8-K is looked for.
 RELEASE_WINDOW_DAYS = 100
+#: Exhibits read per filing. Two covers press release + financial statements.
+_MAX_EXHIBITS = 2
 SCALES = (1.0, 1_000.0, 1_000_000.0)
 
 
@@ -142,9 +151,11 @@ def _numbers(row: list[str]) -> list[float]:
 #: Ended", retailers and chipmakers "13 Weeks Ended / 52 Weeks Ended". The
 #: reconciliation gates judge the numbers; these only decide which tables to read.
 _QUARTER_COLUMN = re.compile(
-    r"three\s+months\s+ended|quarters?\s+ended|(thirteen|13|fourteen|14)[\s-]+weeks\s+ended")
+    r"three\s+months\s+ended|quarters?\s+ended|(thirteen|13|fourteen|14)[\s-]+weeks\s+ended"
+    r"|fourth\s+quarter|\bq[1-4]\b")
 _YEAR_COLUMN = re.compile(
-    r"year\s+ended|twelve\s+months\s+ended|(fifty[\s-]+(two|three)|52|53)[\s-]+weeks\s+ended")
+    r"year\s+ended|twelve\s+months\s+ended|(fifty[\s-]+(two|three)|52|53)[\s-]+weeks\s+ended"
+    r"|full\s+year")
 
 _MONTHS = ("january february march april may june july august september "
            "october november december").split()
@@ -162,9 +173,17 @@ def _names_period_end(header_text: str, fy_end: str) -> bool:
     """
     d = date.fromisoformat(fy_end)
     flat = re.sub(r"[^a-z0-9]", "", header_text.lower())
+    year = str(d.year)
+    if year not in flat:
+        return False
     month = _MONTHS[d.month - 1]
-    names_day = f"{month}{d.day}" in flat or f"{month[:3]}{d.day}" in flat
-    return names_day and str(d.year) in flat
+    if f"{month}{d.day}" in flat or f"{month[:3]}{d.day}" in flat:
+        return True
+    # REITs and others label the column by fiscal quarter instead of by date —
+    # AvalonBay heads its columns "Q4 2025 | Q4 2024 | Q3 2025 | Full Year 2025"
+    # and never prints the period end. Naming the fourth quarter and the year is
+    # the same claim about which period the column covers.
+    return "q4" in flat or "fourthquarter" in flat
 
 
 def candidates(tables: list[list[list[str]]], field_name: str,
@@ -224,11 +243,26 @@ class Outcome:
 
 
 def _tolerance(scale: float, annual: float) -> float:
-    # Four figures each rounded to the table's printed unit, and very little
-    # else. A release that disagrees with its own 10-K by more than rounding has
-    # been restated or reclassified since, and that figure is not the one we
-    # want — it is rejected rather than accepted as close enough.
+    """Gate 1: the printed year against the 10-K's XBRL annual.
+
+    Loose enough to survive a figure rounded to the table's unit and the odd
+    reclassification between a January release and the 10-K that follows it.
+    This gate only has to identify the right row, column and scale.
+    """
     return max(2.5 * scale, 0.0005 * abs(annual))
+
+
+def _identity_tolerance(scale: float, annual: float) -> float:
+    """Gate 2: filed Q1-Q3 plus this figure against the filed year.
+
+    Tight, because this is an exact accounting identity — the quarters and the
+    year both come from XBRL, and the only slack is the rounding of the one
+    printed figure being tested. Loose tolerance here does not merely admit
+    error, it destroys the gate's power to discriminate: AvalonBay's Q3 and Q4
+    revenues are 0.14% apart, so at 0.05% both satisfied the sum and the pair was
+    thrown out as ambiguous. At rounding precision only the true quarter fits.
+    """
+    return max(0.6 * scale, 1e-6 * abs(annual))
 
 
 def reconcile(pairs: list[tuple[float, float]], gap: Gap) -> tuple[float, float] | None:
@@ -241,10 +275,9 @@ def reconcile(pairs: list[tuple[float, float]], gap: Gap) -> tuple[float, float]
     accepted: set[tuple[float, float]] = set()
     for q, y in pairs:
         for scale in SCALES:
-            tol = _tolerance(scale, gap.annual)
-            if abs(y * scale - gap.annual) > tol:
+            if abs(y * scale - gap.annual) > _tolerance(scale, gap.annual):
                 continue                              # gate 1: the year column
-            if abs(gap.q123 + q * scale - gap.annual) > tol:
+            if abs(gap.q123 + q * scale - gap.annual) > _identity_tolerance(scale, gap.annual):
                 continue                              # gate 2: the quarters sum
             accepted.add((round(q * scale, 2), scale))
     values = {v for v, _ in accepted}
@@ -324,6 +357,26 @@ _CELL = re.compile(r"<td[^>]*>(.*?)</td>", re.I | re.S)
 _HREF = re.compile(r'href="([^"]+)"', re.I)
 
 
+def exhibit_hrefs(index_html: str) -> list[str]:
+    """Every EX-99.x document in a filing index, in order.
+
+    The income statement is not always in EX-99.1. AvalonBay's EX-99.1 is a
+    supplemental package of FFO and NOI tables with no revenue total in it at
+    all; the statement is in EX-99.2.
+    """
+    out: list[str] = []
+    for row in _ROW.findall(index_html):
+        cells = [re.sub(r"<[^>]+>", "", c).strip().upper() for c in _CELL.findall(row)]
+        if not any(c.startswith("EX-99") for c in cells):
+            continue
+        m = _HREF.search(row)
+        if not m:
+            continue
+        href = re.sub(r"^/ix\?doc=", "", m.group(1))
+        out.append(href if href.startswith("http") else f"https://www.sec.gov{href}")
+    return out
+
+
 def exhibit_href(index_html: str) -> str | None:
     """The EX-99.1 document link from a filing index page, or None.
 
@@ -347,9 +400,9 @@ def exhibit_href(index_html: str) -> str | None:
     return None
 
 
-def _exhibit_url(cik: int, accession: str) -> str | None:
+def _exhibit_urls(cik: int, accession: str) -> list[str]:
     nodash = accession.replace("-", "")
-    return exhibit_href(sec.get_text(
+    return exhibit_hrefs(sec.get_text(
         f"https://www.sec.gov/Archives/edgar/data/{cik}/{nodash}/{accession}-index.htm"))
 
 
@@ -388,22 +441,26 @@ def run(ch, symbols: list[str] | None, years: int, data_dir: str | Path,
             for _ in year_gaps:
                 outcome.reject("no earnings 8-K in window")
             continue
-        cached = bronze / f"{cik}-{filing['accession']}.htm"
+        # Every EX-99 exhibit of the filing, cached one file each. The first is
+        # usually the press release; the statement itself may be in a later one.
+        cached = sorted(bronze.glob(f"{cik}-{filing['accession']}*.htm"))
         try:
-            if cached.exists():
-                html_text = cached.read_text(errors="ignore")
-            else:
-                url = _exhibit_url(cik, filing["accession"])
-                if not url:
+            if not cached:
+                urls = _exhibit_urls(cik, filing["accession"])
+                if not urls:
                     for _ in year_gaps:
-                        outcome.reject("no EX-99.1 exhibit")
+                        outcome.reject("no EX-99 exhibit")
                     continue
-                html_text = sec.get_text(url)
-                cached.write_text(html_text)
+                for n, url in enumerate(urls[:_MAX_EXHIBITS], start=1):
+                    path = bronze / f"{cik}-{filing['accession']}-{n}.htm"
+                    path.write_text(sec.get_text(url))
+                    cached.append(path)
         except Exception:  # noqa: BLE001
             outcome.reject("exhibit fetch failed"); continue
 
-        tables = parse_tables(html_text)
+        tables = []
+        for path in cached:
+            tables += parse_tables(path.read_text(errors="ignore"))
         for g in year_gaps:
             got = reconcile(candidates(tables, g.field, g.fy_end), g)
             if got is None:
@@ -415,7 +472,11 @@ def run(ch, symbols: list[str] | None, years: int, data_dir: str | Path,
                 "statement": "income", "period_end": g.fy_end,
                 "period_type": "quarterly", "fy": g.fy, "fp": "Q4",
                 "filed": filing["filed"].isoformat(), "value": value,
-                "tag": f"8-K:EX-99.1:{filing['accession']}", "tag_rank": 0,
+                # The accession, not a specific exhibit: the tables of every
+                # EX-99 in the filing are read together, so which one carried
+                # the figure is not known here. Claiming EX-99.1 was wrong for
+                # AvalonBay, whose statement is in EX-99.2.
+                "tag": f"8-K:{filing['accession']}", "tag_rank": 0,
             }
             outcome.accepted.append(row)
             pending.append(row)

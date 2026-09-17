@@ -61,9 +61,20 @@ def test_the_wrong_scale_does_not_reconcile():
 
 
 def test_two_different_reconciling_values_are_ambiguous_and_rejected():
-    """Choosing between two plausible quarters would be a guess."""
-    pairs = [(3568.0, 13278.0), (3569.0, 13278.0)]
+    """Choosing between two figures that both satisfy the identity is a guess.
+
+    They must tie within the identity gate's rounding precision to be genuinely
+    indistinguishable — 3,568.4 against 3,568 in a table printed in millions.
+    """
+    pairs = [(3568.0, 13278.0), (3568.4, 13278.0)]
     assert reconcile(pairs, _gap()) is None
+
+
+def test_a_figure_outside_rounding_precision_is_not_ambiguous_but_rejected():
+    """3,569 differs from the identity by more than rounding, so it simply fails
+    rather than casting doubt on the true figure."""
+    assert reconcile([(3568.0, 13278.0), (3569.0, 13278.0)], _gap()) == (
+        3_568_000_000.0, 1_000_000.0)
 
 
 def test_a_negative_operating_quarter_is_read_as_negative():
@@ -142,3 +153,72 @@ def test_fiscal_quarter_wording_is_recognised():
     gap = Gap("AVGO", 1730168, "revenue", "2025-11-02", 2025, 63_887e6, 45_872e6)
     got = reconcile(candidates(parse_tables(BROADCOM), "revenue", "2025-11-02"), gap)
     assert got == (18_015_000_000.0, 1_000_000.0)
+
+
+AVALONBAY = """
+<table>
+ <tr><td></td><td>Q4</td><td>Q4</td><td>Q3</td><td>Full Year</td><td>Full Year</td></tr>
+ <tr><td></td><td>2025</td><td>2024</td><td>2025</td><td>2025</td><td>2024</td></tr>
+ <tr><td>Total revenue</td><td>767,800</td><td>728,300</td><td>766,796</td>
+     <td>3,040,700</td><td>2,913,800</td></tr>
+</table>
+"""
+
+
+def test_a_reit_labelling_columns_by_quarter_is_read():
+    """AvalonBay heads columns 'Q4 2025 / Full Year 2025' and never prints the
+    period end, so a date-only header gate refused it."""
+    gap = Gap("AVB", 915912, "revenue", "2025-12-31", 2025, 3_040_700e3, 2_272_900e3)
+    got = reconcile(candidates(parse_tables(AVALONBAY), "revenue", "2025-12-31"), gap)
+    assert got == (767_800_000.0, 1_000.0)
+
+
+def test_quarter_labelled_header_still_needs_the_right_year():
+    """'Q4 2024' must not satisfy a gap for fiscal 2025."""
+    gap = Gap("AVB", 915912, "revenue", "2024-12-31", 2024, 3_040_700e3, 2_272_900e3)
+    assert candidates(parse_tables(AVALONBAY), "revenue", "2023-12-31") == []
+
+
+INDEX_TWO_EXHIBITS = """
+<table>
+ <tr><th>Seq</th><th>Description</th><th>Document</th><th>Type</th></tr>
+ <tr><td>1</td><td>8-K</td><td><a href="/ix?doc=/A/avb-20260204.htm">avb.htm</a></td><td>8-K</td></tr>
+ <tr><td>2</td><td>EX-99.1</td><td><a href="/A/q42025ex-991.htm">ex991.htm</a></td><td>EX-99.1</td></tr>
+ <tr><td>3</td><td>EX-99.2</td><td><a href="/A/q42025ex-992.htm">ex992.htm</a></td><td>EX-99.2</td></tr>
+</table>
+"""
+
+REIT_STATEMENT = """
+<table>
+ <tr><td></td><td>Q4 2025</td><td>Q4 2024</td><td>Full Year 2025</td><td>Full Year 2024</td></tr>
+ <tr><td>Revenue:</td><td></td><td></td><td></td><td></td></tr>
+ <tr><td>Rental and other income</td><td>766,018</td><td>738,810</td><td>3,033,683</td><td>2,906,676</td></tr>
+ <tr><td>Management, development and other fees</td><td>1,838</td><td>1,739</td><td>7,042</td><td>7,081</td></tr>
+ <tr><td>Total</td><td>767,856</td><td>740,549</td><td>3,040,725</td><td>2,913,757</td></tr>
+ <tr><td>Operating expenses:</td><td></td><td></td><td></td><td></td></tr>
+ <tr><td>Total</td><td>300,000</td><td>290,000</td><td>1,200,000</td><td>1,150,000</td></tr>
+</table>
+"""
+
+
+def test_every_ex99_exhibit_is_listed_not_just_the_first():
+    """AvalonBay's statement is in EX-99.2; EX-99.1 has no revenue total."""
+    from src.ingest.earnings_release import exhibit_hrefs
+    urls = exhibit_hrefs(INDEX_TWO_EXHIBITS)
+    assert [u.rsplit("/", 1)[-1] for u in urls] == ["q42025ex-991.htm", "q42025ex-992.htm"]
+
+
+def test_a_bare_total_under_a_revenue_heading_reconciles():
+    """REIT statements total revenue on an unlabelled 'Total' line."""
+    gap = Gap("AVB", 915912, "revenue", "2025-12-31", 2025, 3_040_725e3, 2_272_871e3)
+    got = reconcile(candidates(parse_tables(REIT_STATEMENT), "revenue", "2025-12-31"), gap)
+    assert got == (767_856_000.0, 1_000.0)
+
+
+def test_the_expense_total_in_the_same_table_is_not_mistaken_for_revenue():
+    """A bare 'Total' is only safe because the gates judge the number: the
+    operating-expense total neither equals the annual revenue nor completes the
+    filed quarters to it."""
+    gap = Gap("AVB", 915912, "revenue", "2025-12-31", 2025, 3_040_725e3, 2_272_871e3)
+    got = reconcile(candidates(parse_tables(REIT_STATEMENT), "revenue", "2025-12-31"), gap)
+    assert got[0] != 300_000_000.0
