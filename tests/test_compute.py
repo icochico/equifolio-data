@@ -262,12 +262,12 @@ def test_a_ttm_figure_requires_four_real_quarters():
     from src.load import compute
 
     sql = compute._fundamentals_snapshot_sql()
-    for name in compute._SNAP_TTM:
-        assert f"= 4, sum(" in sql, "every TTM column must demand four quarters"
+    for name in list(compute._SNAP_TTM) + ["ttm_eps"]:
         assert f"AS {name}" in sql
     # count() ignores NULLs, which is what makes the guard mean "four quarters
-    # that actually reported this field" rather than "four rows".
-    assert sql.count("count(") == len(compute._SNAP_TTM)
+    # that actually reported this field" rather than "four rows". One per TTM
+    # column, plus ttm_eps, which is built from net income.
+    assert sql.count("count(") == len(compute._SNAP_TTM) + 1
     assert "ROWS BETWEEN 3 PRECEDING AND CURRENT ROW" in sql, "the frame itself is right"
 
 
@@ -278,7 +278,31 @@ def test_every_ttm_column_is_guarded_not_just_eps():
 
     sql = compute._fundamentals_snapshot_sql()
     for name, expr in compute._SNAP_TTM.items():
-        assert f"if(count({expr}) OVER w4 = 4, sum({expr}) OVER w4, NULL) AS {name}" in sql, name
+        assert f"if(count({expr}) OVER w4 = 4 AND " in sql, name
+        assert f"sum({expr}) OVER w4, NULL) AS {name}" in sql, name
+
+
+def test_ttm_requires_four_consecutive_quarters_not_four_rows():
+    """Where a fourth quarter was never filed, the last four ROWS span fifteen
+    months: the sum omits one quarter and includes one from the year before.
+    Every TTM column must refuse a frame wider than three quarters back."""
+    from src.load import compute
+
+    sql = compute._fundamentals_snapshot_sql()
+    guard = "dateDiff('day', min(period_end) OVER w4, period_end) <= 300"
+    assert sql.count(guard) == len(compute._SNAP_TTM) + 1
+
+
+def test_ttm_eps_is_net_income_over_current_shares_not_summed_per_share():
+    """Reported per-share figures are not on one basis across a split —
+    ServiceNow's quarters read 0.37, 2.40, 0.45 with the 2.40 on pre-split
+    shares — so TTM EPS divides trailing net income by the current count."""
+    from src.load import compute
+
+    sql = compute._fundamentals_snapshot_sql()
+    assert "sum(net_income) OVER w4 / shares_diluted" in sql
+    assert "sum(eps_diluted)" not in sql
+    assert "net_income" in compute._SNAP_Q_FIELDS
 
 
 def test_a_pre_revenue_company_is_not_excluded_from_metrics():

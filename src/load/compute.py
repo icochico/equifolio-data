@@ -190,7 +190,7 @@ def build_views(client, reg: R.Registry, symbols=None) -> None:
 # balance-sheet instants and trailing-twelve-month flows the Tier-2 valuation
 # executors ASOF-join to each price date (filed <= dt = the look-ahead guard).
 _SNAP_TTM = {
-    "ttm_eps": "eps_diluted", "ttm_revenue": "revenue",
+    "ttm_revenue": "revenue",
     "ttm_ebitda": "operating_income + depreciation_amortization",
     "ttm_ebit": "pretax_income + interest_expense",
     "ttm_fcf": "operating_cash_flow - capex", "ttm_dividends": "dividends_paid",
@@ -200,7 +200,7 @@ _SNAP_Q_FIELDS = ["shares_diluted", "debt_current", "debt_noncurrent", "cash_and
                   "retained_earnings", "current_assets", "current_liabilities",
                   "eps_diluted", "revenue", "operating_income", "depreciation_amortization",
                   "pretax_income", "interest_expense", "operating_cash_flow", "capex",
-                  "dividends_paid"]
+                  "dividends_paid", "net_income"]
 
 
 def _fundamentals_snapshot_sql() -> str:
@@ -215,9 +215,26 @@ def _fundamentals_snapshot_sql() -> str:
     #
     # `count()` ignores NULLs too, so requiring it to equal 4 demands four
     # quarters that all actually reported the field.
+    #
+    # Four rows must also be four CONSECUTIVE quarters. The frame counts rows,
+    # not time: where a fourth quarter was never filed, the four most recent rows
+    # span fifteen months, and the sum quietly omits one quarter and includes
+    # another from the year before. The oldest row may sit at most ~three
+    # quarters back; anything wider is NULL rather than a plausible wrong total.
+    contiguous = "dateDiff('day', min(period_end) OVER w4, period_end) <= 300"
     ttm = ",\n".join(
-        f"    if(count({expr}) OVER w4 = 4, sum({expr}) OVER w4, NULL) AS {name}"
+        f"    if(count({expr}) OVER w4 = 4 AND {contiguous}, sum({expr}) OVER w4, NULL) AS {name}"
         for name, expr in _SNAP_TTM.items()
+    )
+    # TTM EPS is trailing net income over the CURRENT diluted share count, not
+    # the sum of four reported per-share figures. Those are not on one basis
+    # across a split: ServiceNow's quarters read 0.37, 2.40, (none), 0.45 — the
+    # 2.40 is struck on 209.5M pre-split shares between neighbours on ~1.04bn.
+    # Net income and the share count are both absolute, so their ratio holds
+    # through a split by construction.
+    ttm += (
+        ",\n    if(count(net_income) OVER w4 = 4 AND " + contiguous +
+        " AND shares_diluted > 0, sum(net_income) OVER w4 / shares_diluted, NULL) AS ttm_eps"
     )
     return (
         "SELECT symbol, filed, period_end,\n"
