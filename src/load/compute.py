@@ -232,11 +232,27 @@ def _fundamentals_snapshot_sql() -> str:
         "    (current_assets - current_liabilities) AS working_capital,\n"
         f"{ttm}\n"
         "FROM (\n"
-        "    SELECT symbol, period_end, max(field_filed) AS filed,\n"
+        "    SELECT symbol, period_end, min(field_filed) AS filed,\n"
         f"{q_cols}\n"
         "    FROM (\n"
+        # ORIGINAL filing date for visibility, LATEST value for content.
+        #
+        # These are different questions and were answered with the same
+        # aggregate. `max(filed)` stamps a period with its most recent
+        # restatement, which moves the period FORWARD in time and hides it from
+        # the ASOF join at every date before that restatement. ServiceNow's Q1
+        # 2026 was restated on 2026-07-23, so on 30 June the join could not see
+        # it and fell back to the September 2025 period — pairing a post-split
+        # price with a pre-split share count and reporting a $20.6bn market cap
+        # for a $144.6bn company. That bad size band is why Salesforce was
+        # excluded from its peer set, being a decade away by market value.
+        #
+        # `min(filed)` is when the period first became public, which is what
+        # point-in-time visibility actually means. Values stay `argMax(value,
+        # filed)` — the restated figures — because a split restatement expresses
+        # the same fact in current units and must match the price's basis.
         "        SELECT symbol, period_end, field, argMax(value, filed) AS v, "
-        "max(filed) AS field_filed\n"
+        "min(filed) AS field_filed\n"
         "        FROM financials_std WHERE period_type = 'quarterly'\n"
         "        GROUP BY symbol, period_end, field\n"
         "    )\n"

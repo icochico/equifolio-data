@@ -29,7 +29,32 @@ def load_map(path: str = GAAP_MAP) -> list[dict]:
     return yaml.safe_load(open(path))
 
 
-def _period_type(fp: str | None) -> str | None:
+def _period_type(fp: str | None, p: dict | None = None) -> str | None:
+    """Quarterly or annual, decided by the fact's own DURATION where it has one.
+
+    `fp` alone gets the fourth quarter wrong, and gets it wrong for almost every
+    filer. A 10-K does report Q4 — 14,329 such periods sit in companyfacts, plus
+    364 more filed on 8-Ks — but they are stamped `fp=FY` because they appear in
+    the annual filing. Reading `fp` first called them annual, and the duration
+    check then dropped them for being three months long. Real filed data went in
+    the bin, and every trailing-twelve sum built from what survived skipped a
+    quarter and reached back into the prior year to make up the count.
+
+    The duration is the honest discriminator: three months is a quarter whatever
+    form carried it, twelve months is a year. `fp` still decides for instants
+    (balance-sheet facts have no duration to measure).
+    """
+    if p is not None and p.get("start") and p.get("end"):
+        try:
+            days = (date.fromisoformat(p["end"]) - date.fromisoformat(p["start"])).days
+        except (ValueError, TypeError):
+            days = None
+        if days is not None:
+            if days <= 120:
+                return "quarterly"
+            if 300 <= days <= 400:
+                return "annual"
+            return None            # 6- and 9-month year-to-date frames
     if fp == "FY":
         return "annual"
     if fp in {"Q1", "Q2", "Q3", "Q4"}:
@@ -188,7 +213,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
             [(t, r, pt_, c, False) for t, r, pt_, c in collected]
             + [(label, len(field["tags"]), d, "USD", True) for d in derived]
         ):
-            pt = _period_type(p.get("fp"))
+            pt = _period_type(p.get("fp"), p)
             if pt is None or "end" not in p:
                 continue
             if not _duration_ok(p, pt):  # drop YTD/partial durations for flows
@@ -272,75 +297,11 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     # The fourth quarter, which a 10-K never reports separately. Added only
     # where three quarters and the annual figure are all present, and never over
     # a period the filer did report.
-    for r in _derive_fourth_quarter(list(best.values())):
-        best.setdefault((r["field"], r["period_end"], r["period_type"]), r)
-
     dei_fields = {f["field"] for f in gmap if f.get("taxonomy") == "dei"}
     rows = _drop_cover_page_periods(list(best.values()), dei_fields)
     return sorted(rows, key=lambda r: (r["field"], r["period_end"]))
 
 
-
-#: Statements whose fields are FLOWS — quantities that accrue over a period and
-#: therefore sum across quarters. Balance-sheet fields are instants and must
-#: never be derived this way: a year's closing cash is not the sum of four
-#: quarters' closing cash.
-_FLOW_STATEMENTS = {"income", "cash_flow"}
-
-
-def _derive_fourth_quarter(rows: list[dict]) -> list[dict]:
-    """Reconstruct the missing Q4 as annual minus the first three quarters.
-
-    A 10-K reports the full year and no separate fourth quarter, so for almost
-    every filer Q4 simply does not exist as a filed period. Across the platform
-    13,313 symbol-years carry exactly three quarters against 323 with four.
-
-    The cost is not a gap in a chart, it is silently wrong TTM arithmetic: the
-    four most recent quarterly rows span a fiscal year end, so a trailing-twelve
-    sum skips the missing quarter and reaches back to re-include one from the
-    year before. ServiceNow's quarters run 2026-03-31 then 2025-09-30; Broadcom's
-    2026-02-01 then 2025-08-03.
-
-    Only flows are derived, and only when the year is otherwise complete — three
-    quarters and an annual figure, with nothing already filed at the year end.
-    Anything less would be inventing a number rather than completing an identity.
-    """
-    by_field: dict[str, dict] = {}
-    for r in rows:
-        if r.get("statement") not in _FLOW_STATEMENTS:
-            continue
-        by_field.setdefault(r["field"], {"annual": {}, "quarterly": []})
-        if r["period_type"] == "annual":
-            by_field[r["field"]]["annual"][r["period_end"]] = r
-        elif r["period_type"] == "quarterly":
-            by_field[r["field"]]["quarterly"].append(r)
-
-    out: list[dict] = []
-    for field, group in by_field.items():
-        filed_q_ends = {q["period_end"] for q in group["quarterly"]}
-        for fy_end, annual in group["annual"].items():
-            if fy_end in filed_q_ends:
-                continue                      # the filer reported Q4 itself
-            try:
-                end = date.fromisoformat(fy_end[:10])
-            except ValueError:
-                continue
-            start = end - timedelta(days=365)
-            within = [
-                q for q in group["quarterly"]
-                if start < date.fromisoformat(q["period_end"][:10]) <= end
-            ]
-            if len(within) != 3:
-                continue                      # not a complete-but-for-Q4 year
-            q4 = annual["value"] - sum(q["value"] for q in within)
-            out.append({
-                **annual,
-                "period_type": "quarterly",
-                "value": q4,
-                "fp": "Q4",
-                "tag": "derived:FY-Q1-Q2-Q3",
-            })
-    return out
 
 def _drop_cover_page_periods(rows: list[dict], dei_fields: set[str]) -> list[dict]:
     """Remove periods that exist only because of a cover-page date.
