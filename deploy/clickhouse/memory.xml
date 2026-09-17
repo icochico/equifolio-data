@@ -1,0 +1,32 @@
+<clickhouse>
+    <!-- Server-wide memory ceiling. Three numbers have to stay ordered:
+
+           container mem_limit  >  max_server_memory_usage  >  max_memory_usage
+              (docker-compose)          (here)                 (users-memory.xml)
+
+         The container ceiling sits above the server ceiling so ClickHouse
+         notices its own limit first and fails one query gracefully, instead of
+         being OOM-killed by the host with the whole server going down.
+
+         A hard byte count, NOT a ratio of host RAM. A ratio (0.8) means
+         ClickHouse claims 80% of the machine and then competes with every other
+         container for it.
+
+         Sized for a host with >=16 GiB. The previous 4.5 GiB was set to coexist
+         on a 4 GiB box, and on a full-universe rebuild it was the binding
+         constraint: the Tier-2 valuation metrics need a few hundred MB each and
+         get it easily on an idle server — market_cap builds its 22k rows in 2.2s
+         — but the per-symbol phase leaves resident memory near the ceiling, so
+         they failed with "Memory limit (total) exceeded", which reads like the
+         query is too big and means the server is too full. The give-away was the
+         run-to-run variance: 92, 96 and 105 metrics from three identical runs.
+         For a small host, see docs/deploy.md. -->
+    <max_server_memory_usage>12884901888</max_server_memory_usage>  <!-- 12 GiB -->
+    <mark_cache_size>1073741824</mark_cache_size>                   <!-- 1 GiB -->
+
+    <!-- NB: don't shrink background_pool_size here. It must satisfy
+         background_pool_size * background_merges_mutations_concurrency_ratio >=
+         number_of_free_entries_in_pool_to_execute_mutation (default 20), or the
+         server refuses to start (BAD_ARGUMENTS, exit 36). The memory ceiling above
+         is what actually bounds merge memory. -->
+</clickhouse>

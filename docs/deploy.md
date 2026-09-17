@@ -19,7 +19,19 @@ docker compose up -d      # migrate (once) -> api + scheduler + dbs
 - `scheduler` runs `run_forever`: one tick/minute, fires jobs on their UTC minute,
   records each to `job_runs`, and on **startup runs any job whose last scheduled
   fire was missed** (reboot catch-up, 24h lookback).
-- ClickHouse is memory-capped (`deploy/clickhouse/low-mem.xml`) to coexist on 4GB.
+- ClickHouse is memory-capped by `deploy/clickhouse/memory.xml` (server ceiling)
+  and `users-memory.xml` (per-query ceiling and spill thresholds). Defaults are
+  sized for a host with **>=16 GiB**: 14g container, 12 GiB server, 8 GiB query.
+
+  Three numbers must stay ordered — `mem_limit` > `max_server_memory_usage` >
+  `max_memory_usage` — so ClickHouse hits its OWN limit and fails one query,
+  rather than being OOM-killed with the server going down. The spill thresholds
+  sit below the per-query cap, or a query dies before it tries to spill.
+
+  **On a 4 GiB box** set `CLICKHOUSE_MEM_LIMIT=6g` and lower the two XML files to
+  4.5 GiB / 3 GiB with 512 MiB spill thresholds — the values these files held
+  before. That profile runs the API fine; it is a full-universe `compute-metrics`
+  rebuild that needs the headroom.
 - Everything has `restart: unless-stopped`.
 
 Back up the lake (the source of truth) nightly via host cron; ClickHouse is
