@@ -1,0 +1,442 @@
+"""Fourth-quarter figures from earnings releases (8-K Item 2.02, EX-99.1).
+
+A 10-K reports the fiscal year and, for most filers, no separate fourth
+quarter. ServiceNow's companyfacts carries a 364-day 2025 revenue figure and
+nothing covering October to December, so every trailing-twelve sum built from
+its quarters skips one and reaches back into the prior year.
+
+The quarter was still filed — just not as XBRL. The earnings release attached
+to the 8-K ServiceNow filed on 2026-01-28 states "Total revenues of $3,568
+million in Q4 2025" and prints a Three Months Ended / Year Ended income
+statement. This module ingests that filed figure. It does not compute one.
+
+Press-release tables are untagged HTML, so parsing is where accuracy can go
+quietly wrong: a GAAP and a non-GAAP table side by side, columns in a different
+order, figures in thousands rather than millions. Nothing is accepted on the
+strength of the parse alone. A value is written only when BOTH gates pass:
+
+1. The same row's "Year Ended" figure reconciles to the 10-K's XBRL annual
+   value. That proves the row, the column order and the scale in one test —
+   the right number in the wrong column, or in thousands, does not reconcile.
+2. The filed Q1 + Q2 + Q3 plus the release's Q4 equals the filed year, within
+   the rounding of a table printed in millions. The identity VALIDATES a filed
+   number here; it never supplies one.
+
+Anything ambiguous or unreconciled is skipped and counted, not guessed. The raw
+exhibit is kept in bronze so a parser fix can be replayed without refetching.
+
+CLI:  python -m src.ingest.earnings_release --symbols NOW,AVGO --years 3
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from html import unescape
+from html.parser import HTMLParser
+from pathlib import Path
+
+from src.ingest import sec
+
+#: Registry fields recovered this way. Flows only: a balance sheet already
+#: reports its year-end instant in the 10-K, so there is no gap to fill.
+FIELD_LABELS: dict[str, re.Pattern] = {
+    "revenue": re.compile(
+        r"^(total\s+)?(net\s+)?(revenues?|sales)(,\s*net)?$|^total\s+net\s+(revenues?|sales)$"),
+    "operating_income": re.compile(
+        r"^(total\s+)?(operating\s+income|income\s+from\s+operations)(\s*\(loss\))?$"
+        r"|^(operating\s+)?(income|loss)\s*\((loss|income)\)\s+from\s+operations$"
+        r"|^operating\s+(income\s*)?\(loss\)(\s+income)?$"),
+    "net_income": re.compile(
+        r"^net\s+income(\s*\(loss\))?$|^net\s+\(loss\)\s+income$|^net\s+loss$"),
+}
+
+#: How long after a fiscal year end the earnings 8-K is looked for.
+RELEASE_WINDOW_DAYS = 100
+SCALES = (1.0, 1_000.0, 1_000_000.0)
+
+
+# --------------------------------------------------------------------------- parsing
+
+class _Tables(HTMLParser):
+    """Collect every <table> as rows of cell text."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tables: list[list[list[str]]] = []
+        self._rows: list[list[str]] | None = None
+        self._row: list[str] | None = None
+        self._cell: list[str] | None = None
+        self._depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "table":
+            self._depth += 1
+            if self._depth == 1:
+                self._rows = []
+        elif tag == "tr" and self._rows is not None:
+            self._row = []
+        elif tag in ("td", "th") and self._row is not None:
+            self._cell = []
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th") and self._cell is not None and self._row is not None:
+            self._row.append(re.sub(r"\s+", " ", "".join(self._cell)).strip())
+            self._cell = None
+        elif tag == "tr" and self._row is not None and self._rows is not None:
+            if any(c for c in self._row):
+                self._rows.append(self._row)
+            self._row = None
+        elif tag == "table":
+            if self._depth == 1 and self._rows is not None:
+                self.tables.append(self._rows)
+                self._rows = None
+            self._depth = max(0, self._depth - 1)
+
+    def handle_data(self, data):
+        if self._cell is not None:
+            self._cell.append(data)
+
+
+def parse_tables(html_text: str) -> list[list[list[str]]]:
+    p = _Tables()
+    p.feed(unescape(html_text))
+    return p.tables
+
+
+_NUM = re.compile(r"^\(?-?\$?\s*\(?([\d,]+(?:\.\d+)?)\)?%?$")
+
+
+def parse_number(cell: str) -> float | None:
+    """A printed financial figure, or None. Parentheses mean negative."""
+    s = cell.replace("—", "").replace("–", "").replace("$", "").strip()
+    if not s or s in {"-", "—"} or s.endswith("%"):
+        return None
+    m = _NUM.match(s.replace(" ", ""))
+    if not m:
+        return None
+    v = float(m.group(1).replace(",", ""))
+    return -v if "(" in s else v
+
+
+def _label(row: list[str]) -> str:
+    txt = next((c for c in row if c and parse_number(c) is None and c not in {"$", ")"}), "")
+    txt = re.sub(r"\(\d\)|\*+|:$", "", txt.lower()).strip()
+    return re.sub(r"\s+", " ", txt)
+
+
+def _numbers(row: list[str]) -> list[float]:
+    out: list[float] = []
+    for c in row:
+        v = parse_number(c)
+        if v is not None:
+            out.append(v)
+    return out
+
+
+#: How releases head a quarter column and a year column. "Three months ended"
+#: is only one convention: Broadcom prints "Fiscal Quarter Ended / Fiscal Year
+#: Ended", retailers and chipmakers "13 Weeks Ended / 52 Weeks Ended". The
+#: reconciliation gates judge the numbers; these only decide which tables to read.
+_QUARTER_COLUMN = re.compile(
+    r"three\s+months\s+ended|quarters?\s+ended|(thirteen|13|fourteen|14)[\s-]+weeks\s+ended")
+_YEAR_COLUMN = re.compile(
+    r"year\s+ended|twelve\s+months\s+ended|(fifty[\s-]+(two|three)|52|53)[\s-]+weeks\s+ended")
+
+_MONTHS = ("january february march april may june july august september "
+           "october november december").split()
+
+
+def _names_period_end(header_text: str, fy_end: str) -> bool:
+    """Whether a table's header names this fiscal year end.
+
+    Month-and-day and the year are checked separately, not as one string.
+    Releases routinely split them across header rows — "Three Months Ended
+    December 31," above a row of "2025 | 2024" — and a literal "December 31,
+    2025" match refused NVIDIA, Meta, Marvell, CoreWeave and DoorDash, every one
+    of which reconciles to a single unambiguous figure. The month may be spelled
+    out or abbreviated; spacing and punctuation are ignored.
+    """
+    d = date.fromisoformat(fy_end)
+    flat = re.sub(r"[^a-z0-9]", "", header_text.lower())
+    month = _MONTHS[d.month - 1]
+    names_day = f"{month}{d.day}" in flat or f"{month[:3]}{d.day}" in flat
+    return names_day and str(d.year) in flat
+
+
+def candidates(tables: list[list[list[str]]], field_name: str,
+               fy_end: str | None = None) -> list[tuple[float, float]]:
+    """Every (quarter, year) pairing of the figures printed for `field_name`.
+
+    No column layout is assumed. ServiceNow prints quarter, prior quarter, year,
+    prior year; Netflix prints three quarters and then two years, in thousands.
+    Guessing positions accepted neither. Instead every ordered pair of printed
+    figures is offered and the reconciliation gates decide — a pairing survives
+    only if its year figure is the 10-K's annual and its quarter figure completes
+    the filed Q1-Q3 to that year. Every candidate is a number the filing prints.
+
+    Tables must print a three-month column, a twelve-month column and, when
+    `fy_end` is given, name that date in their header.
+    """
+    pattern = FIELD_LABELS[field_name]
+    out: list[tuple[float, float]] = []
+    for t in tables:
+        header = " ".join(" ".join(r) for r in t[:4])
+        flat = header.lower()
+        if not (_QUARTER_COLUMN.search(flat) and _YEAR_COLUMN.search(flat)):
+            continue
+        if fy_end and not _names_period_end(header, fy_end):
+            continue
+        for row in t:
+            if not pattern.match(_label(row)):
+                continue
+            n = _numbers(row)
+            if len(n) < 2:
+                continue
+            out.extend((n[i], n[j]) for i in range(len(n)) for j in range(len(n)) if i != j)
+    return out
+
+
+# ----------------------------------------------------------------------- reconciliation
+
+@dataclass
+class Gap:
+    """One fiscal year missing its filed fourth quarter, for one field."""
+    symbol: str
+    cik: int
+    field: str
+    fy_end: str
+    fy: int
+    annual: float
+    q123: float
+
+
+@dataclass
+class Outcome:
+    accepted: list[dict] = field(default_factory=list)
+    rejected: dict[str, int] = field(default_factory=dict)
+
+    def reject(self, why: str) -> None:
+        self.rejected[why] = self.rejected.get(why, 0) + 1
+
+
+def _tolerance(scale: float, annual: float) -> float:
+    # Four figures each rounded to the table's printed unit, and very little
+    # else. A release that disagrees with its own 10-K by more than rounding has
+    # been restated or reclassified since, and that figure is not the one we
+    # want — it is rejected rather than accepted as close enough.
+    return max(2.5 * scale, 0.0005 * abs(annual))
+
+
+def reconcile(pairs: list[tuple[float, float]], gap: Gap) -> tuple[float, float] | None:
+    """The single (Q4 value, scale) both gates accept, or None.
+
+    Returns None — rather than the first match — when two different Q4 values
+    both reconcile, because that means the table is ambiguous and choosing one
+    would be a guess.
+    """
+    accepted: set[tuple[float, float]] = set()
+    for q, y in pairs:
+        for scale in SCALES:
+            tol = _tolerance(scale, gap.annual)
+            if abs(y * scale - gap.annual) > tol:
+                continue                              # gate 1: the year column
+            if abs(gap.q123 + q * scale - gap.annual) > tol:
+                continue                              # gate 2: the quarters sum
+            accepted.add((round(q * scale, 2), scale))
+    values = {v for v, _ in accepted}
+    if len(values) != 1:
+        return None
+    return next(iter(accepted))
+
+
+# ----------------------------------------------------------------------------- gaps
+
+def find_gaps(ch, symbols: list[str] | None, years: int) -> list[Gap]:
+    """Fiscal years with a filed annual and filed Q1-Q3 but no filed Q4."""
+    since = (date.today() - timedelta(days=365 * years + 120)).isoformat()
+    where = "AND symbol IN %(syms)s" if symbols else ""
+    rows = ch.query(
+        f"""
+        SELECT symbol, cik, field, toString(period_end), period_type, fy, value
+        FROM financials_std FINAL
+        WHERE field IN %(fields)s AND period_end >= %(since)s {where}
+        """,
+        parameters={"fields": list(FIELD_LABELS), "since": since,
+                    "syms": symbols or []},
+    ).result_rows
+    by: dict[tuple, dict] = {}
+    for sym, cik, fld, end, ptype, fy, value in rows:
+        g = by.setdefault((sym, cik, fld), {"annual": {}, "quarterly": {}})
+        g.setdefault(ptype, {})[end] = (value, fy)
+
+    gaps: list[Gap] = []
+    for (sym, cik, fld), g in by.items():
+        quarters = g.get("quarterly", {})
+        for end, (annual, fy) in g.get("annual", {}).items():
+            if end in quarters:
+                continue
+            e = date.fromisoformat(end)
+            within = [v for q, (v, _) in quarters.items()
+                      if e - timedelta(days=365) < date.fromisoformat(q) < e]
+            if len(within) == 3:
+                gaps.append(Gap(sym, int(cik), fld, end, int(fy or e.year),
+                                float(annual), float(sum(within))))
+    return gaps
+
+
+# -------------------------------------------------------------------------- network
+
+def _release_filing(cik: int, fy_end: str) -> dict | None:
+    """The earliest Item 2.02 8-K filed within the window after `fy_end`."""
+    subs = sec.submissions(str(cik))
+    r = subs.get("filings", {}).get("recent", {})
+    end = date.fromisoformat(fy_end)
+    best = None
+    for i, form in enumerate(r.get("form", [])):
+        if form not in ("8-K", "8-K/A"):
+            continue
+        if "2.02" not in (r.get("items") or [""] * (i + 1))[i]:
+            continue
+        filed = date.fromisoformat(r["filingDate"][i])
+        if not (end < filed <= end + timedelta(days=RELEASE_WINDOW_DAYS)):
+            continue
+        if best is None or filed < best["filed"]:
+            best = {"filed": filed, "accession": r["accessionNumber"][i]}
+    return best
+
+
+_ROW = re.compile(r"<tr[^>]*>(.*?)</tr>", re.I | re.S)
+_CELL = re.compile(r"<td[^>]*>(.*?)</td>", re.I | re.S)
+_HREF = re.compile(r'href="([^"]+)"', re.I)
+
+
+def exhibit_href(index_html: str) -> str | None:
+    """The EX-99.1 document link from a filing index page, or None.
+
+    Matched one ROW at a time. A single pattern spanning the whole table matched
+    lazily from the first row's link to the first "EX-99.1" anywhere below it —
+    so it returned the 8-K cover's inline-XBRL viewer, every figure parsed from
+    that page failed reconciliation, and 185 of 185 basket gaps were rejected.
+    The gates did their job; the lookup handed them the wrong document.
+    """
+    for row in _ROW.findall(index_html):
+        cells = [re.sub(r"<[^>]+>", "", c).strip() for c in _CELL.findall(row)]
+        if not any(c.upper() == "EX-99.1" for c in cells):
+            continue
+        m = _HREF.search(row)
+        if not m:
+            return None
+        href = m.group(1)
+        # The index links through the inline-XBRL viewer for some documents.
+        href = re.sub(r"^/ix\?doc=", "", href)
+        return href if href.startswith("http") else f"https://www.sec.gov{href}"
+    return None
+
+
+def _exhibit_url(cik: int, accession: str) -> str | None:
+    nodash = accession.replace("-", "")
+    return exhibit_href(sec.get_text(
+        f"https://www.sec.gov/Archives/edgar/data/{cik}/{nodash}/{accession}-index.htm"))
+
+
+# ----------------------------------------------------------------------------- run
+
+def run(ch, symbols: list[str] | None, years: int, data_dir: str | Path,
+        as_of: str) -> Outcome:
+    gaps = find_gaps(ch, symbols, years)
+    outcome = Outcome()
+    root = Path(data_dir)
+    bronze = root / "bronze" / "edgar" / "earnings_release" / f"dt={as_of}"
+    bronze.mkdir(parents=True, exist_ok=True)
+
+    by_year: dict[tuple[int, str], list[Gap]] = {}
+    for g in gaps:
+        by_year.setdefault((g.cik, g.fy_end), []).append(g)
+
+    for (cik, fy_end), year_gaps in by_year.items():
+        try:
+            filing = _release_filing(cik, fy_end)
+        except Exception:  # noqa: BLE001 - one filer's lookup must not stop the run
+            outcome.reject("submissions lookup failed"); continue
+        if not filing:
+            for _ in year_gaps:
+                outcome.reject("no earnings 8-K in window")
+            continue
+        cached = bronze / f"{cik}-{filing['accession']}.htm"
+        try:
+            if cached.exists():
+                html_text = cached.read_text(errors="ignore")
+            else:
+                url = _exhibit_url(cik, filing["accession"])
+                if not url:
+                    for _ in year_gaps:
+                        outcome.reject("no EX-99.1 exhibit")
+                    continue
+                html_text = sec.get_text(url)
+                cached.write_text(html_text)
+        except Exception:  # noqa: BLE001
+            outcome.reject("exhibit fetch failed"); continue
+
+        tables = parse_tables(html_text)
+        for g in year_gaps:
+            got = reconcile(candidates(tables, g.field, g.fy_end), g)
+            if got is None:
+                outcome.reject(f"{g.field}: not reconciled")
+                continue
+            value, _scale = got
+            outcome.accepted.append({
+                "cik": g.cik, "symbol": g.symbol, "field": g.field,
+                "statement": "income", "period_end": g.fy_end,
+                "period_type": "quarterly", "fy": g.fy, "fp": "Q4",
+                "filed": filing["filed"].isoformat(), "value": value,
+                "tag": f"8-K:EX-99.1:{filing['accession']}", "tag_rank": 0,
+            })
+    return outcome
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--symbols", default="")
+    ap.add_argument("--years", type=int, default=3)
+    args = ap.parse_args()
+
+    import polars as pl
+    from src.cli import _ch_client
+    from src.load import clickhouse
+
+    ch = _ch_client()
+    as_of = date.today().isoformat()
+    data_dir = os.environ.get("DATA_DIR", "./data")
+    syms = [s.strip().upper() for s in args.symbols.split(",") if s.strip()] or None
+    out = run(ch, syms, args.years, data_dir, as_of)
+
+    print(f"[earnings_release] accepted {len(out.accepted)}", flush=True)
+    for why, n in sorted(out.rejected.items(), key=lambda x: -x[1]):
+        print(f"[earnings_release]   rejected {n:>5}  {why}", flush=True)
+    if out.accepted:
+        part = f"{as_of}-earnings"
+        outdir = Path(data_dir) / "silver" / "financials_std" / f"dt={part}"
+        outdir.mkdir(parents=True, exist_ok=True)
+        # One file per run, never overwritten. Runs are cumulative in ClickHouse —
+        # each fills gaps, so the next finds only what is left — and silver must
+        # accumulate the same way. A fixed filename kept only the latest run:
+        # silver held 34 rows while ClickHouse held 90, and a rebuild from silver
+        # (the documented recovery path) would have lost the other 56.
+        from datetime import datetime
+        stamp = datetime.now().strftime("%H%M%S")
+        written = outdir / f"part-earnings-{stamp}.parquet"
+        pl.DataFrame(out.accepted).write_parquet(written)
+        # Reloads every run's file in the partition; earlier rows re-insert on
+        # identical keys and collapse, so this is idempotent.
+        loaded = clickhouse.load(ch, "financials_std", part)
+        print(f"[earnings_release] loaded {loaded} rows", flush=True)
+        print(json.dumps(out.accepted[:6], indent=1, default=str), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

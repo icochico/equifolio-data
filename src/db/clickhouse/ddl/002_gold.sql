@@ -14,7 +14,14 @@ CREATE TABLE IF NOT EXISTS financials_std (
     map_version  LowCardinality(String),
     ingested_at  DateTime DEFAULT now()
 ) ENGINE = ReplacingMergeTree(ingested_at)
-ORDER BY (symbol, statement, period_end, field, filed)
+-- `period_type` is part of the key, and must be. A 10-K carries the fourth
+-- quarter and the full year as two facts sharing one period end and one filing
+-- date; keyed without it, the ReplacingMergeTree treats them as versions of the
+-- same row and keeps one. 6,512 such pairs appeared in the first 2,500 filers
+-- alone once quarters were classified by duration rather than by `fp`.
+-- Changing a sort key needs a rebuild, not an ALTER: drop the table, re-apply
+-- DDL and reload from silver (`rebuild-clickhouse`).
+ORDER BY (symbol, statement, period_end, period_type, field, filed)
 PARTITION BY toYYYYMM(period_end);
 
 CREATE TABLE IF NOT EXISTS shares_outstanding (

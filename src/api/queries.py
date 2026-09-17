@@ -41,10 +41,19 @@ def statements(symbol: str, statement: str, period_type: str,
     if since:
         floor = " AND period_end >= {since:Date}"
         params["since"] = since
-    sql = ("SELECT period_end, field, value FROM financials_std FINAL "
+    # One value per period and field: the one from the most recent filing.
+    #
+    # financials_std deliberately keeps every filing's version of a figure —
+    # Broadcom's quarter to 2025-08-03 sits there twice, from its own 10-Q and
+    # from the comparative column of the 10-Q a year later — because that is
+    # what point-in-time history needs. But a statement is a statement: serving
+    # both returned 8,200 period-field pairs twice across the platform, left each
+    # consumer to pick one, and where a later filing restated the number, the
+    # pick was whichever row happened to arrive last.
+    sql = ("SELECT period_end, field, argMax(value, filed) AS value FROM financials_std FINAL "
            "WHERE symbol = {symbol:String} AND statement = {statement:String} "
            "AND period_type = {ptype:String}"
-           f"{floor} ORDER BY period_end DESC, field")
+           f"{floor} GROUP BY period_end, field ORDER BY period_end DESC, field")
     return sql, params
 
 
