@@ -112,3 +112,41 @@ def test_shared_budget_spaces_requests_across_processes():
     a.set(pause, (t[0] + 5) * 1_000_000 + t[1])
     assert sa(keys=[key, pause], args=[100_000]) >= 4_900_000
     a.delete(key, pause)
+
+
+def test_s3_access_denied_is_not_found_not_a_rate_limit(monkeypatch):
+    """A missing Archives key (a holiday's daily index) comes back 403
+    AccessDenied from S3. It must read as 404: no retries, no shared pause."""
+    import gzip
+    import io
+
+    monkeypatch.setattr(sec, "_throttle", lambda: None)
+    paused = []
+    monkeypatch.setattr(sec, "_signal_limit", lambda: paused.append(1))
+    calls = {"n": 0}
+    body = gzip.compress(b"<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>")
+
+    def fake_open(req, timeout=30):
+        calls["n"] += 1
+        raise urllib.error.HTTPError("u", 403, "Forbidden", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(sec.urllib.request, "urlopen", fake_open)
+    with pytest.raises(urllib.error.HTTPError) as ei:
+        sec._get("https://www.sec.gov/Archives/edgar/daily-index/2024/QTR4/form.20241225.idx")
+    assert ei.value.code == 404 and calls["n"] == 1 and not paused
+
+
+def test_the_rate_limit_page_still_pauses(monkeypatch):
+    import io
+
+    monkeypatch.setattr(sec, "_throttle", lambda: None)
+    monkeypatch.setattr(sec.time, "sleep", lambda s: None)
+    paused = []
+    monkeypatch.setattr(sec, "_signal_limit", lambda: paused.append(1))
+    page = b"<html>Your Request Rate Threshold Exceeded</html>"
+    monkeypatch.setattr(sec.urllib.request, "urlopen",
+                        lambda req, timeout=30: (_ for _ in ()).throw(
+                            urllib.error.HTTPError("u", 403, "Forbidden", {}, io.BytesIO(page))))
+    with pytest.raises(urllib.error.HTTPError):
+        sec._get("https://x")
+    assert paused

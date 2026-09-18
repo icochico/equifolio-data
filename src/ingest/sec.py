@@ -134,6 +134,23 @@ def _retry_delay(err: urllib.error.HTTPError, attempt: int) -> float:
     return _backoff(attempt)
 
 
+def _is_missing_object(err: urllib.error.HTTPError) -> bool:
+    """Whether a 403 is S3's AccessDenied for a missing key rather than the SEC's
+    rate-limit page ("Request Rate Threshold Exceeded")."""
+    import gzip
+
+    try:
+        body = err.read() or b""
+    except Exception:  # noqa: BLE001
+        return False
+    if body[:2] == b"\x1f\x8b":
+        try:
+            body = gzip.decompress(body)
+        except OSError:
+            return False
+    return b"AccessDenied" in body and b"Threshold" not in body
+
+
 def _get(url: str) -> bytes:
     ua = os.environ.get("SEC_USER_AGENT", UA)
     req = urllib.request.Request(url, headers={"User-Agent": ua})
@@ -143,6 +160,12 @@ def _get(url: str) -> bytes:
             with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310 (trusted host)
                 return r.read()
         except urllib.error.HTTPError as e:
+            if e.code == 403 and _is_missing_object(e):
+                # The Archives are served from S3, which answers a key that does
+                # not exist (a holiday's daily index) with 403 AccessDenied, not
+                # 404. That is "not found", not "slow down": no retry, no pause.
+                raise urllib.error.HTTPError(e.url, 404, "Not Found (S3 AccessDenied)",
+                                             e.headers, None) from e
             if e.code in (403, 429):
                 _signal_limit()
             if e.code in _RETRY_STATUS and attempt < _MAX_RETRIES:
