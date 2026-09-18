@@ -64,6 +64,23 @@ def fetch_daily_index(d: date) -> list[dict]:
     return parse_daily_index(text)
 
 
+def fetch_daily_index_strict(d: date) -> list[dict] | None:
+    """Like `fetch_daily_index`, but a failure is `None`, not `[]`.
+
+    Only a 404 means "nothing was filed" (weekends, holidays, a day not yet
+    published). A caller deciding what to SKIP must not read an outage as an
+    empty day."""
+    import urllib.error
+
+    try:
+        text = sec.get_text(_index_url(d))
+    except urllib.error.HTTPError as e:
+        return [] if e.code == 404 else None
+    except Exception:  # noqa: BLE001
+        return None
+    return parse_daily_index(text)
+
+
 def filings_for(d: date, forms: set[str]) -> list[dict]:
     """Filings on `d` whose form is one of `forms` (exact match, case-insensitive)."""
     want = {f.upper() for f in forms}

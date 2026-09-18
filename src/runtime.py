@@ -53,13 +53,60 @@ def _fx():
         return None
 
 
+#: Beyond this gap since the last good run, the daily indexes are not worth
+#: walking: the full scan is the safer read.
+_INCREMENTAL_MAX_DAYS = 14
+
+
+def _only_changed_filers(pg_conn, symbols: list[dict], as_of: str) -> list[dict]:
+    """Narrow the nightly companyfacts sweep to filers the EDGAR daily index
+    shows filing since the last successful run.
+
+    The sweep used to request companyfacts for every symbol (~10,000 requests,
+    ~17 GB) and discard the unchanged ones afterwards. Sundays, a first run, a
+    long gap, or an unreadable index all fall back to the full list, so a form
+    outside `XBRL_FORMS` is still picked up within a week."""
+    from datetime import date, timedelta
+
+    from src.db import pg
+    from src.ingest.edgar import changed_ciks
+
+    today = date.fromisoformat(as_of)
+    if today.weekday() == 6 or os.environ.get("EDGAR_FULL_SCAN") == "1":
+        print("[edgar] weekly full scan", flush=True)
+        return symbols
+    last = pg.last_success_map(pg_conn).get("ingest:edgar")
+    if last is None:
+        return symbols
+    since = last.date() - timedelta(days=1)       # overlap: the index is cut nightly
+    if (today - since).days > _INCREMENTAL_MAX_DAYS:
+        return symbols
+    ciks = changed_ciks(since, today)
+    if ciks is None:
+        print("[edgar] daily index unreadable; full scan", flush=True)
+        return symbols
+    narrowed = [s for s in symbols if str(s["cik"]).zfill(10) in ciks]
+    print(f"[edgar] incremental since {since}: {len(narrowed):,} of {len(symbols):,} "
+          f"symbols filed", flush=True)
+    return narrowed
+
+
 def _ingest_edgar(pg_conn, as_of: str) -> int:
     from src.db import pg
     from src.ingest.edgar import ingest_fundamentals
 
     symbols = pg.all_symbols(pg_conn)          # ticker + cik
     state = pg.ingest_state_map(pg_conn)       # last-filed watermark per symbol
-    rows, changed, new_state = ingest_fundamentals(symbols, as_of, state, fx=_fx())
+    narrowed = _only_changed_filers(pg_conn, symbols, as_of)
+    fetch = None
+    if len(narrowed) == len(symbols) and os.environ.get("EDGAR_BULK", "1") == "1":
+        # A full scan reads the nightly bulk archive: one request, not ~10,000.
+        from src.ingest.edgar import bulk_companyfacts
+        try:
+            fetch = bulk_companyfacts()
+        except Exception as exc:  # noqa: BLE001 - fall back to the per-company API
+            print(f"[edgar] bulk archive unavailable, per-company fetch: {exc}", flush=True)
+    rows, changed, new_state = ingest_fundamentals(narrowed, as_of, state, fx=_fx(), fetch=fetch)
     pg.set_ingest_state(pg_conn, list(new_state.items()))
     return rows
 

@@ -8,7 +8,7 @@ polars is imported lazily (only at parse/write) so the module stays import-light
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -48,9 +48,89 @@ class EdgarFundamentalsScraper(BaseScraper):
         return pl.DataFrame(rows)
 
 
+#: Forms whose filing can change a company's XBRL companyfacts: periodic
+#: reports, their amendments, and registration statements that carry audited
+#: financials. 8-K is left out: its XBRL is the cover page, and earnings
+#: releases are ingested separately (`earnings_release`).
+XBRL_FORMS = frozenset(
+    f"{base}{amend}"
+    for base in ("10-K", "10-Q", "10-KT", "10-QT", "20-F", "40-F", "6-K",
+                 "S-1", "S-4", "F-1", "F-4")
+    for amend in ("", "/A")
+)
+
+
+def changed_ciks(since: date, until: date, fetch=None) -> set[str] | None:
+    """CIKs (zero-padded) that filed an XBRL-bearing form in [since, until].
+
+    One daily-index request per day instead of one companyfacts request per
+    company: a nightly run then fetches the few hundred filers that changed
+    rather than all ~10,000. Returns `None` when any day's index cannot be read,
+    so the caller falls back to the full scan instead of skipping filers."""
+    from datetime import timedelta
+
+    from src.ingest import daily_index
+
+    fetch = fetch or daily_index.fetch_daily_index_strict
+    out: set[str] = set()
+    d = since
+    while d <= until:
+        rows = fetch(d)
+        if rows is None:
+            return None
+        out.update(r["cik"].zfill(10) for r in rows if r["form"].upper() in XBRL_FORMS)
+        d += timedelta(days=1)
+    return out
+
+
+BULK_COMPANYFACTS_URL = "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip"
+
+
+def bulk_companyfacts(data_dir=None, max_age_hours: float = 20.0):
+    """The SEC's nightly companyfacts archive, downloaded once and reused.
+
+    Every company's companyfacts in one file (~1.3 GB): one request where the
+    per-company API takes ~10,000. Streamed to disk rather than read into memory.
+    Returns a `fetch(cik) -> dict` reading members from the archive, raising
+    KeyError for a CIK the archive does not carry (the caller skips it, exactly
+    as it skips a failed API fetch)."""
+    import os
+    import shutil
+    import time
+    import urllib.request
+    import zipfile
+
+    from src.ingest import sec
+
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data")) / "bulk"
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / "companyfacts.zip"
+    fresh = path.exists() and time.time() - path.stat().st_mtime < max_age_hours * 3600
+    if not fresh:
+        tmp = path.with_suffix(".zip.part")
+        sec._throttle()
+        req = urllib.request.Request(BULK_COMPANYFACTS_URL,
+                                     headers={"User-Agent": os.environ.get("SEC_USER_AGENT", sec.UA)})
+        with urllib.request.urlopen(req, timeout=600) as r, open(tmp, "wb") as out:  # noqa: S310
+            shutil.copyfileobj(r, out, length=1 << 20)
+        tmp.replace(path)
+        print(f"[edgar] bulk companyfacts downloaded ({path.stat().st_size / 1e9:.2f} GB)", flush=True)
+    archive = zipfile.ZipFile(path)
+    members = set(archive.namelist())
+
+    def fetch(cik: str) -> dict:
+        name = f"CIK{str(cik).zfill(10)}.json"
+        if name not in members:
+            raise KeyError(name)
+        return json.loads(archive.read(name))
+
+    return fetch
+
+
 def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] | None = None,
                         data_dir=None, chunk_size: int = 250, keep_bronze: bool = True,
-                        full_rebuild: bool = False, fx=None) -> tuple[int, list[str], dict[str, str]]:
+                        full_rebuild: bool = False, fx=None,
+                        fetch=None) -> tuple[int, list[str], dict[str, str]]:
     """Batch EDGAR ingest -> financials_std silver partition.
 
     `fx` translates foreign filers into USD; without it they are skipped rather
@@ -106,7 +186,7 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
         cik = str(s["cik"]).zfill(10)
         tkr = str(s["ticker"]).upper()
         try:
-            cf = normalize._fetch(cik)
+            cf = (fetch or normalize._fetch)(cik)
         except Exception:  # noqa: BLE001 - one company's fetch failure isn't fatal
             continue
         std = normalize.standardize_company(cf, fx=fx)

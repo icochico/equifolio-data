@@ -1,7 +1,9 @@
 """Shared SEC EDGAR helpers: submissions index + document URLs.
 
 All SEC HTTP goes through `_get`, which enforces SEC's fair-access policy — a
-descriptive User-Agent, a process-global throttle (≤ ~10 req/s), and retry with
+descriptive User-Agent, a host-wide throttle shared through Redis (so every
+process together stays under 10 req/s; process-local when Redis is absent), a
+shared stand-down when the SEC answers 403/429, and retry with
 exponential backoff on transient failures (429/403/5xx/timeouts, honoring
 `Retry-After`). This keeps market-wide ownership + universe runs from being
 rate-limited or IP-blocked. Stdlib only.
@@ -18,24 +20,106 @@ import urllib.request
 
 UA = os.environ.get("SEC_USER_AGENT", "findata/0.1 (contact: dev@example.com)")
 
-# SEC asks for <= 10 requests/second. Default ~9/s leaves headroom.
-_MIN_INTERVAL = float(os.environ.get("SEC_MIN_INTERVAL", "0.11"))
+# SEC's fair-access limit is 10 requests/second PER IP, not per process. Every
+# findata process on this host (the scheduler, the API, a hand-run backfill)
+# draws on one budget, and the stock-comparison app claims 2/s of the same IP.
+# Default 7/s leaves that headroom. SEC_MIN_INTERVAL still overrides directly.
+_RATE = float(os.environ.get("SEC_RATE_PER_SEC", "7"))
+_MIN_INTERVAL = float(os.environ.get("SEC_MIN_INTERVAL", str(1.0 / _RATE)))
 _MAX_RETRIES = int(os.environ.get("SEC_MAX_RETRIES", "4"))
 _RETRY_STATUS = {403, 429, 500, 502, 503, 504}
+#: How long every process stands down after the SEC says "slow down".
+_PAUSE_ON_LIMIT = float(os.environ.get("SEC_PAUSE_SECONDS", "60"))
 
 _lock = threading.Lock()
 _last_request = 0.0
 
+_SLOT_KEY = "sec:next_slot_us"
+_PAUSE_KEY = "sec:pause_until_us"
 
-def _throttle() -> None:
-    """Block until at least _MIN_INTERVAL has passed since the last request
-    (process-global, so the whole run shares one SEC budget)."""
+# Reserve the next request slot atomically, on Redis's clock, so processes on
+# different hosts or containers cannot drift against each other. Returns the
+# microseconds the caller must wait: the later of the next free slot and any
+# shared pause.
+_RESERVE = """
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000000 + tonumber(t[2])
+local nxt = tonumber(redis.call('GET', KEYS[1]) or '0')
+local pause = tonumber(redis.call('GET', KEYS[2]) or '0')
+if nxt < now then nxt = now end
+if nxt < pause then nxt = pause end
+redis.call('SET', KEYS[1], nxt + tonumber(ARGV[1]), 'PX', 120000)
+return nxt - now
+"""
+
+_redis_client = None
+_redis_failed_at = 0.0
+_reserve_script = None
+
+
+def _shared():
+    """The Redis client behind the shared budget, or None to fall back to the
+    process-local throttle. A failed connection is retried after a minute, not
+    on every request."""
+    global _redis_client, _redis_failed_at, _reserve_script
+    url = os.environ.get("REDIS_URL")
+    if not url or os.environ.get("SEC_SHARED_THROTTLE", "1") == "0":
+        return None
+    if _redis_client is None:
+        if time.monotonic() - _redis_failed_at < 60 and _redis_failed_at:
+            return None
+        try:
+            import redis
+
+            client = redis.from_url(url, socket_timeout=2, socket_connect_timeout=2)
+            client.ping()
+            _redis_client = client
+            _reserve_script = client.register_script(_RESERVE)
+        except Exception:  # noqa: BLE001 - no Redis means local throttling, not failure
+            _redis_failed_at = time.monotonic()
+            return None
+    return _redis_client
+
+
+def _throttle_local() -> None:
+    """Block until at least _MIN_INTERVAL has passed since this process's last request."""
     global _last_request
     with _lock:
         wait = _MIN_INTERVAL - (time.monotonic() - _last_request)
         if wait > 0:
             time.sleep(wait)
         _last_request = time.monotonic()
+
+
+def _throttle() -> None:
+    """Wait for this request's slot in the host-wide SEC budget."""
+    global _redis_client
+    client = _shared()
+    if client is None:
+        _throttle_local()
+        return
+    try:
+        wait_us = _reserve_script(keys=[_SLOT_KEY, _PAUSE_KEY], args=[int(_MIN_INTERVAL * 1e6)],
+                                  client=client)
+    except Exception:  # noqa: BLE001 - Redis went away mid-run
+        _redis_client = None
+        _throttle_local()
+        return
+    if wait_us > 0:
+        time.sleep(wait_us / 1e6)
+
+
+def _signal_limit() -> None:
+    """Tell every process to stand down: the SEC answered 403/429."""
+    client = _shared()
+    if client is None:
+        return
+    try:
+        t = client.time()
+        until = (t[0] + _PAUSE_ON_LIMIT) * 1_000_000 + t[1]
+        client.set(_PAUSE_KEY, int(until), px=int(_PAUSE_ON_LIMIT * 1000) + 5000)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _backoff(attempt: int) -> float:
@@ -59,6 +143,8 @@ def _get(url: str) -> bytes:
             with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310 (trusted host)
                 return r.read()
         except urllib.error.HTTPError as e:
+            if e.code in (403, 429):
+                _signal_limit()
             if e.code in _RETRY_STATUS and attempt < _MAX_RETRIES:
                 time.sleep(_retry_delay(e, attempt))
                 continue

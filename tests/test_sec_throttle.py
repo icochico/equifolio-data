@@ -25,6 +25,7 @@ def test_retry_delay_honors_retry_after():
 def test_throttle_enforces_min_interval(monkeypatch):
     slept = []
     clock = [100.0]
+    monkeypatch.delenv("REDIS_URL", raising=False)       # process-local path
     monkeypatch.setattr(sec.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(sec.time, "sleep", lambda s: slept.append(s))
     monkeypatch.setattr(sec, "_last_request", 100.0)      # last call "just happened"
@@ -77,3 +78,37 @@ def test_get_does_not_retry_client_errors(monkeypatch):
     with pytest.raises(urllib.error.HTTPError):
         sec._get("https://x")
     assert calls["n"] == 1              # tried once, no retry
+
+
+def test_default_budget_leaves_headroom_under_the_per_ip_limit():
+    # The SEC's 10/s is per IP and shared with the stock-comparison app (2/s).
+    assert sec._MIN_INTERVAL >= 1 / 8
+
+
+def test_shared_budget_spaces_requests_across_processes():
+    """Two independent clients reserving slots from one Redis are spaced by the
+    interval between them, not each within itself."""
+    import os
+
+    url = os.environ.get("REDIS_URL", "redis://localhost:6379/15")
+    redis = pytest.importorskip("redis")
+    try:
+        a = redis.from_url(url, socket_connect_timeout=1)
+        a.ping()
+    except Exception:
+        pytest.skip("no Redis")
+    b = redis.from_url(url)
+    key, pause = "test:sec:slot", "test:sec:pause"
+    a.delete(key, pause)
+    sa, sb = a.register_script(sec._RESERVE), b.register_script(sec._RESERVE)
+    waits = [sa(keys=[key, pause], args=[100_000]) if i % 2 == 0
+             else sb(keys=[key, pause], args=[100_000]) for i in range(6)]
+    # Back-to-back reservations queue at 100ms spacing regardless of client.
+    assert waits[0] <= 5_000
+    for prev, nxt in zip(waits, waits[1:]):
+        assert 90_000 <= nxt - prev <= 110_000
+    # A shared pause pushes every caller past it.
+    t = a.time()
+    a.set(pause, (t[0] + 5) * 1_000_000 + t[1])
+    assert sa(keys=[key, pause], args=[100_000]) >= 4_900_000
+    a.delete(key, pause)
