@@ -388,9 +388,19 @@ EXECUTORS.update({
 # these executors ignore all three: a three-symbol batch recomputed ~1,900
 # symbols on a full daily grid, producing 13.5M rows and exhausting the server.
 # Every relation a metric reads must go through the view that scopes it.
+#
+# One snapshot per filing date, the latest period it reports. A 20-F or a
+# first 10-K lands several fiscal years under one `filed` date, and an ASOF
+# join over tied keys picks among them arbitrarily: Nebius's 2026 20-F carries
+# FY2023-FY2025, and its P/S read 3,926x off FY2023's $9.8m of revenue on one
+# date and 848x off FY2024's on the next, against $530m for FY2025.
 _VAL_FROM = (
     "FROM prices AS p\n"
-    "ASOF LEFT JOIN fundamentals_snapshot AS f\n"
+    "ASOF LEFT JOIN (\n"
+    "    SELECT * FROM fundamentals_snapshot\n"
+    "    ORDER BY symbol, filed, period_end DESC\n"
+    "    LIMIT 1 BY symbol, filed\n"
+    ") AS f\n"
     "  ON p.symbol = f.symbol AND p.dt >= f.filed"
 )
 _MC = "(p.close * f.shares_outstanding)"       # market cap

@@ -14,8 +14,16 @@ def test_all_tier2_render_with_asof_lookahead_guard() -> None:
     for mid in TIER2:
         sql = E.render(mid)
         assert f"AS {mid}" in sql
-        assert "ASOF LEFT JOIN fundamentals_snapshot" in sql
+        assert "ASOF LEFT JOIN (" in sql and "FROM fundamentals_snapshot" in sql
         assert "p.dt >= f.filed" in sql  # only fundamentals known by the price date
+
+
+def test_a_filing_date_resolves_to_its_latest_period() -> None:
+    # Several fiscal years filed on one date (a 20-F's comparatives) must not
+    # tie in the ASOF join: the latest period reported on that date wins.
+    sql = E.render("price_to_sales")
+    assert "ORDER BY symbol, filed, period_end DESC" in sql
+    assert "LIMIT 1 BY symbol, filed" in sql
 
 
 def test_pe_guards_negative_earnings() -> None:
