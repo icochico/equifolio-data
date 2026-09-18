@@ -528,7 +528,10 @@ def profile(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends
         sql = ("SELECT symbol, cik, name, sic, industry, sector, exchange, "
                "       fiscal_year_end, hq_city, hq_state, hq_street, hq_zip, "
                "       phone, state_of_incorporation, entity_type "
-               "FROM company_profiles WHERE symbol = %(symbol)s LIMIT 1")
+               # ReplacingMergeTree: until a merge runs, a re-ingested company
+               # has two rows, and only the newest is current.
+               "FROM company_profiles WHERE symbol = %(symbol)s "
+               "ORDER BY ingested_at DESC LIMIT 1")
         rows = _rows(client, sql, {"symbol": sym})
         if not rows:
             return models.ProfileResponse(symbol=sym).model_dump()
