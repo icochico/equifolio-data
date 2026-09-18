@@ -203,7 +203,7 @@ _SNAP_Q_FIELDS = ["shares_diluted", "debt_current", "debt_noncurrent", "cash_and
                   "dividends_paid", "net_income"]
 
 
-def _fundamentals_snapshot_sql() -> str:
+def _quarterly_snapshot_sql() -> str:
     q_cols = ",\n".join(f"    anyIfOrNull(v, field = '{f}') AS {f}" for f in _SNAP_Q_FIELDS)
     # A trailing-twelve-month figure requires FOUR quarters. `ROWS BETWEEN 3
     # PRECEDING` does not enforce that — at the start of a company's history the
@@ -284,6 +284,70 @@ def _fundamentals_snapshot_sql() -> str:
         "WINDOW w4 AS (PARTITION BY symbol ORDER BY period_end "
         "ROWS BETWEEN 3 PRECEDING AND CURRENT ROW)"
     )
+
+
+
+
+def _annual_snapshot_sql(capable_sql: str) -> str:
+    """Snapshot rows from ANNUAL periods, for filers that have no quarterly series.
+
+    Foreign private issuers file a 20-F once a year and no 10-Q. With the
+    snapshot built from quarters alone they had no row at all, so no P/E, P/S or
+    EV multiple — Shell, Cameco, RELX and Kinross carried full statements and no
+    valuation. An annual figure needs no summing: it IS a trailing twelve months,
+    at its own period end. Nothing is derived; each TTM column is the filed year.
+
+    Eligibility is "the quarterly path yields no TTM", not "files no quarters".
+    Shell and Novartis publish some interim figures, but a 20-F carries no Q4,
+    so their quarters never form four consecutive ones: by the narrower rule they
+    were routed to the quarterly path and got no valuation from either. The two
+    paths stay disjoint, so a quarterly filer's TTM is never replaced by a stale
+    year. Visibility still keys on the ORIGINAL filing date.
+    """
+    a_cols = ",\n".join(f"    anyIfOrNull(v, field = '{f}') AS {f}" for f in _SNAP_Q_FIELDS)
+    ttm = ",\n".join(f"    ({expr}) AS {name}" for name, expr in _SNAP_TTM.items())
+    ttm += ",\n    if(shares_diluted > 0, net_income / shares_diluted, NULL) AS ttm_eps"
+    return (
+        "SELECT symbol, filed, period_end,\n"
+        "    shares_diluted AS shares_outstanding,\n"
+        "    (coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent)\n"
+        "       - cash_and_equivalents) AS net_debt,\n"
+        "    stockholders_equity, total_assets, total_liabilities, retained_earnings,\n"
+        "    (current_assets - current_liabilities) AS working_capital,\n"
+        f"{ttm}\n"
+        "FROM (\n"
+        "    SELECT symbol, period_end, min(field_filed) AS filed,\n"
+        f"{a_cols}\n"
+        "    FROM (\n"
+        "        SELECT symbol, period_end, field, argMax(value, filed) AS v, "
+        "min(filed) AS field_filed\n"
+        "        FROM financials_std WHERE period_type = 'annual'\n"
+        f"          AND symbol NOT IN ({capable_sql})\n"
+        "        GROUP BY symbol, period_end, field\n"
+        "    )\n"
+        "    GROUP BY symbol, period_end\n"
+        "    HAVING revenue IS NOT NULL OR operating_income IS NOT NULL "
+        "OR pretax_income IS NOT NULL\n"
+        ")"
+    )
+
+
+def _fundamentals_snapshot_sql() -> str:
+    """Quarterly filers from their four-quarter window; everyone whose quarters
+    never yield a TTM, from their filed years. Disjoint by construction."""
+    quarterly = _quarterly_snapshot_sql()
+    capable = (f"SELECT DISTINCT symbol FROM ({quarterly}) "
+               "WHERE ttm_revenue IS NOT NULL OR ttm_eps IS NOT NULL")
+    has_annual = ("SELECT DISTINCT symbol FROM financials_std WHERE period_type = 'annual' "
+                  "AND field IN ('revenue', 'operating_income', 'pretax_income')")
+    # A filer leaves the quarterly path ONLY if the annual path takes it — its
+    # quarters yield no TTM and it has filed years to use instead. Everyone else
+    # stays, TTM or not: a recent listing with two quarters still needs its
+    # market cap and book multiple, which need no trailing figure. Keeping only
+    # TTM-capable filers dropped 643 symbols, SpaceX among them.
+    return (f"SELECT * FROM ({quarterly})\n"
+            f"WHERE symbol IN ({capable}) OR symbol NOT IN ({has_annual})\n"
+            f"UNION ALL\n{_annual_snapshot_sql(capable)}")
 
 
 def _price_period_type() -> str:

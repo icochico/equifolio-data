@@ -261,7 +261,7 @@ def test_a_ttm_figure_requires_four_real_quarters():
     """
     from src.load import compute
 
-    sql = compute._fundamentals_snapshot_sql()
+    sql = compute._quarterly_snapshot_sql()
     for name in list(compute._SNAP_TTM) + ["ttm_eps"]:
         assert f"AS {name}" in sql
     # count() ignores NULLs, which is what makes the guard mean "four quarters
@@ -276,7 +276,7 @@ def test_every_ttm_column_is_guarded_not_just_eps():
     FCF and dividends were all exposed to the same partial-year arithmetic."""
     from src.load import compute
 
-    sql = compute._fundamentals_snapshot_sql()
+    sql = compute._quarterly_snapshot_sql()
     for name, expr in compute._SNAP_TTM.items():
         assert f"if(count({expr}) OVER w4 = 4 AND " in sql, name
         assert f"sum({expr}) OVER w4, NULL) AS {name}" in sql, name
@@ -288,7 +288,7 @@ def test_ttm_requires_four_consecutive_quarters_not_four_rows():
     Every TTM column must refuse a frame wider than three quarters back."""
     from src.load import compute
 
-    sql = compute._fundamentals_snapshot_sql()
+    sql = compute._quarterly_snapshot_sql()
     guard = "dateDiff('day', min(period_end) OVER w4, period_end) <= 300"
     assert sql.count(guard) == len(compute._SNAP_TTM) + 1
 
@@ -299,7 +299,7 @@ def test_ttm_eps_is_net_income_over_current_shares_not_summed_per_share():
     shares — so TTM EPS divides trailing net income by the current count."""
     from src.load import compute
 
-    sql = compute._fundamentals_snapshot_sql()
+    sql = compute._quarterly_snapshot_sql()
     assert "sum(net_income) OVER w4 / shares_diluted" in sql
     assert "sum(eps_diluted)" not in sql
     assert "net_income" in compute._SNAP_Q_FIELDS
@@ -364,3 +364,26 @@ def test_the_destination_is_merged_during_a_full_rebuild():
     # And a merge failure must not abort the rebuild.
     merge_src = inspect.getsource(compute._merge_destination)
     assert "except Exception" in merge_src
+
+
+def test_annual_only_filers_get_a_snapshot_from_their_filed_years():
+    """A 20-F filer has no quarters; its filed year IS a trailing twelve months.
+    Without this, Shell, Cameco and RELX had full statements and no valuation."""
+    from src.load import compute
+    sql = compute._annual_snapshot_sql("SELECT 1")
+    assert "period_type = 'annual'" in sql
+    assert "(revenue) AS ttm_revenue" in sql, "the filed year is used as-is, not summed"
+    assert "net_income / shares_diluted" in sql
+    assert "OVER w4" not in sql, "no window: nothing is summed on this path"
+    assert "min(filed)" in sql, "visibility keys on the original filing date"
+
+
+def test_paths_are_disjoint_and_routed_by_whether_quarters_yield_a_ttm():
+    """Eligibility is 'quarters yield no TTM', not 'files no quarters' — Shell
+    files interims but a 20-F has no Q4 — and a filer leaves the quarterly path
+    only when the annual path takes it, or recent listings lose their market cap."""
+    from src.load import compute
+    sql = compute._fundamentals_snapshot_sql()
+    assert "UNION ALL" in sql
+    assert "WHERE ttm_revenue IS NOT NULL OR ttm_eps IS NOT NULL" in sql
+    assert "OR symbol NOT IN (" in sql, "non-rerouted filers must stay on the quarterly path"
