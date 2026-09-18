@@ -49,6 +49,18 @@ def test_parse_prefers_the_symbol_it_was_asked_about():
     assert parse_submission(doc, symbol="googl").symbol == "GOOGL"
 
 
+def test_a_foreign_address_takes_its_country_code():
+    # The SEC files a foreign business address with `stateOrCountry` null and
+    # the EDGAR code in `countryCode`; a US one the other way round.
+    nebius = dict(APPLE, tickers=["NBIS"], addresses={"business": {
+        "city": "AMSTERDAM", "stateOrCountry": None, "isForeignLocation": 1,
+        "country": "Netherlands", "countryCode": "P7"}})
+    assert parse_submission(nebius).hq_state == "P7"
+    domestic = dict(APPLE, addresses={"business": {
+        "city": "CUPERTINO", "stateOrCountry": "CA", "countryCode": None}})
+    assert parse_submission(domestic).hq_state == "CA"
+
+
 def test_parse_returns_none_when_there_is_no_ticker():
     assert parse_submission({}) is None
     assert parse_submission(dict(APPLE, tickers=[])) is None

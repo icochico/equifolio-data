@@ -144,9 +144,11 @@ def parse_submission(doc: dict, symbol: str = "") -> Profile | None:
         exchange=(exchanges[0] if exchanges else ""),
         fiscal_year_end=(doc.get("fiscalYearEnd") or "").strip(),
         hq_city=field("city"),
-        # `stateOrCountry` is a US state code or a country code; the SEC does not
-        # separate them, and neither do we — the label reads the same either way.
-        hq_state=field("stateOrCountry"),
+        # An EDGAR state-or-country code. A US address carries it in
+        # `stateOrCountry`; a foreign one leaves that null and files the code in
+        # `countryCode` (Nebius: P7, Netherlands) — reading only the first left
+        # every foreign filer without a country.
+        hq_state=field("stateOrCountry") or field("countryCode"),
         hq_street=" ".join(x for x in (field("street1"), field("street2")) if x),
         hq_zip=field("zipCode"),
         phone=str(doc.get("phone") or "").strip(),
