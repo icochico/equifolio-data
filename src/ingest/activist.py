@@ -242,13 +242,19 @@ def ingest_activist(filer_ciks: list[str], cusip_map: dict[str, str] | None = No
 def ingest_activist_filings(filings: list[dict], cusip_map: dict[str, str] | None = None,
                             as_of: str | None = None, data_dir=None,
                             cik_tickers: dict[str, list[str]] | None = None,
-                            part: str = "data") -> int:
+                            part: str = "data", workers: int | None = None) -> int:
     """Accession-driven: fetch exactly the 13D/G filings from the daily index — one
     full-submission request each. The structured XML (2025-) is read when present,
     the cover-page HTML otherwise. `filings` = [{cik, company, form, accession,
     filed}]; the daily index lists a filing under both the subject and the filer,
-    so accessions are de-duplicated here. Returns position-row count."""
+    so accessions are de-duplicated here. Returns position-row count.
+
+    Downloads run on `workers` threads (ACTIVIST_WORKERS, default 6). One at a
+    time, a run is bound by network latency at ~2 requests/second; the threads
+    fill the host's SEC budget instead, and the shared throttle in `sec._get`
+    still caps them all together."""
     import os
+    from concurrent.futures import ThreadPoolExecutor
 
     from src.ingest.submission import primary_html
 
@@ -256,18 +262,18 @@ def ingest_activist_filings(filings: list[dict], cusip_map: dict[str, str] | Non
     root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
     as_of = as_of or ""
     bronze = _bronze_dir(root, as_of)
+    workers = workers or int(os.environ.get("ACTIVIST_WORKERS", "6"))
 
-    rows: list[dict] = []
-    seen: set[str] = set()
+    unique: dict[str, dict] = {}
     for f in filings:
+        unique.setdefault(f["accession"], f)
+
+    def one(f: dict) -> list[dict]:
         cik, acc = str(f["cik"]).zfill(10), f["accession"]
-        if acc in seen:
-            continue
-        seen.add(acc)
         try:
             submission = sec.full_submission(cik, acc)
         except Exception:  # noqa: BLE001 - one missing filing must not sink the run
-            continue
+            return []
         xml = schedule13_xml(submission)
         if xml:
             (bronze / f"{acc}.xml").write_text(xml)
@@ -275,10 +281,14 @@ def ingest_activist_filings(filings: list[dict], cusip_map: dict[str, str] | Non
         else:
             html = primary_html(submission, "SC 13")
             if not html:
-                continue
+                return []
             (bronze / f"{cik}__{acc}.htm").write_text(html)
             parsed = parse_13dg(html, filer_name=f.get("company", ""),
                                 form=f.get("form", ""), cusip_map=cusip_map)
-        for row in parsed:
-            rows.append({"event_date": None, **row, "filed": f.get("filed", "")})
+        return [{"event_date": None, **row, "filed": f.get("filed", "")} for row in parsed]
+
+    rows: list[dict] = []
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        for got in pool.map(one, unique.values()):
+            rows += got
     return _write_silver(rows, root, as_of, part)

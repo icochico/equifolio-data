@@ -85,3 +85,31 @@ def test_a_placeholder_cusip_does_not_resolve():
     xml = _xml("SCHEDULE_13G").replace("758075402", "000000000")
     (row,) = parse_schedule13_xml(xml, cusip_map={"000000000": "NA"})
     assert row["symbol"] == ""
+
+
+def test_parallel_ingest_dedupes_and_keeps_every_filing(tmp_path, monkeypatch):
+    """Threads must not drop or double a filing; the index's duplicate listing
+    (subject and filer) is fetched once."""
+    import threading
+
+    import polars as pl
+
+    from src.ingest import activist
+
+    xml = _xml("SCHEDULE_13G")
+    fetched, lock = [], threading.Lock()
+
+    def fake_submission(cik, acc):
+        with lock:
+            fetched.append(acc)
+        return f"<XML>\n{xml.replace('758075402', '037833100')}\n</XML>"
+
+    monkeypatch.setattr(activist.sec, "full_submission", fake_submission)
+    filings = [{"cik": "1", "accession": f"0000000000-26-{i:06d}", "form": "SCHEDULE 13G",
+                "filed": "2026-09-16"} for i in range(40)]
+    filings += filings[:10]                                  # listed twice in the index
+    n = activist.ingest_activist_filings(filings, cusip_map={"037833100": "AAPL"},
+                                         as_of="t", data_dir=tmp_path, workers=8)
+    assert n == 40 and sorted(fetched) == sorted({f["accession"] for f in filings})
+    df = pl.read_parquet(tmp_path / "silver" / "activist_positions" / "dt=t" / "part-data.parquet")
+    assert df["symbol"].to_list() == ["AAPL"] * 40
