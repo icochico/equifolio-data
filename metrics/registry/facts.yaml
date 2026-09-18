@@ -3,6 +3,13 @@
 # `sign: abs` = reported as a positive outflow; take absolute value.
 
 # ---------------- Income statement ----------------
+# IFRS equivalents (`ifrs:`) are read from the `ifrs-full` taxonomy for foreign
+# private issuers. Only elements verified to occur in our own 669 IFRS filers are
+# listed. Where IFRS offers a group total and a parent-attributable figure (net
+# income, equity), the parent figure leads, because that is what the US tag
+# means. Debt is deliberately NOT mapped: IFRS `LongtermBorrowings` can include
+# the current portion that `CurrentBorrowingsAndCurrentPortion...` also counts,
+# and a double-counted debt line flows straight into net debt and EV.
 - id: revenue
   name: Revenue
   statement: income
@@ -42,6 +49,7 @@
   statement: income
   unit: currency
   xbrl: [CostOfRevenue, CostOfGoodsAndServicesSold, CostOfGoodsSold]
+  ifrs: [CostOfSales]
   sign: as_reported
   notes: "Absent for many financials/banks."
 
@@ -50,6 +58,7 @@
   statement: income
   unit: currency
   xbrl: [GrossProfit]
+  ifrs: [GrossProfit]
   sign: as_reported
   notes: "Fallback = revenue - cost_of_revenue (handled in compute when tag absent)."
 
@@ -58,6 +67,7 @@
   statement: income
   unit: currency
   xbrl: [OperatingIncomeLoss]
+  ifrs: [ProfitLossFromOperatingActivities]
   sign: as_reported
 
 - id: net_income
@@ -65,6 +75,7 @@
   statement: income
   unit: currency
   xbrl: [NetIncomeLoss, ProfitLoss]
+  ifrs: [ProfitLossAttributableToOwnersOfParent, ProfitLoss]
   sign: as_reported
   notes: "NetIncomeLoss is attributable-to-parent; ProfitLoss includes NCI."
 
@@ -73,6 +84,7 @@
   statement: income
   unit: currency
   xbrl: [IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest, IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments]
+  ifrs: [ProfitLossBeforeTax]
   sign: as_reported
 
 - id: income_tax_expense
@@ -80,6 +92,7 @@
   statement: income
   unit: currency
   xbrl: [IncomeTaxExpenseBenefit]
+  ifrs: [IncomeTaxExpenseContinuingOperations]
   sign: as_reported
 
 - id: interest_expense
@@ -87,6 +100,7 @@
   statement: income
   unit: currency
   xbrl: [InterestExpense, InterestExpenseDebt, InterestAndDebtExpense]
+  ifrs: [InterestExpense]
   sign: as_reported
 
 - id: eps_diluted
@@ -94,6 +108,7 @@
   statement: income
   unit: per_share
   xbrl: [EarningsPerShareDiluted]
+  ifrs: [DilutedEarningsLossPerShare, DilutedEarningsLossPerShareFromContinuingOperations]
   sign: as_reported
 
 - id: eps_basic
@@ -101,6 +116,7 @@
   statement: income
   unit: per_share
   xbrl: [EarningsPerShareBasic]
+  ifrs: [BasicEarningsLossPerShare, BasicEarningsLossPerShareFromContinuingOperations]
   sign: as_reported
 
 - id: shares_diluted
@@ -108,6 +124,7 @@
   statement: income
   unit: shares
   xbrl: [WeightedAverageNumberOfDilutedSharesOutstanding]
+  ifrs: [AdjustedWeightedAverageShares]
   sign: as_reported
 
 - id: shares_outstanding
@@ -124,6 +141,7 @@
   statement: cashflow
   unit: currency
   xbrl: [NetCashProvidedByUsedInOperatingActivities, NetCashProvidedByUsedInOperatingActivitiesContinuingOperations]
+  ifrs: [CashFlowsFromUsedInOperatingActivities]
   sign: as_reported
 
 - id: investing_cash_flow
@@ -131,6 +149,7 @@
   statement: cashflow
   unit: currency
   xbrl: [NetCashProvidedByUsedInInvestingActivities, NetCashProvidedByUsedInInvestingActivitiesContinuingOperations]
+  ifrs: [CashFlowsFromUsedInInvestingActivities]
   sign: as_reported
 
 - id: capex
@@ -138,6 +157,7 @@
   statement: cashflow
   unit: currency
   xbrl: [PaymentsToAcquirePropertyPlantAndEquipment, PaymentsToAcquireProductiveAssets]
+  ifrs: [PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities]
   sign: abs
   notes: "Reported as a positive outflow; take abs for FCF = OCF - CapEx."
 
@@ -146,6 +166,7 @@
   statement: cashflow
   unit: currency
   xbrl: [DepreciationDepletionAndAmortization, DepreciationAmortizationAndAccretionNet, DepreciationAndAmortization, DepreciationAmortizationAndOther]
+  ifrs: [DepreciationAndAmortisationExpense]
   components: [Depreciation, AmortizationOfIntangibleAssets]
   sign: as_reported
   notes: "Cash-flow add-back for EBITDA. Some filers (e.g. MSFT) split D&A into
@@ -157,6 +178,7 @@
   statement: cashflow
   unit: currency
   xbrl: [PaymentsOfDividendsCommonStock, PaymentsOfDividends]
+  ifrs: [DividendsPaidClassifiedAsFinancingActivities, DividendsPaid]
   sign: abs
 
 - id: buybacks
@@ -164,6 +186,7 @@
   statement: cashflow
   unit: currency
   xbrl: [PaymentsForRepurchaseOfCommonStock]
+  ifrs: [PaymentsToAcquireOrRedeemEntitysShares]
   sign: abs
 
 # ---------------- Balance sheet ----------------
@@ -172,6 +195,7 @@
   statement: balance
   unit: currency
   xbrl: [Assets]
+  ifrs: [Assets]
   sign: as_reported
 
 - id: current_assets
@@ -179,6 +203,7 @@
   statement: balance
   unit: currency
   xbrl: [AssetsCurrent]
+  ifrs: [CurrentAssets]
   sign: as_reported
 
 - id: total_liabilities
@@ -186,6 +211,7 @@
   statement: balance
   unit: currency
   xbrl: [Liabilities]
+  ifrs: [Liabilities]
   sign: as_reported
   notes: "Some filers omit; fallback = total_assets - stockholders_equity."
 
@@ -194,6 +220,7 @@
   statement: balance
   unit: currency
   xbrl: [LiabilitiesCurrent]
+  ifrs: [CurrentLiabilities]
   sign: as_reported
 
 - id: stockholders_equity
@@ -201,6 +228,7 @@
   statement: balance
   unit: currency
   xbrl: [StockholdersEquity, StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest]
+  ifrs: [EquityAttributableToOwnersOfParent, Equity]
   sign: as_reported
 
 - id: retained_earnings
@@ -208,6 +236,7 @@
   statement: balance
   unit: currency
   xbrl: [RetainedEarningsAccumulatedDeficit]
+  ifrs: [RetainedEarnings]
   sign: as_reported
 
 - id: cash_and_equivalents
@@ -215,6 +244,7 @@
   statement: balance
   unit: currency
   xbrl: [CashAndCashEquivalentsAtCarryingValue, CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents]
+  ifrs: [CashAndCashEquivalents]
   sign: as_reported
 
 - id: short_term_investments
@@ -222,6 +252,7 @@
   statement: balance
   unit: currency
   xbrl: [ShortTermInvestments, AvailableForSaleSecuritiesCurrent, MarketableSecuritiesCurrent]
+  ifrs: [CurrentInvestments]
   sign: as_reported
 
 - id: debt_current
@@ -244,6 +275,7 @@
   statement: balance
   unit: currency
   xbrl: [InventoryNet]
+  ifrs: [Inventories]
   sign: as_reported
 
 - id: receivables
@@ -251,6 +283,7 @@
   statement: balance
   unit: currency
   xbrl: [AccountsReceivableNetCurrent, ReceivablesNetCurrent]
+  ifrs: [CurrentTradeReceivables, TradeAndOtherCurrentReceivables]
   sign: as_reported
 
 - id: payables
@@ -258,6 +291,7 @@
   statement: balance
   unit: currency
   xbrl: [AccountsPayableCurrent, AccountsPayableTradeCurrent]
+  ifrs: [TradeAndOtherCurrentPayables]
   sign: as_reported
 
 - id: goodwill
@@ -265,6 +299,7 @@
   statement: balance
   unit: currency
   xbrl: [Goodwill]
+  ifrs: [Goodwill]
   sign: as_reported
 
 - id: intangibles
@@ -272,4 +307,5 @@
   statement: balance
   unit: currency
   xbrl: [IntangibleAssetsNetExcludingGoodwill, FiniteLivedIntangibleAssetsNet]
+  ifrs: [IntangibleAssetsOtherThanGoodwill]
   sign: as_reported

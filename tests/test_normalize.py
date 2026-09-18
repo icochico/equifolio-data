@@ -357,3 +357,41 @@ def test_cik_ticker_map_deduplicates_and_keeps_every_ticker_on_a_cik(monkeypatch
     monkeypatch.setattr("src.ingest.symbols.fetch_symbols",
                         lambda: [{"cik": 1571283, "ticker": "rexr"}])
     assert reparse.cik_ticker_map(object())["1571283"] == ["REXR", "REXR-PC"]
+
+
+def test_ifrs_net_income_prefers_the_parent_attributable_figure():
+    """IFRS `ProfitLoss` includes minority interests; the US NetIncomeLoss the
+    registry means is the parent's share. Rank order, not the larger value."""
+    cf = {"cik": 1306965, "facts": {"ifrs-full": {
+        "ProfitLoss": {"units": {"USD": [
+            {"start": "2025-01-01", "end": "2025-12-31", "fp": "FY", "form": "20-F",
+             "filed": "2026-03-12", "val": 18_500_000_000}]}},
+        "ProfitLossAttributableToOwnersOfParent": {"units": {"USD": [
+            {"start": "2025-01-01", "end": "2025-12-31", "fp": "FY", "form": "20-F",
+             "filed": "2026-03-12", "val": 17_837_000_000}]}},
+    }}}
+    ni = next(r for r in norm.standardize_company(cf) if r["field"] == "net_income")
+    assert ni["value"] == 17_837_000_000
+
+
+def test_ifrs_balance_sheet_and_cash_flow_are_read():
+    """Before this, an IFRS filer got revenue and nothing else."""
+    def fact(val, instant=False):
+        p = {"end": "2025-12-31", "fp": "FY", "form": "20-F", "filed": "2026-03-12", "val": val}
+        if not instant: p["start"] = "2025-01-01"
+        return {"units": {"USD": [p]}}
+    cf = {"cik": 1306965, "facts": {"ifrs-full": {
+        "Assets": fact(370_350_000_000, instant=True),
+        "CashFlowsFromUsedInOperatingActivities": fact(42_863_000_000),
+    }}}
+    got = {r["field"]: r["value"] for r in norm.standardize_company(cf)}
+    assert got["total_assets"] == 370_350_000_000
+    assert got["operating_cash_flow"] == 42_863_000_000
+
+
+def test_ifrs_debt_is_not_mapped_to_avoid_double_counting():
+    """`LongtermBorrowings` can include the current portion that the current
+    borrowings line also counts; unmapped is honest, double-counted is wrong."""
+    cf = {"cik": 1, "facts": {"ifrs-full": {"LongtermBorrowings": {"units": {"USD": [
+        {"end": "2025-12-31", "fp": "FY", "form": "20-F", "filed": "2026-03-12", "val": 1}]}}}}}
+    assert [r for r in norm.standardize_company(cf) if r["field"].startswith("debt_")] == []

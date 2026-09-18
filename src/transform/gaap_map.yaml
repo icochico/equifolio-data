@@ -28,12 +28,16 @@
   - CostOfRevenue
   - CostOfGoodsAndServicesSold
   - CostOfGoodsSold
+  ifrs_tags:
+  - CostOfSales
 - field: gross_profit
   statement: income
   unit: currency
   sign: as_reported
   taxonomy: us-gaap
   tags:
+  - GrossProfit
+  ifrs_tags:
   - GrossProfit
 - field: operating_income
   statement: income
@@ -42,6 +46,8 @@
   taxonomy: us-gaap
   tags:
   - OperatingIncomeLoss
+  ifrs_tags:
+  - ProfitLossFromOperatingActivities
 - field: net_income
   statement: income
   unit: currency
@@ -49,6 +55,9 @@
   taxonomy: us-gaap
   tags:
   - NetIncomeLoss
+  - ProfitLoss
+  ifrs_tags:
+  - ProfitLossAttributableToOwnersOfParent
   - ProfitLoss
 - field: pretax_income
   statement: income
@@ -58,6 +67,8 @@
   tags:
   - IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest
   - IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments
+  ifrs_tags:
+  - ProfitLossBeforeTax
 - field: income_tax_expense
   statement: income
   unit: currency
@@ -65,6 +76,8 @@
   taxonomy: us-gaap
   tags:
   - IncomeTaxExpenseBenefit
+  ifrs_tags:
+  - IncomeTaxExpenseContinuingOperations
 - field: interest_expense
   statement: income
   unit: currency
@@ -74,6 +87,8 @@
   - InterestExpense
   - InterestExpenseDebt
   - InterestAndDebtExpense
+  ifrs_tags:
+  - InterestExpense
 - field: eps_diluted
   statement: income
   unit: per_share
@@ -81,6 +96,9 @@
   taxonomy: us-gaap
   tags:
   - EarningsPerShareDiluted
+  ifrs_tags:
+  - DilutedEarningsLossPerShare
+  - DilutedEarningsLossPerShareFromContinuingOperations
 - field: eps_basic
   statement: income
   unit: per_share
@@ -88,6 +106,9 @@
   taxonomy: us-gaap
   tags:
   - EarningsPerShareBasic
+  ifrs_tags:
+  - BasicEarningsLossPerShare
+  - BasicEarningsLossPerShareFromContinuingOperations
 - field: shares_diluted
   statement: income
   unit: shares
@@ -95,6 +116,8 @@
   taxonomy: us-gaap
   tags:
   - WeightedAverageNumberOfDilutedSharesOutstanding
+  ifrs_tags:
+  - AdjustedWeightedAverageShares
 - field: shares_outstanding
   statement: dei
   unit: shares
@@ -111,6 +134,8 @@
   tags:
   - NetCashProvidedByUsedInOperatingActivities
   - NetCashProvidedByUsedInOperatingActivitiesContinuingOperations
+  ifrs_tags:
+  - CashFlowsFromUsedInOperatingActivities
 - field: investing_cash_flow
   statement: cashflow
   unit: currency
@@ -119,6 +144,8 @@
   tags:
   - NetCashProvidedByUsedInInvestingActivities
   - NetCashProvidedByUsedInInvestingActivitiesContinuingOperations
+  ifrs_tags:
+  - CashFlowsFromUsedInInvestingActivities
 - field: capex
   statement: cashflow
   unit: currency
@@ -127,6 +154,8 @@
   tags:
   - PaymentsToAcquirePropertyPlantAndEquipment
   - PaymentsToAcquireProductiveAssets
+  ifrs_tags:
+  - PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities
 - field: depreciation_amortization
   statement: cashflow
   unit: currency
@@ -140,6 +169,8 @@
   components:
   - Depreciation
   - AmortizationOfIntangibleAssets
+  ifrs_tags:
+  - DepreciationAndAmortisationExpense
 - field: dividends_paid
   statement: cashflow
   unit: currency
@@ -148,6 +179,9 @@
   tags:
   - PaymentsOfDividendsCommonStock
   - PaymentsOfDividends
+  ifrs_tags:
+  - DividendsPaidClassifiedAsFinancingActivities
+  - DividendsPaid
 - field: buybacks
   statement: cashflow
   unit: currency
@@ -155,12 +189,16 @@
   taxonomy: us-gaap
   tags:
   - PaymentsForRepurchaseOfCommonStock
+  ifrs_tags:
+  - PaymentsToAcquireOrRedeemEntitysShares
 - field: total_assets
   statement: balance
   unit: currency
   sign: as_reported
   taxonomy: us-gaap
   tags:
+  - Assets
+  ifrs_tags:
   - Assets
 - field: current_assets
   statement: balance
@@ -169,12 +207,16 @@
   taxonomy: us-gaap
   tags:
   - AssetsCurrent
+  ifrs_tags:
+  - CurrentAssets
 - field: total_liabilities
   statement: balance
   unit: currency
   sign: as_reported
   taxonomy: us-gaap
   tags:
+  - Liabilities
+  ifrs_tags:
   - Liabilities
 - field: current_liabilities
   statement: balance
@@ -183,6 +225,8 @@
   taxonomy: us-gaap
   tags:
   - LiabilitiesCurrent
+  ifrs_tags:
+  - CurrentLiabilities
 - field: stockholders_equity
   statement: balance
   unit: currency
@@ -191,6 +235,9 @@
   tags:
   - StockholdersEquity
   - StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest
+  ifrs_tags:
+  - EquityAttributableToOwnersOfParent
+  - Equity
 - field: retained_earnings
   statement: balance
   unit: currency
@@ -198,6 +245,8 @@
   taxonomy: us-gaap
   tags:
   - RetainedEarningsAccumulatedDeficit
+  ifrs_tags:
+  - RetainedEarnings
 - field: cash_and_equivalents
   statement: balance
   unit: currency
@@ -206,6 +255,8 @@
   tags:
   - CashAndCashEquivalentsAtCarryingValue
   - CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents
+  ifrs_tags:
+  - CashAndCashEquivalents
 - field: short_term_investments
   statement: balance
   unit: currency
@@ -215,6 +266,8 @@
   - ShortTermInvestments
   - AvailableForSaleSecuritiesCurrent
   - MarketableSecuritiesCurrent
+  ifrs_tags:
+  - CurrentInvestments
 - field: debt_current
   statement: balance
   unit: currency
@@ -243,6 +296,8 @@
   taxonomy: us-gaap
   tags:
   - InventoryNet
+  ifrs_tags:
+  - Inventories
 - field: receivables
   statement: balance
   unit: currency
@@ -251,6 +306,9 @@
   tags:
   - AccountsReceivableNetCurrent
   - ReceivablesNetCurrent
+  ifrs_tags:
+  - CurrentTradeReceivables
+  - TradeAndOtherCurrentReceivables
 - field: payables
   statement: balance
   unit: currency
@@ -259,12 +317,16 @@
   tags:
   - AccountsPayableCurrent
   - AccountsPayableTradeCurrent
+  ifrs_tags:
+  - TradeAndOtherCurrentPayables
 - field: goodwill
   statement: balance
   unit: currency
   sign: as_reported
   taxonomy: us-gaap
   tags:
+  - Goodwill
+  ifrs_tags:
   - Goodwill
 - field: intangibles
   statement: balance
@@ -274,3 +336,5 @@
   tags:
   - IntangibleAssetsNetExcludingGoodwill
   - FiniteLivedIntangibleAssetsNet
+  ifrs_tags:
+  - IntangibleAssetsOtherThanGoodwill
