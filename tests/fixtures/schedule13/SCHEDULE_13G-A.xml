@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?><edgarSubmission xmlns="http://www.sec.gov/edgar/schedule13g" xmlns:com="http://www.sec.gov/edgar/common">
+  <schemaVersion>X0202</schemaVersion>
+<headerData>
+    <submissionType>SCHEDULE 13G/A</submissionType>
+    <filerInfo>
+      <filer>
+        <filerCredentials>
+          <cik>0000314984</cik>
+          <ccc>XXXXXXXX</ccc>
+        </filerCredentials>
+      </filer>
+      <liveTestFlag>LIVE</liveTestFlag>
+
+
+    </filerInfo>
+  </headerData>
+  <formData>
+    <coverPageHeader>
+      <amendmentNo>1</amendmentNo>
+      <securitiesClassTitle>Mandatory Redeemable Preferred Shares</securitiesClassTitle>
+      <eventDateRequiresFilingThisStatement>07/15/2026</eventDateRequiresFilingThisStatement>
+      <issuerInfo>
+        <issuerCik>0001515324</issuerCik>
+        <issuerName>Ares Dynamic Credit Allocation Fund, Inc.</issuerName>
+        <issuerCusips>
+          <issuerCusipNumber>04014F4*0 </issuerCusipNumber>
+          <issuerCusipNumber>04014F5*9</issuerCusipNumber>
+          <issuerCusipNumber>04014F6*8</issuerCusipNumber>
+        </issuerCusips>
+        <issuerPrincipalExecutiveOfficeAddress>
+          <com:street1>1800 AVENUE OF THE STARS</com:street1>
+          <com:street2>SUITE 1400</com:street2>
+          <com:city>LOS ANGELES</com:city>
+          <com:stateOrCountry>CA</com:stateOrCountry>
+          <com:zipCode>90067</com:zipCode>
+        </issuerPrincipalExecutiveOfficeAddress>
+      </issuerInfo>
+      <designateRulesPursuantThisScheduleFiled>
+        <designateRulePursuantThisScheduleFiled>Rule 13d-1(b)</designateRulePursuantThisScheduleFiled>
+      </designateRulesPursuantThisScheduleFiled>
+    </coverPageHeader>
+    <coverPageHeaderReportingPersonDetails>
+
+      <reportingPersonName>THRIVENT FINANCIAL FOR LUTHERANS</reportingPersonName>
+      <citizenshipOrOrganization>WI</citizenshipOrOrganization>
+      <reportingPersonBeneficiallyOwnedNumberOfShares>
+        <soleVotingPower>800000.00</soleVotingPower>
+        <sharedVotingPower>0.00</sharedVotingPower>
+        <soleDispositivePower>800000.00</soleDispositivePower>
+        <sharedDispositivePower>0.00</sharedDispositivePower>
+      </reportingPersonBeneficiallyOwnedNumberOfShares>
+      <reportingPersonBeneficiallyOwnedAggregateNumberOfShares>800000.00</reportingPersonBeneficiallyOwnedAggregateNumberOfShares>
+      <classPercent>20.0</classPercent>
+      <typeOfReportingPerson>IC</typeOfReportingPerson>
+    </coverPageHeaderReportingPersonDetails>
+    <items>
+      <item1>
+        <issuerName>Ares Dynamic Credit Allocation Fund, Inc.</issuerName>
+        <issuerPrincipalExecutiveOfficeAddress>1800 AVENUE OF THE STARS, SUITE 1400, LOS ANGELES, CALIFORNIA, 90067.</issuerPrincipalExecutiveOfficeAddress>
+      </item1>
+      <item2>
+        <filingPersonName>Thrivent Financial for Lutherans</filingPersonName>
+        <principalBusinessOfficeOrResidenceAddress>901 Marquette Avenue, Suite 2500
+Minneapolis, Minnesota 55402
+</principalBusinessOfficeOrResidenceAddress>
+        <citizenship>Thrivent Financial for Lutherans is a Wisconsin fraternal benefit society. </citizenship>
+      </item2>
+      <item3>
+        <notApplicableFlag>N</notApplicableFlag>
+        <typeOfPersonFiling>IC</typeOfPersonFiling>
+      </item3>
+      <item4>
+        <amountBeneficiallyOwned>800,000.00</amountBeneficiallyOwned>
+        <classPercent>20%</classPercent>
+        <numberOfSharesPersonHas>
+          <solePowerOrDirectToVote>800,000.00</solePowerOrDirectToVote>
+          <sharedPowerOrDirectToVote>0</sharedPowerOrDirectToVote>
+          <solePowerOrDirectToDispose>800,000.00</solePowerOrDirectToDispose>
+          <sharedPowerOrDirectToDispose>0</sharedPowerOrDirectToDispose>
+        </numberOfSharesPersonHas>
+      </item4>
+      <item5>
+        <notApplicableFlag>Y</notApplicableFlag>
+      </item5>
+      <item6>
+        <notApplicableFlag>Y</notApplicableFlag>
+      </item6>
+      <item7>
+        <notApplicableFlag>Y</notApplicableFlag>
+      </item7>
+      <item8>
+        <notApplicableFlag>Y</notApplicableFlag>
+      </item8>
+      <item9>
+        <notApplicableFlag>Y</notApplicableFlag>
+      </item9>
+      <item10>
+        <notApplicableFlag>N</notApplicableFlag>
+        <certifications>By signing below I certify that, to the best of my knowledge and belief, the securities referred to above were acquired and are held in the ordinary course of business and were not acquired and are not held for the purpose of or with the effect of changing or influencing the control of the issuer of the securities and were not acquired and are not held in connection with or as a participant in any transaction having that purpose or effect, other than activities solely in connection with a nomination under &amp;#167; 240.14a-11.
+
+</certifications>
+      </item10>
+    </items>
+    <signatureInformation>
+      <reportingPersonName>THRIVENT FINANCIAL FOR LUTHERANS</reportingPersonName>
+      <signatureDetails>
+        <signature>/s/ David. S. royal</signature>
+        <title>Chief Investment Officer</title>
+        <date>09/16/2026</date>
+      </signatureDetails>
+    </signatureInformation>
+  </formData>
+</edgarSubmission>

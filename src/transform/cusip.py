@@ -77,6 +77,34 @@ def _ambiguous_issuer_names(holdings: list[dict]) -> set[str]:
     return {name for name, cusips in by_name.items() if len(cusips) > 1}
 
 
+_CUSIP_CHARS = {**{str(d): d for d in range(10)},
+                **{chr(ord("A") + i): 10 + i for i in range(26)},
+                "*": 36, "@": 37, "#": 38}
+
+
+def is_valid_cusip(cusip: str) -> bool:
+    """A real CUSIP: nine characters whose last is the standard check digit, and
+    not a placeholder.
+
+    Filers write `000000000` when a security has no CUSIP (a private fund, an
+    unlisted class). It passes the check-digit test (eight zeros check to 0),
+    so it is rejected by name: it was mapped by issuer-name match to "N/A" ->
+    Nano Labs (NA), and every holding reported under it became a Nano Labs
+    position."""
+    c = (cusip or "").strip().upper()
+    if len(c) != 9 or c[:6] == "000000" or not all(ch in _CUSIP_CHARS for ch in c[:8]):
+        return False
+    total = 0
+    for i, ch in enumerate(c[:8]):
+        v = _CUSIP_CHARS[ch] * (2 if i % 2 else 1)
+        total += v // 10 + v % 10
+    return c[8] == str((10 - total % 10) % 10)
+
+
+#: Issuer "names" that are the absence of one.
+_PLACEHOLDER_NAMES = {"", "NA", "N A", "NONE", "UNKNOWN", "TBD"}
+
+
 def bootstrap(holdings: list[dict], symbols: list[dict]) -> tuple[list[dict], list[dict]]:
     """Return (mapping rows [cusip,ticker,issuer], unmatched rows [cusip,issuer]).
 
@@ -93,6 +121,11 @@ def bootstrap(holdings: list[dict], symbols: list[dict]) -> tuple[list[dict], li
     for h in holdings:
         cusip = h["cusip"]
         if cusip in mapping:
+            continue
+        if not is_valid_cusip(cusip) or re.sub(r"[^A-Z ]", " ", (h["issuer"] or "").upper()).strip() in _PLACEHOLDER_NAMES:
+            # A placeholder matches whatever company shares its "name": reported
+            # as unmatched, never mapped.
+            unmatched[cusip] = {"cusip": cusip, "issuer": h["issuer"]}
             continue
         name = normalize_name(h["issuer"])
         m = None if name in ambiguous else by_name.get(name)

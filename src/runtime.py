@@ -256,7 +256,6 @@ def _ingest_fx(as_of: str) -> int:
 # (weekend/holiday) or unreachable.
 _DEFAULT_FORM4_CIKS = ["0000320193", "0000789019", "0001018724", "0001045810"]
 _DEFAULT_13F_CIKS = ["0001067983", "0001350694", "0001649339", "0001336528"]
-_DEFAULT_ACTIVIST_CIKS = ["0000921669", "0001091818", "0001541617", "0001336528"]
 
 
 def _env_ciks(env_var: str) -> list[str]:
@@ -310,17 +309,30 @@ def _ingest_13f(pg_conn, as_of: str) -> int:
     return ingest_institutional(_DEFAULT_13F_CIKS, cusip_map=cmap, as_of=as_of)
 
 
+#: Days of the EDGAR daily index each activist run reads. The run date's own
+#: index is published that evening, after the job; reading the last few days
+#: instead means a missed run heals on the next one (rows are keyed, so a
+#: re-read filing replaces itself).
+ACTIVIST_LOOKBACK_DAYS = int(os.environ.get("ACTIVIST_LOOKBACK_DAYS", "3"))
+
+
 def _ingest_activist(pg_conn, as_of: str) -> int:
+    from datetime import date, timedelta
+
     from src.db import pg
-    from src.ingest.activist import ingest_activist, ingest_activist_filings
+    from src.ingest.activist import (SCHEDULE_FORMS, ingest_activist,
+                                     ingest_activist_filings)
+    from src.ingest.reparse import cik_ticker_map
 
     cmap = pg.cusip_map(pg_conn)
+    cik_tickers = cik_ticker_map(pg_conn)
     if override := _env_ciks("ACTIVIST_CIKS"):
-        return ingest_activist(override, cusip_map=cmap, as_of=as_of)
-    filings = _ownership_filings({"SC 13D", "SC 13D/A", "SC 13G", "SC 13G/A"}, as_of)
-    if filings:
-        return ingest_activist_filings(filings, cusip_map=cmap, as_of=as_of)
-    return ingest_activist(_DEFAULT_ACTIVIST_CIKS, cusip_map=cmap, as_of=as_of)
+        return ingest_activist(override, cusip_map=cmap, as_of=as_of, cik_tickers=cik_tickers)
+    day = date.fromisoformat(as_of)
+    filings: list[dict] = []
+    for back in range(1, ACTIVIST_LOOKBACK_DAYS + 1):
+        filings += _ownership_filings(set(SCHEDULE_FORMS), (day - timedelta(days=back)).isoformat())
+    return ingest_activist_filings(filings, cusip_map=cmap, as_of=as_of, cik_tickers=cik_tickers)
 
 
 def _check_health(pg_conn) -> int:

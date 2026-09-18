@@ -1,0 +1,207 @@
+<?xml version="1.0" encoding="UTF-8"?><edgarSubmission xmlns="http://www.sec.gov/edgar/schedule13D" xmlns:com="http://www.sec.gov/edgar/common">
+  <schemaVersion>X0202</schemaVersion>
+<headerData>
+    <submissionType>SCHEDULE 13D</submissionType>
+    <filerInfo>
+      <filer>
+        <filerCredentials>
+          <!-- Field: Pseudo-Tag; ID: Name; Data: Abele Charles Robert -->
+          <cik>0002148737</cik>
+          <ccc>XXXXXXXX</ccc>
+        </filerCredentials>
+      </filer>
+      <liveTestFlag>LIVE</liveTestFlag>
+
+
+    </filerInfo>
+  </headerData>
+  <formData>
+    <coverPageHeader>
+      <securitiesClassTitle>Common Stock, par value $.0001 per share</securitiesClassTitle>
+      <dateOfEvent>09/09/2026</dateOfEvent>
+      <previouslyFiledFlag>false</previouslyFiledFlag>
+      <issuerInfo>
+        <issuerCIK>0001795851</issuerCIK>
+        <issuerCusips>
+          <issuerCusipNumber>312084106</issuerCusipNumber>
+        </issuerCusips>
+        <issuerName>Stewards, Inc.</issuerName>
+        <address>
+          <com:street1>4300 N. UNIVERSITY DRIVE</com:street1>
+          <com:street2>SUITE D-105</com:street2>
+          <com:city>LAUDERHILL</com:city>
+          <com:stateOrCountry>FL</com:stateOrCountry>
+          <com:zipCode>33351</com:zipCode>
+        </address>
+      </issuerInfo>
+      <authorizedPersons>
+        <notificationInfo>
+          <personName>Charles R. Abele, Jr.</personName>
+          <personPhoneNum>959-448-7953</personPhoneNum>
+          <personAddress>
+            <com:street1>1776 Polk Street</com:street1>
+            <com:street2>Suite 200</com:street2>
+            <com:city>Hollywood</com:city>
+            <com:stateOrCountry>FL</com:stateOrCountry>
+            <com:zipCode>33020</com:zipCode>
+          </personAddress>
+        </notificationInfo>
+      </authorizedPersons>
+    </coverPageHeader>
+    <reportingPersons>
+      <reportingPersonInfo>
+        <reportingPersonCIK>0002148737</reportingPersonCIK>
+        <reportingPersonNoCIK>N</reportingPersonNoCIK>
+        <reportingPersonName>Charles Robert Abele</reportingPersonName>
+        <memberOfGroup>a</memberOfGroup>
+        <fundType>AF</fundType>
+        <legalProceedings>N</legalProceedings>
+        <citizenshipOrOrganization>X1</citizenshipOrOrganization>
+        <soleVotingPower>0.00</soleVotingPower>
+        <sharedVotingPower>36337333.00</sharedVotingPower>
+        <soleDispositivePower>0.00</soleDispositivePower>
+        <sharedDispositivePower>36337333.00</sharedDispositivePower>
+        <aggregateAmountOwned>36337333.00</aggregateAmountOwned>
+        <isAggregateExcludeShares>Y</isAggregateExcludeShares>
+        <percentOfClass>17.2</percentOfClass>
+        <typeOfReportingPerson>IN</typeOfReportingPerson>
+      </reportingPersonInfo>
+      <reportingPersonInfo>
+        <reportingPersonNoCIK>Y</reportingPersonNoCIK>
+        <reportingPersonName>Peter J. Jago</reportingPersonName>
+        <memberOfGroup>a</memberOfGroup>
+        <fundType>AF</fundType>
+        <legalProceedings>N</legalProceedings>
+        <citizenshipOrOrganization>X1</citizenshipOrOrganization>
+        <soleVotingPower>0.00</soleVotingPower>
+        <sharedVotingPower>36338334.00</sharedVotingPower>
+        <soleDispositivePower>0.00</soleDispositivePower>
+        <sharedDispositivePower>36338334.00</sharedDispositivePower>
+        <aggregateAmountOwned>36338334.00</aggregateAmountOwned>
+        <isAggregateExcludeShares>Y</isAggregateExcludeShares>
+        <percentOfClass>17.2</percentOfClass>
+        <typeOfReportingPerson>IN</typeOfReportingPerson>
+      </reportingPersonInfo>
+      <reportingPersonInfo>
+        <reportingPersonNoCIK>Y</reportingPersonNoCIK>
+        <reportingPersonName>Hollywood Circle Holdings LLC</reportingPersonName>
+        <memberOfGroup>a</memberOfGroup>
+        <fundType>SC</fundType>
+        <legalProceedings>N</legalProceedings>
+        <citizenshipOrOrganization>FL</citizenshipOrOrganization>
+        <soleVotingPower>0.00</soleVotingPower>
+        <sharedVotingPower>36337333.00</sharedVotingPower>
+        <soleDispositivePower>0.00</soleDispositivePower>
+        <sharedDispositivePower>36337333.00</sharedDispositivePower>
+        <aggregateAmountOwned>36337333.00</aggregateAmountOwned>
+        <isAggregateExcludeShares>Y</isAggregateExcludeShares>
+        <percentOfClass>17.2</percentOfClass>
+        <typeOfReportingPerson>OO</typeOfReportingPerson>
+      </reportingPersonInfo>
+    </reportingPersons>
+    <items1To7>
+      <item1>
+        <securityTitle>Common Stock, par value $.0001 per share</securityTitle>
+        <issuerName>Stewards, Inc.</issuerName>
+        <issuerPrincipalAddress>
+          <com:street1>4300 N. UNIVERSITY DRIVE</com:street1>
+          <com:street2>SUITE D-105</com:street2>
+          <com:city>LAUDERHILL</com:city>
+          <com:stateOrCountry>FL</com:stateOrCountry>
+          <com:zipCode>33351</com:zipCode>
+        </issuerPrincipalAddress>
+      </item1>
+      <item2>
+        <filingPersonName>This Schedule 13D is filed jointly by Charles R. Abele, Jr., Hollywood Circle Holdings LLC ("HCH"), and Peter J. Jago (each, a "Reporting Person" and, collectively, the "Reporting Persons"). The Reporting Persons may be deemed a group within the meaning of Section 13(d)(3) of the Act. The agreement among the Reporting Persons to file this Schedule 13D jointly in accordance with Rule 13d-1(k) is attached as Exhibit 99.1.</filingPersonName>
+        <principalBusinessAddress>The business address of each Reporting Person is 1776 Polk Street, Suite 200, Hollywood, Florida 33020.</principalBusinessAddress>
+        <principalJob>Mr. Abele and Mr. Jago are authorized representatives of HCH and, as disclosed in the Issuer's Form S-1/A, exercise voting and dispositive control over the securities held by HCH. HCH is a limited liability company whose principal business is holding membership and equity interests, including shares of the Issuer's Common Stock issued in connection with the Block 40 transaction described in Item 3. As further disclosed in that Form S-1/A, HCH's members include Mr. Abele, Mr. Jago, Daniel B. McCarthy, Harish Mehta, the Estate of Cecil Reddy, Jose Boschetti, and various EB-5 investors. Those other members hold non-controlling membership interests and do not have voting or dispositive control over HCH or the Issuer securities reported in this statement.
+
+John Clive David Jago, Mr. Jago's son, shares Mr. Jago's household and holds 1,001 shares of Common Stock of record. He is not a Reporting Person. Mr. Jago does not have a contract conferring voting or dispositive power over those shares. Mr. Jago disclaims beneficial ownership of those shares except to the extent of his pecuniary interest therein, if any.</principalJob>
+        <hasBeenConvicted>During the last five years, no Reporting Person has been convicted in a criminal proceeding (excluding traffic violations or similar misdemeanors).</hasBeenConvicted>
+        <convictionDescription>During the last five years, no Reporting Person has been a party to a civil proceeding of a judicial or administrative body of competent jurisdiction and as a result of such proceeding was or is subject to a judgment, decree, or final order enjoining future violations of, or prohibiting or mandating activities subject to, federal or state securities laws or finding any violation with respect to such laws.</convictionDescription>
+        <citizenship>Citizenship or place of organization of each Reporting Person is set forth in Row 6 of that Reporting Person's cover page and is incorporated by reference.</citizenship>
+      </item2>
+      <item3>
+        <fundsSource>The 36,337,333 shares of Common Stock held of record by HCH are reported in this statement. Those shares were issued by the Issuer as equity consideration in connection with the sale, on or about July 11, 2025, of membership interests in Block 40, LLC and related interests to the Issuer, as described in the Issuer's Registration Statement on Form S-1 (File No. 333-291586), including the Member Interest Purchase Agreement filed as Exhibit 2.10 to that registration statement and related instruments filed as Exhibit 2.11. Separately, 1,001 shares are held of record by John Clive David Jago as described in Item 2(c).
+
+No Reporting Person borrowed funds for the purpose of purchasing outstanding Common Stock of the Issuer in the open market. The consideration for the reported shares was the membership interests and related property conveyed in that transaction. The source of funds or other consideration for HCH is therefore "SC" (other -- securities of the Issuer issued in exchange). The source of funds for each of Messrs. Abele and Jago is "AF" (affiliate), reflecting their control of HCH rather than a separate cash purchase of the reported shares. The 1,001 shares held of record by John Clive David Jago were not issued in the Block 40 transaction and were not purchased with borrowed funds by any Reporting Person.
+
+The descriptions of that transaction in the S-1 and in the Issuer's Current Reports on Form 8-K, if any, relating to the Block 40 acquisition are incorporated by reference.</fundsSource>
+      </item3>
+      <item4>
+        <transactionPurpose>The Reporting Persons acquired and hold the securities reported in this statement as consideration for the Block 40 transaction described in Item 3 and for investment.
+
+Neither Mr. Abele nor Mr. Jago is a director or officer of the Issuer. The July 11, 2025 purchase documents contemplated certain Block 40-level employment and oversight roles for Messrs. Abele and Jago. Those roles, if still in effect, relate to the real-estate subsidiary and not to control of the Issuer.
+
+The 1,001 shares held of record by John Clive David Jago were not acquired in the Block 40 transaction and are held for personal investment. They do not reflect a plan or proposal by the Reporting Persons with respect to the Issuer.
+
+Except as described above, the Reporting Persons have no present plans or proposals that relate to or would result in: (a) the acquisition by any person of additional securities of the Issuer, or the disposition of securities of the Issuer, except that the Reporting Persons may from time to time acquire additional securities or dispose of securities in the open market, in privately negotiated transactions, or otherwise, depending on market conditions and the Issuer's business; (b) an extraordinary corporate transaction, such as a merger, reorganization, or liquidation, involving the Issuer or any of its subsidiaries; (c) a sale or transfer of a material amount of assets of the Issuer or any of its subsidiaries; (d) any change in the present board of directors or management of the Issuer; (e) any material change in the present capitalization or dividend policy of the Issuer; (f) any other material change in the Issuer's business or corporate structure; (g) changes in the Issuer's charter, bylaws, or instruments corresponding thereto or other actions that may impede the acquisition of control of the Issuer by any person; (h) causing a class of securities of the Issuer to be delisted from a national securities exchange or to cease to be authorized to be quoted in an inter-dealer quotation system; (i) a class of equity securities of the Issuer becoming eligible for termination of registration under Section 12(g)(4) of the Act; or (j) any action similar to any of those enumerated above.
+
+The Reporting Persons may change their purpose or formulate plans or proposals of the type described in (a)-(j) at any time. Any such change would be reported by amendment to this statement as required by Rule 13d-2.</transactionPurpose>
+      </item4>
+      <item5>
+        <percentageOfClassSecurities>Rows 11 and 13 of each Reporting Person's cover page are incorporated by reference. The Reporting Persons may be deemed to beneficially own, in the aggregate, 36,337,333 shares of Common Stock, or approximately 17.2% of the class. Those shares are held of record by HCH. Messrs. Abele and Jago may be deemed to beneficially own the same shares solely because they exercise voting and dispositive control over HCH. Each of Messrs. Abele and Jago disclaims beneficial ownership of the securities except to the extent of his pecuniary interest therein. This statement is not an admission that any Reporting Person is the beneficial owner of such securities for any purpose other than Section 13(d), except as required.
+
+Mr. Jago may also be deemed to beneficially own 1,001 shares held of record by his son, John Clive David Jago, who shares his household. Those shares are included only on Mr. Jago's cover page (36,338,334 shares in the aggregate). They are not included on the cover pages of Mr. Abele or HCH. Mr. Jago disclaims beneficial ownership of those 1,001 shares except to the extent of his pecuniary interest therein, if any. This statement is not an admission that he is the beneficial owner of those shares for purposes of Section 13(d).
+
+The percentage is based on 211,149,963 shares of Common Stock outstanding as of August 12, 2026, as reported in the Issuer's Quarterly Report on Form 10-Q.</percentageOfClassSecurities>
+        <numberOfShares>Mr. Abele and HCH: shared voting and dispositive power 36,337,333; sole 0.
+Mr. Jago: shared voting and dispositive power 36,338,334 (36,337,333 HCH + 1,001 household); sole 0.</numberOfShares>
+        <transactionDesc>Except as disclosed in the Issuer's Exchange Act reports, none of the Reporting Persons has effected any transaction in the Common Stock during the past 60 days.</transactionDesc>
+        <listOfShareholders>Other members of HCH named in Item 2(c), including EB-5 investors, have the right to receive dividends from, or proceeds from the sale of, a portion of the securities held of record by HCH, in proportion to their membership interests.
+
+John Clive David Jago has the right to receive dividends from, or proceeds from the sale of, the 1,001 shares held of record in his name.</listOfShareholders>
+        <date5PercentOwnership>Not applicable.</date5PercentOwnership>
+      </item5>
+      <item6>
+        <contractDescription>The following contracts, arrangements, understandings, or relationships exist with respect to securities of the Issuer:
+
+Joint filing. The Reporting Persons have agreed to file this Schedule 13D jointly pursuant to Rule 13d-1(k). That agreement is filed as Exhibit 99.1.
+
+HCH control. Messrs. Abele and Jago are authorized representatives of HCH and share voting and dispositive power over the Issuer securities held of record by HCH, as described in the Issuer's Form S-1/A. Other members of HCH do not share that power.
+
+Household holding. John Clive David Jago holds 1,001 shares of record and shares Mr. Jago's household. He is not a Reporting Person. Mr. Jago does not have a contract conferring voting or dispositive power over those shares. Mr. Jago disclaims beneficial ownership except to the extent of his pecuniary interest therein, if any.
+
+Block 40 transaction documents. The reported shares were issued pursuant to the Member Interest Purchase Agreement dated July 11, 2025, and related instruments, filed as Exhibits 2.10 and 2.11 to the Issuer's Registration Statement on Form S-1 (File No. 333-291586). Those documents are incorporated as Exhibits 99.2 and 99.3.
+
+Except as described in this Item 6 and in Items 3, 4, and 5, the Reporting Persons do not have any other contracts, arrangements, understandings, or relationships with respect to securities of the Issuer required to be disclosed in this Item.</contractDescription>
+      </item6>
+      <item7>
+        <filedExhibits>The following documents are filed herewith or incorporated by reference:
+
+99.1 Joint Filing Agreement dated September 16, 2026, among Charles R. Abele, Jr., Hollywood Circle Holdings LLC, and Peter J. Jago, pursuant to Rule 13d-1(k) under the Securities Exchange Act of 1934. Filed herewith.
+
+99.2 Member Interest Purchase Agreement dated July 11, 2025. Incorporated by reference to Exhibit 2.10 to the Issuer's Registration Statement on Form S-1 (File No. 333-291586), filed November 17, 2025.
+
+99.3 Related Block 40 / Hollywood Circle transaction instrument. Incorporated by reference to Exhibit 2.11 to the Issuer's Registration Statement on Form S-1 (File No. 333-291586), filed November 17, 2025.</filedExhibits>
+      </item7>
+    </items1To7>
+    <signatureInfo>
+      <signaturePerson>
+        <signatureReportingPerson>Charles Robert Abele</signatureReportingPerson>
+        <signatureDetails>
+          <signature>/s/ Charles Robert Abele</signature>
+          <title>Charles Robert Abele</title>
+          <date>09/16/2026</date>
+        </signatureDetails>
+      </signaturePerson>
+      <signaturePerson>
+        <signatureReportingPerson>Peter J. Jago</signatureReportingPerson>
+        <signatureDetails>
+          <signature>/s/ Peter J. Jago</signature>
+          <title>Peter J. Jago</title>
+          <date>09/16/2026</date>
+        </signatureDetails>
+      </signaturePerson>
+      <signaturePerson>
+        <signatureReportingPerson>Hollywood Circle Holdings LLC</signatureReportingPerson>
+        <signatureDetails>
+          <signature>Charles Robert Abele</signature>
+          <title>Authorized Representative</title>
+          <date>09/16/2026</date>
+        </signatureDetails>
+      </signaturePerson>
+    </signatureInfo>
+  </formData>
+
+</edgarSubmission>

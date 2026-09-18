@@ -95,3 +95,21 @@ def test_dropping_the_ambiguous_tail_never_invents_a_ticker():
     mapped, unmatched = bootstrap(holdings, _SYMS)
     assert mapped == []
     assert len(unmatched) == 50
+
+
+def test_cusip_check_digit_and_placeholders():
+    from src.transform.cusip import is_valid_cusip
+
+    assert is_valid_cusip("037833100")        # Apple
+    assert is_valid_cusip("67066G104")        # NVIDIA
+    assert not is_valid_cusip("037833101")    # wrong check digit
+    assert not is_valid_cusip("000000000")    # placeholder that passes the checksum
+    assert not is_valid_cusip("N/A")
+
+
+def test_a_placeholder_cusip_is_never_mapped():
+    from src.transform.cusip import bootstrap
+
+    mapped, _ = bootstrap([{"cusip": "000000000", "issuer": "N/A"}],
+                          [{"ticker": "NA", "name": "N/A"}])
+    assert mapped == []
