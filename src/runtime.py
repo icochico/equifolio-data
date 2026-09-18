@@ -196,9 +196,32 @@ def _ingest_eod(pg_conn, as_of: str) -> int:
     from src.db import pg
     from src.ingest.eod import EodScraper  # provider from EOD_PROVIDER env
 
-    tickers = [s["ticker"] for s in pg.all_symbols(pg_conn)]
+    tickers = eod_universe(pg_conn)
     silver = EodScraper(tickers).run(as_of)
     return pq.read_metadata(silver).num_rows
+
+
+def eod_universe(pg_conn, ch_client=None) -> list[str]:
+    """Tickers the daily EOD ingest prices: the symbols master plus exchange-traded funds.
+
+    The master comes from SEC's company ticker list, which names registrants. An
+    ETF that is one series of a multi-fund trust is not a registrant: VOO, VTI,
+    IWM, SCHD, SOXQ, VT and ~5,600 others were never priced, so any portfolio
+    holding them lost those positions from its risk statistics. SEC's fund list
+    (`fund_tickers`) carries them, alongside ~23,000 mutual-fund share classes
+    that trade once a day at NAV; those follow the five-letter-ending-in-X
+    convention and are left out.
+    """
+    from src.db import pg
+
+    tickers = {s["ticker"] for s in pg.all_symbols(pg_conn)}
+    try:
+        ch = ch_client or lazy_ch_client()
+        rows = ch.query("SELECT ticker FROM fund_tickers WHERE NOT match(ticker, '^[A-Z]{4}X$')").result_rows
+        tickers |= {r[0] for r in rows if r[0]}
+    except Exception as exc:  # noqa: BLE001 - the master alone still prices stocks
+        print(f"[eod] fund tickers unavailable, pricing the master only: {exc}", flush=True)
+    return sorted(tickers)
 
 
 def _ingest_options_sentiment(as_of: str) -> int:
