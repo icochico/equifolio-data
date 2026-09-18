@@ -201,6 +201,9 @@ def _ingest_eod(pg_conn, as_of: str) -> int:
     return pq.read_metadata(silver).num_rows
 
 
+_TICKER = __import__("re").compile(r"[A-Z0-9.-]{1,10}")
+
+
 def eod_universe(pg_conn, ch_client=None) -> list[str]:
     """Tickers the daily EOD ingest prices: the symbols master plus exchange-traded funds.
 
@@ -218,7 +221,9 @@ def eod_universe(pg_conn, ch_client=None) -> list[str]:
     try:
         ch = ch_client or lazy_ch_client()
         rows = ch.query("SELECT ticker FROM fund_tickers WHERE NOT match(ticker, '^[A-Z]{4}X$')").result_rows
-        tickers |= {r[0] for r in rows if r[0]}
+        # SEC's fund list carries placeholders ("N/A"); a ticker is letters,
+        # digits, dots and dashes, and a slash would become a path on disk.
+        tickers |= {r[0] for r in rows if r[0] and _TICKER.fullmatch(r[0])}
     except Exception as exc:  # noqa: BLE001 - the master alone still prices stocks
         print(f"[eod] fund tickers unavailable, pricing the master only: {exc}", flush=True)
     return sorted(tickers)
