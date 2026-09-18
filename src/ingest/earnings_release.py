@@ -52,13 +52,27 @@ FIELD_LABELS: dict[str, re.Pattern] = {
     # equal the 10-K's annual revenue AND complete the filed quarters to it.
     "revenue": re.compile(
         r"^(total\s+)?(net\s+)?(revenues?|sales)(,\s*net)?$|^total\s+net\s+(revenues?|sales)$"
+        r"|^(total\s+)?net\s+operating\s+revenues?$"   # Coca-Cola
         r"|^total$"),
     "operating_income": re.compile(
         r"^(total\s+)?(operating\s+income|income\s+from\s+operations)(\s*\(loss\))?$"
         r"|^(operating\s+)?(income|loss)\s*\((loss|income)\)\s+from\s+operations$"
         r"|^operating\s+(income\s*)?\(loss\)(\s+income)?$"),
+    # The registry's `net_income` is XBRL NetIncomeLoss — net income attributable
+    # to the PARENT — so the release line that matches it is usually spelled out:
+    # "Net income attributable to shareowners of The Coca-Cola Company", "Net
+    # income/(loss) attributable to Pfizer Inc. common shareholders". A pattern
+    # accepting only a bare "Net income" refused every one of those, and net
+    # income was the most-rejected field of the whole universe run.
+    #
+    # Minority-interest lines are excluded explicitly ("attributable to
+    # noncontrolling interests", "before allocation to noncontrolling"): they are
+    # the other half of the same split, and the gates would refuse them anyway,
+    # but there is no reason to offer them.
     "net_income": re.compile(
-        r"^net\s+income(\s*\(loss\))?$|^net\s+\(loss\)\s+income$|^net\s+loss$"),
+        r"^net\s+(income|earnings)(\s*(/\s*)?\(\s*loss\s*\))?"
+        r"(\s+attributable\s+to\s+(?!.*non-?controlling).+)?$"
+        r"|^net\s+\(loss\)\s+(income|earnings)$|^net\s+loss$"),
 }
 
 #: How long after a fiscal year end the earnings 8-K is looked for.
@@ -152,10 +166,10 @@ def _numbers(row: list[str]) -> list[float]:
 #: reconciliation gates judge the numbers; these only decide which tables to read.
 _QUARTER_COLUMN = re.compile(
     r"three\s+months\s+ended|quarters?\s+ended|(thirteen|13|fourteen|14)[\s-]+weeks\s+ended"
-    r"|fourth\s+quarter|\bq[1-4]\b")
+    r"|fourth[\s-]+quarter|\bq[1-4]\b|\b[1-4]q\d{2}\b")
 _YEAR_COLUMN = re.compile(
     r"year\s+ended|twelve\s+months\s+ended|(fifty[\s-]+(two|three)|52|53)[\s-]+weeks\s+ended"
-    r"|full\s+year")
+    r"|full[\s-]+year")
 
 _MONTHS = ("january february march april may june july august september "
            "october november december").split()
@@ -174,6 +188,9 @@ def _names_period_end(header_text: str, fy_end: str) -> bool:
     d = date.fromisoformat(fy_end)
     flat = re.sub(r"[^a-z0-9]", "", header_text.lower())
     year = str(d.year)
+    # Banks label quarters "4Q25": the two-digit year and the quarter together.
+    if f"4q{year[2:]}" in flat or f"q4{year[2:]}" in flat:
+        return True
     if year not in flat:
         return False
     month = _MONTHS[d.month - 1]
@@ -186,26 +203,34 @@ def _names_period_end(header_text: str, fy_end: str) -> bool:
     return "q4" in flat or "fourthquarter" in flat
 
 
+#: Header rows inspected for column and date labels. Coca-Cola puts the title,
+#: the unit line and "Three Months Ended" on separate rows before any date.
+_HEADER_ROWS = 6
+
+
 def candidates(tables: list[list[list[str]]], field_name: str,
                fy_end: str | None = None) -> list[tuple[float, float]]:
     """Every (quarter, year) pairing of the figures printed for `field_name`.
 
     No column layout is assumed. ServiceNow prints quarter, prior quarter, year,
-    prior year; Netflix prints three quarters and then two years, in thousands.
-    Guessing positions accepted neither. Instead every ordered pair of printed
-    figures is offered and the reconciliation gates decide — a pairing survives
-    only if its year figure is the 10-K's annual and its quarter figure completes
-    the filed Q1-Q3 to that year. Every candidate is a number the filing prints.
+    prior year in one table; Netflix three quarters then two years, in thousands;
+    Coca-Cola prints the three-month and the twelve-month statements as SEPARATE
+    tables, so no single table holds both. Pairings are therefore offered within
+    a table that prints both, and across a quarter-only table and a year-only
+    table from the same filing. Either way every candidate is a printed number,
+    and the reconciliation gates decide which pairing, if any, is real.
 
-    Tables must print a three-month column, a twelve-month column and, when
-    `fy_end` is given, name that date in their header.
+    A table must name the fiscal year end in its header when `fy_end` is given.
     """
     pattern = FIELD_LABELS[field_name]
-    out: list[tuple[float, float]] = []
+    both: list[tuple[float, float]] = []
+    q_only: list[float] = []
+    y_only: list[float] = []
     for t in tables:
-        header = " ".join(" ".join(r) for r in t[:4])
+        header = " ".join(" ".join(r) for r in t[:_HEADER_ROWS])
         flat = header.lower()
-        if not (_QUARTER_COLUMN.search(flat) and _YEAR_COLUMN.search(flat)):
+        has_q, has_y = bool(_QUARTER_COLUMN.search(flat)), bool(_YEAR_COLUMN.search(flat))
+        if not (has_q or has_y):
             continue
         if fy_end and not _names_period_end(header, fy_end):
             continue
@@ -213,10 +238,15 @@ def candidates(tables: list[list[list[str]]], field_name: str,
             if not pattern.match(_label(row)):
                 continue
             n = _numbers(row)
-            if len(n) < 2:
-                continue
-            out.extend((n[i], n[j]) for i in range(len(n)) for j in range(len(n)) if i != j)
-    return out
+            if has_q and has_y:
+                if len(n) >= 2:
+                    both.extend((n[i], n[j]) for i in range(len(n))
+                                for j in range(len(n)) if i != j)
+            elif has_q:
+                q_only.extend(n)
+            else:
+                y_only.extend(n)
+    return both + [(q, y) for q in q_only for y in y_only]
 
 
 # ----------------------------------------------------------------------- reconciliation
@@ -255,14 +285,16 @@ def _tolerance(scale: float, annual: float) -> float:
 def _identity_tolerance(scale: float, annual: float) -> float:
     """Gate 2: filed Q1-Q3 plus this figure against the filed year.
 
-    Tight, because this is an exact accounting identity — the quarters and the
-    year both come from XBRL, and the only slack is the rounding of the one
-    printed figure being tested. Loose tolerance here does not merely admit
+    Tight, because this is an exact accounting identity — but not tighter than
+    rounding. FOUR figures carry it, not one: the three XBRL quarters are rounded
+    to the filer's unit just as the printed quarter is, each by up to half a
+    unit. At 0.6 of a unit Pfizer was refused — its release prints -1,648 against
+    an identity of -1,647, the gap entirely rounding. Loose tolerance here does not merely admit
     error, it destroys the gate's power to discriminate: AvalonBay's Q3 and Q4
     revenues are 0.14% apart, so at 0.05% both satisfied the sum and the pair was
     thrown out as ambiguous. At rounding precision only the true quarter fits.
     """
-    return max(0.6 * scale, 1e-6 * abs(annual))
+    return max(2.0 * scale, 1e-6 * abs(annual))
 
 
 def reconcile(pairs: list[tuple[float, float]], gap: Gap) -> tuple[float, float] | None:

@@ -71,9 +71,10 @@ def test_two_different_reconciling_values_are_ambiguous_and_rejected():
 
 
 def test_a_figure_outside_rounding_precision_is_not_ambiguous_but_rejected():
-    """3,569 differs from the identity by more than rounding, so it simply fails
-    rather than casting doubt on the true figure."""
-    assert reconcile([(3568.0, 13278.0), (3569.0, 13278.0)], _gap()) == (
+    """3,572 misses the identity by four units — beyond the rounding of four
+    figures — so it simply fails rather than casting doubt on the true figure.
+    (3,569 would be one unit off: that IS rounding, and genuinely ambiguous.)"""
+    assert reconcile([(3568.0, 13278.0), (3572.0, 13278.0)], _gap()) == (
         3_568_000_000.0, 1_000_000.0)
 
 
@@ -222,3 +223,69 @@ def test_the_expense_total_in_the_same_table_is_not_mistaken_for_revenue():
     gap = Gap("AVB", 915912, "revenue", "2025-12-31", 2025, 3_040_725e3, 2_272_871e3)
     got = reconcile(candidates(parse_tables(REIT_STATEMENT), "revenue", "2025-12-31"), gap)
     assert got[0] != 300_000_000.0
+
+
+def test_net_income_attributable_to_the_parent_is_recognised():
+    """XBRL NetIncomeLoss is the parent's share, and releases spell it out:
+    Coca-Cola and Pfizer label it "attributable to" their shareholders."""
+    from src.ingest.earnings_release import FIELD_LABELS
+    pat = FIELD_LABELS["net_income"]
+    for label in ("net income attributable to shareowners of the coca-cola company",
+                  "net income/(loss) attributable to pfizer inc. common shareholders",
+                  "net income/(loss)", "net earnings"):
+        assert pat.match(label), label
+
+
+def test_minority_interest_lines_are_never_offered_as_net_income():
+    from src.ingest.earnings_release import FIELD_LABELS
+    pat = FIELD_LABELS["net_income"]
+    for label in ("net income attributable to noncontrolling interests",
+                  "less: net income attributable to noncontrolling interests",
+                  "net income/(loss) before allocation to noncontrolling interests",
+                  "net income per share"):
+        assert not pat.match(label), label
+
+
+COCA_COLA = """
+<table>
+ <tr><td>THE COCA-COLA COMPANY AND SUBSIDIARIES</td></tr>
+ <tr><td>Consolidated Statements of Income</td></tr>
+ <tr><td>(In millions except per share data)</td></tr>
+ <tr><td></td><td>Three Months Ended</td></tr>
+ <tr><td></td><td>December 31, 2025</td><td>December 31, 2024</td><td>% Change</td></tr>
+ <tr><td>Net income attributable to shareowners of The Coca-Cola Company</td>
+     <td>2,271</td><td>2,195</td><td>3</td></tr>
+</table>
+<table>
+ <tr><td>THE COCA-COLA COMPANY AND SUBSIDIARIES</td></tr>
+ <tr><td>Consolidated Statements of Income</td></tr>
+ <tr><td>(In millions except per share data)</td></tr>
+ <tr><td></td><td>Year Ended</td></tr>
+ <tr><td></td><td>December 31, 2025</td><td>December 31, 2024</td><td>% Change</td></tr>
+ <tr><td>Net income attributable to shareowners of The Coca-Cola Company</td>
+     <td>13,107</td><td>10,631</td><td>23</td></tr>
+</table>
+"""
+
+
+def test_quarter_and_year_in_separate_tables_are_paired():
+    """Coca-Cola prints its three-month and twelve-month statements apart."""
+    gap = Gap("KO", 21344, "net_income", "2025-12-31", 2025, 13_107e6, 10_836e6)
+    got = reconcile(candidates(parse_tables(COCA_COLA), "net_income", "2025-12-31"), gap)
+    assert got == (2_271_000_000.0, 1_000_000.0)
+
+
+def test_four_rounded_figures_get_a_rounding_allowance():
+    """Pfizer: filed Q1-Q3 and the year give -1,647; the release prints -1,648.
+    All four figures are rounded to millions, so a one-unit gap is rounding."""
+    gap = Gap("PFE", 78003, "net_income", "2025-12-31", 2025, 7_771e6, 9_418e6)
+    assert reconcile([(-1648.0, 7771.0)], gap) == (-1_648_000_000.0, 1_000_000.0)
+
+
+def test_hyphenated_and_bank_style_quarter_labels_are_read():
+    from src.ingest.earnings_release import _QUARTER_COLUMN, _YEAR_COLUMN, _names_period_end
+    assert _QUARTER_COLUMN.search("fourth-quarter 2025")
+    assert _YEAR_COLUMN.search("full-year 2025")
+    assert _QUARTER_COLUMN.search("4q25 3q25 2q25")
+    assert _names_period_end("4Q25 3Q25 2Q25 1Q25 4Q24", "2025-12-31")
+    assert not _names_period_end("4Q24 3Q24", "2025-12-31")
