@@ -77,6 +77,11 @@ JOBS: dict[str, Schedule] = {
 
     "load:all": Schedule(hour=7, minute=0),
     "compute:metrics": Schedule(hour=7, minute=30),  # after load -> materialize metric_values
+    # The daily price family (moving averages, RSI, 52-week range, volatility)
+    # from eod_bars. It had no schedule at all: price_analytics moved only when
+    # rebuilt by hand, and sat eight days behind current bars. After load:all,
+    # which brings in the previous evening's EOD partition.
+    "compute:price-analytics": Schedule(hour=8, minute=0),
     # The SEC publishes each half-month of fails-to-deliver a couple of weeks
     # later, so a weekly pull is as fresh as the source gets. Ahead of the CUSIP
     # bootstrap, which consumes it.

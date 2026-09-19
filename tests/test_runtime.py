@@ -156,7 +156,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "derive:price-marks", "ingest:form4-bulk",
                             "ingest:narrative", "ingest:8k", "ingest:13f",
                             "ingest:13f-bulk", "ingest:nport", "ingest:activist",
-                            "ops:health", "load:all", "compute:metrics",
+                            "ops:health", "load:all", "compute:metrics", "compute:price-analytics",
                             "bootstrap:cusip", "backfill:ownership-symbols",
                             # Picks its universe from market_cap in ClickHouse,
                             # so it is gated on the client like load/compute.

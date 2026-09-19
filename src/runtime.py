@@ -375,6 +375,22 @@ def _check_health(pg_conn) -> int:
     return len(alerts.dispatch(report))
 
 
+def _compute_price_analytics(ch_client) -> int:
+    """Rebuild `price_analytics`. Returns the number of metrics produced.
+
+    A run that produced nothing is an error, not a quiet zero: the rebuild
+    deletes the family before recomputing it, so an empty result means the
+    table is now empty and the dashboard gauges read nothing."""
+    from src.load import compute
+
+    out = compute.materialize_price_analytics(ch_client)
+    if out["failed"]:
+        print(f"[price-analytics] {len(out['failed'])} metric group(s) failed: {out['failed'][:3]}", flush=True)
+    if not out["produced"]:
+        raise RuntimeError(f"price analytics produced no metrics: {out['failed'][:3]}")
+    return len(out["produced"])
+
+
 def _compute_metrics(ch_client) -> int:
     from src.load import compute
 
@@ -676,6 +692,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:options-sentiment"] = lambda: _ingest_options_sentiment(as_of())
         runners["load:all"] = lambda: _load_all(ch_client, as_of())
         runners["compute:metrics"] = lambda: _compute_metrics(ch_client)
+        runners["compute:price-analytics"] = lambda: _compute_price_analytics(ch_client)
         runners["bootstrap:cusip"] = lambda: _bootstrap_cusip(pg_conn, ch_client)
         runners["backfill:ownership-symbols"] = lambda: _remap_ownership_symbols(
             pg_conn, ch_client)
