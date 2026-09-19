@@ -38,3 +38,11 @@ def test_altman_z_has_five_terms() -> None:
     sql = E.render("altman_z_score")
     for coef in ["1.2 *", "1.4 *", "3.3 *", "0.6 *", "1.0 *"]:
         assert coef in sql
+
+
+def test_ownership_sums_read_deduplicated_holdings() -> None:
+    # Reloaded partitions leave duplicate rows until ReplacingMergeTree merges;
+    # every executor summing shares must read FINAL.
+    for mid in ("institutional_ownership_pct", "smart_money_score"):
+        sql = E.render(mid)
+        assert "institutional_holdings AS h FINAL" in sql or "institutional_holdings FINAL" in sql

@@ -188,9 +188,14 @@ EXECUTORS = {
 #
 # Coverage is judged over all filings rather than `filed <= as_of` on purpose —
 # settledness describes what we have ingested, not what was knowable on a date.
+#
+# FINAL on the rows, because nightly loads re-read the last week of partitions
+# and ReplacingMergeTree only collapses the copies when it next merges. Until
+# then every sum below read each holding once per load: 25.5M raw rows against
+# 9.2M distinct, and institutional ownership up to 2.8x its true value.
 _HOLD = """(
     SELECT h.symbol, h.holder_cik, h.period_end, h.shares, h.value, h.filed
-    FROM institutional_holdings AS h
+    FROM institutional_holdings AS h FINAL
     INNER JOIN (
         SELECT symbol, period_end FROM (
             SELECT symbol, period_end, filers,
@@ -603,7 +608,9 @@ def activist_position_count() -> str:
 def new_activist_position() -> str:
     return (
         "-- new_activist_position: new 13D activist filings in trailing 90d\n"
-        "SELECT symbol, countIf(filing_type = '13D') AS new_activist_position\n"
+        # Distinct (filed, filer): a reloaded partition holds each filing twice
+        # until the table merges, and a row count would double it.
+        "SELECT symbol, uniqExactIf((filed, filer_name), filing_type = '13D') AS new_activist_position\n"
         "FROM activist_positions\n"
         "WHERE filed <= {as_of} AND filed > {as_of} - INTERVAL 90 DAY\n"
         "GROUP BY symbol\nORDER BY symbol"
@@ -757,7 +764,7 @@ def smart_money_score() -> str:
         "-- curated fund whitelist (see metrics/config/smart_money.yaml). Opinionated.\n"
         "WITH agg AS (\n"
         "    SELECT symbol, period_end, sum(shares) AS sh\n"
-        f"    FROM institutional_holdings WHERE filed <= {{as_of}} AND holder_cik IN ({ciks})\n"
+        f"    FROM institutional_holdings FINAL WHERE filed <= {{as_of}} AND holder_cik IN ({ciks})\n"
         "    GROUP BY symbol, period_end\n"
         "),\n"
         "flow AS (\n"

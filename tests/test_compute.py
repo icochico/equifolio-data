@@ -43,7 +43,7 @@ _DDL = [
     "diluted Float64, filed Date) ENGINE=MergeTree ORDER BY (symbol, period_end)",
     # ownership gold tables (executors read these; empty except the 13F fixture)
     "CREATE TABLE institutional_holdings (symbol String, holder_cik UInt64, period_end Date, "
-    "shares Float64, value Float64, filed Date) ENGINE=MergeTree ORDER BY (symbol, period_end, holder_cik)",
+    "shares Float64, value Float64, filed Date) ENGINE=ReplacingMergeTree ORDER BY (symbol, period_end, holder_cik)",
     "CREATE TABLE insider_transactions (symbol String, insider_name String, insider_role String, "
     "txn_date Date, code String, shares Float64, price Float64, value Float64, filed Date) "
     "ENGINE=MergeTree ORDER BY (symbol, txn_date)",
@@ -83,9 +83,12 @@ def test_materialize_produces_metrics_and_scores():
         sess.query(ddl)
     sess.query("INSERT INTO financials_std VALUES " + _fixture_rows())
     # 13F fixture: H1 holds AAA in Q2 then exits (closed); H2 holds BBB in Q3.
-    sess.query("INSERT INTO institutional_holdings VALUES "
-               "('AAA',1,'2025-06-30',100,1000,'2025-08-01'),"
-               "('BBB',2,'2025-09-30',200,2000,'2025-11-01')")
+    # Inserted twice, as a nightly reload of an already-loaded partition does:
+    # the copies stay until the table merges, and must not double any sum.
+    for _ in range(2):
+        sess.query("INSERT INTO institutional_holdings VALUES "
+                   "('AAA',1,'2025-06-30',100,1000,'2025-08-01'),"
+                   "('BBB',2,'2025-09-30',200,2000,'2025-11-01')")
     # Form 4 fixture: recent insider buys (P) for two issuers.
     sess.query("INSERT INTO insider_transactions VALUES "
                "('AAA','X','CEO','2026-06-15','P',1000,10,10000,'2026-06-16'),"
@@ -129,6 +132,10 @@ def test_materialize_produces_metrics_and_scores():
     # ownership (13F) metric materialized: H1 exited AAA in Q3 -> 1 closed position
     assert float(q("SELECT value FROM metric_values WHERE metric='institutional_closed_positions' "
                    "AND symbol='AAA' ORDER BY dt DESC LIMIT 1")) == 1.0
+    # A summed 13F metric counts each holding once despite the duplicate load:
+    # BBB's only quarter is 200 shares (400 if the copies were summed).
+    assert float(q("SELECT value FROM metric_values WHERE metric='institutional_net_flow' "
+                   "AND symbol='BBB' ORDER BY dt DESC LIMIT 1")) == 200.0
     # insider (Form 4) metrics are as-of snapshots -> materialized from the fixture
     assert int(q("SELECT count(*) FROM metric_values WHERE period_type='snapshot'")) > 0
     # 13D/G activist metric materialized: largest current stake in AAA = 5.63%
