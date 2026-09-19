@@ -154,15 +154,19 @@ def _is_missing_object(err: urllib.error.HTTPError) -> bool:
 #: Whole-response deadline. urlopen's timeout bounds each socket read, not the
 #: request: a connection that trickles a byte every few seconds never times out,
 #: and one hung an activist recovery run for over an hour in a single read.
-_REQUEST_DEADLINE = float(os.environ.get("SEC_REQUEST_DEADLINE", "120"))
+_REQUEST_DEADLINE = float(os.environ.get("SEC_REQUEST_DEADLINE", "300"))
 
 
 def _read_with_deadline(r, deadline: float) -> bytes:
+    # read1, not read: read(n) on the buffered response keeps issuing socket
+    # reads until it has n bytes, so a trickle stays inside one call and the
+    # deadline below is never checked. read1 does at most one socket read.
+    read = getattr(r, "read1", None) or r.read
     chunks = []
     while True:
         if time.monotonic() > deadline:
             raise TimeoutError(f"SEC response exceeded {_REQUEST_DEADLINE:.0f}s")
-        chunk = r.read(1 << 16)
+        chunk = read(1 << 16)
         if not chunk:
             return b"".join(chunks)
         chunks.append(chunk)
