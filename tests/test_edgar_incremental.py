@@ -7,7 +7,8 @@ from src.ingest.edgar import XBRL_FORMS, changed_ciks
 
 
 def _rows(*pairs):
-    return [{"form": f, "cik": c} for f, c in pairs]
+    return [{"form": f, "cik": c, "accession": f"0000000000-26-{i:06d}", "date": "20260914"}
+            for i, (f, c) in enumerate(pairs)]
 
 
 def test_only_xbrl_forms_count_and_ciks_are_padded():
@@ -40,3 +41,12 @@ def test_ingest_uses_an_injected_fetch(tmp_path):
     rows, changed, _ = ingest_fundamentals([{"cik": 1, "ticker": "X"}], "2026-09-18",
                                            data_dir=tmp_path, keep_bronze=False, fetch=fetch)
     assert calls == ["0000000001"] and rows == 0 and changed == []
+
+
+def test_periodic_filings_map_each_filer_to_its_filings():
+    from src.ingest.edgar import periodic_filings
+
+    days = {date(2026, 9, 14): _rows(("20-F", "1046179"), ("4", "111"))}
+    got = periodic_filings(date(2026, 9, 14), date(2026, 9, 14), fetch=lambda d: days.get(d, []))
+    assert list(got) == ["0001046179"]
+    assert got["0001046179"][0]["form"] == "20-F" and got["0001046179"][0]["filed"] == "2026-09-14"

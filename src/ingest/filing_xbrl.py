@@ -1,0 +1,203 @@
+"""Financial facts read straight from a filing's XBRL instance.
+
+SEC's companyfacts API is what the fundamentals ingest reads, and it lags or
+omits filings in ways the filings themselves do not:
+
+* a 20-F on a newer IFRS taxonomy is left out entirely. TSMC's FY2025 20-F
+  (filed 2026-04-16, `ifrs-full` 2025-03-27) and Bitdeer's were absent months
+  later, so both companies stopped at FY2024 while their filings sat on EDGAR.
+
+Every filing folder carries its instance (for inline XBRL, the extracted
+`*_htm.xml`). `parse_instance` turns one into the same shape companyfacts
+returns, so the normal pipeline (tag map, currency translation, period
+classification) applies unchanged; `merge_into` adds it to a company's
+companyfacts document when that document does not already hold the accession.
+
+Scope matches companyfacts: the standard taxonomies (us-gaap, ifrs-full, dei,
+srt) and dimensionless contexts only. Company extension elements are not read,
+here or there.
+"""
+from __future__ import annotations
+
+import json
+import xml.etree.ElementTree as ET
+
+from src.ingest import sec
+
+#: Namespace prefix -> companyfacts taxonomy key, by URI fragment.
+_TAXONOMIES = (
+    ("fasb.org/us-gaap", "us-gaap"),
+    ("xbrl.ifrs.org", "ifrs-full"),
+    ("xbrl.sec.gov/dei", "dei"),
+    ("fasb.org/srt", "srt"),
+)
+_XBRLI = "http://www.xbrl.org/2003/instance"
+_XSI_NIL = "{http://www.w3.org/2001/XMLSchema-instance}nil"
+
+
+def _taxonomy(ns: str) -> str | None:
+    for fragment, key in _TAXONOMIES:
+        if fragment in ns:
+            # ifrs-full only, not the ifrs "full" siblings (ifrs-smes etc.)
+            if key == "ifrs-full" and "ifrs-full" not in ns:
+                return None
+            return key
+    return None
+
+
+def _split(tag: str) -> tuple[str, str]:
+    """'{ns}Local' -> (ns, Local)."""
+    if tag.startswith("{"):
+        ns, local = tag[1:].split("}", 1)
+        return ns, local
+    return "", tag
+
+
+def _measure(text: str) -> str:
+    """'iso4217:USD' -> 'USD'; 'xbrli:shares' -> 'shares'."""
+    t = (text or "").strip()
+    return t.split(":", 1)[1] if ":" in t else t
+
+
+def parse_instance(xml: bytes | str, *, accession: str, filed: str) -> dict:
+    """An XBRL instance -> a companyfacts-shaped document.
+
+    `{"facts": {taxonomy: {concept: {"units": {unit: [point, ...]}}}}}` where a
+    point is `{start?, end, val, accn, fy, fp, form, filed}` — the fields the
+    standardizer reads.
+    """
+    root = ET.fromstring(xml if isinstance(xml, bytes) else xml.encode())
+
+    contexts: dict[str, dict] = {}
+    for ctx in root.iter(f"{{{_XBRLI}}}context"):
+        if ctx.find(f".//{{{_XBRLI}}}segment") is not None or ctx.find(f".//{{{_XBRLI}}}scenario") is not None:
+            continue  # dimensional: a breakdown, not the reported total
+        period = ctx.find(f"{{{_XBRLI}}}period")
+        if period is None:
+            continue
+        inst = period.findtext(f"{{{_XBRLI}}}instant")
+        start = period.findtext(f"{{{_XBRLI}}}startDate")
+        end = period.findtext(f"{{{_XBRLI}}}endDate")
+        if inst:
+            contexts[ctx.get("id")] = {"end": inst.strip()}
+        elif start and end:
+            contexts[ctx.get("id")] = {"start": start.strip(), "end": end.strip()}
+
+    units: dict[str, str] = {}
+    for u in root.iter(f"{{{_XBRLI}}}unit"):
+        divide = u.find(f"{{{_XBRLI}}}divide")
+        if divide is not None:
+            num = divide.findtext(f"{{{_XBRLI}}}unitNumerator/{{{_XBRLI}}}measure")
+            den = divide.findtext(f"{{{_XBRLI}}}unitDenominator/{{{_XBRLI}}}measure")
+            units[u.get("id")] = f"{_measure(num)}/{_measure(den)}"
+        else:
+            units[u.get("id")] = _measure(u.findtext(f"{{{_XBRLI}}}measure"))
+
+    # Cover-page facts describe the whole filing.
+    dei: dict[str, str] = {}
+    for el in root:
+        ns, local = _split(el.tag)
+        if _taxonomy(ns) == "dei" and el.text:
+            dei.setdefault(local, el.text.strip())
+    fy = dei.get("DocumentFiscalYearFocus")
+    meta = {"accn": accession, "filed": filed,
+            "fy": int(fy) if fy and fy.isdigit() else None,
+            "fp": dei.get("DocumentFiscalPeriodFocus"),
+            "form": dei.get("DocumentType")}
+
+    facts: dict[str, dict] = {}
+    seen: set[tuple] = set()
+    for el in root:
+        ns, local = _split(el.tag)
+        tax = _taxonomy(ns)
+        ref, unit_ref = el.get("contextRef"), el.get("unitRef")
+        if tax is None or ref not in contexts or unit_ref is None or el.get(_XSI_NIL) == "true":
+            continue
+        try:
+            val = float((el.text or "").strip())
+        except ValueError:
+            continue
+        unit = units.get(unit_ref)
+        if not unit:
+            continue
+        key = (tax, local, ref, unit)
+        if key in seen:
+            continue
+        seen.add(key)
+        val = int(val) if val.is_integer() else val
+        point = {**contexts[ref], "val": val, **meta}
+        (facts.setdefault(tax, {}).setdefault(local, {"units": {}})["units"]
+         .setdefault(unit, []).append(point))
+    return {"facts": facts, "dei": dei}
+
+
+#: Taxonomies that carry financial statements. A filing present only through
+#: its cover page is not present: companyfacts held TSMC's FY2025 20-F as one
+#: dei fact (shares outstanding) and none of its statements.
+_FINANCIAL = ("us-gaap", "ifrs-full")
+
+
+def accessions_in(cf: dict) -> set[str]:
+    """Accessions whose financial statements a companyfacts document carries."""
+    out: set[str] = set()
+    for key, tax in (cf.get("facts") or {}).items():
+        if key not in _FINANCIAL:
+            continue
+        for concept in tax.values():
+            for pts in (concept.get("units") or {}).values():
+                out.update(p.get("accn") for p in pts if p.get("accn"))
+    return out
+
+
+def merge_into(cf: dict, extra: dict) -> dict:
+    """Add an instance's facts to a companyfacts document, in place."""
+    facts = cf.setdefault("facts", {})
+    for tax, concepts in extra.get("facts", {}).items():
+        dst = facts.setdefault(tax, {})
+        for concept, body in concepts.items():
+            units = dst.setdefault(concept, {"units": {}}).setdefault("units", {})
+            for unit, pts in body["units"].items():
+                units.setdefault(unit, []).extend(pts)
+    return cf
+
+
+def instance_url(cik: int | str, accession: str) -> str | None:
+    """The filing's XBRL instance: the extracted inline instance (`*_htm.xml`),
+    else the one .xml that is not a linkbase or the filing summary."""
+    folder = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}"
+    try:
+        items = json.loads(sec.get_text(f"{folder}/index.json"))["directory"]["item"]
+    except Exception:  # noqa: BLE001 - no folder, no instance
+        return None
+    names = [i["name"] for i in items]
+    for n in names:
+        if n.endswith("_htm.xml"):
+            return f"{folder}/{n}"
+    skip = ("_cal.xml", "_def.xml", "_lab.xml", "_pre.xml", "FilingSummary.xml")
+    xml = [n for n in names if n.endswith(".xml") and not n.endswith(skip)]
+    return f"{folder}/{xml[0]}" if len(xml) == 1 else None
+
+
+def fetch_instance(cik: int | str, accession: str, filed: str) -> dict | None:
+    url = instance_url(cik, accession)
+    if not url:
+        return None
+    try:
+        return parse_instance(sec._get(url), accession=accession, filed=filed)
+    except Exception:  # noqa: BLE001 - an unreadable instance is a skipped filing
+        return None
+
+
+def supplement(cf: dict, cik: int | str, filings: list[dict]) -> list[str]:
+    """Merge into `cf` every filing in `filings` it does not already hold.
+    `filings` = [{accession, filed}]. Returns the accessions added."""
+    have = accessions_in(cf)
+    added = []
+    for f in filings:
+        if f["accession"] in have:
+            continue
+        extra = fetch_instance(cik, f["accession"], f["filed"])
+        if extra and extra["facts"]:
+            merge_into(cf, extra)
+            added.append(f["accession"])
+    return added

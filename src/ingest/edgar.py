@@ -60,6 +60,38 @@ XBRL_FORMS = frozenset(
 )
 
 
+#: The periodic reports whose statements companyfacts carries, and so the ones
+#: worth backstopping from the filing itself when it does not.
+PERIODIC_FORMS = frozenset(f"{b}{a}" for b in ("10-K", "10-Q", "10-KT", "10-QT", "20-F", "40-F")
+                           for a in ("", "/A"))
+
+
+def periodic_filings(since: date, until: date, fetch=None,
+                     forms: frozenset[str] = XBRL_FORMS) -> dict[str, list[dict]] | None:
+    """Filings of `forms` in [since, until] from the EDGAR daily index, by CIK
+    (zero-padded): `{cik: [{accession, filed, form}]}`. `None` when any day's
+    index cannot be read, so a caller never mistakes an outage for a quiet day."""
+    from datetime import timedelta
+
+    from src.ingest import daily_index
+
+    fetch = fetch or daily_index.fetch_daily_index_strict
+    out: dict[str, list[dict]] = {}
+    d = since
+    while d <= until:
+        rows = fetch(d)
+        if rows is None:
+            return None
+        for r in rows:
+            if r["form"].upper() in forms:
+                ymd = r.get("date", "")
+                filed = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:8]}" if len(ymd) == 8 else d.isoformat()
+                out.setdefault(r["cik"].zfill(10), []).append(
+                    {"accession": r["accession"], "filed": filed, "form": r["form"].upper()})
+        d += timedelta(days=1)
+    return out
+
+
 def changed_ciks(since: date, until: date, fetch=None) -> set[str] | None:
     """CIKs (zero-padded) that filed an XBRL-bearing form in [since, until].
 
@@ -67,20 +99,8 @@ def changed_ciks(since: date, until: date, fetch=None) -> set[str] | None:
     company: a nightly run then fetches the few hundred filers that changed
     rather than all ~10,000. Returns `None` when any day's index cannot be read,
     so the caller falls back to the full scan instead of skipping filers."""
-    from datetime import timedelta
-
-    from src.ingest import daily_index
-
-    fetch = fetch or daily_index.fetch_daily_index_strict
-    out: set[str] = set()
-    d = since
-    while d <= until:
-        rows = fetch(d)
-        if rows is None:
-            return None
-        out.update(r["cik"].zfill(10) for r in rows if r["form"].upper() in XBRL_FORMS)
-        d += timedelta(days=1)
-    return out
+    filings = periodic_filings(since, until, fetch)
+    return None if filings is None else set(filings)
 
 
 BULK_COMPANYFACTS_URL = "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip"
@@ -130,7 +150,8 @@ def bulk_companyfacts(data_dir=None, max_age_hours: float = 20.0):
 def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] | None = None,
                         data_dir=None, chunk_size: int = 250, keep_bronze: bool = True,
                         full_rebuild: bool = False, fx=None,
-                        fetch=None) -> tuple[int, list[str], dict[str, str]]:
+                        fetch=None,
+                        supplements: dict[str, list[dict]] | None = None) -> tuple[int, list[str], dict[str, str]]:
     """Batch EDGAR ingest -> financials_std silver partition.
 
     `fx` translates foreign filers into USD; without it they are skipped rather
@@ -189,6 +210,16 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
             cf = (fetch or normalize._fetch)(cik)
         except Exception:  # noqa: BLE001 - one company's fetch failure isn't fatal
             continue
+        # Periodic filings companyfacts has not taken in (see filing_xbrl):
+        # read from the filing itself rather than wait for, or never get, them.
+        wanted = [f for f in (supplements or {}).get(cik, []) if f["form"] in PERIODIC_FORMS]
+        if wanted:
+            from src.ingest import filing_xbrl
+
+            added = filing_xbrl.supplement(cf, cik, wanted)
+            if added:
+                print(f"[edgar] {tkr}: {len(added)} filing(s) read from the instance "
+                      f"(not in companyfacts): {', '.join(added)}", flush=True)
         std = normalize.standardize_company(cf, fx=fx)
         if not std:
             del cf
