@@ -175,3 +175,12 @@ def test_a_trickling_response_is_cut_at_the_deadline(monkeypatch):
     monkeypatch.setattr(sec.urllib.request, "urlopen", lambda req, timeout=30: _Trickle())
     with pytest.raises(TimeoutError):
         sec._get("https://x")
+
+
+def test_compressed_responses_are_decoded(monkeypatch):
+    import gzip
+    import zlib
+
+    assert sec._decode(gzip.compress(b"payload"), "gzip") == b"payload"
+    assert sec._decode(zlib.compress(b"payload"), "deflate") == b"payload"
+    assert sec._decode(b"payload", None) == b"payload"

@@ -172,15 +172,35 @@ def _read_with_deadline(r, deadline: float) -> bytes:
         chunks.append(chunk)
 
 
+def _decode(body: bytes, encoding: str | None) -> bytes:
+    """Undo the transfer compression the request asked for."""
+    import gzip
+    import zlib
+
+    enc = (encoding or "").lower()
+    if enc == "gzip" or body[:2] == b"\x1f\x8b":
+        return gzip.decompress(body)
+    if enc == "deflate":
+        try:
+            return zlib.decompress(body)
+        except zlib.error:
+            return zlib.decompress(body, -zlib.MAX_WBITS)  # raw deflate
+    return body
+
+
 def _get(url: str) -> bytes:
     ua = os.environ.get("SEC_USER_AGENT", UA)
-    req = urllib.request.Request(url, headers={"User-Agent": ua})
+    # SEC's fair-access guidance asks for compression; a daily index shrinks
+    # about ninefold (2.17 MB -> 242 KB), so large pulls spend far less time on
+    # the wire.
+    req = urllib.request.Request(url, headers={"User-Agent": ua, "Accept-Encoding": "gzip, deflate"})
     for attempt in range(_MAX_RETRIES + 1):
         _throttle()
         try:
             deadline = time.monotonic() + _REQUEST_DEADLINE
             with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310 (trusted host)
-                return _read_with_deadline(r, deadline)
+                headers = getattr(r, "headers", None) or {}
+                return _decode(_read_with_deadline(r, deadline), headers.get("Content-Encoding"))
         except urllib.error.HTTPError as e:
             if e.code == 403 and _is_missing_object(e):
                 # The Archives are served from S3, which answers a key that does
