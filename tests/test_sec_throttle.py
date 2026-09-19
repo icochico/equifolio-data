@@ -43,9 +43,14 @@ def test_get_retries_transient_then_succeeds(monkeypatch):
     calls = {"n": 0}
 
     class _Resp:
+        def __init__(self): self.sent = False
         def __enter__(self): return self
         def __exit__(self, *a): return False
-        def read(self): return b"ok"
+        def read(self, n=-1):           # data once, then end of stream
+            if self.sent:
+                return b""
+            self.sent = True
+            return b"ok"
 
     def fake_open(req, timeout=30):
         calls["n"] += 1
@@ -150,3 +155,23 @@ def test_the_rate_limit_page_still_pauses(monkeypatch):
     with pytest.raises(urllib.error.HTTPError):
         sec._get("https://x")
     assert paused
+
+
+def test_a_trickling_response_is_cut_at_the_deadline(monkeypatch):
+    """Each read returns a little data, so no per-read timeout fires; the
+    whole-response deadline must end it and let _get retry."""
+    monkeypatch.setattr(sec, "_throttle", lambda: None)
+    monkeypatch.setattr(sec.time, "sleep", lambda s: None)
+    clock = [0.0]
+    monkeypatch.setattr(sec.time, "monotonic", lambda: clock[0])
+
+    class _Trickle:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self, n=-1):
+            clock[0] += 50            # each read takes 50s
+            return b"x"               # ...and never ends
+
+    monkeypatch.setattr(sec.urllib.request, "urlopen", lambda req, timeout=30: _Trickle())
+    with pytest.raises(TimeoutError):
+        sec._get("https://x")

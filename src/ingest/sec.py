@@ -151,14 +151,32 @@ def _is_missing_object(err: urllib.error.HTTPError) -> bool:
     return b"AccessDenied" in body and b"Threshold" not in body
 
 
+#: Whole-response deadline. urlopen's timeout bounds each socket read, not the
+#: request: a connection that trickles a byte every few seconds never times out,
+#: and one hung an activist recovery run for over an hour in a single read.
+_REQUEST_DEADLINE = float(os.environ.get("SEC_REQUEST_DEADLINE", "120"))
+
+
+def _read_with_deadline(r, deadline: float) -> bytes:
+    chunks = []
+    while True:
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"SEC response exceeded {_REQUEST_DEADLINE:.0f}s")
+        chunk = r.read(1 << 16)
+        if not chunk:
+            return b"".join(chunks)
+        chunks.append(chunk)
+
+
 def _get(url: str) -> bytes:
     ua = os.environ.get("SEC_USER_AGENT", UA)
     req = urllib.request.Request(url, headers={"User-Agent": ua})
     for attempt in range(_MAX_RETRIES + 1):
         _throttle()
         try:
+            deadline = time.monotonic() + _REQUEST_DEADLINE
             with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310 (trusted host)
-                return r.read()
+                return _read_with_deadline(r, deadline)
         except urllib.error.HTTPError as e:
             if e.code == 403 and _is_missing_object(e):
                 # The Archives are served from S3, which answers a key that does
