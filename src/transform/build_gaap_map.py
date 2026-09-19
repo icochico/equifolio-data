@@ -34,6 +34,7 @@ def build() -> list[dict]:
                 # optional component-sum fallback (e.g. MSFT splits D&A)
                 **({"components": f["components"]} if f.get("components") else {}),
                 **({"components_verify": True} if f.get("components_verify") else {}),
+                **({"components_mode": f["components_mode"]} if f.get("components_mode") else {}),
                 # `select: max` ranks candidate tags by value rather than by
                 # position — see the dedupe in normalize.py.
                 **({"select": f["select"]} if f.get("select") else {}),

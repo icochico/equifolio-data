@@ -120,8 +120,15 @@ def _duration_ok(p: dict, period_type: str) -> bool:
     return 300 <= days <= 400       # a full year (drops partial-year)
 
 
-def _component_sum(source: dict, comps: list[str], unit_key: str) -> list[dict]:
+def _component_sum(source: dict, comps: list[str], unit_key: str,
+                   mode: str = "all") -> list[dict]:
     """Sum component tags aligned on (start, end, fp).
+
+    `mode="all"` requires every component in a period (D&A is depreciation AND
+    amortisation). `mode="any"` sums whichever are present: capital spending is
+    split across optional lines — HIVE files machinery plus other PP&E,
+    CleanSpark mining assets plus other productive assets — and requiring all of
+    them left both with no capex at all.
 
     Alignment includes `start`, and the result carries it, for one reason:
     companyfacts reports a three-month AND a year-to-date value against the same
@@ -147,7 +154,11 @@ def _component_sum(source: dict, comps: list[str], unit_key: str) -> list[dict]:
             elif k in per_key:  # require the key in every component (intersection)
                 per_key[k]["val"] += p["val"]
                 per_key[k]["filed"] = max(per_key[k]["filed"], p.get("filed", ""))
-        if i > 0:  # drop keys missing from this component
+            elif mode == "any":  # a line this period lacks is a line it did not have
+                per_key[k] = {"start": k[0], "end": k[1], "fp": p.get("fp"),
+                              "fy": p.get("fy"), "filed": p.get("filed", ""),
+                              "val": p["val"]}
+        if i > 0 and mode != "any":  # drop keys missing from this component
             per_key = {k: v for k, v in per_key.items() if k in latest}
     return list(per_key.values())
 
@@ -203,7 +214,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         # must not overwrite testimony even when it arrives in a later filing.
         derived: list[dict] = []
         if field.get("components"):
-            derived = _component_sum(source, field["components"], unit_key)
+            derived = _component_sum(source, field["components"], unit_key,
+                                     field.get("components_mode", "all"))
 
         if not collected and not derived:
             continue

@@ -195,7 +195,7 @@ _SNAP_TTM = {
     "ttm_ebit": "pretax_income + interest_expense",
     "ttm_fcf": "operating_cash_flow - capex", "ttm_dividends": "dividends_paid",
 }
-_SNAP_Q_FIELDS = ["shares_diluted", "debt_current", "debt_noncurrent", "cash_and_equivalents",
+_SNAP_Q_FIELDS = ["shares_diluted", "debt_current", "debt_noncurrent", "debt_total", "cash_and_equivalents",
                   "stockholders_equity", "total_assets", "total_liabilities",
                   "retained_earnings", "current_assets", "current_liabilities",
                   "eps_diluted", "revenue", "operating_income", "depreciation_amortization",
@@ -243,7 +243,8 @@ def _quarterly_snapshot_sql() -> str:
         # figure. `debt_current + debt_noncurrent` is NULL if either is
         # absent, which silently dropped net_debt for thousands of
         # filers that report only long-term debt.
-        "    (coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent)\n"
+        "    (coalesce(greatest(coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total),\n"
+        "              coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total)\n"
         "       - cash_and_equivalents) AS net_debt,\n"
         "    stockholders_equity, total_assets, total_liabilities, retained_earnings,\n"
         "    (current_assets - current_liabilities) AS working_capital,\n"
@@ -310,7 +311,8 @@ def _annual_snapshot_sql(capable_sql: str) -> str:
     return (
         "SELECT symbol, filed, period_end,\n"
         "    shares_diluted AS shares_outstanding,\n"
-        "    (coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent)\n"
+        "    (coalesce(greatest(coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total),\n"
+        "              coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total)\n"
         "       - cash_and_equivalents) AS net_debt,\n"
         "    stockholders_equity, total_assets, total_liabilities, retained_earnings,\n"
         "    (current_assets - current_liabilities) AS working_capital,\n"

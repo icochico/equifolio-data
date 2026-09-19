@@ -123,7 +123,12 @@
   name: Weighted-avg Diluted Shares
   statement: income
   unit: shares
-  xbrl: [WeightedAverageNumberOfDilutedSharesOutstanding]
+  # Basic after diluted, ranked lower: a loss-maker's diluted count equals its
+  # basic one (anti-dilution), and CleanSpark and Keel stopped tagging diluted
+  # in their latest 10-Qs while still tagging basic.
+  xbrl: [WeightedAverageNumberOfDilutedSharesOutstanding,
+         WeightedAverageNumberOfShareOutstandingBasicAndDiluted,
+         WeightedAverageNumberOfSharesOutstandingBasic]
   ifrs: [AdjustedWeightedAverageShares]
   sign: as_reported
 
@@ -158,6 +163,13 @@
   unit: currency
   xbrl: [PaymentsToAcquirePropertyPlantAndEquipment, PaymentsToAcquireProductiveAssets]
   ifrs: [PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities]
+  # Capital spending split across lines with no total: HIVE files machinery
+  # plus other PP&E, CleanSpark mining assets plus other productive assets.
+  # Summed where present ('any'), and only in periods with no total above.
+  components: [PaymentsToAcquireMiningAssets, PaymentsToAcquireMachineryAndEquipment,
+               PaymentsToAcquireOtherPropertyPlantAndEquipment, PaymentsToAcquireOtherProductiveAssets,
+               PaymentsForConstructionInProcess, PaymentsToAcquireLand, PaymentsToAcquireBuildings]
+  components_mode: any
   sign: abs
   notes: "Reported as a positive outflow; take abs for FCF = OCF - CapEx."
 
@@ -267,7 +279,30 @@
   name: Long-term Debt
   statement: balance
   unit: currency
-  xbrl: [LongTermDebtNoncurrent, LongTermDebt]
+  # The capital-intensive small caps fund themselves with convertible and senior
+  # notes, which they tag as such rather than as LongTermDebt: TeraWulf's
+  # balance sheet carries ConvertibleDebt, and with only the two generic tags
+  # listed it had no debt at all. By VALUE (select: max), so a reported total
+  # outranks any one instrument it contains.
+  xbrl: [LongTermDebtNoncurrent, LongTermDebt, ConvertibleDebtNoncurrent,
+         ConvertibleNotesPayable, ConvertibleDebt, SeniorNotes, SecuredDebt,
+         LongTermNotesPayable, LongTermLoansPayable, OtherLongTermDebtNoncurrent,
+         LongTermDebtAndCapitalLeaseObligations, NotesPayable]
+  select: max
+  sign: as_reported
+
+- id: debt_total
+  name: Total Debt (footnote)
+  statement: balance
+  unit: currency
+  # The debt footnote's carrying amount of all borrowings, current and
+  # non-current. A fallback, not a line item: CoreWeave tags its balance-sheet
+  # debt with its own extension elements, and DebtInstrumentCarryingAmount
+  # ($35.6B) is the only standard figure it files. total_debt takes the larger
+  # of this and debt_current + debt_noncurrent.
+  xbrl: [DebtInstrumentCarryingAmount, DebtAndCapitalLeaseObligations,
+         DebtLongtermAndShorttermCombinedAmount]
+  select: max
   sign: as_reported
 
 - id: inventory

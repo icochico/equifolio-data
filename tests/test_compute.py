@@ -394,3 +394,19 @@ def test_paths_are_disjoint_and_routed_by_whether_quarters_yield_a_ttm():
     assert "UNION ALL" in sql
     assert "WHERE ttm_revenue IS NOT NULL OR ttm_eps IS NOT NULL" in sql
     assert "OR symbol NOT IN (" in sql, "non-rerouted filers must stay on the quarterly path"
+
+
+def test_total_debt_takes_the_larger_of_lines_and_footnote():
+    """Balance-sheet debt tagged with extension elements leaves only the
+    footnote total (CoreWeave); a filer tagging both keeps the larger."""
+    import chdb.session as chs
+
+    sess = chs.Session()
+    q = lambda sql: sess.query(sql, "CSV").bytes().decode().strip()
+    f = ("coalesce(greatest(coalesce(c + n, c, n), t), coalesce(c + n, c, n), t)")
+    rows = {"footnote only": ("NULL", "NULL", "35551"), "lines only": ("6", "20", "NULL"),
+            "both": ("6", "20", "25"), "none": ("NULL", "NULL", "NULL")}
+    got = {k: q(f"SELECT {f} FROM (SELECT CAST({c}, 'Nullable(Float64)') c, "
+                f"CAST({n}, 'Nullable(Float64)') n, CAST({t}, 'Nullable(Float64)') t)")
+           for k, (c, n, t) in rows.items()}
+    assert got == {"footnote only": "35551", "lines only": "26", "both": "26", "none": "\\N"}

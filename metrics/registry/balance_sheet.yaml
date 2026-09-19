@@ -14,10 +14,16 @@
   # debt and no current-debt line has no current debt — requiring both dropped
   # total_debt for 2,146 symbols that had one of them, and left CleanSpark
   # recorded at $1.2M of debt from 2020 while carrying $1.78B of notes.
-  formula: "coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent)"
-  inputs: [{fact: debt_current}, {fact: debt_noncurrent}]
+  #
+  # The larger of the balance-sheet lines and the debt footnote's total: a
+  # filer whose balance-sheet debt is tagged with extension elements (CoreWeave)
+  # otherwise read as debt-free, and one that tags both keeps its line items.
+  # greatest() is NULL if either side is, so the outer coalesce falls through to
+  # whichever side exists; NULL only when nothing is reported.
+  formula: "coalesce(greatest(coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total), coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total)"
+  inputs: [{fact: debt_current}, {fact: debt_noncurrent}, {fact: debt_total}]
   pit: "Period-end, as-of filing."
-  edge_cases: "Missing component treated as 0; both missing -> null."
+  edge_cases: "Missing component treated as 0; all missing -> null."
   difficulty: low
 
 - id: net_debt

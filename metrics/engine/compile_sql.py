@@ -25,7 +25,7 @@ import registry as R  # noqa: E402
 from executors import EXECUTORS  # noqa: E402
 
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-ALLOWED_FUNCS = {"coalesce"}
+ALLOWED_FUNCS = {"coalesce", "greatest"}
 
 
 def _normalize(formula: str) -> str:

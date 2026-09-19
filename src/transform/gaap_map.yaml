@@ -116,6 +116,8 @@
   taxonomy: us-gaap
   tags:
   - WeightedAverageNumberOfDilutedSharesOutstanding
+  - WeightedAverageNumberOfShareOutstandingBasicAndDiluted
+  - WeightedAverageNumberOfSharesOutstandingBasic
   ifrs_tags:
   - AdjustedWeightedAverageShares
 - field: shares_outstanding
@@ -154,6 +156,15 @@
   tags:
   - PaymentsToAcquirePropertyPlantAndEquipment
   - PaymentsToAcquireProductiveAssets
+  components:
+  - PaymentsToAcquireMiningAssets
+  - PaymentsToAcquireMachineryAndEquipment
+  - PaymentsToAcquireOtherPropertyPlantAndEquipment
+  - PaymentsToAcquireOtherProductiveAssets
+  - PaymentsForConstructionInProcess
+  - PaymentsToAcquireLand
+  - PaymentsToAcquireBuildings
+  components_mode: any
   ifrs_tags:
   - PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities
 - field: depreciation_amortization
@@ -289,6 +300,27 @@
   tags:
   - LongTermDebtNoncurrent
   - LongTermDebt
+  - ConvertibleDebtNoncurrent
+  - ConvertibleNotesPayable
+  - ConvertibleDebt
+  - SeniorNotes
+  - SecuredDebt
+  - LongTermNotesPayable
+  - LongTermLoansPayable
+  - OtherLongTermDebtNoncurrent
+  - LongTermDebtAndCapitalLeaseObligations
+  - NotesPayable
+  select: max
+- field: debt_total
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - DebtInstrumentCarryingAmount
+  - DebtAndCapitalLeaseObligations
+  - DebtLongtermAndShorttermCombinedAmount
+  select: max
 - field: inventory
   statement: balance
   unit: currency
