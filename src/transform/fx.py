@@ -29,6 +29,20 @@ import bisect
 from datetime import date
 
 
+#: Currencies whose economies are hyperinflationary under IAS 29, and the first
+#: period end from which that applies. Argentina: periods ending on or after
+#: 1 July 2018. Turkey: periods ending on or after 30 June 2022.
+HYPERINFLATIONARY: dict[str, date] = {
+    "ARS": date(2018, 7, 1),
+    "TRY": date(2022, 6, 30),
+}
+
+
+def _is_hyperinflationary(ccy: str, period_end: date) -> bool:
+    since = HYPERINFLATIONARY.get(ccy)
+    return since is not None and period_end >= since
+
+
 class FxRates:
     """EUR-referenced daily rates, indexed for as-of and average lookups.
 
@@ -36,23 +50,39 @@ class FxRates:
     fixture-testable.
     """
 
-    def __init__(self, rows: list[tuple[str, str, float]]) -> None:
-        """`rows` is (quote, iso_date, rate) with base EUR throughout."""
+    def __init__(self, rows: list[tuple]) -> None:
+        """`rows` is (quote, iso_date, rate) with base EUR, or
+        (base, quote, iso_date, rate) where base is 'EUR' or 'USD'.
+
+        The ECB publishes EUR-referenced rates; central banks outside its set
+        (BCRA, BCRP, Banco de la Republica, NBK) quote their currency per US
+        dollar. Both are kept, each in its own index, and a currency with a
+        USD-quoted series is translated from that directly.
+        """
         by_ccy: dict[str, list[tuple[date, float]]] = {}
-        for quote, dt, rate in rows:
+        by_usd: dict[str, list[tuple[date, float]]] = {}
+        for row in rows:
+            base, quote, dt, rate = ("EUR", *row) if len(row) == 3 else row
             if not rate or rate <= 0:
                 continue
             d = dt if isinstance(dt, date) else date.fromisoformat(str(dt)[:10])
-            by_ccy.setdefault(quote.upper(), []).append((d, float(rate)))
-        self._dates: dict[str, list[date]] = {}
-        self._rates: dict[str, list[float]] = {}
+            target = by_usd if str(base).upper() == "USD" else by_ccy
+            target.setdefault(str(quote).upper(), []).append((d, float(rate)))
+        self._dates, self._rates = self._index(by_ccy)
+        self._usd_dates, self._usd_rates = self._index(by_usd)
+
+    @staticmethod
+    def _index(by_ccy):
+        dates: dict[str, list[date]] = {}
+        rates: dict[str, list[float]] = {}
         for ccy, pairs in by_ccy.items():
             pairs.sort()
-            self._dates[ccy] = [p[0] for p in pairs]
-            self._rates[ccy] = [p[1] for p in pairs]
+            dates[ccy] = [p[0] for p in pairs]
+            rates[ccy] = [p[1] for p in pairs]
+        return dates, rates
 
     def currencies(self) -> set[str]:
-        return set(self._dates) | {"EUR"}
+        return set(self._dates) | set(self._usd_dates) | {"EUR"}
 
     def _as_of(self, ccy: str, on: date) -> float | None:
         """The rate in force on `on`: the last published on or before it.
@@ -104,6 +134,25 @@ class FxRates:
         except (ValueError, TypeError):
             return None
 
+        # IAS 21.42: in a hyperinflationary economy EVERY amount, flows included,
+        # translates at the closing rate. The filer has already restated its
+        # figures to period-end purchasing power under IAS 29; averaging would
+        # divide restated pesos by rates from months when a peso bought far more.
+        if _is_hyperinflationary(ccy, end_d):
+            start_d = None
+
+        if ccy in self._usd_dates:
+            # Quoted per US dollar by the issuing central bank.
+            if start_d and start_d <= end_d:
+                per_usd = self._window(self._usd_dates[ccy], self._usd_rates[ccy],
+                                       start_d, end_d)
+            else:
+                per_usd = self._at(self._usd_dates[ccy], self._usd_rates[ccy], end_d)
+            if not per_usd:
+                return None
+            rate = 1.0 / per_usd
+            return value * rate, rate
+
         if start_d and start_d <= end_d:
             usd = self._average("USD", start_d, end_d)
             src = self._average(ccy, start_d, end_d)
@@ -116,10 +165,24 @@ class FxRates:
         rate = usd / src
         return value * rate, rate
 
+    @staticmethod
+    def _at(ds, rs, on):
+        i = bisect.bisect_right(ds, on) - 1
+        return rs[i] if i >= 0 else None
+
+    @classmethod
+    def _window(cls, ds, rs, start, end):
+        lo, hi = bisect.bisect_left(ds, start), bisect.bisect_right(ds, end)
+        if hi <= lo:
+            return cls._at(ds, rs, end)
+        w = rs[lo:hi]
+        return sum(w) / len(w)
+
 
 def load_from_clickhouse(client) -> FxRates:
     """Read the whole EUR-referenced series. ~220k rows, a few MB."""
     rows = client.query(
-        "SELECT quote, toString(dt), rate FROM fx_rates FINAL WHERE base = 'EUR'"
+        "SELECT base, quote, toString(dt), rate FROM fx_rates FINAL "
+        "WHERE base IN ('EUR', 'USD')"
     ).result_rows
-    return FxRates([(r[0], r[1], r[2]) for r in rows])
+    return FxRates([tuple(r) for r in rows])

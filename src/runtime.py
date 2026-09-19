@@ -274,10 +274,17 @@ def _ingest_crypto(as_of: str) -> int:
 
 
 def _ingest_fx(as_of: str) -> int:
+    """ECB reference rates, then the central banks the ECB does not cover
+    (ARS, PEN, COP, CLP, KZT). Without the second half those currencies were
+    fetched once by hand and then frozen, and filers reporting in them would
+    translate at an ever-older rate."""
+    from src.ingest import fx_central_banks
     from src.ingest.fx import EcbFxScraper
 
     silver = EcbFxScraper().run(as_of)
-    return pq.read_metadata(silver).num_rows
+    rows = pq.read_metadata(silver).num_rows
+    rows += fx_central_banks.ingest_nightly(as_of, os.environ.get("DATA_DIR", "./data"))
+    return rows
 
 
 # Seed filers used only as a fallback when the EDGAR daily index is empty
