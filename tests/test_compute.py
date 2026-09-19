@@ -49,6 +49,8 @@ _DDL = [
     "ENGINE=MergeTree ORDER BY (symbol, txn_date)",
     "CREATE TABLE activist_positions (symbol String, filer_name String, filing_type String, "
     "pct_of_class Float64, shares Float64, filed Date) ENGINE=MergeTree ORDER BY (symbol, filed)",
+    "CREATE TABLE adr_ratios (symbol String, ratio Float64, ingested_at DateTime DEFAULT now()) "
+    "ENGINE=ReplacingMergeTree(ingested_at) ORDER BY symbol",
 ]
 
 
@@ -307,7 +309,7 @@ def test_ttm_eps_is_net_income_over_current_shares_not_summed_per_share():
     from src.load import compute
 
     sql = compute._quarterly_snapshot_sql()
-    assert "sum(net_income) OVER w4 / shares_diluted" in sql
+    assert f"sum(net_income) OVER w4 / {compute._SHARES}" in sql
     assert "sum(eps_diluted)" not in sql
     assert "net_income" in compute._SNAP_Q_FIELDS
 
@@ -380,7 +382,7 @@ def test_annual_only_filers_get_a_snapshot_from_their_filed_years():
     sql = compute._annual_snapshot_sql("SELECT 1")
     assert "period_type = 'annual'" in sql
     assert "(revenue) AS ttm_revenue" in sql, "the filed year is used as-is, not summed"
-    assert "net_income / shares_diluted" in sql
+    assert f"net_income / {compute._SHARES}" in sql
     assert "OVER w4" not in sql, "no window: nothing is summed on this path"
     assert "min(filed)" in sql, "visibility keys on the original filing date"
 
@@ -394,6 +396,24 @@ def test_paths_are_disjoint_and_routed_by_whether_quarters_yield_a_ttm():
     assert "UNION ALL" in sql
     assert "WHERE ttm_revenue IS NOT NULL OR ttm_eps IS NOT NULL" in sql
     assert "OR symbol NOT IN (" in sql, "non-rerouted filers must stay on the quarterly path"
+
+
+def test_share_count_falls_back_to_the_cover_when_diluted_is_in_thousands():
+    """Bitdeer tagged 234,319 diluted shares against 235,552,084 on its cover;
+    a normal gap between the two (options, weighted average) is kept as filed."""
+    import chdb.session as chs
+
+    from src.load import compute
+
+    sess = chs.Session()
+    q = lambda sql: sess.query(sql, "CSV").bytes().decode().strip()
+    rows = {"thousands": ("234319", "235552084"), "normal": ("104", "100"),
+            "no cover": ("50", "NULL"), "no diluted": ("NULL", "70")}
+    got = {k: q(f"SELECT {compute._SHARES} FROM (SELECT CAST({d}, 'Nullable(Float64)') "
+                f"shares_diluted, CAST({c}, 'Nullable(Float64)') cover_shares)")
+           for k, (d, c) in rows.items()}
+    assert got == {"thousands": "235552084", "normal": "104", "no cover": "50",
+                   "no diluted": "70"}
 
 
 def test_total_debt_takes_the_larger_of_lines_and_footnote():

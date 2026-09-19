@@ -1,0 +1,344 @@
+"""ADS ratio: how many ordinary shares one US-traded depositary share carries.
+
+A foreign issuer reports its share count and earnings per *ordinary* share, but
+what trades in New York is often a depositary share bundling several of them —
+TSMC's ADS is five common shares, Banco de Chile's two hundred. Price × shares
+on those figures overstates market cap by the ratio, and price / EPS inflates
+P/E by the same factor: Banco de Chile read a P/E in the thousands.
+
+The ratio is not XBRL-tagged (TSMC's `dei:Security12bTitle` is just "Common
+Shares"), but every 20-F states it in prose — on the cover's Section 12(b) table,
+in Item 12.D, or in a footnote to the ownership table — worded a dozen ways:
+
+    "American Depositary Shares, each representing 200 shares"
+    "American Depositary Shares representing two ordinary shares"
+    "each ADS represents five (5) common shares"
+    "Each American Depositary Share representing ten shares of ... Common Stock"
+    "ADSs, each representing one-half of one ordinary share"
+
+As with the narrative ingest, a miss is silence, never a guess: a filing that
+talks about depositary shares without a parseable ratio produces no row, and
+readers treat a missing ratio as 1 (the price and the share count describe the
+same security) — the same answer they gave before this table existed.
+
+A filing that never mentions depositary shares at all is a direct listing
+(Bitdeer's Class A ordinary shares, Canadian 40-F filers) and gets ratio 1,
+basis "direct", so coverage can be audited.
+
+CLI:  python -m src.ingest.adr_ratio TSM BCH SHEL
+"""
+from __future__ import annotations
+
+import re
+from collections import Counter
+from pathlib import Path
+
+from src.ingest import sec
+from src.ingest.base import BaseScraper
+from src.ingest.company_narrative import strip_html
+
+SILVER_COLUMNS = ("symbol", "cik", "ratio", "basis", "evidence", "accession",
+                  "filed", "fetched_at")
+
+#: Annual reports a foreign private issuer files. A 10-K filer has no ADS.
+ANNUAL_FORMS = ("20-F", "40-F")
+
+#: US exchanges. A ratio describes the listed depositary share; an OTC line for
+#: the same company (TSMWF) trades the ordinary share itself.
+LISTED_EXCHANGES = frozenset({"NYSE", "Nasdaq", "NYSE American", "NYSE Arca", "CBOE", "BATS"})
+
+_UNITS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+    "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
+    "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
+    "nineteen": 19, "twenty": 20, "twenty-five": 25, "thirty": 30, "forty": 40,
+    "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+    "one hundred": 100, "a hundred": 100, "two hundred": 200, "one thousand": 1000,
+    "a thousand": 1000,
+}
+_FRACTIONS = {
+    "one-half": 0.5, "one half": 0.5, "a half": 0.5, "one-third": 1 / 3,
+    "one-quarter": 0.25, "one-fourth": 0.25, "one-fifth": 0.2, "one-tenth": 0.1,
+    "one-twentieth": 0.05, "one-fiftieth": 0.02, "one-hundredth": 0.01,
+}
+#: "five-ninths of one share" (SK Telecom): a numerator word and a denominator
+#: ordinal. Composed rather than listed, so any such pair parses.
+_ORDINALS = {"halves": 2, "thirds": 3, "quarters": 4, "fourths": 4, "fifths": 5,
+             "sixths": 6, "sevenths": 7, "eighths": 8, "ninths": 9, "tenths": 10}
+for _num in ("two", "three", "four", "five", "six", "seven", "eight", "nine"):
+    for _den, _d in _ORDINALS.items():
+        if _UNITS[_num] < _d:
+            _FRACTIONS[f"{_num}-{_den}"] = _UNITS[_num] / _d
+_WORDS = sorted({*_UNITS, *_FRACTIONS}, key=len, reverse=True)
+_NUM = (r"(?P<num>\d[\d,]*(?:\.\d+)?|\d+\s*/\s*\d+|"
+        + "|".join(re.escape(w) for w in _WORDS) + r")\b")
+
+_ANCHOR = (r"(?:American\s+Depositary\s+(?:Shares?|Receipts?)|ADSs?|ADRs?"
+           r"|depositary\s+shares?)")
+_VERB = r"(?:represent(?:s|ing|ed)?|evidenc(?:es|ing)|equal(?:s|ing)?(?:\s+to)?)"
+#: What sits between the count and "share(s)": "ordinary", "fully paid Class A",
+#: "(5) common", "of the registrant's". Bounded so the match cannot wander.
+_BETWEEN = r"(?:\s*\(\s*[\d.,/]+\s*\))?(?:\s+of\s+(?:one|an?))?(?:\s+[\w’'.-]+){0,5}?"
+
+_FORWARD = re.compile(
+    rf"{_ANCHOR}[^.;]{{0,80}}?\b{_VERB}\s+(?:an?\s+aggregate\s+of\s+)?{_NUM}{_BETWEEN}\s+shares?\b",
+    re.I)
+_REVERSE = re.compile(
+    rf"{_NUM}{_BETWEEN}\s+shares?\s+(?:per|for\s+each|for\s+every)\s+"
+    r"(?:one\s+)?(?:ADS|ADR|American\s+Depositary\s+Share)\b",
+    re.I)
+#: Depositary instruments over debt are not the listed equity. Preferred shares
+#: stay in: Itaú's and Petrobras's listed ADSs are preferred-share ADSs.
+_EXCLUDE = re.compile(r"warrant|\bnotes?\b|debenture", re.I)
+_MENTIONS_DEPOSITARY = re.compile(r"\bADSs?\b|American\s+Depositary", re.I)
+#: A filing that says it has no depositary shares: Item 12.D answered "Not
+#: applicable" (Bitdeer), or a programme ended in favour of a direct listing
+#: (AstraZeneca, 2026).
+_NO_ADS = re.compile(
+    r"(?:American\s+Depositary\s+Shares?|ADSs?)\s*[.:\u2013\u2014-]?\s*Not\s+applicable"
+    r"|terminat\w*\s+(?:its|the|our)\s+(?:American\s+Depositary\s+(?:Receipts?|Shares?)|ADRs?|ADSs?)"
+    r"(?:\s*\(\W*AD[RS]\W*\))?\s+(?:programme|program|facility)",
+    re.I)
+
+#: The cover page is where the ratio of the listed security is stated as of
+#: today; later text can describe a ratio the depositary has since changed. The
+#: cover is found by its Section 12(b) table, not by position: Turkcell's sits
+#: 158,000 characters in, behind a long preamble. Without one, the opening
+#: stretch stands in for it.
+_COVER_CHARS = 25_000
+_SECTION_12B = re.compile(r"Section\s+12\s*\(\s*b\s*\)", re.I)
+_COVER_SPAN = 4_000
+#: The old side of a ratio change — "changed the ADS ratio from one ADS
+#: representing one ordinary share to one ADS representing two" (Himax).
+_RATIO_FROM = re.compile(r"\bfrom\s+(?:one|an?|each)?\s*$", re.I)
+
+
+def _cover_span(text: str) -> tuple[int, int]:
+    m = _SECTION_12B.search(text)
+    return (m.start(), m.start() + _COVER_SPAN) if m else (0, _COVER_CHARS)
+
+
+def _value(token: str) -> float | None:
+    t = re.sub(r"\s+", " ", token.strip().lower())
+    if t in _FRACTIONS:
+        return _FRACTIONS[t]
+    if t in _UNITS:
+        return float(_UNITS[t])
+    if "/" in t:
+        a, b = (s.strip() for s in t.split("/", 1))
+        return float(a) / float(b) if a.isdigit() and b.isdigit() and int(b) else None
+    try:
+        return float(t.replace(",", ""))
+    except ValueError:
+        return None
+
+
+#: A ratio is always stated within a sentence or two of the word it describes,
+#: so the patterns are run over windows around each mention rather than over the
+#: whole filing. On a 20-F of several million characters, scanning everywhere
+#: cost minutes per document; the windows cover the same text in seconds.
+_WINDOW_BACK, _WINDOW_FWD = 200, 400
+
+
+def candidates(text: str) -> list[tuple[float, int, str]]:
+    """Every stated ratio: (ordinary shares per ADS, position, snippet)."""
+    out: dict[int, tuple[float, int, str]] = {}
+    for mention in _MENTIONS_DEPOSITARY.finditer(text):
+        lo = max(0, mention.start() - _WINDOW_BACK)
+        window = text[lo:mention.end() + _WINDOW_FWD]
+        for pat in (_FORWARD, _REVERSE):
+            for m in pat.finditer(window):
+                start = lo + m.start()
+                if start in out or _EXCLUDE.search(m.group(0)):
+                    continue
+                if _RATIO_FROM.search(text[max(0, start - 20):start]):
+                    continue
+                v = _value(m.group("num"))
+                # A depositary bundles between a hundredth and a few thousand
+                # shares; outside that the match caught a count, not a ratio.
+                if v is None or not 0.001 <= v <= 5000:
+                    continue
+                out[start] = (v, start, m.group(0)[:240])
+    return sorted(out.values(), key=lambda c: c[1])
+
+
+def extract_ratio(text: str) -> tuple[float, str, str] | None:
+    """(ratio, basis, evidence) from a 20-F's stripped text, or None.
+
+    basis: "cover" when the cover page states it, "text" when only the body
+    does (the most-stated value wins, and must be stated more often than any
+    rival), "direct" when the filing never mentions depositary shares.
+    """
+    found = candidates(text)
+    if not found:
+        if not _MENTIONS_DEPOSITARY.search(text):
+            return 1.0, "direct", ""
+        if m := _NO_ADS.search(text):
+            return 1.0, "direct", m.group(0)[:240]
+        return None
+    lo, hi = _cover_span(text)
+    cover = [c for c in found if lo <= c[1] < hi]
+    if cover:
+        v, _, snippet = cover[0]
+        return v, "cover", snippet
+    counts = Counter(round(c[0], 6) for c in found)
+    (best, n), *rest = counts.most_common()
+    if rest and rest[0][1] == n:
+        return None  # two ratios stated equally often: ambiguous, stay silent
+    snippet = next(c[2] for c in found if round(c[0], 6) == best)
+    return best, "text", snippet
+
+
+def listed_tickers(profile: dict) -> list[str]:
+    """Tickers of a submissions document that trade on a US exchange."""
+    tickers = profile.get("tickers") or []
+    exchanges = profile.get("exchanges") or []
+    return [t.upper() for t, x in zip(tickers, exchanges) if t and x in LISTED_EXCHANGES]
+
+
+#: EDGAR codes a foreign country as a letter and a digit (F3 Chile, E9 Cayman,
+#: X0 United Kingdom); US states and territories are two letters.
+_FOREIGN_CODE = re.compile(r"^[A-Z]\d$")
+
+
+def is_foreign(profile: dict) -> bool:
+    """Foreign-located or foreign-incorporated. `isForeignLocation` alone misses
+    most of them — EDGAR leaves it null or 0 for Banco de Chile, Toyota and BP."""
+    addrs = profile.get("addresses") or {}
+    codes = [profile.get("stateOfIncorporation")]
+    for a in addrs.values():
+        if (a or {}).get("isForeignLocation"):
+            return True
+        codes.append((a or {}).get("stateOrCountry"))
+    return any(c and _FOREIGN_CODE.match(c.strip().upper()) for c in codes)
+
+
+def _write(path: Path, text: str) -> None:
+    """Atomic: an interrupted run must not leave a truncated file that the
+    resume check would then treat as done."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+class AdrRatioScraper(BaseScraper):
+    source = "sec"
+    dataset = "adr_ratios"
+
+    def __init__(self, filers: dict[int, list[str]], data_dir=None) -> None:
+        super().__init__(data_dir)
+        #: {cik: [listed tickers]}
+        self.filers = filers
+        self.fetch_errors = 0
+
+    def fetch(self, date: str, workers: int | None = None) -> Path:
+        """One submissions read per filer, plus its 20-F for a foreign issuer.
+
+        A 20-F runs to megabytes, so reads are spread across a thread pool; the
+        SEC budget is enforced by `sec._throttle` whatever the pool size.
+        """
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+
+        bdir = self.bronze_dir(date)
+        bdir.mkdir(parents=True, exist_ok=True)
+        todo = [(c, t) for c, t in sorted(self.filers.items())
+                if not (bdir / f"{c}.txt").exists()]   # idempotent: a re-run resumes
+        n = workers or int(os.environ.get("ADR_WORKERS", "6"))
+        with ThreadPoolExecutor(max_workers=max(1, n)) as pool:
+            ok = list(pool.map(lambda ct: self._fetch_one(bdir, *ct), todo))
+        self.fetch_errors = ok.count(False)
+        return bdir
+
+    @staticmethod
+    def _fetch_one(bdir: Path, cik: int, tickers: list[str]) -> bool:
+        out = bdir / f"{cik}.txt"
+        try:
+            r = sec.submissions(str(cik)).get("filings", {}).get("recent", {})
+            idx = next((i for i, f in enumerate(r.get("form", [])) if f in ANNUAL_FORMS), None)
+            if idx is None:
+                _write(out, "")  # a 10-K filer: nothing to read
+                return True
+            accession, doc = r["accessionNumber"][idx], r["primaryDocument"][idx]
+            raw = sec.get_text(sec.doc_url(str(cik), accession, doc))
+        except Exception:  # noqa: BLE001 - one company must not stop the run
+            return False
+        _write(out, f"{','.join(tickers)}\t{accession}\t{r['filingDate'][idx]}\n{strip_html(raw)}")
+        return True
+
+    def parse(self, bronze_dir: Path) -> object:
+        from datetime import UTC, datetime
+
+        import polars as pl
+
+        ts = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds")
+        rows = []
+        self.unparsed: list[str] = []
+        for f in sorted(bronze_dir.glob("*.txt")):
+            head, _, body = f.read_text(encoding="utf-8").partition("\n")
+            parts = head.split("\t")
+            if len(parts) != 3:
+                continue
+            tickers, accession, filed = parts
+            got = extract_ratio(body)
+            if got is None:
+                self.unparsed.append(tickers)
+                continue
+            ratio, basis, evidence = got
+            for t in filter(None, tickers.split(",")):
+                rows.append({"symbol": t, "cik": int(f.stem), "ratio": ratio, "basis": basis,
+                             "evidence": evidence, "accession": accession, "filed": filed,
+                             "fetched_at": ts})
+        schema = {"symbol": pl.Utf8, "cik": pl.Int64, "ratio": pl.Float64, "basis": pl.Utf8,
+                  "evidence": pl.Utf8, "accession": pl.Utf8, "filed": pl.Utf8,
+                  "fetched_at": pl.Utf8}
+        return pl.DataFrame(rows, schema=schema) if rows else pl.DataFrame(schema=schema)
+
+
+def foreign_filers(data_dir: str | None = None) -> dict[int, list[str]]:
+    """{cik: listed tickers} for foreign-located filers, from the newest company
+    profile bronze (the submissions documents the profile ingest already fetched)."""
+    import json
+    import os
+
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data")) / "bronze" / "sec" / "company_profiles"
+    parts = sorted(p for p in root.glob("dt=*") if p.is_dir())
+    if not parts:
+        return {}
+    out: dict[int, list[str]] = {}
+    for f in parts[-1].glob("*.json"):
+        try:
+            prof = json.loads(f.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if not is_foreign(prof) or not prof.get("cik"):
+            continue
+        tickers = listed_tickers(prof)
+        if tickers:
+            out[int(prof["cik"])] = tickers
+    return out
+
+
+def ingest_adr_ratios(filers: dict[int, list[str]] | None = None, as_of: str | None = None,
+                      data_dir: str | None = None) -> int:  # pragma: no cover - network
+    from datetime import UTC, datetime
+
+    as_of = as_of or datetime.now(UTC).date().isoformat()
+    filers = foreign_filers(data_dir) if filers is None else filers
+    scraper = AdrRatioScraper(filers, data_dir=data_dir)
+    df = scraper.parse(scraper.fetch(as_of))
+    scraper.write_silver(df, as_of)
+    if scraper.unparsed:
+        print(f"[adr] {len(scraper.unparsed)} filer(s) mention depositary shares without a "
+              f"parseable ratio: {', '.join(scraper.unparsed[:20])}", flush=True)
+    return len(df)
+
+
+if __name__ == "__main__":  # pragma: no cover - operator entry point
+    import sys
+
+    wanted = {s.upper() for s in sys.argv[1:]}
+    all_filers = foreign_filers()
+    picked = {c: t for c, t in all_filers.items() if not wanted or wanted & set(t)}
+    print(f"filers: {len(picked)}")
+    print(f"rows -> silver: {ingest_adr_ratios(picked)}")

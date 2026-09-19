@@ -232,6 +232,9 @@ def institutional_ownership_pct() -> str:
     `argMax(value, filed)` keeps it point-in-time: a restated cover-page count
     supersedes the original. The ASOF join then takes the latest count filed at
     or before the 13F quarter being measured.
+
+    A 13F counts what the manager holds — ADSs, for a foreign issuer — while the
+    cover-page count is ordinary shares, so holdings are scaled by the ADS ratio.
     """
     return (
         "-- institutional_ownership_pct: 13F shares / shares outstanding (dei)\n"
@@ -243,12 +246,18 @@ def institutional_ownership_pct() -> str:
         "    FROM financials_std\n"
         "    WHERE statement = 'dei' AND field = 'shares_outstanding' AND value > 0\n"
         "    GROUP BY symbol, period_end\n"
+        "), adr AS (\n"
+        "    SELECT symbol, argMax(ratio, ingested_at) AS ratio FROM adr_ratios GROUP BY symbol\n"
         ")\n"
-        "SELECT a.symbol, a.period_end,\n"
-        "    a.insh / nullIf(s.shares, 0) * 100 AS institutional_ownership_pct\n"
+        # Aliased: with a third relation joined, ClickHouse leaves the output
+        # column named `a.symbol`, and the wrapper selects `symbol`.
+        "SELECT a.symbol AS symbol, a.period_end AS period_end,\n"
+        "    a.insh * if(adr.ratio > 0, adr.ratio, 1) / nullIf(s.shares, 0) * 100\n"
+        "        AS institutional_ownership_pct\n"
         "FROM agg AS a\n"
         "ASOF LEFT JOIN so AS s\n"
         "  ON a.symbol = s.symbol AND a.period_end >= s.period_end\n"
+        "LEFT JOIN adr ON a.symbol = adr.symbol\n"
         "ORDER BY a.symbol, a.period_end"
     )
 
@@ -406,16 +415,25 @@ _VAL_FROM = (
     "    ORDER BY symbol, filed, period_end DESC\n"
     "    LIMIT 1 BY symbol, filed\n"
     ") AS f\n"
-    "  ON p.symbol = f.symbol AND p.dt >= f.filed"
+    "  ON p.symbol = f.symbol AND p.dt >= f.filed\n"
+    "LEFT JOIN (\n"
+    "    SELECT symbol AS adr_symbol, argMax(ratio, ingested_at) AS ratio\n"
+    "    FROM adr_ratios GROUP BY symbol\n"
+    ") AS r ON p.symbol = r.adr_symbol"
 )
-_MC = "(p.close * f.shares_outstanding)"       # market cap
+# Ordinary shares per traded share. A 20-F's share count and EPS are per
+# ordinary share while an ADS price is per depositary share: TSMC's ADS is five
+# shares, Banco de Chile's two hundred, whose P/E read in the thousands. No row
+# (the LEFT JOIN's 0) is ratio 1, as before the table existed.
+_R = "if(r.ratio > 0, r.ratio, 1)"
+_MC = f"(p.close * f.shares_outstanding / {_R})"  # market cap
 _EV = f"({_MC} + f.net_debt)"                   # enterprise value
 
 
 def _valuation(metric_id: str, expr: str) -> str:
     return (
         f"-- {metric_id} (Tier 2)\n"
-        f"SELECT p.symbol, p.dt,\n    {expr} AS {metric_id}\n"
+        f"SELECT p.symbol AS symbol, p.dt AS dt,\n    {expr} AS {metric_id}\n"
         f"{_VAL_FROM}\n"
         f"ORDER BY p.symbol, p.dt"
     )
@@ -424,7 +442,7 @@ def _valuation(metric_id: str, expr: str) -> str:
 _VALUATION = {
     "market_cap": _MC,
     "enterprise_value": _EV,
-    "pe_ratio": "if(f.ttm_eps > 0, p.close / f.ttm_eps, NULL)",
+    "pe_ratio": f"if(f.ttm_eps > 0, p.close / (f.ttm_eps * {_R}), NULL)",
     "ev_ebitda": f"if(f.ttm_ebitda > 0, {_EV} / f.ttm_ebitda, NULL)",
     "ev_revenue": f"if(f.ttm_revenue > 0, {_EV} / f.ttm_revenue, NULL)",
     "price_to_sales": f"if(f.ttm_revenue > 0, {_MC} / f.ttm_revenue, NULL)",

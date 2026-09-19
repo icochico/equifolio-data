@@ -146,7 +146,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "ingest:realtime", "ingest:crypto", "ingest:fx",
                             "ingest:form4", "ingest:ftd", "ingest:short-interest",
                             "derive:price-marks", "ingest:form4-bulk",
-                            "ingest:narrative", "ingest:8k", "ingest:13f",
+                            "ingest:narrative", "ingest:adr-ratios", "ingest:8k", "ingest:13f",
                             "ingest:13f-bulk", "ingest:nport", "ingest:activist", "ops:health"}
 
     with_ch = runtime.default_runners(pg_conn=object(), ch_client=object())
@@ -154,7 +154,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "ingest:realtime", "ingest:crypto", "ingest:fx",
                             "ingest:form4", "ingest:ftd", "ingest:short-interest",
                             "derive:price-marks", "ingest:form4-bulk",
-                            "ingest:narrative", "ingest:8k", "ingest:13f",
+                            "ingest:narrative", "ingest:adr-ratios", "ingest:8k", "ingest:13f",
                             "ingest:13f-bulk", "ingest:nport", "ingest:activist",
                             "ops:health", "load:all", "compute:metrics", "compute:price-analytics",
                             "bootstrap:cusip", "backfill:ownership-symbols",
@@ -168,7 +168,8 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                                               "ingest:form4", "ingest:ftd",
                                               "ingest:short-interest",
                                               "derive:price-marks", "ingest:form4-bulk",
-                                              "ingest:narrative", "ingest:8k"}
+                                              "ingest:narrative", "ingest:adr-ratios",
+                                              "ingest:8k"}
 
 
 def test_unwired_reports_jobs_without_runners():

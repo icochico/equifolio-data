@@ -539,6 +539,17 @@ def _ingest_narrative(as_of: str, data_dir: str | None = None) -> int:
     return ingest_narrative(as_of=as_of, data_dir=data_dir)
 
 
+def _ingest_adr_ratios(as_of: str, data_dir: str | None = None) -> int:
+    """Ordinary shares per ADS, from each foreign filer's latest 20-F / 40-F.
+
+    Weekly: a ratio changes only when a depositary restructures its programme,
+    and the new ratio is on the next annual report's cover.
+    """
+    from src.ingest.adr_ratio import ingest_adr_ratios
+
+    return ingest_adr_ratios(as_of=as_of, data_dir=data_dir)
+
+
 def _ingest_form4_bulk(as_of: str, data_dir: str | None = None) -> int:
     """Whole-universe insider transactions from the quarterly Form 3/4/5 sets.
 
@@ -690,6 +701,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         "derive:price-marks": lambda: _build_price_marks(as_of()),
         "ingest:form4-bulk": lambda: _ingest_form4_bulk(as_of()),
         "ingest:narrative": lambda: _ingest_narrative(as_of()),
+        "ingest:adr-ratios": lambda: _ingest_adr_ratios(as_of()),
         "ingest:8k": lambda: _ingest_eightk(as_of()),
     }
     if pg_conn is not None:

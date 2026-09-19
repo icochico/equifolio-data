@@ -203,6 +203,17 @@ _SNAP_Q_FIELDS = ["shares_diluted", "debt_current", "debt_noncurrent", "debt_tot
                   "dividends_paid", "net_income"]
 
 
+#: The share count valuation divides by: diluted, unless the filing's own cover
+#: page contradicts it by two orders of magnitude. Bitdeer tags its weighted
+#: average in thousands — 234,319 diluted shares against 235,552,084 on the
+#: cover of the same 20-F — which made its market cap $2.6M and its P/E 0.04.
+#: A real diluted count is never a hundredth of the shares in issue, so there
+#: the cover figure, also filed, is the one that can be true.
+_SHARES = ("if(cover_shares > 0 AND (shares_diluted IS NULL OR shares_diluted <= 0 "
+           "OR shares_diluted * 100 < cover_shares), cover_shares, shares_diluted)")
+_COVER_COL = "    anyIfOrNull(v, field = 'shares_outstanding') AS cover_shares"
+
+
 def _quarterly_snapshot_sql() -> str:
     q_cols = ",\n".join(f"    anyIfOrNull(v, field = '{f}') AS {f}" for f in _SNAP_Q_FIELDS)
     # A trailing-twelve-month figure requires FOUR quarters. `ROWS BETWEEN 3
@@ -234,11 +245,11 @@ def _quarterly_snapshot_sql() -> str:
     # through a split by construction.
     ttm += (
         ",\n    if(count(net_income) OVER w4 = 4 AND " + contiguous +
-        " AND shares_diluted > 0, sum(net_income) OVER w4 / shares_diluted, NULL) AS ttm_eps"
+        f" AND {_SHARES} > 0, sum(net_income) OVER w4 / {_SHARES}, NULL) AS ttm_eps"
     )
     return (
         "SELECT symbol, filed, period_end,\n"
-        "    shares_diluted AS shares_outstanding,\n"
+        f"    {_SHARES} AS shares_outstanding,\n"
                 # Same rule as total_debt: one missing side must not erase the
         # figure. `debt_current + debt_noncurrent` is NULL if either is
         # absent, which silently dropped net_debt for thousands of
@@ -251,7 +262,7 @@ def _quarterly_snapshot_sql() -> str:
         f"{ttm}\n"
         "FROM (\n"
         "    SELECT symbol, period_end, min(field_filed) AS filed,\n"
-        f"{q_cols}\n"
+        f"{q_cols},\n{_COVER_COL}\n"
         "    FROM (\n"
         # ORIGINAL filing date for visibility, LATEST value for content.
         #
@@ -307,10 +318,10 @@ def _annual_snapshot_sql(capable_sql: str) -> str:
     """
     a_cols = ",\n".join(f"    anyIfOrNull(v, field = '{f}') AS {f}" for f in _SNAP_Q_FIELDS)
     ttm = ",\n".join(f"    ({expr}) AS {name}" for name, expr in _SNAP_TTM.items())
-    ttm += ",\n    if(shares_diluted > 0, net_income / shares_diluted, NULL) AS ttm_eps"
+    ttm += f",\n    if({_SHARES} > 0, net_income / {_SHARES}, NULL) AS ttm_eps"
     return (
         "SELECT symbol, filed, period_end,\n"
-        "    shares_diluted AS shares_outstanding,\n"
+        f"    {_SHARES} AS shares_outstanding,\n"
         "    (coalesce(greatest(coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total),\n"
         "              coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total)\n"
         "       - cash_and_equivalents) AS net_debt,\n"
@@ -319,7 +330,7 @@ def _annual_snapshot_sql(capable_sql: str) -> str:
         f"{ttm}\n"
         "FROM (\n"
         "    SELECT symbol, period_end, min(field_filed) AS filed,\n"
-        f"{a_cols}\n"
+        f"{a_cols},\n{_COVER_COL}\n"
         "    FROM (\n"
         "        SELECT symbol, period_end, field, argMax(value, filed) AS v, "
         "min(filed) AS field_filed\n"

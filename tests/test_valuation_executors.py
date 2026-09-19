@@ -26,12 +26,30 @@ def test_a_filing_date_resolves_to_its_latest_period() -> None:
     assert "LIMIT 1 BY symbol, filed" in sql
 
 
+R = "if(r.ratio > 0, r.ratio, 1)"
+
+
 def test_pe_guards_negative_earnings() -> None:
-    assert "if(f.ttm_eps > 0, p.close / f.ttm_eps, NULL)" in E.render("pe_ratio")
+    assert f"if(f.ttm_eps > 0, p.close / (f.ttm_eps * {R}), NULL)" in E.render("pe_ratio")
 
 
 def test_ev_uses_market_cap_plus_net_debt() -> None:
-    assert "(p.close * f.shares_outstanding) + f.net_debt" in E.render("enterprise_value")
+    assert f"(p.close * f.shares_outstanding / {R}) + f.net_debt" in E.render("enterprise_value")
+
+
+def test_valuation_puts_price_and_fundamentals_on_one_security() -> None:
+    # An ADS price is per depositary share; the 20-F's share count and EPS are
+    # per ordinary share. Every Tier-2 metric reads the ratio, and a symbol with
+    # no row (LEFT JOIN default 0) is ratio 1.
+    for mid in TIER2:
+        sql = E.render(mid)
+        assert "LEFT JOIN (" in sql and "FROM adr_ratios" in sql, mid
+    assert f"/ {R}" in E.render("market_cap")
+
+
+def test_ownership_scales_adr_holdings_to_ordinary_shares() -> None:
+    sql = E.render("institutional_ownership_pct")
+    assert "a.insh * if(adr.ratio > 0, adr.ratio, 1) / nullIf(s.shares, 0)" in sql
 
 
 def test_altman_z_has_five_terms() -> None:

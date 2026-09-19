@@ -399,3 +399,9 @@ class ProfileResponse(BaseModel):
     employees: int | None = None
     #: The 10-K the two above were read from.
     description_source: str = ""
+    #: Ordinary shares per traded share. Share counts and EPS here are per
+    #: ordinary share, so a per-share figure set against an ADS price must be
+    #: scaled by it (TSMC 5, Banco de Chile 200). 1 when the symbol is not an ADS.
+    adr_ratio: float = 1.0
+    #: The 20-F / 40-F it was read from; empty when no ratio is on record.
+    adr_ratio_source: str = ""

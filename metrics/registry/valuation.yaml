@@ -12,8 +12,10 @@
   period_types: [daily]
   ttm_default: false
   definition: "Share price times shares outstanding."
-  formula: "price * shares_outstanding"
+  formula: "price * shares_outstanding / adr_ratio"
   inputs: [{price: close}, {fact: shares_outstanding}]
+  # adr_ratio: ordinary shares per traded depositary share (adr_ratios table),
+  # 1 for anything that is not an ADS.
   pit: "shares_outstanding = latest cover-page value with filed <= D."
   edge_cases: "Null when no shares figure filed on/before D."
   difficulty: low
@@ -42,7 +44,7 @@
   period_types: [daily]
   ttm_default: false
   definition: "Price over trailing-twelve-month diluted EPS."
-  formula: "price / eps_diluted_ttm"
+  formula: "price / (eps_diluted_ttm * adr_ratio)"
   inputs: [{price: close}, {fact: eps_diluted}]
   pit: "eps_diluted_ttm = last 4 quarters with filed <= D."
   edge_cases: "Null when TTM EPS <= 0 (loss-making); do not show negative P/E."

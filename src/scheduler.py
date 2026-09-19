@@ -110,6 +110,9 @@ JOBS: dict[str, Schedule] = {
     # One 10-K per company: the heaviest ingest per row here, and the slowest,
     # so it gets the tail of the Sunday window.
     "ingest:narrative": Schedule(hour=13, minute=0, weekdays=frozenset({6})),
+    # One 20-F per foreign filer (~700), before Monday's load:all + compute so
+    # the week's valuations use the current ratios.
+    "ingest:adr-ratios": Schedule(hour=15, minute=0, weekdays=frozenset({6})),
     "bootstrap:cusip": Schedule(hour=7, minute=30, weekdays=frozenset({6})),
     # Runs after the CUSIP map is refreshed: every 13F ingest resolves tickers
     # against the map as it stood at ingest time, so a newly-mapped CUSIP only

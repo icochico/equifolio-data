@@ -574,6 +574,11 @@ def profile(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends
             description, employees, accession, _filed = narrative[0]
             source = f"10-K {accession}"
 
+        adr_ratio, adr_source = 1.0, ""
+        adr = _rows(client, *queries.adr_ratio(sym))
+        if adr and adr[0][0] and adr[0][0] > 0:
+            adr_ratio, adr_source = float(adr[0][0]), adr[0][2]
+
         return models.ProfileResponse(
             symbol=symbol, cik=cik, name=name, sic=sic, industry=industry,
             sector=sector, exchange=exchange, fiscal_year_end=fy_end,
@@ -582,6 +587,7 @@ def profile(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends
             entity_type=entity, ceo=ceo, ceo_title=ceo_title,
             description=description or "", employees=employees,
             description_source=source,
+            adr_ratio=adr_ratio, adr_ratio_source=adr_source,
         ).model_dump()
 
     return _cached(["profile", sym], producer)

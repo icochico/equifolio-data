@@ -672,6 +672,12 @@ def company_narrative(symbol: str) -> tuple[str, dict]:
             "ORDER BY filed DESC LIMIT 1"), {"symbol": symbol.upper()}
 
 
+def adr_ratio(symbol: str) -> tuple[str, dict]:
+    """Ordinary shares per traded share, read from the latest 20-F / 40-F."""
+    return ("SELECT ratio, basis, accession FROM adr_ratios FINAL "
+            "WHERE symbol = {symbol:String} LIMIT 1"), {"symbol": symbol.upper()}
+
+
 def events(symbol: str, limit: int = 25) -> tuple[str, dict]:
     """A company's 8-K material events, most recent first."""
     return ("SELECT filed, period, accepted_at, items, url, accession "
