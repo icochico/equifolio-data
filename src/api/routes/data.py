@@ -177,9 +177,26 @@ def metric_series(symbol: str, metric: str, period: str | None = None,
             "points": [{"dt": str(dt), "value": v, "period_type": pt} for dt, v, pt in rows]}
 
 
+#: Statement names as stored, and the spellings callers use for them. The
+#: stock-comparison app asked for "cash_flow" while rows are stored as
+#: "cashflow": every request matched nothing, came back as an empty list, and
+#: the app fell back to vendor data for every company's cash flow.
+_STATEMENTS = {"income": "income", "balance": "balance", "cashflow": "cashflow",
+               "cash_flow": "cashflow", "cash-flow": "cashflow"}
+_PERIODS = {"quarterly", "annual"}
+
+
 @router.get("/statements/{symbol}", response_model=models.StatementsResponse)
 def statements(symbol: str, statement: str = "income", period: str = "quarterly",
                plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    # An unknown name is an error, not an empty statement: "no rows" reads as
+    # "no coverage", which is how the misspelling above stayed invisible.
+    stored = _STATEMENTS.get(statement.lower())
+    if stored is None:
+        raise HTTPException(400, f"unknown statement '{statement}' (income, balance, cashflow)")
+    if period not in _PERIODS:
+        raise HTTPException(400, f"unknown period '{period}' (quarterly, annual)")
+    statement = stored
     sql, params = queries.statements(symbol, statement, period, since=auth.history_floor(plan))
     rows = _rows(client, sql, params)
     return {"symbol": symbol.upper(), "statement": statement, "period": period,
