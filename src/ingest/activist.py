@@ -270,13 +270,20 @@ def ingest_activist_filings(filings: list[dict], cusip_map: dict[str, str] | Non
 
     def one(f: dict) -> list[dict]:
         cik, acc = str(f["cik"]).zfill(10), f["accession"]
+        cached = bronze / f"{acc}.xml"
+        if cached.exists():
+            # A filing never changes once accepted: an interrupted run resumes
+            # from what it already downloaded instead of fetching it again.
+            xml = cached.read_text()
+            return [{"event_date": None, **row, "filed": f.get("filed", "")}
+                    for row in parse_schedule13_xml(xml, cusip_map=cusip_map, cik_tickers=cik_tickers)]
         try:
             submission = sec.full_submission(cik, acc)
         except Exception:  # noqa: BLE001 - one missing filing must not sink the run
             return []
         xml = schedule13_xml(submission)
         if xml:
-            (bronze / f"{acc}.xml").write_text(xml)
+            cached.write_text(xml)
             parsed = parse_schedule13_xml(xml, cusip_map=cusip_map, cik_tickers=cik_tickers)
         else:
             html = primary_html(submission, "SC 13")
