@@ -672,6 +672,48 @@ def company_narrative(symbol: str) -> tuple[str, dict]:
             "ORDER BY filed DESC LIMIT 1"), {"symbol": symbol.upper()}
 
 
+def earnings(symbol: str, since: str | None = None, limit: int = 24) -> tuple[str, dict]:
+    """Per-quarter earnings as filed, newest first, with the date each was filed.
+
+    The EPS a company reported and the day that report reached the public, from
+    the filing itself. Vendors serve an *adjusted* EPS beside their consensus —
+    a different, un-auditable figure — so a dashboard that wants to show what
+    the company actually reported has to read the filing, which is this.
+
+    `argMax(value, filed)` for the value and `min(filed)` for the date answer
+    two different questions about the same quarter: the newest restatement is
+    the figure that stands, while the ORIGINAL filing is when the quarter became
+    public. Taking `max(filed)` for both would re-date a two-year-old quarter to
+    whenever a later filing repeated it as a comparative.
+    """
+    params = {"symbol": symbol.upper(), "lim": limit}
+    floor = ""
+    if since:
+        floor = " AND period_end >= {since:Date}"
+        params["since"] = since
+    sql = (
+        # toNullable, because argMaxIf over no matching rows returns 0 for a
+        # plain Float64 — and a quarter that reported no EPS would then serve
+        # an EPS of exactly zero, which is a number the filing does not contain.
+        "SELECT period_end,"
+        "       argMaxIf(toNullable(value), filed, field = 'eps_diluted') AS eps_diluted,"
+        "       argMaxIf(toNullable(value), filed, field = 'eps_basic') AS eps_basic,"
+        "       argMaxIf(toNullable(value), filed, field = 'net_income') AS net_income,"
+        "       argMaxIf(toNullable(value), filed, field = 'revenue') AS revenue,"
+        # Aliased away from `filed`: naming it `filed` makes ClickHouse resolve
+        # the argMaxIf order-by column to this aggregate and refuse the query.
+        "       min(filed) AS first_filed "
+        "FROM financials_std FINAL "
+        "WHERE symbol = {symbol:String} AND period_type = 'quarterly' "
+        "  AND field IN ('eps_diluted', 'eps_basic', 'net_income', 'revenue')"
+        f"{floor} "
+        "GROUP BY period_end "
+        "HAVING isNotNull(eps_diluted) OR isNotNull(eps_basic) OR isNotNull(net_income) "
+        "ORDER BY period_end DESC LIMIT {lim:UInt32}"
+    )
+    return sql, params
+
+
 def adr_ratio(symbol: str) -> tuple[str, dict]:
     """Ordinary shares per traded share, read from the latest 20-F / 40-F."""
     return ("SELECT ratio, basis, accession FROM adr_ratios FINAL "

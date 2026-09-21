@@ -80,6 +80,25 @@ class StatementsResponse(BaseModel):
     rows: list[StatementRow]
 
 
+class EarningsQuarter(BaseModel):
+    """One fiscal quarter as the company filed it."""
+
+    period_end: str
+    #: Diluted and basic EPS exactly as reported — GAAP/IFRS, never an adjusted
+    #: figure. A vendor's "actual" is usually adjusted and will differ.
+    eps_diluted: float | None = None
+    eps_basic: float | None = None
+    net_income: float | None = None
+    revenue: float | None = None
+    #: The day this quarter first reached the public, as an SEC filing date.
+    filed: str | None = None
+
+
+class EarningsResponse(BaseModel):
+    symbol: str
+    quarters: list[EarningsQuarter]
+
+
 class Holder(BaseModel):
     name: str
     cik: int | None = None

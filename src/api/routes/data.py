@@ -203,6 +203,31 @@ def statements(symbol: str, statement: str = "income", period: str = "quarterly"
             "rows": [{"period_end": str(pe), "field": f, "value": v} for pe, f, v in rows]}
 
 
+@router.get("/earnings/{symbol}", response_model=models.EarningsResponse)
+def earnings(symbol: str, limit: int = Query(24, le=60),
+             plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Quarterly EPS as filed, newest first, each with the date it was filed.
+
+    This is the *reported* figure, from the company's own filing. It is not the
+    "actual" a market-data vendor prints next to a consensus estimate: that one
+    is generally adjusted — excluding impairments, stock compensation or a
+    one-off tax charge — and the two can differ by a multiple. Meta's September
+    2025 quarter is $1.05 here and $7.25 at the vendors, the difference being a
+    one-time tax charge the company really did report.
+    """
+    sym = symbol.strip().upper()
+    sql, params = queries.earnings(sym, since=auth.history_floor(plan), limit=limit)
+    rows = _rows(client, sql, params)
+    return {
+        "symbol": sym,
+        "quarters": [
+            {"period_end": str(pe), "eps_diluted": epsd, "eps_basic": epsb,
+             "net_income": ni, "revenue": rev, "filed": str(filed) if filed else None}
+            for pe, epsd, epsb, ni, rev, filed in rows
+        ],
+    }
+
+
 @router.get("/holders/{symbol}", response_model=models.HoldersResponse)
 def holders(symbol: str, limit: int = Query(25, le=100),
             plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
