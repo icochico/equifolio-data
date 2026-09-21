@@ -539,6 +539,28 @@ def _ingest_narrative(as_of: str, data_dir: str | None = None) -> int:
     return ingest_narrative(as_of=as_of, data_dir=data_dir)
 
 
+def _ingest_guidance(as_of: str, data_dir: str | None = None) -> int:
+    """EPS guidance from each company's own earnings releases.
+
+    The resellable half of "what was expected": consensus belongs to the vendor
+    that compiles it, a company's outlook is filed under Item 2.02.
+    """
+    from src.ingest.eps_guidance import ingest_guidance
+
+    return ingest_guidance(as_of=as_of, data_dir=data_dir)
+
+
+def _ingest_splits(as_of: str, data_dir: str | None = None) -> int:
+    """Stock splits, so per-share history stays on one basis.
+
+    Weekly, off the bulk companyfacts archive the fundamentals ingest already
+    downloads — one pass for every filer rather than a request each.
+    """
+    from src.ingest.splits import ingest_splits
+
+    return ingest_splits(as_of=as_of, data_dir=data_dir)
+
+
 def _ingest_adr_ratios(as_of: str, data_dir: str | None = None) -> int:
     """Ordinary shares per ADS, from each foreign filer's latest 20-F / 40-F.
 
@@ -702,6 +724,8 @@ def default_runners(*, pg_conn=None, ch_client=None,
         "ingest:form4-bulk": lambda: _ingest_form4_bulk(as_of()),
         "ingest:narrative": lambda: _ingest_narrative(as_of()),
         "ingest:adr-ratios": lambda: _ingest_adr_ratios(as_of()),
+        "ingest:splits": lambda: _ingest_splits(as_of()),
+        "ingest:guidance": lambda: _ingest_guidance(as_of()),
         "ingest:8k": lambda: _ingest_eightk(as_of()),
     }
     if pg_conn is not None:

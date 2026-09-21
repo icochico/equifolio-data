@@ -92,6 +92,20 @@ class EarningsQuarter(BaseModel):
     revenue: float | None = None
     #: The day this quarter first reached the public, as an SEC filing date.
     filed: str | None = None
+    #: Shares now per share then: 5 where a 5-for-1 split has happened since
+    #: this quarter was filed. The EPS above is already divided by it, so the
+    #: whole series is on today's basis; 1 where nothing has changed.
+    split_factor: float = 1.0
+    #: What was expected of the quarter before it was reported. NOT an analyst
+    #: consensus — that is a vendor's property and appears in no filing. Either
+    #: the company's own published guidance or, failing that, a forecast we
+    #: computed from its filed history. `expected_source` says which.
+    expected_eps: float | None = None
+    #: "guidance" (the company's own, from its earnings release) or "model"
+    #: (ours, from filed history). Absent when neither could be produced.
+    expected_source: str | None = None
+    #: For guidance, the basis the company stated it on: "gaap" or "non-gaap".
+    expected_basis: str | None = None
 
 
 class EarningsResponse(BaseModel):

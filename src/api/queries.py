@@ -691,6 +691,33 @@ def earnings(symbol: str, since: str | None = None, limit: int = 24) -> tuple[st
     if since:
         floor = " AND period_end >= {since:Date}"
         params["since"] = since
+    # Every quarter on today's share basis.
+    #
+    # A split does not change what a company earned, only the number of shares
+    # it reports over. ServiceNow filed $2.40 for its September 2025 quarter on
+    # 209m shares and, after a 5-for-1 split, reports $0.29 on 1,034m: charted
+    # together they draw a collapse that never happened. Filings restate their
+    # own comparatives, so the series heals a year later; until then the ratio
+    # is what puts it right, and it is filed too (see ingest/splits.py).
+    #
+    # `filed < dt` and not `period_end < dt`: what matters is whether the figure
+    # was struck before the split, not which period it covers. A pre-split
+    # quarter restated afterwards is already on the new basis and must not be
+    # divided again.
+    # Carried as an array and multiplied per row, because a scalar subquery
+    # cannot see the outer row's filing date in ClickHouse. The list is a
+    # handful of dates at most.
+    #
+    # `if(empty(...))` and not arrayProduct alone: arrayProduct of an EMPTY
+    # array returns 0, not 1. Dividing by it turned every quarter of every
+    # company that never split into null — the many silently broken so the few
+    # could be corrected.
+    splits_cte = (
+        "WITH (SELECT groupArray((dt, amount)) FROM corporate_actions FINAL "
+        "      WHERE symbol = {symbol:String} AND kind = 'split' AND amount > 0) AS splits "
+    )
+    _applicable = "arrayMap(x -> x.2, arrayFilter(x -> x.1 > f.first_filed, splits))"
+    split_factor = f"if(empty({_applicable}), 1, arrayProduct({_applicable}))"
     sql = (
         # toNullable, because argMaxIf over no matching rows returns 0 for a
         # plain Float64 — and a quarter that reported no EPS would then serve
@@ -711,7 +738,34 @@ def earnings(symbol: str, since: str | None = None, limit: int = 24) -> tuple[st
         "HAVING isNotNull(eps_diluted) OR isNotNull(eps_basic) OR isNotNull(net_income) "
         "ORDER BY period_end DESC LIMIT {lim:UInt32}"
     )
+    # Wrapped rather than joined: the factor depends on each row's own filing
+    # date, and the per-share figures are the only ones a split touches —
+    # net income and revenue are unaffected by it.
+    sql = (
+        splits_cte +
+        "SELECT period_end,"
+        f"       eps_diluted / {split_factor} AS eps_diluted,"
+        f"       eps_basic / {split_factor} AS eps_basic,"
+        "       net_income, revenue, first_filed,"
+        f"       {split_factor} AS split_factor "
+        f"FROM ({sql}) AS f "
+        "ORDER BY period_end DESC"
+    )
     return sql, params
+
+
+def eps_guidance(symbol: str, limit: int = 60) -> tuple[str, dict]:
+    """EPS guidance a company published, newest first.
+
+    Ranges as filed; the caller takes the midpoint and matches each release to
+    the quarter it guides. GAAP first where a company gave both, because the
+    actual it will be set against is the filed figure.
+    """
+    return (
+        "SELECT filed, scope, basis, eps_low, eps_high, evidence "
+        "FROM eps_guidance FINAL WHERE symbol = {symbol:String} "
+        "ORDER BY filed DESC, basis = 'gaap' DESC LIMIT {lim:UInt32}"
+    ), {"symbol": symbol.upper(), "lim": limit}
 
 
 def adr_ratio(symbol: str) -> tuple[str, dict]:

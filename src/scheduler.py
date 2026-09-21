@@ -113,6 +113,11 @@ JOBS: dict[str, Schedule] = {
     # One 20-F per foreign filer (~700), before Monday's load:all + compute so
     # the week's valuations use the current ratios.
     "ingest:adr-ratios": Schedule(hour=15, minute=0, weekdays=frozenset({6})),
+    # Reads the same bulk archive as the fundamentals ingest, after it has run.
+    "ingest:splits": Schedule(hour=16, minute=0, weekdays=frozenset({6})),
+    # A press release per company per quarter: heavy, and it only changes when
+    # a company reports, so it runs after the rest of the Sunday window.
+    "ingest:guidance": Schedule(hour=17, minute=0, weekdays=frozenset({6})),
     "bootstrap:cusip": Schedule(hour=7, minute=30, weekdays=frozenset({6})),
     # Runs after the CUSIP map is refreshed: every 13F ingest resolves tickers
     # against the map as it stood at ingest time, so a newly-mapped CUSIP only

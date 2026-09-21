@@ -208,24 +208,104 @@ def earnings(symbol: str, limit: int = Query(24, le=60),
              plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     """Quarterly EPS as filed, newest first, each with the date it was filed.
 
-    This is the *reported* figure, from the company's own filing. It is not the
+    Per-share figures are on today's share basis: a quarter filed before a
+    split is divided by the ratio, so the series does not step where the share
+    count did. `split_factor` says what was applied.
+
+    This is otherwise the *reported* figure, from the company's own filing. It is not the
     "actual" a market-data vendor prints next to a consensus estimate: that one
     is generally adjusted — excluding impairments, stock compensation or a
     one-off tax charge — and the two can differ by a multiple. Meta's September
     2025 quarter is $1.05 here and $7.25 at the vendors, the difference being a
     one-time tax charge the company really did report.
     """
+    from src.transform.eps_forecast import Quarter, expectations
+
     sym = symbol.strip().upper()
     sql, params = queries.earnings(sym, since=auth.history_floor(plan), limit=limit)
     rows = _rows(client, sql, params)
-    return {
-        "symbol": sym,
-        "quarters": [
-            {"period_end": str(pe), "eps_diluted": epsd, "eps_basic": epsb,
-             "net_income": ni, "revenue": rev, "filed": str(filed) if filed else None}
-            for pe, epsd, epsb, ni, rev, filed in rows
-        ],
-    }
+    quarters = [
+        {"period_end": str(pe), "eps_diluted": epsd, "eps_basic": epsb,
+         "net_income": ni, "revenue": rev, "filed": str(filed) if filed else None,
+         "split_factor": factor or 1.0}
+        for pe, epsd, epsb, ni, rev, filed, factor in rows
+    ]
+
+    # What was expected of each quarter. The company's own guidance where it
+    # published one; otherwise a forecast from its filed history, which is ours
+    # to give away where a consensus is not.
+    model = expectations([
+        Quarter(period_end=q["period_end"],
+                eps=q["eps_diluted"] if q["eps_diluted"] is not None else q["eps_basic"],
+                filed=q["filed"])
+        for q in quarters
+    ])
+    # Guidance is an enrichment: if it is unavailable the quarters still go
+    # out, with the model's expectation, rather than the whole read failing.
+    try:
+        guided = _guidance_by_quarter(
+            client, sym, [q["period_end"] for q in quarters],
+            actuals=[q["eps_diluted"] or q["eps_basic"] for q in quarters],
+        )
+    except Exception:  # noqa: BLE001
+        guided = {}
+    for q in quarters:
+        if (g := guided.get(q["period_end"])) is not None:
+            q["expected_eps"], q["expected_source"], q["expected_basis"] = g
+        elif q["period_end"] in model:
+            q["expected_eps"], q["expected_source"] = model[q["period_end"]], "model"
+
+    return {"symbol": sym, "quarters": quarters}
+
+
+#: A release guides the quarter it is published INTO: filed after the previous
+#: quarter ended and before the guided one does. Wider than a quarter to allow
+#: for the weeks between a quarter ending and its results.
+_GUIDANCE_WINDOW_DAYS = 130
+
+
+#: A quarter's guidance more than this multiple of what the company actually
+#: earns in a quarter is a full-year figure that the sentence mislabelled.
+#: AbbVie's release names its second quarter and guides the year at $14.08 -
+#: $14.28, against quarterly earnings around $2.
+_QUARTER_PLAUSIBILITY = 3.0
+
+
+def _guidance_by_quarter(client, symbol: str, period_ends: list[str],
+                         actuals: list[float] | None = None) -> dict:
+    """{period_end: (eps, "guidance", basis)} for quarters a company guided.
+
+    A quarter-scope release names no period end, so it is matched to the first
+    quarter that had not yet finished when the release was filed. Year-scope
+    guidance is not matched to a quarter at all: a full-year number set against
+    one quarter's actual would read as a vast miss every time.
+
+    Reading prose leaves one failure the parser cannot catch on its own — a
+    sentence that names a quarter while guiding the year — so a figure far
+    larger than this company's own quarterly earnings is dropped here, where
+    those earnings are at hand.
+    """
+    from datetime import date
+
+    def parsed(d: str) -> date:
+        return date(int(d[0:4]), int(d[5:7]), int(d[8:10]))
+
+    scale = max((abs(a) for a in (actuals or []) if a is not None), default=None)
+    ends = sorted(period_ends)
+    out: dict[str, tuple[float, str, str]] = {}
+    for filed, scope, basis, low, high, _evidence in _rows(client, *queries.eps_guidance(symbol)):
+        if scope != "quarter":
+            continue
+        eps = (low + high) / 2
+        if scale and abs(eps) > _QUARTER_PLAUSIBILITY * max(scale, 0.25):
+            continue
+        filed_on = filed if isinstance(filed, date) else parsed(str(filed))
+        target = next((e for e in ends if parsed(e) > filed_on
+                       and (parsed(e) - filed_on).days <= _GUIDANCE_WINDOW_DAYS), None)
+        # The query orders GAAP first, so the first match for a quarter wins.
+        if target and target not in out:
+            out[target] = (eps, "guidance", basis)
+    return out
 
 
 @router.get("/holders/{symbol}", response_model=models.HoldersResponse)

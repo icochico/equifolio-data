@@ -30,6 +30,8 @@ DATASET_TABLE = {
     "company_profiles": "company_profiles",
     "company_narrative": "company_narrative",
     "adr_ratios": "adr_ratios",
+    "corporate_actions": "corporate_actions",
+    "eps_guidance": "eps_guidance",
     "eightk_events": "eightk_events",
     "short_interest": "short_interest",
     "price_marks": "price_marks",

@@ -1,0 +1,302 @@
+"""EPS guidance, read from the company's own earnings release.
+
+Analyst consensus is a vendor's property. A company's own outlook is not: it is
+published in the press release attached to an 8-K under Item 2.02, which is a
+filing like any other, and so is ours to redistribute.
+
+It is a different claim from consensus and the UI must say which it is showing.
+Guidance is what management expects; consensus is what the street expects. They
+often disagree, and a company that guides low and beats has told you something
+the consensus number does not.
+
+Coverage will be partial by nature, and that is the honest outcome rather than
+a gap to paper over. Many companies guide revenue and margins but not EPS —
+ServiceNow guides subscription revenue, operating margin and free cash flow —
+and some guide nothing at all.
+
+Parsing prose is where accuracy goes quietly wrong, so the rules are strict:
+
+* A figure is read only from a sentence that names **earnings per share** and a
+  **period**. A dollar amount near the word "guidance" is not enough: the same
+  paragraph often carries revenue in billions and EPS in dollars.
+* **GAAP and non-GAAP are recorded separately, never merged.** A release
+  usually states both, and they are not interchangeable: the adjusted figure
+  excludes what the company chose to exclude.
+* A **range** stays a range. Collapsing "$1.20 to $1.30" to a midpoint throws
+  away the company's own statement of its uncertainty; the midpoint is derived
+  on read, from both ends that were filed.
+* Anything ambiguous is skipped and counted, not guessed.
+
+CLI:  python -m src.ingest.eps_guidance NOW AAPL
+"""
+from __future__ import annotations
+
+import re
+
+SILVER_COLUMNS = ("symbol", "filed", "accession", "scope", "basis",
+                  "eps_low", "eps_high", "evidence", "ingested_at")
+
+#: Item 2.02 by its printed name; the numeric code is not in the index text.
+RESULTS_ITEM = "Results of Operations"
+
+#: Thousands separators included: without them "$1,250 million" reads as "$1",
+#: a plausible-looking EPS built out of a revenue figure.
+_AMOUNT = r"\$\s*\(?-?\d[\d,]*(?:\.\d+)?\)?"
+#: A magnitude word after the figure means it was never a per-share number.
+_MAGNITUDE = re.compile(r"^\s*(?:million|billion|thousand|bn|mm)\b", re.I)
+#: "$1.20 to $1.30", "$1.20 - $1.30", "$1.20–$1.30", or a single "$1.20".
+_RANGE = rf"(?P<low>{_AMOUNT})\s*(?:to|through|[-–—]|and)\s*(?P<high>{_AMOUNT})|(?P<single>{_AMOUNT})"
+
+#: The words that make a sentence about earnings per share. "EPS" alone counts;
+#: "earnings per share" must be contiguous so that "earnings" and a separate
+#: "per share" elsewhere in a long sentence cannot combine into a false match.
+_EPS_PHRASE = re.compile(
+    r"\bEPS\b|earnings\s+per\s+(?:diluted\s+|basic\s+)?share|"
+    r"(?:(?:diluted|basic)\s+)?(?:net\s+)?(?:income|loss|earnings)\s+per\s+share|"
+    r"per\s+(?:diluted|basic)\s+share",
+    re.I,
+)
+_NON_GAAP = re.compile(r"non[-\s]?GAAP|adjusted", re.I)
+_GAAP = re.compile(r"\bGAAP\b", re.I)
+#: A sentence has to be forward-looking to be guidance at all.
+_FORWARD = re.compile(
+    r"expect\w*|guidance|outlook|anticipat\w*|forecast\w*|project\w*|"
+    r"\bsees\b|estimat\w*\s+(?:to|that)|\bwill\b",
+    re.I,
+)
+_QUARTER = re.compile(
+    r"\b(?:first|second|third|fourth|1st|2nd|3rd|4th|Q[1-4]|next|current|coming)\b[^.]{0,20}?quarter"
+    r"|quarter\s+end\w*|\bQ[1-4]\s*(?:FY)?\s*\d{2,4}",
+    re.I,
+)
+#: A whole-year scope. "fiscal 2027" alone is NOT one: "the fourth quarter of
+#: fiscal 2027" names a quarter and dates it, and reading that as ambiguous
+#: threw away the commonest phrasing there is.
+_FULL_YEAR = re.compile(
+    r"full[-\s]?year|for\s+the\s+(?:fiscal\s+)?year|fiscal\s+year\s+20\d\d|year\s+end\w+",
+    re.I,
+)
+#: Year-ish only when nothing names a quarter.
+_YEAR_LOOSE = re.compile(r"fiscal\s+20\d\d|\bFY\s*20\d\d", re.I)
+
+#: An EPS outside this range is a misread: a revenue figure, a share count, or
+#: a percentage that happened to carry a dollar sign.
+_MIN_EPS, _MAX_EPS = -100.0, 100.0
+
+#: A guidance UPDATE states the old range before the new one: "updating its
+#: adjusted diluted EPS guidance range for the full year 2026 from $13.91 -
+#: $14.11 to $13.87 - $14.07". Taking the first range on that sentence records
+#: the figure the company has just withdrawn.
+_UPDATE = re.compile(r"\bfrom\s+\$", re.I)
+
+#: The figure is a component of the guidance, not the guidance: "includes an
+#: unfavorable impact of $0.58 per share related to acquired IPR&D". Matched
+#: against the words immediately before the amount.
+_COMPONENT = re.compile(
+    r"(?:impact|charge|benefit|headwind|tailwind|expense|cost|gain|loss|dilution|"
+    r"contribution|amortization)\s+of\s*$"
+    r"|(?:includ\w+|related\s+to|comprising|consisting\s+of|reflect\w+|excluding)\s*$",
+    re.I,
+)
+
+
+def _money(text: str) -> float | None:
+    raw = text.strip()
+    negative = raw.startswith("(") or "(" in raw or raw.lstrip("$ ").startswith("-")
+    digits = re.sub(r"[^\d.]", "", raw)
+    if not digits or digits.count(".") > 1:
+        return None
+    try:
+        value = float(digits)
+    except ValueError:
+        return None
+    return -value if negative else value
+
+
+def sentences(text: str) -> list[str]:
+    """Split on sentence ends, keeping decimals and abbreviations intact."""
+    clean = re.sub(r"\s+", " ", text)
+    # A period followed by a space and a capital, or a semicolon, ends a
+    # sentence; "$1.20" and "Inc." do not.
+    return [s.strip() for s in re.split(r"(?<=[.;])\s+(?=[A-Z(])", clean) if s.strip()]
+
+
+def parse_guidance(text: str) -> list[dict]:
+    """Every EPS range a release states as an expectation.
+
+    One row per (scope, basis) the release names. Rows carry the sentence they
+    came from, so any figure can be checked against the filing that stated it.
+    """
+    out: list[dict] = []
+    seen: set[tuple] = set()
+    for sentence in sentences(text):
+        if not _EPS_PHRASE.search(sentence) or not _FORWARD.search(sentence):
+            continue
+        is_quarter = bool(_QUARTER.search(sentence))
+        is_full_year = bool(_FULL_YEAR.search(sentence))
+        # A sentence naming a quarter AND a whole year, or naming neither, does
+        # not say which period its number belongs to.
+        if is_quarter and not is_full_year:
+            scope = "quarter"
+        elif is_full_year and not is_quarter:
+            scope = "year"
+        elif not is_quarter and _YEAR_LOOSE.search(sentence):
+            scope = "year"
+        else:
+            continue
+        basis = "non-gaap" if _NON_GAAP.search(sentence) else "gaap" if _GAAP.search(sentence) else None
+        if basis is None:
+            continue  # a release states which; a guess here is a wrong label
+
+        matches = list(re.finditer(_RANGE, sentence))
+        # A stated range beats a lone figure in the same sentence: AbbVie's
+        # update ends "...to $13.87 - $14.07, reflecting a change of $0.04",
+        # where the last amount is the size of the change, not the guidance.
+        two_ended = [m for m in matches if not m.group("single")]
+        if two_ended:
+            matches = two_ended
+        # On an update the current guidance is the last range stated, not the
+        # withdrawn one it is being changed from.
+        if _UPDATE.search(sentence) and len(matches) > 1:
+            matches = matches[-1:]
+        for m in matches:
+            if m.group("single"):
+                low = high = _money(m.group("single"))
+            else:
+                low, high = _money(m.group("low")), _money(m.group("high"))
+            if low is None or high is None:
+                continue
+            if not (_MIN_EPS <= low <= _MAX_EPS and _MIN_EPS <= high <= _MAX_EPS):
+                continue
+            if _MAGNITUDE.match(sentence[m.end():]):
+                continue
+            if _COMPONENT.search(sentence[max(0, m.start() - 60):m.start()]):
+                continue
+            if low > high:
+                low, high = high, low
+            key = (scope, basis, low, high)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({"scope": scope, "basis": basis, "eps_low": low, "eps_high": high,
+                        "evidence": sentence[:400]})
+            break  # the first range in the sentence is the guidance it states
+    return out
+
+
+def midpoint(row: dict) -> float:
+    """The number to show for a range the company gave as two ends."""
+    return (row["eps_low"] + row["eps_high"]) / 2
+
+
+# ── Ingest ───────────────────────────────────────────────────────────────────
+
+#: Exhibits are found by the index page's Type column, not by filename.
+#: ServiceNow's earnings release is `erq2fy26.htm`, with no "99" in it at all.
+_MAX_RELEASES = 8
+
+
+def release_text(cik: int, accession: str) -> str:  # pragma: no cover - network
+    """The EX-99 exhibits of one 8-K, stripped to text."""
+    import html as _html
+
+    from src.ingest import sec
+    from src.ingest.earnings_release import exhibit_hrefs
+
+    folder = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}"
+    try:
+        index = sec.get_text(f"{folder}/{accession}-index.html")
+    except Exception:  # noqa: BLE001 - a filing we cannot open is one we skip
+        return ""
+    out = ""
+    for url in exhibit_hrefs(index)[:3]:
+        try:
+            raw = sec.get_text(url)
+        except Exception:  # noqa: BLE001
+            continue
+        out += " " + re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", raw)))
+    return out
+
+
+def earnings_releases(cik: int, limit: int = _MAX_RELEASES) -> list[dict]:  # pragma: no cover - network
+    """Recent 8-K filings reporting results, newest first."""
+    from src.ingest import sec
+
+    recent = sec.submissions(str(cik)).get("filings", {}).get("recent", {})
+    forms = recent.get("form", [])
+    items = recent.get("items", [""] * len(forms))
+    out = []
+    for i, form in enumerate(forms):
+        if form != "8-K":
+            continue
+        # submissions.json carries the numeric item codes; the human-readable
+        # name is what eightk_events stores, so accept either.
+        item = items[i] or ""
+        if "2.02" not in item and RESULTS_ITEM not in item:
+            continue
+        out.append({"accession": recent["accessionNumber"][i], "filed": recent["filingDate"][i]})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def ingest_guidance(symbols: dict[str, int] | None = None, as_of: str | None = None,
+                    data_dir: str | None = None,
+                    releases: int = _MAX_RELEASES) -> int:  # pragma: no cover - network
+    """EPS guidance from each company's recent earnings releases."""
+    import os
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    import polars as pl
+
+    as_of = as_of or datetime.now(UTC).date().isoformat()
+    ts = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds")
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+
+    if symbols is None:
+        from src.ingest.symbols import fetch_symbols
+
+        symbols = {r["ticker"].upper(): int(r["cik"])
+                   for r in fetch_symbols() if r.get("ticker") and r.get("cik")}
+
+    rows: list[dict] = []
+    guided_companies = 0
+    for ticker, cik in sorted(symbols.items()):
+        try:
+            filings = earnings_releases(cik, releases)
+        except Exception:  # noqa: BLE001 - one company must not stop the run
+            continue
+        found_any = False
+        for f in filings:
+            text = release_text(cik, f["accession"])
+            if not text:
+                continue
+            for g in parse_guidance(text):
+                found_any = True
+                rows.append({"symbol": ticker, "filed": f["filed"], "accession": f["accession"],
+                             **g, "ingested_at": ts})
+        guided_companies += found_any
+
+    out = root / "silver" / "eps_guidance" / f"dt={as_of}"
+    out.mkdir(parents=True, exist_ok=True)
+    schema = {"symbol": pl.Utf8, "filed": pl.Utf8, "accession": pl.Utf8, "scope": pl.Utf8,
+              "basis": pl.Utf8, "eps_low": pl.Float64, "eps_high": pl.Float64,
+              "evidence": pl.Utf8, "ingested_at": pl.Utf8}
+    pl.DataFrame(rows, schema=schema).write_parquet(out / "data.parquet")
+    print(f"[guidance] {len(rows)} figure(s) from {guided_companies} of {len(symbols)} companies; "
+          f"the rest guide revenue and margins, or nothing", flush=True)
+    return len(rows)
+
+
+if __name__ == "__main__":  # pragma: no cover - operator entry point
+    import sys
+
+    from src.ingest.symbols import fetch_symbols
+
+    wanted = {s.upper() for s in sys.argv[1:]}
+    all_syms = {r["ticker"].upper(): int(r["cik"])
+                for r in fetch_symbols() if r.get("ticker") and r.get("cik")}
+    picked = {k: v for k, v in all_syms.items() if not wanted or k in wanted}
+    print(f"companies: {len(picked)}")
+    print(f"rows -> silver: {ingest_guidance(picked)}")
