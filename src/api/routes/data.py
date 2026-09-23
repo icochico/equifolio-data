@@ -551,6 +551,30 @@ def insider_transactions(symbol: str, limit: int = Query(100, le=1000),
                 for d, n, r, c, sh, p, v, f in rows]}
 
 
+@router.get("/insider-activity/{symbol}",
+            response_model=models.InsiderActivityResponse)
+def insider_activity(symbol: str, months: int = Query(24, ge=1, le=120),
+                     plan: auth.Plan = Depends(require_plan),
+                     client=Depends(get_client)):
+    """Open-market insider buying and selling by month.
+
+    The insider metrics served from `/v1/metrics` are point-in-time scores; this
+    is the series they are struck from, for callers plotting the pattern rather
+    than reading today's level. Grants, option exercises and tax withholdings
+    are excluded — they are compensation mechanics, not decisions.
+    """
+    sym = symbol.strip().upper()
+    sql, params = queries.insider_activity(
+        sym, months=months, since=auth.history_floor(plan))
+    rows = _rows(client, sql, params)
+    return {"symbol": sym,
+            "months": [
+                {"month": str(m), "bought_value": bv, "sold_value": sv,
+                 "bought_shares": bs, "sold_shares": ss,
+                 "buyers": b, "sellers": se, "filings": f}
+                for m, bv, sv, bs, ss, b, se, f in rows]}
+
+
 @router.get("/symbols", response_model=models.SymbolsResponse)
 def symbols(exchange: str | None = None, asset_type: str | None = None,
             limit: int = Query(50000, le=100000),

@@ -488,6 +488,52 @@ def insider_transactions(symbol: str, limit: int = 100,
     return sql, params
 
 
+def insider_activity(symbol: str, months: int = 24,
+                     since: str | None = None) -> tuple[str, dict]:
+    """Open-market insider buying and selling, bucketed by month.
+
+    The derived insider metrics (`net_insider_value`, `insider_buy_sell_ratio`)
+    are single point-in-time scores — they answer "where do insiders stand
+    now", not "what has the pattern been". This is the series behind them.
+
+    Only P and S are counted. A grant, an option exercise and a tax withholding
+    are real filings an insider table should list, but none of them is a
+    decision to buy or sell at the market, and mixing them into a net figure
+    turns routine compensation into apparent conviction. Forms 4 for a large
+    company are dominated by exactly those codes.
+
+    Buyers and sellers are counted `uniqExact` on the insider rather than on
+    filings: one officer disposing through eight tranches in a day is one
+    seller, and counting rows would read as a boardroom stampede. Breadth is
+    the point of the count — a single insider selling more is a different fact
+    from many insiders selling.
+
+    Months with no open-market activity are absent rather than zero-filled; the
+    caller places them on its own axis and can tell a quiet month from a month
+    outside our coverage.
+    """
+    params: dict = {"symbol": symbol.upper(), "months": months}
+    floor = ""
+    if since:
+        floor = " AND txn_date >= {since:Date}"
+        params["since"] = since
+    sql = ("SELECT toStartOfMonth(txn_date) AS month, "
+           "       sumIf(value, code = 'P') AS bought_value, "
+           "       sumIf(value, code = 'S') AS sold_value, "
+           "       sumIf(shares, code = 'P') AS bought_shares, "
+           "       sumIf(shares, code = 'S') AS sold_shares, "
+           "       uniqExactIf(insider_name, code = 'P') AS buyers, "
+           "       uniqExactIf(insider_name, code = 'S') AS sellers, "
+           "       count() AS filings "
+           "FROM insider_transactions FINAL "
+           "WHERE symbol = {symbol:String} AND code IN ('P', 'S') "
+           "  AND txn_date >= toStartOfMonth("
+           "        subtractMonths(today(), {months:UInt16}))"
+           f"{floor} "
+           "GROUP BY month ORDER BY month")
+    return sql, params
+
+
 def peer_identity(symbol: str) -> tuple[str, dict]:
     """The subject's own SIC and industry — needed to label peers correctly."""
     return ("SELECT sic, industry, sector FROM company_profiles "

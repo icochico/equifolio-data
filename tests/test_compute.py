@@ -84,12 +84,21 @@ def test_materialize_produces_metrics_and_scores():
     for ddl in _DDL:
         sess.query(ddl)
     sess.query("INSERT INTO financials_std VALUES " + _fixture_rows())
-    # 13F fixture: H1 holds AAA in Q2 then exits (closed); H2 holds BBB in Q3.
+    # 13F fixture: H1 holds AAA in Q2 then exits (closed); H3 holds AAA through
+    # both quarters; H2 holds BBB in Q3.
+    #
+    # H3 is what makes the exit knowable. A closed position is an absence, and
+    # an absence only means a sale in a quarter the symbol actually has settled
+    # data for — without a second AAA quarter of its own, H1 not reporting in Q3
+    # is indistinguishable from AAA having no Q3 coverage at all.
+    #
     # Inserted twice, as a nightly reload of an already-loaded partition does:
     # the copies stay until the table merges, and must not double any sum.
     for _ in range(2):
         sess.query("INSERT INTO institutional_holdings VALUES "
                    "('AAA',1,'2025-06-30',100,1000,'2025-08-01'),"
+                   "('AAA',3,'2025-06-30',50,500,'2025-08-01'),"
+                   "('AAA',3,'2025-09-30',50,500,'2025-11-01'),"
                    "('BBB',2,'2025-09-30',200,2000,'2025-11-01')")
     # Form 4 fixture: recent insider buys (P) for two issuers.
     sess.query("INSERT INTO insider_transactions VALUES "
@@ -131,9 +140,15 @@ def test_materialize_produces_metrics_and_scores():
                    "AND symbol='BBB' ORDER BY dt DESC LIMIT 1"))
     assert 0 <= pbbb < paaa <= 100
 
-    # ownership (13F) metric materialized: H1 exited AAA in Q3 -> 1 closed position
+    # ownership (13F) metric materialized: H1 exited AAA in Q3 -> 1 closed
+    # position. H3, which reports in both quarters, is not counted.
     assert float(q("SELECT value FROM metric_values WHERE metric='institutional_closed_positions' "
                    "AND symbol='AAA' ORDER BY dt DESC LIMIT 1")) == 1.0
+    # BBB's own grid has one quarter and must not borrow AAA's: a holder whose
+    # last report is the newest quarter that symbol has may not be called a
+    # seller. Numbering quarters across all symbols at once did exactly that.
+    assert q("SELECT value FROM metric_values WHERE metric='institutional_closed_positions' "
+             "AND symbol='BBB'") == ''
     # A summed 13F metric counts each holding once despite the duplicate load:
     # BBB's only quarter is 200 shares (400 if the copies were summed).
     assert float(q("SELECT value FROM metric_values WHERE metric='institutional_net_flow' "

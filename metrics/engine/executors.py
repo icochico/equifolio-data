@@ -730,6 +730,18 @@ def institutional_closed_positions() -> str:
     A holder whose last report is the newest quarter in the data is *not*
     counted as having closed: we have no filing yet either way, and a data gap
     must not read as a sale.
+
+    **The quarter grid is per symbol, because settledness is.** `_HOLD` admits a
+    quarter that carries at least half the filers that symbol's best quarter
+    does, and that test lands differently for each one: 12,892 symbols count
+    2026-03-31 as settled, but only the 416 thinly-held ones clear the bar on
+    2026-06-30, where filings are still arriving. Numbering the quarters over
+    all symbols at once let that in-progress quarter into every symbol's grid,
+    and each holder who had simply not filed yet was charged an exit into it —
+    NVDA reported 5,740 closures for 2026-06-30, which was not an exodus but its
+    entire prior-quarter filer base. Partitioning the grid and the
+    last-quarter guard by symbol keeps each series inside the quarters that
+    symbol actually has.
     """
     return (
         "-- institutional_closed_positions: filers that fully exited this quarter\n"
@@ -740,12 +752,14 @@ def institutional_closed_positions() -> str:
         "    HAVING sh > 0\n"
         "),\n"
         "qs AS (\n"
-        "    SELECT period_end, row_number() OVER (ORDER BY period_end) AS qi\n"
-        "    FROM (SELECT DISTINCT period_end FROM agg)\n"
+        "    SELECT symbol, period_end,\n"
+        "        row_number() OVER (PARTITION BY symbol ORDER BY period_end) AS qi\n"
+        "    FROM (SELECT DISTINCT symbol, period_end FROM agg)\n"
         "),\n"
         "seq AS (\n"
         "    SELECT a.symbol AS symbol, a.holder_cik AS holder_cik, q.qi AS qi\n"
-        "    FROM agg AS a INNER JOIN qs AS q ON a.period_end = q.period_end\n"
+        "    FROM agg AS a INNER JOIN qs AS q\n"
+        "      ON a.symbol = q.symbol AND a.period_end = q.period_end\n"
         "),\n"
         "ev AS (\n"
         "    SELECT symbol, qi,\n"
@@ -753,14 +767,15 @@ def institutional_closed_positions() -> str:
         "            ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS nxt\n"
         "    FROM seq\n"
         "),\n"
-        "last_q AS (SELECT max(qi) AS mq FROM qs)\n"
+        "last_q AS (SELECT symbol, max(qi) AS mq FROM qs GROUP BY symbol)\n"
         "SELECT q.period_end AS period_end, e.symbol AS symbol,\n"
         "    count() AS institutional_closed_positions\n"
         "FROM ev AS e\n"
-        "INNER JOIN qs AS q ON q.qi = e.qi + 1\n"
+        "INNER JOIN qs AS q ON q.symbol = e.symbol AND q.qi = e.qi + 1\n"
+        "INNER JOIN last_q AS l ON l.symbol = e.symbol\n"
         # A next report two or more quarters later is a gap; none at all is an
         # exit, unless this is simply the newest quarter we hold.
-        "WHERE (e.nxt = 0 AND e.qi < (SELECT mq FROM last_q)) OR e.nxt > e.qi + 1\n"
+        "WHERE (e.nxt = 0 AND e.qi < l.mq) OR e.nxt > e.qi + 1\n"
         "GROUP BY e.symbol, q.period_end\n"
         "ORDER BY symbol, period_end"
     )

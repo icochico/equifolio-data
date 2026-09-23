@@ -249,6 +249,25 @@ class InsiderTransactionsResponse(BaseModel):
     transactions: list[InsiderTransaction]
 
 
+class InsiderMonth(BaseModel):
+    #: First day of the month bucket.
+    month: str
+    bought_value: float = 0.0
+    sold_value: float = 0.0
+    bought_shares: float = 0.0
+    sold_shares: float = 0.0
+    #: Distinct insiders, not filings — one officer selling in eight tranches
+    #: is one seller.
+    buyers: int = 0
+    sellers: int = 0
+    filings: int = 0
+
+
+class InsiderActivityResponse(BaseModel):
+    symbol: str
+    months: list[InsiderMonth]
+
+
 class Peer(BaseModel):
     symbol: str
     name: str = ""
