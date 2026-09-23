@@ -386,8 +386,9 @@ def symbols(exchange: str | None = None, asset_types: list[str] | None = None,
     with the fund's name recovered from whatever N-PORT holdings we hold for it.
 
     `asset_type` distinguishes them. Within funds, an exchange-traded class is
-    told from a mutual-fund class by ticker shape — US mutual-fund classes are
-    conventionally five letters ending in X, ETFs one to four and not.
+    told from a mutual-fund class by ticker shape: a US mutual-fund class is
+    conventionally five characters ending in X, and everything else listed is
+    an ETF.
 
     That shape test is a heuristic and it misfires, so it is no longer the last
     word: a symbol whose company row carries an operating SIC is a Stock however
@@ -448,8 +449,13 @@ def symbols(exchange: str | None = None, asset_types: list[str] | None = None,
         "    SELECT f.ticker AS symbol, "
         "           coalesce(any(h.fund_name), '') AS name, "
         "           '' AS exchange, "
-        "           if(length(f.ticker) <= 4 AND NOT endsWith(f.ticker, 'X'), "
-        "              'ETF', 'Fund') AS asset_type, "
+        # A US mutual-fund class ticker is FIVE characters ending in X. The
+        # test used to be "four or fewer and not ending in X", which buried 331
+        # genuine ETFs whose tickers happen to end in one — SPRX, ACWX, SOXX —
+        # under the mutual-fund label, and a picker showing Stock and ETF never
+        # saw them. This is the same rule the EOD universe already uses
+        # (`^[A-Z]{4}X$`).
+        "           if(match(f.ticker, '^[A-Z]{4}X$'), 'Fund', 'ETF') AS asset_type, "
         "           0 AS has_operating_sic "
         "    FROM fund_tickers AS f "
         "    LEFT JOIN etf_holdings AS h ON h.fund_series_id = f.series_id "
@@ -765,6 +771,14 @@ def eps_guidance(symbol: str, limit: int = 60) -> tuple[str, dict]:
         "SELECT filed, scope, basis, eps_low, eps_high, evidence "
         "FROM eps_guidance FINAL WHERE symbol = {symbol:String} "
         "ORDER BY filed DESC, basis = 'gaap' DESC LIMIT {lim:UInt32}"
+    ), {"symbol": symbol.upper(), "lim": limit}
+
+
+def eps_reported(symbol: str, limit: int = 80) -> tuple[str, dict]:
+    """EPS as the company reported it, both bases, newest release first."""
+    return (
+        "SELECT filed, basis, eps, accession FROM eps_reported FINAL "
+        "WHERE symbol = {symbol:String} ORDER BY filed DESC LIMIT {lim:UInt32}"
     ), {"symbol": symbol.upper(), "lim": limit}
 
 

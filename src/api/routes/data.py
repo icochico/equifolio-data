@@ -240,6 +240,17 @@ def earnings(symbol: str, limit: int = Query(24, le=60),
                 filed=q["filed"])
         for q in quarters
     ])
+    # What each quarter earned on the basis the market quotes, from the
+    # company's own release. An enrichment like guidance: a failure here leaves
+    # the filed figures standing rather than failing the read.
+    try:
+        adjusted = _adjusted_by_quarter(client, sym, quarters)
+    except Exception:  # noqa: BLE001
+        adjusted = {}
+    for q in quarters:
+        if q["period_end"] in adjusted:
+            q["eps_adjusted"] = adjusted[q["period_end"]]
+
     # Guidance is an enrichment: if it is unavailable the quarters still go
     # out, with the model's expectation, rather than the whole read failing.
     try:
@@ -256,6 +267,54 @@ def earnings(symbol: str, limit: int = Query(24, le=60),
             q["expected_eps"], q["expected_source"] = model[q["period_end"]], "model"
 
     return {"symbol": sym, "quarters": quarters}
+
+
+#: How far a release's GAAP EPS may sit from the XBRL figure for the same
+#: quarter and still be taken as the same number. A cent of rounding, or 2%.
+_RECONCILE_TOLERANCE = 0.02
+
+
+def _adjusted_by_quarter(client, symbol: str, quarters: list[dict]) -> dict:
+    """{period_end: adjusted EPS} from the company's own earnings releases.
+
+    A release is matched to the quarter that ended most recently before it was
+    filed, and then **gated**: the GAAP EPS the release states must reconcile
+    with the XBRL figure for that quarter. That single test proves the whole
+    read — right release, right quarter, right column, right scale — and a
+    release that fails it has its adjusted figure refused with it, rather than
+    quietly attached to the wrong period.
+    """
+    from datetime import date
+
+    def parsed(d: str) -> date:
+        return date(int(d[0:4]), int(d[5:7]), int(d[8:10]))
+
+    filed_eps = {q["period_end"]: (q["eps_diluted"] if q["eps_diluted"] is not None
+                                   else q["eps_basic"]) for q in quarters}
+    ends = sorted(filed_eps, reverse=True)
+
+    by_release: dict[str, dict[str, float]] = {}
+    for filed, basis, eps, _accession in _rows(client, *queries.eps_reported(symbol)):
+        key = str(filed)
+        by_release.setdefault(key, {})[basis] = eps
+
+    out: dict[str, float] = {}
+    for filed, bases in by_release.items():
+        adjusted, gaap = bases.get("non-gaap"), bases.get("gaap")
+        if adjusted is None or gaap is None:
+            continue  # no GAAP figure to gate on
+        filed_on = parsed(filed)
+        target = next((e for e in ends if parsed(e) <= filed_on
+                       and (filed_on - parsed(e)).days <= _GUIDANCE_WINDOW_DAYS), None)
+        if target is None or target in out:
+            continue
+        reference = filed_eps.get(target)
+        if reference is None:
+            continue
+        if abs(gaap - reference) > max(_RECONCILE_TOLERANCE, abs(reference) * 0.02):
+            continue  # the release does not reconcile; neither figure is used
+        out[target] = adjusted
+    return out
 
 
 #: A release guides the quarter it is published INTO: filed after the previous

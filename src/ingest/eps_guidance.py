@@ -118,7 +118,7 @@ def sentences(text: str) -> list[str]:
     clean = re.sub(r"\s+", " ", text)
     # A period followed by a space and a capital, or a semicolon, ends a
     # sentence; "$1.20" and "Inc." do not.
-    return [s.strip() for s in re.split(r"(?<=[.;])\s+(?=[A-Z(])", clean) if s.strip()]
+    return [s.strip() for s in re.split(r"(?<=[.;])\s+(?=[A-Z(])|\s*[\u2022\u25cf]\s*", clean) if s.strip()]
 
 
 def parse_guidance(text: str) -> list[dict]:
@@ -187,6 +187,102 @@ def parse_guidance(text: str) -> list[dict]:
 def midpoint(row: dict) -> float:
     """The number to show for a range the company gave as two ends."""
     return (row["eps_low"] + row["eps_high"]) / 2
+
+
+# ── Reported figures ─────────────────────────────────────────────────────────
+#
+# The same release states what the quarter actually earned, on both bases. The
+# non-GAAP one is the number the market quotes and the consensus is struck
+# against — and taking it from the release rather than a vendor makes it
+# filings-derived, so it may be redistributed like everything else here.
+
+#: An EPS row in a results table: a label naming earnings per share, then the
+#: first figure on the row. Releases put the current quarter in the first
+#: column — ServiceNow's "Non-GAAP net income per share - diluted (2)(3) $ 0.90
+#: $ 0.81 $ 1.87 $ 1.62" is this quarter, the year-ago quarter, then the two
+#: six-month columns — so only the first is read and the rest are ignored.
+_EPS_ROW = re.compile(
+    # The basis qualifier is part of the label, with at most a couple of words
+    # between it and the noun ("Non-GAAP diluted earnings per share"). Read
+    # from a wider run-up instead, a "Non-GAAP Reconciliation" heading two rows
+    # above labelled the GAAP row non-GAAP, and both bases came out identical.
+    r"(?P<label>(?:non-?gaap\s+|adjusted\s+)?(?:[a-z-]+\s+){0,2}?"
+    r"(?:net\s+(?:income|loss)|earnings|income)\s+per\s+share[^$]{0,60}?)"
+    r"\$\s*(?P<amt>\(?-?[\d,]+\.\d{2}\)?)",
+    re.I,
+)
+
+#: A sentence about what happened, not what is expected. Guidance words are
+#: disqualifying: "we reported $0.90 and expect $1.00" says both things and
+#: cannot be attributed to one.
+_REPORTED = re.compile(
+    r"\breported\b|\bwas\b|\bwere\b|deliver\w*|post\w+|came\s+in|"
+    r"for\s+the\s+(?:quarter|three\s+months)\s+ended",
+    re.I,
+)
+
+
+def _basis_of(label: str) -> str:
+    return "non-gaap" if re.search(r"non-?gaap|adjusted", label, re.I) else "gaap"
+
+
+def parse_reported(text: str) -> list[dict]:
+    """Per-share figures the release states for the quarter just ended.
+
+    Read from the results tables first, where every release puts them, and from
+    prose only for the bases the tables did not carry. Diluted beats basic, and
+    the first figure on a row is the quarter being reported.
+    """
+    found: dict[str, dict] = {}
+
+    for m in _EPS_ROW.finditer(text):
+        label = m.group("label")
+        # The qualifier can sit a word or two to the left of the label the
+        # regex anchors on — "Non-GAAP diluted earnings per share" — so the
+        # basis is read from the run-up, not from the label alone.
+        lead = text[max(0, m.start() - 60):m.start()]
+        if re.search(r"weighted|shares\s+used", label, re.I):
+            continue  # a share count, not a per-share figure
+        if _FORWARD.search(lead + label):
+            continue  # guidance; parse_guidance reads that
+        value = _money(m.group("amt"))
+        if value is None or not _MIN_EPS <= value <= _MAX_EPS:
+            continue
+        basis = _basis_of(label)
+        diluted = bool(re.search(r"diluted", label, re.I))
+        prior = found.get(basis)
+        # First row of each basis wins, except that a diluted row supersedes a
+        # basic one: the two sit next to each other and diluted is the figure
+        # every comparison is made on.
+        if prior is None or (diluted and not prior["diluted"]):
+            found[basis] = {"basis": basis, "eps": value, "diluted": diluted,
+                            "evidence": text[max(0, m.start() - 40):m.end() + 40].strip()[:400]}
+
+    for sentence in sentences(text):
+        if not _EPS_PHRASE.search(sentence):
+            continue
+        if _FORWARD.search(sentence) or not _REPORTED.search(sentence):
+            continue
+        # The basis qualifier nearest the per-share phrase, not anywhere in the
+        # sentence: "The adjusted tax rate was 14.7 percent. Diluted EPS was
+        # $2.03 on a GAAP basis" is a GAAP figure.
+        eps_at = _EPS_PHRASE.search(sentence).start()
+        window = sentence[max(0, eps_at - 40):eps_at + 120]
+        basis = _basis_of(window)
+        if basis in found:
+            continue
+        amounts = [m for m in re.finditer(_AMOUNT, sentence)
+                   if not _COMPONENT.search(sentence[max(0, m.start() - 60):m.start()])
+                   and not _MAGNITUDE.match(sentence[m.end():])]
+        if len(amounts) != 1:
+            continue  # "$0.90, compared with $0.77 a year ago" names two quarters
+        value = _money(amounts[0].group(0))
+        if value is None or not _MIN_EPS <= value <= _MAX_EPS:
+            continue
+        found[basis] = {"basis": basis, "eps": value, "diluted": True,
+                        "evidence": sentence[:400]}
+
+    return [{k: v for k, v in row.items() if k != "diluted"} for row in found.values()]
 
 
 # ── Ingest ───────────────────────────────────────────────────────────────────
@@ -261,6 +357,7 @@ def ingest_guidance(symbols: dict[str, int] | None = None, as_of: str | None = N
                    for r in fetch_symbols() if r.get("ticker") and r.get("cik")}
 
     rows: list[dict] = []
+    reported: list[dict] = []
     guided_companies = 0
     for ticker, cik in sorted(symbols.items()):
         try:
@@ -272,10 +369,15 @@ def ingest_guidance(symbols: dict[str, int] | None = None, as_of: str | None = N
             text = release_text(cik, f["accession"])
             if not text:
                 continue
+            # One fetch, both datasets: the outlook and what the quarter
+            # actually earned are in the same exhibit.
             for g in parse_guidance(text):
                 found_any = True
                 rows.append({"symbol": ticker, "filed": f["filed"], "accession": f["accession"],
                              **g, "ingested_at": ts})
+            for r in parse_reported(text):
+                reported.append({"symbol": ticker, "filed": f["filed"],
+                                 "accession": f["accession"], **r, "ingested_at": ts})
         guided_companies += found_any
 
     out = root / "silver" / "eps_guidance" / f"dt={as_of}"
@@ -284,8 +386,16 @@ def ingest_guidance(symbols: dict[str, int] | None = None, as_of: str | None = N
               "basis": pl.Utf8, "eps_low": pl.Float64, "eps_high": pl.Float64,
               "evidence": pl.Utf8, "ingested_at": pl.Utf8}
     pl.DataFrame(rows, schema=schema).write_parquet(out / "data.parquet")
+
+    out_r = root / "silver" / "eps_reported" / f"dt={as_of}"
+    out_r.mkdir(parents=True, exist_ok=True)
+    schema_r = {"symbol": pl.Utf8, "filed": pl.Utf8, "accession": pl.Utf8, "basis": pl.Utf8,
+                "eps": pl.Float64, "evidence": pl.Utf8, "ingested_at": pl.Utf8}
+    pl.DataFrame(reported, schema=schema_r).write_parquet(out_r / "data.parquet")
+
     print(f"[guidance] {len(rows)} figure(s) from {guided_companies} of {len(symbols)} companies; "
           f"the rest guide revenue and margins, or nothing", flush=True)
+    print(f"[reported] {len(reported)} figure(s) as the companies reported them", flush=True)
     return len(rows)
 
 

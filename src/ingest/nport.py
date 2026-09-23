@@ -44,6 +44,10 @@ from src.ingest.base import BaseScraper
 
 BASE = "https://www.sec.gov/files/dera/data/form-n-port-data-sets"
 FUND_TICKERS_URL = "https://www.sec.gov/files/company_tickers_mf.json"
+#: Ticker by CIK, for the trusts that have no series id. `company_tickers_mf`
+#: is keyed on series and so cannot carry them: SPY is in this file and not in
+#: that one.
+COMPANY_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 
 #: Equity-common holdings. The other categories (DBT, LON, ABS-*, DFE…) are real
 #: positions but answer a different question.
@@ -114,8 +118,17 @@ def parse_fund_tickers(payload: str) -> list[dict]:
     return rows
 
 
+#: The key a fund without a series id is filed under. A unit investment trust
+#: has no series: SPY's FUND_REPORTED_INFO carries SERIES_NAME "N/A" and a blank
+#: SERIES_ID, and filtering those away dropped the largest ETF in existence
+#: ($652bn of net assets) along with ~730 filings a quarter. Its registrant CIK
+#: is the identity it does have, and `company_tickers.json` maps that to SPY.
+def cik_series_id(cik: str) -> str:
+    return f"CIK{str(cik).strip().lstrip('0').zfill(10)}"
+
+
 def holdings_frame(submission, fund_info, holdings, identifiers,
-                   cusip_map: dict[str, str] | None = None):
+                   cusip_map: dict[str, str] | None = None, registrant=None):
     """Join the four N-PORT tables into `etf_holdings` rows. Pure.
 
     Takes and returns polars frames; the holdings table is ~900 MB of TSV and is
@@ -137,13 +150,43 @@ def holdings_frame(submission, fund_info, holdings, identifiers,
         .map_elements(parse_sec_date, return_dtype=pl.Utf8).alias("period_end"),
     ).filter(pl.col("period_end") != "")
 
-    funds = (
-        fund_info.select(
+    funds = fund_info.select(
+        pl.col("ACCESSION_NUMBER").alias("accession"),
+        pl.col("SERIES_ID").str.strip_chars().alias("series_id"),
+        pl.col("SERIES_NAME").str.strip_chars().alias("series_name"),
+    )
+    if registrant is not None:
+        # A trust with no series is identified by its registrant CIK instead of
+        # being discarded. Its SERIES_NAME is the literal string "N/A", so the
+        # registrant's own name is the only one it has.
+        reg = registrant.select(
             pl.col("ACCESSION_NUMBER").alias("accession"),
-            pl.col("SERIES_ID").str.strip_chars().alias("fund_series_id"),
-            pl.col("SERIES_NAME").alias("fund_name"),
+            pl.col("CIK").str.strip_chars().alias("cik"),
+            pl.col("REGISTRANT_NAME").str.strip_chars().alias("registrant_name"),
+        ).unique(subset=["accession"])
+        funds = funds.join(reg, on="accession", how="left")
+    else:
+        funds = funds.with_columns(
+            pl.lit("").alias("cik"), pl.lit("").alias("registrant_name"))
+
+    funds = funds.with_columns(
+        pl.when(pl.col("series_id") != "")
+        .then(pl.col("series_id"))
+        .otherwise(
+            pl.when(pl.col("cik").fill_null("") != "")
+            .then(
+                pl.lit("CIK")
+                + pl.col("cik").str.strip_chars_start("0").str.pad_start(10, "0")
+            )
+            .otherwise(pl.lit(""))
         )
-        .filter(pl.col("fund_series_id") != "")
+        .alias("fund_series_id"),
+        pl.when((pl.col("series_name") != "") & (pl.col("series_name") != "N/A"))
+        .then(pl.col("series_name"))
+        .otherwise(pl.col("registrant_name").fill_null(""))
+        .alias("fund_name"),
+    ).select("accession", "fund_series_id", "fund_name").filter(
+        pl.col("fund_series_id") != ""
     )
 
     positions = (
@@ -209,7 +252,7 @@ class NportScraper(BaseScraper):
     #: Only these members are extracted; the archive also carries debt,
     #: derivative and repo detail an equity holdings table has no use for.
     MEMBERS = ("SUBMISSION.tsv", "FUND_REPORTED_INFO.tsv",
-               "FUND_REPORTED_HOLDING.tsv", "IDENTIFIERS.tsv")
+               "FUND_REPORTED_HOLDING.tsv", "IDENTIFIERS.tsv", "REGISTRANT.tsv")
 
     def __init__(self, quarters: list[tuple[int, int]], cusip_map=None,
                  data_dir=None) -> None:
@@ -232,11 +275,13 @@ class NportScraper(BaseScraper):
             if blob is None:
                 continue  # not published yet
             target.write_bytes(blob)
-        tickers = bdir / "company_tickers_mf.json"
-        if not tickers.exists():
-            payload = _download(FUND_TICKERS_URL)
-            if payload is not None:
-                tickers.write_bytes(payload)
+        for name, url in (("company_tickers_mf.json", FUND_TICKERS_URL),
+                          ("company_tickers.json", COMPANY_TICKERS_URL)):
+            path = bdir / name
+            if not path.exists():
+                payload = _download(url)
+                if payload is not None:
+                    path.write_bytes(payload)
         return bdir
 
     def parse(self, bronze_dir: Path) -> object:
@@ -273,7 +318,7 @@ class NportScraper(BaseScraper):
                     frames.append(holdings_frame(
                         scan("SUBMISSION.tsv"), scan("FUND_REPORTED_INFO.tsv"),
                         scan("FUND_REPORTED_HOLDING.tsv"), scan("IDENTIFIERS.tsv"),
-                        self.cusip_map,
+                        self.cusip_map, registrant=scan("REGISTRANT.tsv"),
                     ).collect())
         if not frames:
             return pl.DataFrame(schema={c: pl.Utf8 for c in COLUMNS})
@@ -292,6 +337,54 @@ def _download(url: str) -> bytes | None:
         raise
 
 
+def parse_trust_tickers(payload: str, ciks: set[str]) -> list[dict]:
+    """`company_tickers.json` → a row per fund that files without a series id.
+
+    Only the CIKs that actually filed an N-PORT as a trust are taken; the file
+    is mostly operating companies, and mapping those would put a ticker against
+    a fund key that can never match a holding.
+    """
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        return []
+    wanted = {str(int(c)) for c in ciks if str(c).strip().isdigit()}
+    out = []
+    for row in (data.values() if isinstance(data, dict) else data):
+        cik, ticker = row.get("cik_str"), (row.get("ticker") or "").strip().upper()
+        if not ticker or cik is None or str(int(cik)) not in wanted:
+            continue
+        out.append({"ticker": ticker, "series_id": cik_series_id(str(cik)),
+                    "class_id": "", "cik": int(cik)})
+    return out
+
+
+def trust_ciks(bronze_dir: Path) -> set[str]:
+    """CIKs whose N-PORT filings carry no series id, from the quarter archives."""
+    import csv as _csv
+    import io as _io
+    import zipfile
+
+    out: set[str] = set()
+    for zpath in sorted(bronze_dir.glob("*_nport.zip")):
+        with zipfile.ZipFile(zpath) as z:
+            members = {Path(n).name.upper(): n for n in z.namelist()}
+            if "FUND_REPORTED_INFO.TSV" not in members or "REGISTRANT.TSV" not in members:
+                continue
+            blank = set()
+            with z.open(members["FUND_REPORTED_INFO.TSV"]) as f:
+                for row in _csv.DictReader(
+                        _io.TextIOWrapper(f, encoding="utf-8", errors="replace"), delimiter="\t"):
+                    if not (row.get("SERIES_ID") or "").strip():
+                        blank.add(row["ACCESSION_NUMBER"])
+            with z.open(members["REGISTRANT.TSV"]) as f:
+                for row in _csv.DictReader(
+                        _io.TextIOWrapper(f, encoding="utf-8", errors="replace"), delimiter="\t"):
+                    if row.get("ACCESSION_NUMBER") in blank and (row.get("CIK") or "").strip():
+                        out.add(row["CIK"].strip())
+    return out
+
+
 def write_fund_tickers(bronze_dir: Path, data_dir: str, as_of: str) -> int:
     """Write the share-class ticker table to its own silver dataset."""
     import polars as pl
@@ -300,6 +393,12 @@ def write_fund_tickers(bronze_dir: Path, data_dir: str, as_of: str) -> int:
     if not src.exists():
         return 0
     rows = parse_fund_tickers(src.read_text(encoding="utf-8", errors="replace"))
+
+    trusts = bronze_dir / "company_tickers.json"
+    if trusts.exists():
+        rows += parse_trust_tickers(
+            trusts.read_text(encoding="utf-8", errors="replace"), trust_ciks(bronze_dir))
+
     if not rows:
         return 0
     out = Path(data_dir) / "silver" / "fund_tickers" / f"dt={as_of}" / "data.parquet"

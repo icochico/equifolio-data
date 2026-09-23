@@ -35,9 +35,10 @@ def test_the_fund_file_settles_a_symbol_only_when_no_operating_sic_exists():
 
 
 def test_a_mutual_fund_class_is_told_from_an_etf_by_ticker_shape():
-    """US mutual-fund classes are conventionally five letters ending in X."""
+    """A US mutual-fund class ticker is five characters ending in X; anything
+    else in the fund lineage is exchange-traded."""
     sql, _ = queries.symbols()
-    assert "length(f.ticker) <= 4 AND NOT endsWith(f.ticker, 'X')" in sql
+    assert "match(f.ticker, '^[A-Z]{4}X$'), 'Fund', 'ETF'" in sql
 
 
 def test_filters_apply_after_the_merge():
@@ -78,3 +79,12 @@ def test_a_ticker_collision_does_not_rename_the_company():
     assert "max(name) AS name" not in sql
     # The listing venue follows the same rule.
     assert "argMax(exchange, (has_operating_sic, exchange != ''))" in sql
+
+
+def test_a_four_letter_ticker_ending_in_x_is_an_etf_not_a_mutual_fund():
+    """A US mutual-fund class ticker is FIVE characters ending in X. Treating
+    any ticker ending in X as a fund buried 331 real ETFs — SPRX, ACWX, SOXX —
+    and a picker showing Stock and ETF never saw them."""
+    sql, _ = queries.symbols()
+    assert "match(f.ticker, '^[A-Z]{4}X$'), 'Fund', 'ETF'" in sql
+    assert "NOT endsWith(f.ticker, 'X')" not in sql

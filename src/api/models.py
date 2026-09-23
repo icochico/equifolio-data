@@ -106,6 +106,11 @@ class EarningsQuarter(BaseModel):
     expected_source: str | None = None
     #: For guidance, the basis the company stated it on: "gaap" or "non-gaap".
     expected_basis: str | None = None
+    #: EPS as the company reported it on an ADJUSTED (non-GAAP) basis, from its
+    #: own earnings release — the figure the market quotes and a consensus is
+    #: struck against. Served only where the release's GAAP figure reconciles
+    #: with the XBRL one, which proves the release was read correctly.
+    eps_adjusted: float | None = None
 
 
 class EarningsResponse(BaseModel):

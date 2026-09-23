@@ -1,7 +1,7 @@
 """EPS guidance read from a company's own earnings release."""
 import pytest
 
-from src.ingest.eps_guidance import midpoint, parse_guidance
+from src.ingest.eps_guidance import midpoint, parse_guidance, parse_reported
 
 
 def one(text):
@@ -113,3 +113,64 @@ def test_a_change_amount_at_the_end_is_not_the_guidance():
     r = one("As a result, AbbVie is updating its adjusted diluted EPS guidance range for the "
             "full year 2026 from $13.91 - $14.11 to $13.87 - $14.07, reflecting a change of $0.04.")
     assert (r["eps_low"], r["eps_high"]) == (13.87, 14.07)
+
+
+# ── Reported figures ─────────────────────────────────────────────────────────
+
+def test_a_reported_non_gaap_figure_is_read():
+    rows = parse_reported("Non-GAAP diluted earnings per share was $0.90 for the quarter.")
+    assert rows == [{"basis": "non-gaap", "eps": 0.90,
+                     "evidence": "Non-GAAP diluted earnings per share was $0.90 for the quarter."}]
+
+
+def test_both_bases_are_read_from_one_release():
+    rows = parse_reported(
+        "GAAP diluted earnings per share was $0.29. Non-GAAP diluted earnings per share was $0.90."
+    )
+    assert {(r["basis"], r["eps"]) for r in rows} == {("gaap", 0.29), ("non-gaap", 0.90)}
+
+
+def test_guidance_is_not_mistaken_for_a_reported_figure():
+    assert parse_reported(
+        "For the fourth quarter, the Company expects non-GAAP earnings per share of $1.20 to $1.30."
+    ) == []
+
+
+def test_a_sentence_naming_two_quarters_is_left_alone():
+    """'$0.90, compared with $0.77 a year ago' carries two quarters, and which
+    one the figure belongs to is not worth guessing."""
+    assert parse_reported(
+        "Non-GAAP diluted EPS was $0.90, compared with $0.77 in the same quarter last year."
+    ) == []
+
+
+def test_a_component_is_not_the_reported_figure():
+    assert parse_reported(
+        "GAAP results were reduced by an impact of $0.12 per share related to restructuring."
+    ) == []
+
+
+def test_a_reconciliation_heading_does_not_relabel_the_gaap_row():
+    """ServiceNow's release: a "Non-GAAP Reconciliation" heading sits above
+    both rows, and reading the basis from the run-up made them identical."""
+    rows = parse_reported(
+        "Non-GAAP Reconciliation (in millions, except per share data) (unaudited) "
+        "Three Months Ended June 30, 2026 "
+        "Net income per share - diluted (2) $ 0.29 $ 0.37 $ 0.74 $ 0.82 "
+        "Non-GAAP net income per share - diluted (2)(3) $ 0.90 $ 0.81 $ 1.87 $ 1.62"
+    )
+    assert {(r["basis"], r["eps"]) for r in rows} == {("gaap", 0.29), ("non-gaap", 0.90)}
+
+
+def test_only_the_first_column_is_read():
+    """The columns run: this quarter, the year-ago quarter, then six months."""
+    rows = parse_reported("Non-GAAP net income per share - diluted $ 0.90 $ 0.81 $ 1.87 $ 1.62")
+    assert rows == [{"basis": "non-gaap", "eps": 0.90, "evidence": rows[0]["evidence"]}]
+
+
+def test_a_diluted_row_supersedes_the_basic_one_beside_it():
+    rows = parse_reported(
+        "Non-GAAP net income per share - basic (2) (3) $ 0.92 $ 0.83 "
+        "Non-GAAP net income per share - diluted (2)(3) $ 0.90 $ 0.81"
+    )
+    assert [(r["basis"], r["eps"]) for r in rows] == [("non-gaap", 0.90)]

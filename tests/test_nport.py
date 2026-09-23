@@ -11,6 +11,7 @@ from src.ingest.nport import parse_fund_tickers, quarter_name, recent_quarters
 
 pl = pytest.importorskip("polars")
 
+from src.ingest import nport  # noqa: E402
 from src.ingest.nport import holdings_frame  # noqa: E402
 
 
@@ -149,3 +150,60 @@ def test_holdings_are_dated_by_when_they_were_valued():
     REPORT_DATE says when the positions were worth what they say."""
     out = holdings_frame(*_tables([_holding()]), {"037833100": "AAPL"})
     assert out["period_end"].to_list() == ["2026-03-31"], "REPORT_DATE, not the fiscal period"
+
+
+# ── Funds with no series id (unit investment trusts) ─────────────────────────
+#
+# SPY is one. Its FUND_REPORTED_INFO carries SERIES_NAME "N/A" and a blank
+# SERIES_ID, so keying funds on the series dropped the largest ETF there is.
+
+def _frames(fund_rows, registrant_rows=None):
+    import polars as pl
+
+    submission = pl.LazyFrame({"ACCESSION_NUMBER": ["A1"], "REPORT_DATE": ["31-MAR-2026"]})
+    fund_info = pl.LazyFrame(fund_rows)
+    holdings = pl.LazyFrame({
+        "ACCESSION_NUMBER": ["A1"], "HOLDING_ID": ["H1"], "ISSUER_NAME": ["Apple Inc"],
+        "ISSUER_CUSIP": ["037833100"], "BALANCE": ["100"], "CURRENCY_VALUE": ["1000"],
+        "PERCENTAGE": ["7.5"], "ASSET_CAT": [nport.EQUITY_CAT],
+    })
+    identifiers = pl.LazyFrame({"HOLDING_ID": ["H1"], "IDENTIFIER_TICKER": ["AAPL"]})
+    registrant = pl.LazyFrame(registrant_rows) if registrant_rows else None
+    return nport.holdings_frame(submission, fund_info, holdings, identifiers,
+                                registrant=registrant)
+
+
+def test_a_trust_without_a_series_id_is_kept_and_keyed_on_its_cik():
+    df = _frames(
+        {"ACCESSION_NUMBER": ["A1"], "SERIES_ID": [""], "SERIES_NAME": ["N/A"]},
+        {"ACCESSION_NUMBER": ["A1"], "CIK": ["0000884394"],
+         "REGISTRANT_NAME": ["State Street SPDR S&P 500 ETF Trust"]},
+    ).collect()
+    assert df["fund_series_id"].to_list() == ["CIK0000884394"]
+    # "N/A" is not a fund name; the registrant's own name is the one it has.
+    assert df["fund_name"].to_list() == ["State Street SPDR S&P 500 ETF Trust"]
+
+
+def test_a_fund_with_a_series_id_still_uses_it():
+    df = _frames(
+        {"ACCESSION_NUMBER": ["A1"], "SERIES_ID": ["S000101292"], "SERIES_NAME": ["Invesco QQQ Trust"]},
+        {"ACCESSION_NUMBER": ["A1"], "CIK": ["0001067839"], "REGISTRANT_NAME": ["Invesco QQQ Trust"]},
+    ).collect()
+    assert df["fund_series_id"].to_list() == ["S000101292"]
+
+
+def test_a_filing_with_neither_a_series_nor_a_cik_is_still_dropped():
+    df = _frames(
+        {"ACCESSION_NUMBER": ["A1"], "SERIES_ID": [""], "SERIES_NAME": ["N/A"]},
+        {"ACCESSION_NUMBER": ["A1"], "CIK": [""], "REGISTRANT_NAME": [""]},
+    ).collect()
+    assert df.height == 0
+
+
+def test_trust_tickers_take_only_the_ciks_that_filed_as_trusts():
+    payload = json.dumps({
+        "0": {"cik_str": 884394, "ticker": "SPY", "title": "SPDR S&P 500 ETF TRUST"},
+        "1": {"cik_str": 320193, "ticker": "AAPL", "title": "Apple Inc."},
+    })
+    rows = nport.parse_trust_tickers(payload, {"0000884394"})
+    assert rows == [{"ticker": "SPY", "series_id": "CIK0000884394", "class_id": "", "cik": 884394}]
