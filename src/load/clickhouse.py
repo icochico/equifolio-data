@@ -18,6 +18,10 @@ DATASET_TABLE = {
     "eod": "eod_bars",
     "financials_std": "financials_std",
     "institutional_holdings": "institutional_holdings",
+    # The putCall half of the same INFOTABLE. A separate table, not a column on
+    # the one above, because a put is not a holding and that table's sort key
+    # cannot separate one manager's shares, puts and calls in a quarter.
+    "institutional_option_positions": "institutional_option_positions",
     "insider_transactions": "insider_transactions",
     "activist_positions": "activist_positions",
     "crypto_ohlcv": "crypto_ohlcv",

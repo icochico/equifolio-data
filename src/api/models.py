@@ -268,6 +268,23 @@ class InsiderActivityResponse(BaseModel):
     months: list[InsiderMonth]
 
 
+class OptionPosition(BaseModel):
+    holder_name: str = ""
+    holder_cik: int = 0
+    #: 'Put' or 'Call', as filed.
+    put_call: str = ""
+    #: Underlying shares as filed. Units are not consistent across filers —
+    #: rank and compare on `value`, not this.
+    shares: float | None = None
+    value: float | None = None
+    period_end: str = ""
+
+
+class OptionPositionsResponse(BaseModel):
+    symbol: str
+    positions: list[OptionPosition]
+
+
 class Peer(BaseModel):
     symbol: str
     name: str = ""

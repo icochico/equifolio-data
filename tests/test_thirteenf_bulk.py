@@ -9,7 +9,7 @@ from src.ingest.thirteenf_bulk import parse_sec_date, recent_quarters, window_na
 
 pl = pytest.importorskip("polars")
 
-from src.ingest.thirteenf_bulk import holdings_frame  # noqa: E402
+from src.ingest.thirteenf_bulk import holdings_frame, options_frame  # noqa: E402
 
 
 def test_window_names_match_the_sec_filing_window():
@@ -131,3 +131,57 @@ def test_each_quarter_is_a_separate_position():
     info = pl.DataFrame([_info(), _info(ACCESSION_NUMBER="A2", SSHPRNAMT="200")])
     out = holdings_frame(submission, coverpage, info, {"037833100": "AAPL"})
     assert sorted(out["period_end"].to_list()) == ["2026-03-31", "2026-06-30"]
+
+
+# --- option positions --------------------------------------------------------
+
+def test_options_are_kept_apart_from_holdings():
+    """Both frames read the same INFOTABLE and must partition it: a row belongs
+    to exactly one of them, so no position is lost and none is double counted."""
+    tables = _tables([_info(), _info(PUTCALL="Put", SSHPRNAMT="900")])
+    held = holdings_frame(*tables, {"037833100": "AAPL"})
+    opts = options_frame(*tables, {"037833100": "AAPL"})
+    assert held["shares"].to_list() == [100.0]
+    assert opts["shares"].to_list() == [900.0]
+    assert opts["put_call"].to_list() == ["Put"]
+
+
+def test_a_put_and_a_call_on_one_issuer_stay_two_positions():
+    """The hazard the separate table exists for. Grouping without put_call
+    would sum a bearish and a bullish bet into one meaningless number, and
+    institutional_holdings' sort key cannot carry put_call without rebuilding
+    25.5M rows — so a ReplacingMergeTree there would keep whichever merged last."""
+    opts = options_frame(*_tables([
+        _info(PUTCALL="Put", SSHPRNAMT="900", VALUE="90"),
+        _info(PUTCALL="Call", SSHPRNAMT="400", VALUE="40"),
+    ]), {"037833100": "AAPL"})
+    assert len(opts) == 2
+    assert sorted(opts["put_call"].to_list()) == ["Call", "Put"]
+    by = dict(zip(opts["put_call"].to_list(), opts["shares"].to_list()))
+    assert by["Put"] == 900.0 and by["Call"] == 400.0
+
+
+def test_the_filed_casing_is_normalised():
+    """Some windows file PUT, others Put. Two spellings are not two positions,
+    and they would sort as two rows under the put_call sort key."""
+    opts = options_frame(*_tables([_info(PUTCALL="PUT", SSHPRNAMT="900")]),
+                         {"037833100": "AAPL"})
+    assert opts["put_call"].to_list() == ["Put"]
+
+
+def test_a_principal_amount_option_is_still_excluded():
+    """PRN is a dollar face value whichever column it sits beside."""
+    opts = options_frame(*_tables([
+        _info(PUTCALL="Put", SSHPRNAMT="900", SSHPRNAMTTYPE="PRN"),
+    ]), {"037833100": "AAPL"})
+    assert len(opts) == 0
+
+
+def test_the_discretion_split_collapses_within_one_side():
+    opts = options_frame(*_tables([
+        _info(PUTCALL="Put", SSHPRNAMT="900", VALUE="90"),
+        _info(PUTCALL="Put", SSHPRNAMT="100", VALUE="10"),
+    ]), {"037833100": "AAPL"})
+    assert len(opts) == 1
+    assert opts["shares"].to_list() == [1000.0]
+    assert opts["value"].to_list() == [100.0]

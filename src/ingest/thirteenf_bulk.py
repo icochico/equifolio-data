@@ -92,12 +92,8 @@ def recent_quarters(count: int, today=None) -> list[tuple[int, int]]:
     return out
 
 
-def holdings_frame(submission, coverpage, infotable, cusip_map: dict[str, str]):
-    """Join the three tables into `institutional_holdings` silver rows. Pure.
-
-    Takes and returns polars frames so the 400 MB INFOTABLE is never realised as
-    Python objects.
-    """
+def _filing_tables(submission, coverpage):
+    """The per-filing metadata both frames join onto."""
     import polars as pl
 
     subs = (
@@ -116,11 +112,55 @@ def holdings_frame(submission, coverpage, infotable, cusip_map: dict[str, str]):
         pl.col("ACCESSION_NUMBER").alias("accession"),
         pl.col("FILINGMANAGER_NAME").alias("holder_name"),
     ).unique(subset=["accession"])
+    return subs, names
 
+
+def _aggregate(rows, subs, names, cusip_map: dict[str, str], extra_keys: list[str]):
+    """Join to the filing metadata and collapse the discretion split.
+
+    `extra_keys` widens the grouping beyond one row per manager per security
+    per quarter. Options need `put_call` there: a manager holding both puts and
+    calls on one issuer has two positions, and grouping without it would sum a
+    bearish and a bullish bet into a single meaningless number.
+    """
+    import polars as pl
+
+    joined = rows.join(subs, on="accession", how="inner").join(
+        names, on="accession", how="left")
+    return (
+        joined
+        # One row per manager per security per quarter: the discretion split is
+        # an artefact of the form, not of the position.
+        .group_by(["holder_cik", "cusip", "period_end", "filed", *extra_keys])
+        .agg(
+            pl.col("holder_name").first(),
+            pl.col("issuer").first(),
+            pl.col("shares").sum(),
+            pl.col("value").sum(),
+        )
+        .with_columns(
+            pl.col("cusip").replace_strict(cusip_map, default="").alias("symbol"),
+            pl.col("holder_name").fill_null(""),
+        )
+        .select(["holder_cik", "holder_name", "symbol", "cusip", "issuer",
+                 "period_end", *extra_keys, "shares", "value", "filed"])
+    )
+
+
+def holdings_frame(submission, coverpage, infotable, cusip_map: dict[str, str]):
+    """Join the three tables into `institutional_holdings` silver rows. Pure.
+
+    Takes and returns polars frames so the 400 MB INFOTABLE is never realised as
+    Python objects.
+    """
+    import polars as pl
+
+    subs, names = _filing_tables(submission, coverpage)
     holdings = (
         infotable
         # An option position and a principal amount are both real, and neither is
         # a share count; summing them into one would misstate every holding.
+        # Options are not discarded — `options_frame` takes them.
         .filter(
             (pl.col("PUTCALL").fill_null("").str.strip_chars() == "")
             & (pl.col("SSHPRNAMTTYPE").fill_null("").str.strip_chars() == "SH")
@@ -134,43 +174,72 @@ def holdings_frame(submission, coverpage, infotable, cusip_map: dict[str, str]):
         )
         .filter((pl.col("cusip").str.len_chars() == 9) & (pl.col("shares") > 0))
     )
+    return _aggregate(holdings, subs, names, cusip_map, [])
 
-    joined = holdings.join(subs, on="accession", how="inner").join(
-        names, on="accession", how="left")
 
-    return (
-        joined
-        # One row per manager per security per quarter: the discretion split is
-        # an artefact of the form, not of the position.
-        .group_by(["holder_cik", "cusip", "period_end", "filed"])
-        .agg(
-            pl.col("holder_name").first(),
-            pl.col("issuer").first(),
-            pl.col("shares").sum(),
-            pl.col("value").sum(),
+def options_frame(submission, coverpage, infotable, cusip_map: dict[str, str]):
+    """The `putCall` rows, for `institutional_option_positions`. Pure.
+
+    The mirror image of `holdings_frame`'s filter. These are kept out of the
+    holdings table — a put is not a holding, and counting one would put a
+    manager betting against a company into that company's holder list — but
+    they are the closest US filings come to naming who is positioned against an
+    issuer, since 13F covers long positions only and Form SHO keeps
+    manager-level shorts confidential until 2028.
+
+    `shares` here is the number of underlying shares the contracts cover, as
+    filed. It is not a holding and must never be summed with one.
+    """
+    import polars as pl
+
+    subs, names = _filing_tables(submission, coverpage)
+    options = (
+        infotable
+        .with_columns(pl.col("PUTCALL").fill_null("").str.strip_chars().alias("put_call"))
+        .filter(
+            (pl.col("put_call") != "")
+            & (pl.col("SSHPRNAMTTYPE").fill_null("").str.strip_chars() == "SH")
         )
-        .with_columns(
-            pl.col("cusip").replace_strict(cusip_map, default="").alias("symbol"),
-            pl.col("holder_name").fill_null(""),
+        .select(
+            pl.col("ACCESSION_NUMBER").alias("accession"),
+            pl.col("CUSIP").str.strip_chars().alias("cusip"),
+            pl.col("NAMEOFISSUER").alias("issuer"),
+            # As filed: "Put"/"Call" in some windows, "PUT"/"CALL" in others.
+            pl.col("put_call").str.to_titlecase(),
+            pl.col("VALUE").cast(pl.Float64, strict=False).alias("value"),
+            pl.col("SSHPRNAMT").cast(pl.Float64, strict=False).alias("shares"),
         )
-        .select(["holder_cik", "holder_name", "symbol", "cusip", "issuer",
-                 "period_end", "shares", "value", "filed"])
+        .filter((pl.col("cusip").str.len_chars() == 9) & (pl.col("shares") > 0))
     )
+    return _aggregate(options, subs, names, cusip_map, ["put_call"])
 
 
 class ThirteenFBulkScraper(BaseScraper):
     source = "sec"
     dataset = "institutional_holdings"
 
+    #: Which half of the INFOTABLE to emit. The two are a partition of the same
+    #: rows — share positions and option positions — written to different
+    #: tables because a put is not a holding and the holdings table's sort key
+    #: cannot tell them apart.
+    KINDS = {"holdings": ("institutional_holdings", "holdings_frame"),
+             "options": ("institutional_option_positions", "options_frame")}
+
     def __init__(self, quarters: list[tuple[int, int]], cusip_map: dict[str, str] | None = None,
-                 data_dir=None) -> None:
+                 data_dir=None, kind: str = "holdings") -> None:
         super().__init__(data_dir)
+        if kind not in self.KINDS:
+            raise ValueError(f"unknown kind {kind!r} (holdings, options)")
         self.quarters = quarters
         self.cusip_map = cusip_map or {}
+        self.kind = kind
+        self.dataset = self.KINDS[kind][0]
 
     def bronze_dir(self, date: str) -> Path:
         # Kept apart from the per-filer crawl's bronze: same dataset, different
-        # lineage, and one must not overwrite the other.
+        # lineage, and one must not overwrite the other. Not keyed on `kind` —
+        # both kinds read the same downloaded archives, and keying it would
+        # download several GB twice.
         return self.data_dir / "bronze" / self.source / "13f_bulk" / f"dt={date}"
 
     def fetch(self, date: str) -> Path:
@@ -210,7 +279,8 @@ class ThirteenFBulkScraper(BaseScraper):
                                            schema_overrides={c: pl.Utf8 for c in columns},
                                            quote_char=None, truncate_ragged_lines=True)
 
-                frames.append(holdings_frame(
+                frame_fn = globals()[self.KINDS[self.kind][1]]
+                frames.append(frame_fn(
                     _tsv("SUBMISSION.tsv",
                          ["ACCESSION_NUMBER", "FILING_DATE", "SUBMISSIONTYPE", "CIK",
                           "PERIODOFREPORT"]),
@@ -221,16 +291,19 @@ class ThirteenFBulkScraper(BaseScraper):
                     self.cusip_map,
                 ))
         if not frames:
-            return pl.DataFrame(schema=_SILVER_SCHEMA())
+            return pl.DataFrame(schema=_SILVER_SCHEMA(self.kind))
         return pl.concat(frames)
 
 
-def _SILVER_SCHEMA():
+def _SILVER_SCHEMA(kind: str = "holdings"):
     import polars as pl
 
-    return {"holder_cik": pl.Int64, "holder_name": pl.Utf8, "symbol": pl.Utf8,
-            "cusip": pl.Utf8, "issuer": pl.Utf8, "period_end": pl.Utf8,
-            "shares": pl.Float64, "value": pl.Float64, "filed": pl.Utf8}
+    schema = {"holder_cik": pl.Int64, "holder_name": pl.Utf8, "symbol": pl.Utf8,
+              "cusip": pl.Utf8, "issuer": pl.Utf8, "period_end": pl.Utf8}
+    if kind == "options":
+        schema["put_call"] = pl.Utf8
+    schema |= {"shares": pl.Float64, "value": pl.Float64, "filed": pl.Utf8}
+    return schema
 
 
 def _download(url: str) -> bytes | None:
@@ -246,12 +319,15 @@ def _download(url: str) -> bytes | None:
 
 
 def ingest_bulk_13f(quarters=None, cusip_map=None, as_of=None,
-                    data_dir=None) -> int:  # pragma: no cover - network + GBs
+                    data_dir=None, kind: str = "holdings") -> int:  # pragma: no cover - network + GBs
     from datetime import UTC, datetime
 
     as_of = as_of or datetime.now(UTC).date().isoformat()
     quarters = quarters or recent_quarters(4)
-    scraper = ThirteenFBulkScraper(quarters, cusip_map=cusip_map, data_dir=data_dir)
+    scraper = ThirteenFBulkScraper(quarters, cusip_map=cusip_map, data_dir=data_dir,
+                                   kind=kind)
+    # `fetch` is a no-op when bronze already holds the window, so running both
+    # kinds costs one download.
     df = scraper.parse(scraper.fetch(as_of))
     scraper.write_silver(df, as_of)
     return len(df)

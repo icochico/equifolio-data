@@ -582,6 +582,28 @@ def insider_activity(symbol: str, months: int = Query(24, ge=1, le=120),
                 for m, bv, sv, bs, ss, b, se, f in rows]}
 
 
+@router.get("/option-positions/{symbol}",
+            response_model=models.OptionPositionsResponse)
+def option_positions(symbol: str, put_call: str | None = None,
+                     limit: int = Query(25, ge=1, le=200),
+                     plan: auth.Plan = Depends(require_plan),
+                     client=Depends(get_client)):
+    """Disclosed 13F option positions in one issuer, latest settled quarter.
+
+    Not a list of short sellers. 13F covers long positions only and Form SHO
+    keeps manager-level shorts confidential until 2028; on a large cap the top
+    of the put list is market makers whose puts are inventory, not a view.
+    """
+    sym = symbol.strip().upper()
+    sql, params = queries.option_positions(sym, put_call=put_call, limit=limit)
+    rows = _rows(client, sql, params)
+    return {"symbol": sym,
+            "positions": [
+                {"holder_name": n, "holder_cik": c, "put_call": pc,
+                 "shares": sh, "value": v, "period_end": str(pe)}
+                for n, c, pc, sh, v, pe in rows]}
+
+
 @router.get("/symbols", response_model=models.SymbolsResponse)
 def symbols(exchange: str | None = None, asset_type: str | None = None,
             limit: int = Query(50000, le=100000),

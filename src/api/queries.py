@@ -534,6 +534,60 @@ def insider_activity(symbol: str, months: int = 24,
     return sql, params
 
 
+def option_positions(symbol: str, put_call: str | None = None,
+                     limit: int = 25) -> tuple[str, dict]:
+    """Disclosed 13F option positions in one issuer, latest settled quarter.
+
+    **This is not a list of short sellers, and must not be presented as one.**
+    It is the nearest thing US filings offer — 13F covers long positions only
+    and Form SHO keeps manager-level shorts confidential until 2028 — but the
+    top of any large-cap put list is market makers and options dealers, whose
+    puts are inventory from making markets rather than a view on the company.
+    NVDA's largest put holders are Jane Street, Susquehanna and Citadel.
+
+    Ordered by `value`, not `shares`. Filers disagree about the units of the
+    share column on option lines: 376 of 387 managers reporting NVDA puts state
+    underlying shares (a median of $174 per share, which is the price), and
+    eleven state something else entirely. The dollar value is the filer's own
+    figure and is consistent; the share count is not, so it is returned for
+    display but never ranked on.
+
+    "Latest quarter" uses the same settled-quarter rule as `holders`: filings
+    arrive over 45+ days, so the newest quarter present is a thin slice of
+    early filers and reporting it would show a handful of small managers as the
+    largest option holders.
+    """
+    params: dict = {"symbol": symbol.upper(), "lim": limit}
+    side = ""
+    if put_call:
+        side = " AND put_call = {side:String}"
+        params["side"] = put_call.title()
+    sql = (
+        "WITH q AS ("
+        "    SELECT period_end, count(DISTINCT holder_cik) AS filers "
+        "    FROM institutional_option_positions WHERE symbol = {symbol:String} "
+        "    GROUP BY period_end ORDER BY period_end DESC LIMIT 8"
+        "), reported AS ("
+        "    SELECT max(period_end) FROM q "
+        "    WHERE filers >= (SELECT max(filers) FROM q) / 2"
+        ") "
+        # Aliased `quarter_end`, not `period_end`: an aggregate sharing a name
+        # with a column the WHERE clause filters on is rejected outright
+        # (ILLEGAL_AGGREGATION), the same shadowing that broke `min(filed) AS
+        # filed` in the earnings query.
+        "SELECT argMax(holder_name, filed) AS holder_name, holder_cik, put_call, "
+        "       argMax(shares, filed) AS shares, argMax(value, filed) AS value, "
+        "       max(period_end) AS quarter_end "
+        "FROM institutional_option_positions "
+        "WHERE symbol = {symbol:String} "
+        "AND period_end = (SELECT * FROM reported)"
+        f"{side} "
+        "GROUP BY holder_cik, put_call "
+        "ORDER BY value DESC LIMIT {lim:UInt32}"
+    )
+    return sql, params
+
+
 def peer_identity(symbol: str) -> tuple[str, dict]:
     """The subject's own SIC and industry — needed to label peers correctly."""
     return ("SELECT sic, industry, sector FROM company_profiles "
