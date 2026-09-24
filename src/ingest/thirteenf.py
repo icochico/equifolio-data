@@ -18,12 +18,39 @@ from src.ingest.form4 import _f, _strip_ns
 
 
 def parse_13f_infotable(xml: str) -> list[dict]:
+    """Share positions from a 13F information table.
+
+    Two kinds of row are dropped, matching `thirteenf_bulk.holdings_frame`,
+    because neither is a share count and summing them into one misstates the
+    holding:
+
+    - **`putCall` marks an option.** A manager reporting a put on 1,000,000
+      shares holds a bearish position, not a million shares; kept as a holding
+      it would appear in the issuer's holder list as a shareholder and inflate
+      institutional ownership. A real filing sampled here carried puts on 1m
+      NVIDIA and 5m Palantir shares among eight rows.
+    - **`sshPrnamtType` of `PRN` is a principal amount**, the face value of a
+      convertible or other debt instrument. It is denominated in dollars, so
+      reading it as a share count adds an arbitrary number to the register.
+
+    The bulk quarterly loader has always applied both filters. This parser
+    serves the daily-index path and backfill, writing to the same table, so
+    without them one table is filled by two parsers that disagree about what a
+    row means.
+    """
     root = _strip_ns(ET.fromstring(xml))
     rows: list[dict] = []
     for it in root.findall("./infoTable"):
         cusip = (it.findtext("cusip") or "").strip()
         shares = _f(it.findtext("./shrsOrPrnAmt/sshPrnamt"))
         if not cusip or shares is None:
+            continue
+        if (it.findtext("putCall") or "").strip():
+            continue
+        # Absent means shares: the element is optional and older filings omit
+        # it, so requiring "SH" outright would drop ordinary share positions.
+        amt_type = (it.findtext("./shrsOrPrnAmt/sshPrnamtType") or "SH").strip().upper()
+        if amt_type and amt_type != "SH":
             continue
         rows.append({
             "issuer": (it.findtext("nameOfIssuer") or "").strip(),
