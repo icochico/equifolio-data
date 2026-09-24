@@ -185,6 +185,21 @@
     components rather than a combined tag; when no combined tag is present, SUM the
     `components` tags. Illustrates the component-fallback pattern."
 
+- id: sbc
+  name: Stock-Based Compensation
+  statement: cashflow
+  unit: currency
+  xbrl: [ShareBasedCompensation, AllocatedShareBasedCompensationExpense]
+  ifrs: [AdjustmentsForSharebasedPayments]
+  sign: abs
+  notes: "The non-cash add-back in operating cash flow. Operating cash flow adds
+    stock-based pay back as though it cost nothing, so free cash flow built from
+    it overstates what owners receive — most in technology, where it can be a
+    fifth of free cash flow or more. Valuation subtracts it as a real cost: the
+    employees are paid in shares instead of cash, and the owners bear it as
+    dilution. `ShareBasedCompensation` is the cash-flow line; the allocated
+    expense is the income-statement disclosure some filers tag instead."
+
 - id: dividends_paid
   name: Dividends Paid
   statement: cashflow

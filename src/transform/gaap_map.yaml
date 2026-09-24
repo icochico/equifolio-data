@@ -182,6 +182,16 @@
   - AmortizationOfIntangibleAssets
   ifrs_tags:
   - DepreciationAndAmortisationExpense
+- field: sbc
+  statement: cashflow
+  unit: currency
+  sign: abs
+  taxonomy: us-gaap
+  tags:
+  - ShareBasedCompensation
+  - AllocatedShareBasedCompensationExpense
+  ifrs_tags:
+  - AdjustmentsForSharebasedPayments
 - field: dividends_paid
   statement: cashflow
   unit: currency
