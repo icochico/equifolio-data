@@ -285,6 +285,19 @@ class OptionPositionsResponse(BaseModel):
     positions: list[OptionPosition]
 
 
+class FailPoint(BaseModel):
+    settlement_date: str
+    #: Shares that failed to deliver in NSCC's CNS system. Not short interest.
+    quantity: int = 0
+    #: The SEC's own closing price for that settlement date. Public domain.
+    price: float | None = None
+
+
+class FailsToDeliverResponse(BaseModel):
+    symbol: str
+    points: list[FailPoint]
+
+
 class Peer(BaseModel):
     symbol: str
     name: str = ""

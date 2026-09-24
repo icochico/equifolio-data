@@ -604,6 +604,30 @@ def option_positions(symbol: str, put_call: str | None = None,
                 for n, c, pc, sh, v, pe in rows]}
 
 
+@router.get("/fails-to-deliver/{symbol}",
+            response_model=models.FailsToDeliverResponse)
+def fails_to_deliver(symbol: str, limit: int = Query(500, ge=1, le=5000),
+                     plan: auth.Plan = Depends(require_plan),
+                     client=Depends(get_client)):
+    """Settlement failures and the SEC's own closing price, newest first.
+
+    The price here is published by the SEC and is therefore redistributable,
+    unlike the vendor-scraped bars behind `/v1/eod`. Coverage is a side effect
+    of trading — a security with no fails on a date is simply absent — so the
+    series is dense for liquid names and sparse otherwise.
+
+    `quantity` is not short interest. A fail is a delivery that did not happen,
+    not a position anyone holds.
+    """
+    sym = symbol.strip().upper()
+    sql, params = queries.fails_to_deliver(
+        sym, limit=limit, since=auth.history_floor(plan))
+    rows = _rows(client, sql, params)
+    return {"symbol": sym,
+            "points": [{"settlement_date": str(d), "quantity": q, "price": p}
+                       for d, q, p in rows]}
+
+
 @router.get("/symbols", response_model=models.SymbolsResponse)
 def symbols(exchange: str | None = None, asset_type: str | None = None,
             limit: int = Query(50000, le=100000),

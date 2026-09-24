@@ -17,6 +17,10 @@ from pathlib import Path
 DATASET_TABLE = {
     "eod": "eod_bars",
     "financials_std": "financials_std",
+    # The fails file carries a public-domain closing price and a settlement
+    # failure balance. Parsed since the CUSIP map was built; never loaded,
+    # because the dataset had no table to land in.
+    "ftd": "fails_to_deliver",
     "institutional_holdings": "institutional_holdings",
     # The putCall half of the same INFOTABLE. A separate table, not a column on
     # the one above, because a put is not a holding and that table's sort key

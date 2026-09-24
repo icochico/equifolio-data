@@ -588,6 +588,51 @@ def option_positions(symbol: str, put_call: str | None = None,
     return sql, params
 
 
+def fails_to_deliver(symbol: str, limit: int = 500,
+                     since: str | None = None) -> tuple[str, dict]:
+    """Settlement failures and the SEC's own closing price, newest first.
+
+    Two things from one file, and they answer different questions.
+
+    `price` is published by the SEC, so unlike every other price on this
+    platform it is public domain and may be redistributed. It is a usable mark
+    for anything struck at a point in time.
+
+    **It is dated by settlement, not by trade.** US equities settle T+1, so the
+    price on settlement date D is the close of the preceding trading day.
+    Against `eod_bars` over August 2026, joining on the settlement date gives a
+    median difference of 0.78% and 40% agreement within half a percent; shifted
+    back one day the median difference is exactly 0 and 96% agree. A caller
+    aligning this with a trade-dated series must shift it.
+
+    `quantity` is shares that failed to deliver in NSCC's CNS system. It is
+    short-adjacent and, unlike FINRA short interest, resellable — but it is not
+    short interest and must not be served as it. A fail is a delivery that did
+    not happen, not a position anyone holds.
+
+    **Coverage is a side effect of trading, not a register.** A security with
+    no fails on a date is absent, so the series is dense for liquid names and
+    sparse otherwise: across August 2026, MSFT appeared on all 21 settlement
+    days, AAPL on 15 and P on 5. Gaps are returned as gaps rather than filled,
+    because a day with no fails and a day outside coverage are the same
+    absence here and neither is a zero.
+    """
+    params: dict = {"symbol": symbol.upper(), "lim": limit}
+    floor = ""
+    if since:
+        floor = " AND settlement_date >= {since:Date}"
+        params["since"] = since
+    sql = ("SELECT settlement_date, "
+           "       argMax(quantity, ingested_at) AS quantity, "
+           "       argMax(price, ingested_at) AS price "
+           "FROM fails_to_deliver "
+           "WHERE symbol = {symbol:String}"
+           f"{floor} "
+           "GROUP BY settlement_date "
+           "ORDER BY settlement_date DESC LIMIT {lim:UInt32}")
+    return sql, params
+
+
 def peer_identity(symbol: str) -> tuple[str, dict]:
     """The subject's own SIC and industry — needed to label peers correctly."""
     return ("SELECT sic, industry, sector FROM company_profiles "
