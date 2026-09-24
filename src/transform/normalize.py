@@ -120,6 +120,72 @@ def _duration_ok(p: dict, period_type: str) -> bool:
     return 300 <= days <= 400       # a full year (drops partial-year)
 
 
+def _ytd_to_quarters(points: list[dict]) -> list[dict]:
+    """Discrete quarters differenced out of a cumulative year-to-date series.
+
+    A 10-Q's cash flow statement is cumulative: Q2 reports six months from the
+    fiscal year start, Q3 nine. Only Q1's cumulative figure is also a single
+    quarter, so `_duration_ok` — which correctly drops the 6- and 9-month rows
+    so they cannot be mistaken for quarters — leaves most filers with one
+    quarterly cash-flow point per year. 6,716 of 6,971 symbols had fewer than
+    four quarterly operating-cash-flow points since 2024, which is to say that
+    a filed trailing-twelve-month cash flow could almost never be formed.
+
+    The quarters are recoverable because the cumulative series contains them:
+    Q2 = H1 - Q1, Q3 = 9M - H1, and Q4 = FY - 9M, which is also the only way a
+    fourth quarter is ever obtained since a 10-K never reports one separately.
+
+    Two guards keep this honest:
+
+    * Consecutive ends must be about a quarter apart. A filer who reports only
+      H1 and FY offers no Q2 and no Q3, and differencing them would present six
+      months of cash flow as three.
+    * A series is identified by its shared `start`. Points from different
+      fiscal years have different starts and are never differenced against each
+      other, which would otherwise subtract last year's cumulative total from
+      this year's.
+
+    The results are returned as derived points, so the existing rule applies:
+    they fill gaps and never replace a figure the filer reported. Where a filer
+    does tag discrete quarters, its own numbers win.
+    """
+    by_start: dict[str, dict[str, dict]] = {}
+    for p in points:
+        start, end = p.get("start"), p.get("end")
+        if not start or not end:
+            continue
+        # Latest filed wins per end date: a restated cumulative figure
+        # supersedes the original, exactly as the PIT dedupe does elsewhere.
+        prior = by_start.setdefault(start, {}).get(end)
+        if prior is None or (p.get("filed") or "") >= (prior.get("filed") or ""):
+            by_start[start][end] = p
+
+    out: list[dict] = []
+    for series in by_start.values():
+        ends = sorted(series)
+        for i, (prev_end, end) in enumerate(zip(ends, ends[1:])):
+            try:
+                gap = (date.fromisoformat(end) - date.fromisoformat(prev_end)).days
+            except ValueError:
+                continue
+            if not 45 <= gap <= 120:
+                continue
+            prev, cur = series[prev_end], series[end]
+            out.append({
+                **cur,
+                # The derived point spans the gap, which is what makes
+                # `_period_type` and `_duration_ok` read it as a quarter.
+                "start": prev_end,
+                "val": cur["val"] - prev["val"],
+                # Position in the year, not the label on the filing that
+                # carried it: the fourth quarter comes out of a row stamped
+                # `fp=FY`, and calling it FY would collide with the annual
+                # figure it was just differenced from.
+                "fp": f"Q{min(i + 2, 4)}",
+            })
+    return out
+
+
 def _component_sum(source: dict, comps: list[str], unit_key: str,
                    mode: str = "all") -> list[dict]:
     """Sum component tags aligned on (start, end, fp).
@@ -220,10 +286,24 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         if not collected and not derived:
             continue
 
+        # Discrete quarters differenced out of each tag's cumulative series.
+        # Only for flow statements: a balance-sheet fact is an instant with no
+        # duration to difference, and an income-statement figure is already
+        # reported per quarter by most filers.
+        ytd: list[tuple[str, int, dict]] = []
+        if field.get("statement") == "cashflow":
+            per_tag: dict[tuple[str, int], list[dict]] = {}
+            for tag, rank, pt_, ccy in collected:
+                if ccy == "USD":
+                    per_tag.setdefault((tag, rank), []).append(pt_)
+            for (tag, rank), pts in per_tag.items():
+                ytd += [(tag, rank, d) for d in _ytd_to_quarters(pts)]
+
         label = "+".join(field.get("components") or [])
         for tag, rank, p, ccy, is_derived in (
             [(t, r, pt_, c, False) for t, r, pt_, c in collected]
             + [(label, len(field["tags"]), d, "USD", True) for d in derived]
+            + [(t, r, d, "USD", True) for t, r, d in ytd]
         ):
             pt = _period_type(p.get("fp"), p)
             if pt is None or "end" not in p:

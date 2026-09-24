@@ -395,3 +395,85 @@ def test_ifrs_debt_is_not_mapped_to_avoid_double_counting():
     cf = {"cik": 1, "facts": {"ifrs-full": {"LongtermBorrowings": {"units": {"USD": [
         {"end": "2025-12-31", "fp": "FY", "form": "20-F", "filed": "2026-03-12", "val": 1}]}}}}}
     assert [r for r in norm.standardize_company(cf) if r["field"].startswith("debt_")] == []
+
+
+# --- cumulative cash-flow series -> discrete quarters ------------------------
+
+def _pt(start: str, end: str, val: float, fp: str = "", filed: str = "2026-01-01") -> dict:
+    return {"start": start, "end": end, "val": val, "fp": fp, "fy": 2026, "filed": filed}
+
+
+def test_a_cumulative_cash_flow_series_yields_each_quarter():
+    """A 10-Q's cash flow statement is cumulative, so only Q1 is also a single
+    quarter. Symbol P's fiscal 2026: $284m at Q1, $496m at H1, $612m at 9M and
+    $880m for the year — which is $212m, $116m and $268m of actual quarters."""
+    out = norm._ytd_to_quarters([
+        _pt("2025-02-03", "2025-05-04", 284e6, "Q1"),
+        _pt("2025-02-03", "2025-08-03", 496e6, "Q2"),
+        _pt("2025-02-03", "2025-11-02", 612e6, "Q3"),
+        _pt("2025-02-03", "2026-02-01", 880e6, "FY"),
+    ])
+    got = {r["end"]: round(r["val"] / 1e6) for r in out}
+    assert got == {"2025-08-03": 212, "2025-11-02": 116, "2026-02-01": 268}
+
+
+def test_the_fourth_quarter_comes_out_of_the_annual_figure():
+    """A 10-K never reports Q4 separately; the year minus nine months is the
+    only way to get one. It must not keep the `fp=FY` it was differenced from,
+    which would collide with the annual figure itself."""
+    out = norm._ytd_to_quarters([
+        _pt("2025-02-03", "2025-05-04", 284e6, "Q1"),
+        _pt("2025-02-03", "2025-08-03", 496e6, "Q2"),
+        _pt("2025-02-03", "2025-11-02", 612e6, "Q3"),
+        _pt("2025-02-03", "2026-02-01", 880e6, "FY"),
+    ])
+    q4 = next(r for r in out if r["end"] == "2026-02-01")
+    assert q4["fp"] == "Q4"
+    assert q4["start"] == "2025-11-02", "the derived point spans one quarter"
+
+
+def test_a_quarter_of_cash_outflow_is_reported_as_negative():
+    """P's Q2 fiscal 2027: cumulative operating cash flow *fell* from $180m to
+    $44m, so the quarter itself consumed $136m. A full-year figure hides this
+    entirely, which is the reason for deriving quarters at all."""
+    out = norm._ytd_to_quarters([
+        _pt("2026-02-02", "2026-05-03", 180e6, "Q1"),
+        _pt("2026-02-02", "2026-08-02", 44e6, "Q2"),
+    ])
+    assert round(out[0]["val"] / 1e6) == -136
+
+
+def test_half_a_year_is_never_presented_as_a_quarter():
+    """A filer reporting only H1 and the full year offers no Q2 and no Q3.
+    Differencing them would show six months of cash flow as three."""
+    out = norm._ytd_to_quarters([
+        _pt("2025-02-03", "2025-08-03", 496e6, "Q2"),
+        _pt("2025-02-03", "2026-02-01", 880e6, "FY"),
+    ])
+    assert out == []
+
+
+def test_series_from_different_years_are_never_differenced():
+    """Points are grouped on the fiscal-year start. Without that, this year's
+    first quarter would have last year's full-year total subtracted from it."""
+    out = norm._ytd_to_quarters([
+        _pt("2025-02-03", "2026-02-01", 880e6, "FY"),
+        _pt("2026-02-02", "2026-05-03", 180e6, "Q1"),
+    ])
+    assert out == [], "different starts are different series"
+
+
+def test_a_restated_cumulative_figure_supersedes_the_original():
+    """Two filings carry the same period; the later one is the company's
+    current statement of it, as the PIT dedupe does everywhere else."""
+    out = norm._ytd_to_quarters([
+        _pt("2025-02-03", "2025-05-04", 284e6, "Q1", filed="2025-06-01"),
+        _pt("2025-02-03", "2025-08-03", 500e6, "Q2", filed="2025-09-01"),
+        _pt("2025-02-03", "2025-08-03", 496e6, "Q2", filed="2025-12-01"),
+    ])
+    assert round(out[0]["val"] / 1e6) == 212, "the restated 496 wins, not the 500"
+
+
+def test_a_single_point_yields_nothing():
+    assert norm._ytd_to_quarters([_pt("2025-02-03", "2025-05-04", 284e6, "Q1")]) == []
+    assert norm._ytd_to_quarters([]) == []
