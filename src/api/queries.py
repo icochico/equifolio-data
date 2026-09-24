@@ -598,12 +598,16 @@ def fails_to_deliver(symbol: str, limit: int = 500,
     platform it is public domain and may be redistributed. It is a usable mark
     for anything struck at a point in time.
 
-    **It is dated by settlement, not by trade.** US equities settle T+1, so the
-    price on settlement date D is the close of the preceding trading day.
-    Against `eod_bars` over August 2026, joining on the settlement date gives a
-    median difference of 0.78% and 40% agreement within half a percent; shifted
-    back one day the median difference is exactly 0 and 96% agree. A caller
-    aligning this with a trade-dated series must shift it.
+    **It is the close of the day BEFORE the settlement date.** Against
+    `eod_bars`, joining on the settlement date gives a median difference of
+    0.78% and 40% agreement within half a percent; shifted back one day the
+    median difference is exactly 0. A caller aligning this with a trade-dated
+    series must shift it.
+
+    The shift is one day and does not track the settlement cycle. US equities
+    moved from T+2 to T+1 in May 2024, and the one-day shift is exact on both
+    sides of that change — over 2023 Q1 it still gives a median difference of 0
+    where a two-day shift gives 1.19%.
 
     `quantity` is shares that failed to deliver in NSCC's CNS system. It is
     short-adjacent and, unlike FINRA short interest, resellable — but it is not

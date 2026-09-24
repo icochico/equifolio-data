@@ -43,12 +43,16 @@ def test_gaps_are_returned_as_gaps():
     assert "ifNull" not in sql
 
 
-def test_the_price_is_documented_as_settlement_dated():
-    """US equities settle T+1, so the price on settlement date D is the close
-    of the preceding trading day. Verified against eod_bars over August 2026:
-    on the settlement date the median difference is 0.78% and 40% agree within
-    half a percent; shifted back one day the median is exactly 0 and 96% agree.
-    A caller that joins this to a trade-dated series without shifting compares
-    yesterday's price to today's, so the rule is pinned here."""
-    assert "settlement, not by trade" in queries.fails_to_deliver.__doc__
-    assert "T+1" in queries.fails_to_deliver.__doc__
+def test_the_one_day_price_shift_is_documented_and_not_tied_to_settlement():
+    """The price is the close of the day BEFORE the settlement date: joined on
+    the settlement date the median difference against eod_bars is 0.78%,
+    shifted back one day it is exactly 0.
+
+    The shift does not track the settlement cycle, which is the tempting
+    explanation and the wrong one. US equities moved T+2 -> T+1 in May 2024 and
+    the one-day shift is exact on both sides — over 2023 Q1, squarely T+2, a
+    two-day shift gives 1.19% where one day gives 0. Pinned so nobody "fixes"
+    the shift the next time a settlement convention changes."""
+    doc = queries.fails_to_deliver.__doc__
+    assert "close of the day BEFORE" in doc
+    assert "does not track the settlement cycle" in doc

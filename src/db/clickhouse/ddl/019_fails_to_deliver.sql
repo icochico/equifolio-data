@@ -28,13 +28,30 @@
 -- volatility, all of which need a contiguous series and would be silently
 -- wrong on a 60%-populated one.
 --
--- **`price` is dated by SETTLEMENT, not by trade.** US equities settle T+1, so
--- the price on settlement date D is the close of the preceding *trading* day.
--- Verified against `eod_bars` over August 2026: joined on the settlement date
--- itself the median difference is 0.78% and only 40% agree within half a
--- percent; shifted back one day the median difference is exactly 0.0000% and
--- 96% agree within half a percent. Anything joining this to a trade-date
--- series must shift it, or it silently compares yesterday's price to today's.
+-- **`price` is the close of the day BEFORE the settlement date.** Verified
+-- against `eod_bars`: joined on the settlement date itself the median
+-- difference is 0.78% and only 40% agree within half a percent; shifted back
+-- one day the median difference is exactly 0.0000%. Anything joining this to a
+-- trade-dated series must shift it, or it silently compares yesterday's price
+-- to today's and nothing about the result looks wrong.
+--
+-- The shift is ONE day and does not track the settlement cycle, which is the
+-- tempting explanation and the wrong one. US equities moved from T+2 to T+1 in
+-- May 2024, so a settlement-derived offset would have been two days before
+-- that date and one after. It is not: over 2023 Q1, squarely in the T+2 era,
+-- the one-day shift still gives a median difference of exactly 0 (84.5% within
+-- half a percent) while the two-day shift gives 1.19% (27.2%). Whatever the
+-- SEC stamps these rows with, it is the prior day's close throughout. Do not
+-- "fix" the shift when a settlement convention changes.
+--
+-- **February to April 2020 are missing, and that is upstream.** The SEC 404s
+-- those six half-month files; every neighbouring month is present. It is the
+-- worst possible gap — the COVID crash is exactly when fails data is most
+-- interesting — so it is recorded here rather than left to be discovered as
+-- an apparent quiet spell. Coverage is Sept 2017 onward; the monthly files
+-- do not exist before that, and mid-2009 to Aug 2017 is unpublished at any
+-- path. The 2004 to mid-2009 era exists as quarterly FOIA archives in a
+-- different format, not ingested here.
 --
 -- The sort key carries `cusip`: a ticker can be reassigned, and two securities
 -- sharing a symbol on one date are two rows, not one filed twice.
