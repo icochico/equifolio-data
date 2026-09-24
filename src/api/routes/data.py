@@ -181,8 +181,14 @@ def metric_series(symbol: str, metric: str, period: str | None = None,
 #: stock-comparison app asked for "cash_flow" while rows are stored as
 #: "cashflow": every request matched nothing, came back as an empty list, and
 #: the app fell back to vendor data for every company's cash flow.
+#: `dei` is not a financial statement — it is the cover-page entity block, and
+#: the only place the filed share count lives. It is served here because it is
+#: stored alongside the statements and callers need it as a point-in-time
+#: series: any per-share or percent-of-shares figure computed against *today's*
+#: count misstates every earlier period for a company that has been buying back
+#: or issuing stock.
 _STATEMENTS = {"income": "income", "balance": "balance", "cashflow": "cashflow",
-               "cash_flow": "cashflow", "cash-flow": "cashflow"}
+               "cash_flow": "cashflow", "cash-flow": "cashflow", "dei": "dei"}
 _PERIODS = {"quarterly", "annual"}
 
 
@@ -193,7 +199,8 @@ def statements(symbol: str, statement: str = "income", period: str = "quarterly"
     # "no coverage", which is how the misspelling above stayed invisible.
     stored = _STATEMENTS.get(statement.lower())
     if stored is None:
-        raise HTTPException(400, f"unknown statement '{statement}' (income, balance, cashflow)")
+        raise HTTPException(
+            400, f"unknown statement '{statement}' (income, balance, cashflow, dei)")
     if period not in _PERIODS:
         raise HTTPException(400, f"unknown period '{period}' (quarterly, annual)")
     statement = stored

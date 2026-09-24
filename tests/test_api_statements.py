@@ -48,3 +48,12 @@ def test_an_unknown_statement_or_period_is_an_error_not_an_empty_list(client):
     c, h = client
     assert c.get("/v1/statements/IREN", params={"statement": "cashflows"}, headers=h).status_code == 400
     assert c.get("/v1/statements/IREN", params={"period": "a"}, headers=h).status_code == 400
+
+
+def test_the_cover_page_share_count_is_reachable():
+    """`dei` is not a financial statement but it is the only place the filed
+    share count lives, and callers need it as a point-in-time series: a
+    percent-of-shares figure computed against today's count misstates every
+    earlier period for a company buying back or issuing stock."""
+    from src.api.routes.data import _STATEMENTS
+    assert _STATEMENTS.get("dei") == "dei"
