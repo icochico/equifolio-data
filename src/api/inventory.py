@@ -26,7 +26,23 @@ from src.api.licensing import NON_REDISTRIBUTABLE
 #: each table's query is built from the columns it actually declares rather than
 #: from an assumption that would make half of them error.
 _SYMBOL_COLUMNS = ("symbol", "ticker", "cik")
-_DATE_COLUMNS = ("dt", "period_end", "filed", "date", "as_of")
+#: Ordered: the first match wins, so a table carrying both `dt` and something
+#: else reports `dt`.
+#:
+#: `settlement_date` and `ts` are here because a table whose date column is not
+#: on this list reports no freshness at all — and this panel exists to spot a
+#: feed that has stopped. `short_interest` showed a blank max date while
+#: holding FINRA readings current to within a fortnight, which is the one
+#: failure mode a provenance panel must not have: a dead feed and an
+#: unrecognised column look identical.
+#:
+#: Deliberately excluded are `ingested_at`, `fetched_at` and `extracted_at`.
+#: Those say when we last ran, not how current the data is, and a table
+#: refreshed nightly from a source that stopped publishing would report itself
+#: perfectly fresh. `company_profiles`, `fund_tickers` and `analyst_placements`
+#: have only such columns and so honestly report no data date.
+_DATE_COLUMNS = ("dt", "period_end", "filed", "date", "as_of",
+                 "settlement_date", "ts")
 
 
 def _columns(client, table: str) -> set[str]:

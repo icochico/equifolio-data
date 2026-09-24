@@ -77,3 +77,29 @@ def test_future_dates_do_not_become_the_reported_freshness():
     entry = next(t for t in table_inventory(client) if t["table"] == "financials_std")
     assert entry["max_dt"] == "2026-09-10"
     assert entry["future_rows"] == 47, "the impossible rows must stay visible, not be filtered silently"
+
+
+def test_a_table_whose_date_column_is_unrecognised_reports_no_freshness():
+    """The one failure mode a provenance panel must not have: a dead feed and
+    an unrecognised column look identical. `short_interest` dates on
+    `settlement_date` and `crypto_ohlcv` on `ts`; neither was listed, so both
+    showed a blank max date while holding current data."""
+    from src.api.inventory import _DATE_COLUMNS
+    assert "settlement_date" in _DATE_COLUMNS
+    assert "ts" in _DATE_COLUMNS
+
+
+def test_an_ingest_timestamp_is_never_treated_as_a_data_date():
+    """`ingested_at` says when we last ran, not how current the data is. A
+    table refreshed nightly from a source that stopped publishing would
+    otherwise report itself perfectly fresh."""
+    from src.api.inventory import _DATE_COLUMNS
+    for col in ("ingested_at", "fetched_at", "extracted_at"):
+        assert col not in _DATE_COLUMNS
+
+
+def test_dt_still_wins_where_a_table_has_several():
+    """Ordered list, first match wins."""
+    from src.api.inventory import _DATE_COLUMNS
+    assert _DATE_COLUMNS.index("dt") < _DATE_COLUMNS.index("settlement_date")
+    assert _DATE_COLUMNS.index("dt") < _DATE_COLUMNS.index("ts")
