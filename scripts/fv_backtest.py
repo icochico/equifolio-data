@@ -1,0 +1,588 @@
+"""Backtest the dashboard's fair value model against what the market did next.
+
+Builds the model's inputs as they could have been known at each quarter end,
+runs them through the model itself (`stock-comparison-api fv-batch`, the same
+code the page runs), and scores the result on the following twelve months'
+return in excess of SPY.
+
+    python scripts/fv_backtest.py build  OUT_DIR
+    python scripts/fv_backtest.py run    OUT_DIR  PATH_TO_API_BINARY
+    python scripts/fv_backtest.py score  OUT_DIR
+
+What "as could have been known" means here, and where it falls short:
+
+* Timing. `financials_std` keeps one row per period — the latest restatement —
+  and its `filed` column is that restatement's date, a median 404 days after
+  the period ended. It cannot say when a figure was first public. A period is
+  therefore treated as known 50 days after it ends (a quarter) or 95 days
+  (a fiscal year): the SEC's 45- and 90-day outer deadlines plus a margin.
+* Values are the latest restatement, not the figure first filed. Restatements
+  are mostly reclassifications, but this is a small lookahead.
+* Survivorship. `eod_bars` holds what the vendor still lists; companies that
+  were delisted or acquired are thinner in it than they were in the market.
+  A company whose prices stop inside the forward window is scored on its last
+  price, which is not its delisting return.
+* Price basis. Filed share counts are as reported; vendor prices are split-
+  adjusted back through history. Market value needs both on one basis. The
+  SEC fails-to-deliver file prints the prior day's unadjusted close, so its
+  ratio to the adjusted close is the split factor since that date. That file
+  begins in September 2017, and so does this backtest's price history.
+* Forward estimates. The live model reads a vendor's forward revenue growth;
+  none survives point in time. Trailing growth stands in for subject and
+  peers alike, so the peer arm is compared like with like.
+"""
+from __future__ import annotations
+
+import bisect
+import json
+import math
+import os
+import subprocess
+import sys
+from collections import defaultdict
+from datetime import date, timedelta
+
+import numpy as np
+import pandas as pd
+
+Q_KNOWN = 50   # days after a quarter ends before it is treated as public
+A_KNOWN = 95   # the same for a fiscal year
+MIN_MCAP = 500e6
+MIN_PRICE = 2.0
+N_PEERS = 10
+HORIZON = 365
+
+FLOW_Q = ["revenue", "gross_profit", "cost_of_revenue", "operating_income", "net_income",
+          "income_tax_expense", "pretax_income", "interest_expense",
+          "operating_cash_flow", "capex", "sbc", "depreciation_amortization"]
+FLOW_A = ["revenue", "operating_cash_flow", "capex", "sbc", "interest_expense",
+          "income_tax_expense", "pretax_income"]
+BAL = ["stockholders_equity", "cash_and_equivalents", "short_term_investments", "total_assets",
+       "total_liabilities", "current_assets", "receivables", "inventory", "goodwill",
+       "intangibles", "debt_current", "debt_noncurrent", "debt_total"]
+
+
+def _client():
+    import clickhouse_connect as cc
+    return cc.get_client(
+        host=os.environ.get("BACKTEST_CH_HOST", "localhost"),
+        port=int(os.environ.get("CLICKHOUSE_PORT", 8123)),
+        username=os.environ["CLICKHOUSE_USER"], password=os.environ["CLICKHOUSE_PASSWORD"],
+        database=os.environ["CLICKHOUSE_DB"], send_receive_timeout=3600,
+    )
+
+
+def quarter_ends(start: date, end: date) -> list[date]:
+    out, y, m = [], start.year, 3
+    while True:
+        d = date(y, m, 31 if m in (3, 12) else 30)
+        if d > end:
+            return out
+        if d >= start:
+            out.append(d)
+        m += 3
+        if m > 12:
+            y, m = y + 1, 3
+
+
+# ---------------------------------------------------------------- loading
+
+def load(ch, grid: list[date]):
+    lo = (grid[0] - timedelta(days=6 * 365)).isoformat()
+    fields = sorted(set(FLOW_Q) | set(FLOW_A) | set(BAL) | {"shares_diluted"})
+    fin = ch.query_df(
+        "SELECT symbol, period_type, period_end, field, value FROM financials_std FINAL "
+        "WHERE period_end >= %(lo)s AND field IN %(f)s",
+        parameters={"lo": lo, "f": fields},
+    )
+    fin["period_end"] = pd.to_datetime(fin["period_end"]).dt.date
+    series: dict = defaultdict(list)  # (symbol, period_type, field) -> [(end, value)]
+    for s, pt, pe, f, v in fin.itertuples(index=False):
+        series[(s, pt, f)].append((pe, v))
+    for k in series:
+        series[k].sort()
+    print(f"statements: {len(fin):,} rows, {fin.symbol.nunique():,} filers", file=sys.stderr)
+
+    sic = dict(ch.query("SELECT symbol, any(sic) FROM company_profiles FINAL WHERE sic != '' GROUP BY symbol").result_rows)
+    syms = sorted(set(fin.symbol) & set(sic))
+
+    # Closes on every trading day in the 40 days up to each grid date and each
+    # forward date: enough for the fails-to-deliver comparison and the lookup.
+    windows = sorted({(d - timedelta(days=40), d) for d in grid}
+                     | {(d + timedelta(days=HORIZON - 40), d + timedelta(days=HORIZON)) for d in grid})
+    cond = " OR ".join(f"(dt BETWEEN '{a}' AND '{b}')" for a, b in windows)
+    px = ch.query_df(
+        f"SELECT symbol, dt, close, adj_close FROM eod_bars FINAL WHERE symbol IN %(s)s AND ({cond})",
+        parameters={"s": syms + ["SPY"]},
+    )
+    px["dt"] = pd.to_datetime(px["dt"]).astype("datetime64[ns]")
+    print(f"prices: {len(px):,} rows", file=sys.stderr)
+
+    wk = ch.query_df(
+        "SELECT symbol, toStartOfWeek(dt) AS wk, argMax(adj_close, dt) AS px FROM eod_bars FINAL "
+        "WHERE symbol IN %(s)s AND dt >= %(lo)s GROUP BY symbol, wk",
+        parameters={"s": syms + ["SPY"], "lo": (grid[0] - timedelta(days=760)).isoformat()},
+    )
+    wk["wk"] = pd.to_datetime(wk["wk"]).astype("datetime64[ns]")
+
+    ftd_cond = " OR ".join(f"(settlement_date BETWEEN '{d - timedelta(days=35)}' AND '{d}')" for d in grid)
+    ftd = ch.query_df(
+        f"SELECT symbol, settlement_date, price FROM fails_to_deliver FINAL "
+        f"WHERE price > 0 AND symbol IN %(s)s AND ({ftd_cond})",
+        parameters={"s": syms},
+    )
+    ftd["settlement_date"] = pd.to_datetime(ftd["settlement_date"]).astype("datetime64[ns]")
+    print(f"fails-to-deliver: {len(ftd):,} rows", file=sys.stderr)
+    return series, sic, syms, px, wk, ftd
+
+
+# ---------------------------------------------------------------- per-date pieces
+
+def split_factors(px: pd.DataFrame, ftd: pd.DataFrame, d: date) -> dict[str, float]:
+    """Unadjusted / adjusted close at `d`, per symbol, from fails-to-deliver.
+
+    A fail settling on day s carries the unadjusted close of the trading day
+    before s. Its ratio to the vendor's adjusted close that day is the product
+    of every split since. The median over the prior five weeks absorbs the odd
+    stale print; a factor within 3% of one is one.
+    """
+    ts = pd.Timestamp(d)
+    f = ftd[(ftd.settlement_date > ts - pd.Timedelta(days=35)) & (ftd.settlement_date <= ts)]
+    p = px[(px.dt > ts - pd.Timedelta(days=40)) & (px.dt <= ts)][["symbol", "dt", "close"]]
+    if f.empty or p.empty:
+        return {}
+    f = f.assign(prev=f.settlement_date - pd.Timedelta(days=1)).sort_values("prev")
+    p = p.sort_values("dt")
+    m = pd.merge_asof(f, p, left_on="prev", right_on="dt", by="symbol", direction="backward",
+                      tolerance=pd.Timedelta(days=5))
+    m = m[m.close > 0]
+    r = (m.price / m.close).groupby(m.symbol).median()
+    out = {}
+    for s, v in r.items():
+        if not math.isfinite(v) or v <= 0:
+            continue
+        out[s] = 1.0 if abs(v - 1) < 0.03 else float(v)
+    return out
+
+
+def last_close(px_by_sym: dict, sym: str, ts: pd.Timestamp, back_days: int = 7):
+    rows = px_by_sym.get(sym)
+    if rows is None:
+        return None
+    dts, closes, adjs = rows
+    i = bisect.bisect_right(dts, ts) - 1
+    if i < 0 or (ts - dts[i]).days > back_days:
+        return None
+    return closes[i], adjs[i], dts[i]
+
+
+def betas(wk: pd.DataFrame, d: date) -> dict[str, float]:
+    ts = pd.Timestamp(d)
+    w = wk[(wk.wk > ts - pd.Timedelta(days=735)) & (wk.wk <= ts)]
+    piv = w.pivot(index="wk", columns="symbol", values="px").sort_index()
+    ret = piv.pct_change(fill_method=None).iloc[1:]
+    if "SPY" not in ret:
+        return {}
+    m = ret["SPY"]
+    out = {}
+    var = m.var()
+    for s in ret.columns:
+        if s == "SPY":
+            continue
+        pair = pd.concat([ret[s], m], axis=1).dropna()
+        if len(pair) < 52:
+            continue
+        c = pair.iloc[:, 0].cov(pair.iloc[:, 1])
+        out[s] = float(c / pair.iloc[:, 1].var()) if var else None
+    return out
+
+
+def _known(rows, d: date, lag: int):
+    """Rows whose period ended at least `lag` days before d, newest first."""
+    cut = d - timedelta(days=lag)
+    i = bisect.bisect_right(rows, (cut, math.inf))
+    return rows[:i][::-1]
+
+
+def ttm(series, s, f, d):
+    """Trailing twelve months at d, from filed figures only.
+
+    Four consecutive known quarters where they exist. Many filers never filed
+    a separate fourth quarter, so otherwise the year is rolled forward: the
+    latest fiscal year, plus the quarters filed since it, less the same
+    quarters a year before. Failing that, the fiscal year itself.
+    """
+    q = _known(series.get((s, "quarterly", f), []), d, Q_KNOWN)
+    q4 = q[:4]
+    if (len(q4) == 4 and (d - q4[0][0]).days <= 200
+            and all(70 <= (a - b).days <= 110 for (a, _), (b, _) in zip(q4, q4[1:]))):
+        return sum(v for _, v in q4)
+    a = _known(series.get((s, "annual", f), []), d, A_KNOWN)
+    if not a or (d - a[0][0]).days > 460:
+        return None
+    fy_end, fy_val = a[0]
+    since = [(e, v) for e, v in q if (e - fy_end).days > 20]
+    prior = []
+    for e, _ in since:
+        match = [v for pe, v in q if abs((e - pe).days - 364) <= 20]
+        if not match:
+            return fy_val
+        prior.append(match[0])
+    return fy_val + sum(v for _, v in since) - sum(prior)
+
+
+def ttm_prior(series, s, f, d):
+    """The same figure a year earlier."""
+    return ttm(series, s, f, d - timedelta(days=365))
+
+
+def latest(series, s, f, d):
+    for pt, lag in (("quarterly", Q_KNOWN), ("annual", A_KNOWN)):
+        k = _known(series.get((s, pt, f), []), d, lag)
+        if k and (d - k[0][0]).days <= 400:
+            return k[0][1], k[0][0]
+    return None, None
+
+
+def annual(series, s, f, d, n=5):
+    return _known(series.get((s, "annual", f), []), d, A_KNOWN)[:n]
+
+
+def effective_tax(t, p):
+    if t is not None and p is not None and p > 0 and math.isfinite(t):
+        return min(max(t / p, 0.0), 0.35)
+    return 0.21
+
+
+# ---------------------------------------------------------------- build
+
+def fundamentals_at(series, s, d):
+    rev = ttm(series, s, "revenue", d)
+    ni = ttm(series, s, "net_income", d)
+    ocf = ttm(series, s, "operating_cash_flow", d)
+    capex = ttm(series, s, "capex", d)
+    oi = ttm(series, s, "operating_income", d)
+    da = ttm(series, s, "depreciation_amortization", d)
+    gp = ttm(series, s, "gross_profit", d)
+    if gp is None:
+        cor = ttm(series, s, "cost_of_revenue", d)
+        gp = rev - cor if (rev is not None and cor is not None) else None
+    sh, sh_end = latest(series, s, "shares_diluted", d)
+    bal = {f: latest(series, s, f, d)[0] for f in BAL}
+    debt = (bal["debt_current"] or 0) + (bal["debt_noncurrent"] or 0)
+    if debt == 0 and bal["debt_total"]:
+        debt = bal["debt_total"]
+    net_debt = debt - (bal["cash_and_equivalents"] or 0) - (bal["short_term_investments"] or 0)
+    ebitda = (oi + (da or 0)) if oi is not None else None
+    rev_prior = ttm_prior(series, s, "revenue", d)
+    growth = (rev / rev_prior - 1) if (rev and rev_prior and rev_prior > 0) else None
+    return dict(rev=rev, ni=ni, ocf=ocf, capex=abs(capex) if capex is not None else None,
+                ebitda=ebitda, gp=gp, shares=sh, shares_end=sh_end, bal=bal, debt=debt,
+                net_debt=net_debt, growth=growth)
+
+
+def build(out_dir: str):
+    os.makedirs(out_dir, exist_ok=True)
+    ch = _client()
+    # History starts where the fails-to-deliver file does; scoring starts a
+    # year later so the own-history arm has something to look back on.
+    grid = quarter_ends(date(2017, 9, 1), date.today() - timedelta(days=HORIZON + 30))
+    cache = os.path.join(out_dir, "load.pkl")
+    if os.path.exists(cache):
+        import pickle
+        with open(cache, "rb") as fh:
+            series, sic, syms, px, wk, ftd = pickle.load(fh)
+    else:
+        import pickle
+        series, sic, syms, px, wk, ftd = load(ch, grid)
+        with open(cache, "wb") as fh:
+            pickle.dump((series, sic, syms, px, wk, ftd), fh)
+    px = px.sort_values(["symbol", "dt"])
+    px_by_sym = {s: (list(g.dt), list(g.close), list(g.adj_close)) for s, g in px.groupby("symbol")}
+
+    # Pass 1: a market panel per date — size, multiples, price — for every
+    # symbol with a usable price basis.
+    panel: dict[date, dict[str, dict]] = {}
+    factors: dict[date, dict[str, float]] = {}
+    for d in grid:
+        fac = split_factors(px, ftd, d)
+        factors[d] = fac
+        rows = {}
+        ts = pd.Timestamp(d)
+        for s in syms:
+            f = fac.get(s)
+            lc = last_close(px_by_sym, s, ts)
+            if f is None or lc is None:
+                continue
+            fu = fundamentals_at(series, s, d)
+            if not fu["shares"] or fu["shares"] <= 0:
+                continue
+            # The share count is on the basis of the day its period ended. A
+            # split between then and now is in the ratio of the two factors.
+            f_then = _factor_near(factors, fu["shares_end"], s)
+            shares = fu["shares"] * (f_then / f if f_then else 1.0)
+            price = lc[0] * f
+            mcap = price * shares
+            rows[s] = dict(fu, price=price, adj_px=lc[1], shares=shares, mcap=mcap,
+                           pe=mcap / fu["ni"] if fu["ni"] and fu["ni"] > 0 else None,
+                           ps=mcap / fu["rev"] if fu["rev"] and fu["rev"] > 0 else None,
+                           ev_ebitda=(mcap + fu["net_debt"]) / fu["ebitda"] if fu["ebitda"] and fu["ebitda"] > 0 else None,
+                           ev_sales=(mcap + fu["net_debt"]) / fu["rev"] if fu["rev"] and fu["rev"] > 0 else None,
+                           pfcf=mcap / (fu["ocf"] - fu["capex"]) if (fu["ocf"] is not None and fu["capex"] is not None and fu["ocf"] - fu["capex"] > 0) else None,
+                           gm=fu["gp"] / fu["rev"] if fu["gp"] is not None and fu["rev"] and fu["rev"] > 0 else None)
+        panel[d] = rows
+        print(f"{d}: {len(rows):,} priced, {sum(1 for v in fac.values() if v != 1.0)} split-adjusted",
+              file=sys.stderr)
+
+    # Pass 2: model inputs, one JSON line per (date, symbol) in the universe.
+    n = 0
+    with open(os.path.join(out_dir, "inputs.jsonl"), "w") as fh, \
+         open(os.path.join(out_dir, "universe.jsonl"), "w") as uh:
+        for gi, d in enumerate(grid):
+            if gi < 4:
+                continue  # a year of history first
+            rows = panel[d]
+            beta = betas(wk, d)
+            uni = {s: r for s, r in rows.items() if r["mcap"] >= MIN_MCAP and r["price"] >= MIN_PRICE}
+            by_sic: dict[str, list] = defaultdict(list)
+            for s, r in rows.items():
+                if r["mcap"] >= 100e6:
+                    by_sic[sic[s]].append(s)
+            for s, r in uni.items():
+                inp = inputs_for(series, s, d, r, rows, by_sic, sic, beta, panel, grid[:gi])
+                if inp is None:
+                    continue
+                key = f"{d}|{s}"
+                fh.write(json.dumps({"key": key, "inputs": inp}) + "\n")
+                uh.write(json.dumps({"key": key, "date": str(d), "symbol": s, "sic": sic[s],
+                                     "mcap": r["mcap"], "price": r["price"], "adj_px": r["adj_px"], "pe": r["pe"],
+                                     "ps": r["ps"], "pfcf": r["pfcf"], "ev_ebitda": r["ev_ebitda"]}) + "\n")
+                n += 1
+    print(f"wrote {n:,} model inputs", file=sys.stderr)
+
+
+def _factor_near(factors: dict, when, sym: str):
+    """Split factor at the grid date nearest a period end, if one is known."""
+    if when is None or not factors:
+        return None
+    best = min(factors, key=lambda g: abs((g - when).days))
+    if abs((best - when).days) > 60:
+        return None
+    return factors[best].get(sym)
+
+
+def peers_for(s, r, rows, by_sic, sic):
+    code = sic[s]
+    for width in (4, 3, 2):
+        pool = [p for c, ss in by_sic.items() if c[:width] == code[:width] for p in ss if p != s]
+        if len(pool) >= 3:
+            pool.sort(key=lambda p: abs(math.log(rows[p]["mcap"] / r["mcap"])))
+            return pool[:N_PEERS]
+    return []
+
+
+def inputs_for(series, s, d, r, rows, by_sic, sic, beta, panel, prior_grid):
+    if r["rev"] is None and r["ni"] is None:
+        return None
+    shares = r["shares"]
+    ttm_fcf = (r["ocf"] - r["capex"]) if (r["ocf"] is not None and r["capex"] is not None) else None
+
+    ocf_a = dict(annual(series, s, "operating_cash_flow", d))
+    capex_a = dict(annual(series, s, "capex", d))
+    rev_a = annual(series, s, "revenue", d)
+    fcf_hist = [ocf_a[e] - abs(capex_a[e]) for e in sorted(ocf_a, reverse=True) if e in capex_a]
+    rev_hist = [v for _, v in rev_a]
+    capex_hist = [abs(capex_a[e]) for e, _ in rev_a if e in capex_a]
+
+    # Own history: the multiples this company carried at each of the last five
+    # year-ends in the panel.
+    hist = defaultdict(list)
+    for back in range(4, 21, 4):
+        if len(prior_grid) < back:
+            break
+        past = panel[prior_grid[-back]].get(s)
+        if not past:
+            continue
+        for k in ("pe", "ps", "ev_ebitda", "pfcf"):
+            if past[k] and past[k] > 0:
+                hist[k].append(past[k])
+
+    peers = peers_for(s, r, rows, by_sic, sic)
+    pr = [rows[p] for p in peers]
+
+    sbc = ttm(series, s, "sbc", d)
+    if sbc is None:
+        a = annual(series, s, "sbc", d, 1)
+        sbc = a[0][1] if a else None
+    interest = ttm(series, s, "interest_expense", d)
+    if interest is None:
+        a = annual(series, s, "interest_expense", d, 1)
+        interest = a[0][1] if a else None
+    tax = effective_tax(ttm(series, s, "income_tax_expense", d), ttm(series, s, "pretax_income", d))
+
+    b = r["bal"]
+    return {
+        "current_price": r["price"],
+        "shares_diluted": shares,
+        "ttm_fcf": ttm_fcf,
+        "ttm_operating_cf": r["ocf"],
+        "ttm_capex": r["capex"],
+        "ttm_revenue": r["rev"],
+        "ttm_ebitda": r["ebitda"],
+        "ttm_eps": r["ni"] / shares if r["ni"] is not None else None,
+        "fcf_history": fcf_hist,
+        "revenue_history": rev_hist,
+        "capex_history": capex_hist,
+        "net_debt": r["net_debt"],
+        "beta": beta.get(s),
+        "hist_pe": hist["pe"],
+        "hist_ps": hist["ps"],
+        "hist_ev_ebitda": hist["ev_ebitda"],
+        "hist_pfcf": hist["pfcf"],
+        "sector": None,
+        "sic": sic[s],
+        "asset_type": "Stock",
+        "peer_pe": [p["pe"] for p in pr if p["pe"] and p["pe"] > 0],
+        "peer_ev_ebitda": [p["ev_ebitda"] for p in pr if p["ev_ebitda"] and p["ev_ebitda"] > 0],
+        "peer_ps": [p["ps"] for p in pr if p["ps"] and p["ps"] > 0],
+        "forward_eps": None,
+        "forward_revenue_growth": r["growth"],
+        "peer_forward": [{"gross_margin": p["gm"], "ev_sales": p["ev_sales"], "forward_pe": None,
+                          "revenue_growth": p["growth"]} for p in pr],
+        "gross_margin": r["gm"],
+        "balance_sheet": {
+            "shares_diluted": shares, "market_cap": r["mcap"],
+            "stockholders_equity": b["stockholders_equity"], "goodwill": b["goodwill"],
+            "intangibles": b["intangibles"], "total_assets": b["total_assets"],
+            "total_liabilities": b["total_liabilities"], "current_assets": b["current_assets"],
+            "cash_and_equivalents": b["cash_and_equivalents"],
+            "short_term_investments": b["short_term_investments"],
+            "receivables": b["receivables"], "inventory": b["inventory"],
+        },
+        "capital": {"ttm_sbc": abs(sbc) if sbc is not None else None,
+                    "ttm_interest": abs(interest) if interest is not None else None,
+                    "tax_rate": tax, "total_debt": r["debt"] if r["debt"] > 0 else None},
+    }
+
+
+# ---------------------------------------------------------------- run
+
+def run(out_dir: str, binary: str):
+    with open(os.path.join(out_dir, "inputs.jsonl"), "rb") as i, \
+         open(os.path.join(out_dir, "outputs.jsonl"), "wb") as o:
+        subprocess.run([binary, "fv-batch"], stdin=i, stdout=o, check=True)
+
+
+# ---------------------------------------------------------------- score
+
+def _spearman(a: pd.Series, b: pd.Series) -> float:
+    return a.rank().corr(b.rank())
+
+
+def score(out_dir: str):
+    ch = _client()
+    uni = pd.read_json(os.path.join(out_dir, "universe.jsonl"), lines=True, dtype={"sic": str})
+    out = pd.read_json(os.path.join(out_dir, "outputs.jsonl"), lines=True)
+    df = uni.merge(out, on="key")
+    df["date"] = pd.to_datetime(df["date"])
+
+    fwd = ch.query_df(
+        "SELECT symbol, dt, adj_close FROM eod_bars FINAL WHERE symbol IN %(s)s AND dt >= %(lo)s",
+        parameters={"s": sorted(set(df.symbol)) + ["SPY"], "lo": str(df.date.min().date())},
+    )
+    fwd["dt"] = pd.to_datetime(fwd["dt"])
+    fwd = fwd.sort_values(["symbol", "dt"])
+    by = {s: (g.dt.values, g.adj_close.values) for s, g in fwd.groupby("symbol")}
+
+    def ret(sym, t0):
+        g = by.get(sym)
+        if g is None:
+            return None
+        dts, px = g
+        i0 = np.searchsorted(dts, np.datetime64(t0), side="right") - 1
+        i1 = np.searchsorted(dts, np.datetime64(t0 + pd.Timedelta(days=HORIZON)), side="right") - 1
+        if i0 < 0 or i1 <= i0 or px[i0] <= 0:
+            return None
+        return px[i1] / px[i0] - 1
+
+    spy = {t: ret("SPY", t) for t in df.date.unique()}
+    df["ret"] = [ret(s, t) for s, t in zip(df.symbol, df.date)]
+    df["xret"] = df.ret - df.date.map(spy)
+    df = df.dropna(subset=["xret"])
+    # Winsorise the outcome: a handful of ten-baggers otherwise decide every mean.
+    lo, hi = df.xret.quantile([0.01, 0.99])
+    df["y"] = df.xret.clip(lo, hi)
+
+    def up(col):
+        v = df[col] / df.price - 1
+        return v.where(df[col].notna() & (df[col] > 0))
+
+    df["upside"] = up("fair_value")
+    for arm in ("dcf", "own_multiples", "peer_multiples", "asset"):
+        df[f"up_{arm}"] = up(arm)
+    # What the blend would say without the +/-25% band around the multiples.
+    arms = [("dcf", "dcf_weight"), ("own_multiples", "own_weight"),
+            ("peer_multiples", "peer_weight"), ("asset", "asset_weight")]
+    num = sum(df[a].fillna(0) * df[w].fillna(0) for a, w in arms)
+    den = sum(df[w].fillna(0).where(df[a].notna(), 0) for a, w in arms)
+    df["up_unclamped"] = (num / den / df.price - 1).where(den > 0)
+    # Single-factor baselines: does the model beat a yield?
+    for k in ("pe", "pfcf", "ps", "ev_ebitda"):
+        df[f"yield_{k}"] = (1 / df[k]).where(df[k] > 0)
+
+    def ic_table(col, frame=None):
+        f = (frame if frame is not None else df).dropna(subset=[col])
+        per = f.groupby("date").apply(lambda g: _spearman(g[col], g.y) if len(g) >= 30 else np.nan,
+                                      include_groups=False).dropna()
+        if per.empty:
+            return None
+        return {"ic": round(per.mean(), 4), "t": round(per.mean() / per.std(ddof=1) * math.sqrt(len(per)), 2),
+                "pos": round((per > 0).mean(), 2), "dates": len(per), "obs": len(f)}
+
+    def quintiles(col):
+        f = df.dropna(subset=[col]).copy()
+        f["q"] = f.groupby("date")[col].transform(lambda x: pd.qcut(x.rank(method="first"), 5, labels=False))
+        t = f.groupby(["date", "q"]).y.mean().unstack().mean()
+        return {f"Q{int(k) + 1}": round(v, 4) for k, v in t.items()} | {"Q5-Q1": round(t.iloc[-1] - t.iloc[0], 4)}
+
+    rep = {"obs": len(df), "dates": df.date.nunique(),
+           "span": f"{df.date.min().date()} .. {df.date.max().date()}",
+           "median_mcap_bn": round(df.mcap.median() / 1e9, 2),
+           "with_fair_value": int(df.upside.notna().sum())}
+    rep["ic"] = {c: ic_table(c) for c in
+                 ["upside", "up_unclamped", "up_dcf", "up_own_multiples", "up_peer_multiples", "up_asset",
+                  "yield_pe", "yield_pfcf", "yield_ps", "yield_ev_ebitda"]}
+    rep["quintiles_upside"] = quintiles("upside")
+    rep["quintiles_yield_pe"] = quintiles("yield_pe")
+    # Calibration: does +40% upside mean more than +20%? Pooled slope, upside
+    # clipped to +/-100%.
+    f = df.dropna(subset=["upside"])
+    x = f.upside.clip(-1, 1)
+    rep["calibration_slope"] = round(float(np.polyfit(x, f.y, 1)[0]), 3)
+    rep["buckets"] = {k: {"n": int(len(g)), "mean_xret": round(g.y.mean(), 4), "hit": round((g.y > 0).mean(), 3)}
+                      for k, g in f.groupby(pd.cut(f.upside, [-np.inf, -0.3, -0.1, 0.1, 0.3, np.inf],
+                                                   labels=["<-30%", "-30..-10", "-10..+10", "+10..+30", ">+30%"]),
+                                            observed=True)}
+    f = df.dropna(subset=["upside", "confidence_score"]).copy()
+    f["ct"] = f.groupby("date").confidence_score.transform(
+        lambda x: pd.qcut(x.rank(method="first"), 3, labels=["low", "mid", "high"]))
+    rep["ic_by_confidence"] = {k: ic_table("upside", g) for k, g in f.groupby("ct", observed=True)}
+    rep["ic_by_method"] = {k: ic_table("upside", g) for k, g in df.dropna(subset=["upside"]).groupby("method")
+                           if len(g) >= 500}
+    df["sic1"] = df.sic.astype(str).str[:2]
+    rep["ic_by_sic2_top"] = dict(sorted(((k, ic_table("upside", g)) for k, g in df.groupby("sic1") if len(g) >= 1500),
+                                        key=lambda kv: -kv[1]["obs"] if kv[1] else 0)[:12])
+    df.to_parquet(os.path.join(out_dir, "scored.parquet"))
+    with open(os.path.join(out_dir, "report.json"), "w") as fh:
+        json.dump(rep, fh, indent=1, default=str)
+    print(json.dumps(rep, indent=1, default=str))
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1]
+    if cmd == "build":
+        build(sys.argv[2])
+    elif cmd == "run":
+        run(sys.argv[2], sys.argv[3])
+    elif cmd == "score":
+        score(sys.argv[2])
