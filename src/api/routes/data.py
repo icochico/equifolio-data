@@ -210,6 +210,42 @@ def statements(symbol: str, statement: str = "income", period: str = "quarterly"
             "rows": [{"period_end": str(pe), "field": f, "value": v} for pe, f, v in rows]}
 
 
+@router.get("/fundamentals", response_model=models.FundamentalsResponse)
+def fundamentals(symbols: str = Query(..., description="Comma-separated, at most 60"),
+                 plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Trailing-twelve-month flows, prior-year flows, the latest balance sheet
+    and share counts, from filed statements, for a page's worth of symbols.
+
+    See `src/api/ttm.py` for how a trailing year is formed and labelled.
+    """
+    from datetime import date as _date
+
+    from src.api import ttm
+
+    syms = [s.strip().upper() for s in symbols.split(",") if s.strip()][:60]
+    if not syms:
+        return {"items": []}
+    sql = ("SELECT symbol, field, period_type, period_end, argMax(value, filed), min(first_filed) "
+           "FROM financials_std FINAL WHERE symbol IN %(syms)s AND field IN %(fields)s "
+           "AND period_end >= today() - 1300 "
+           "GROUP BY symbol, field, period_type, period_end")
+    rows = _rows(client, sql, {"syms": syms, "fields": list(ttm.FIELDS)})
+    by: dict[str, list[tuple]] = {}
+    for sym, *rest in rows:
+        by.setdefault(sym, []).append(tuple(rest))
+    today = _date.today()
+    items = []
+    for sym in syms:
+        t = ttm.trailing(by.get(sym, []), today)
+
+        def fig(d):
+            return {k: {**v, "period_end": str(v["period_end"])} for k, v in d.items()}
+        items.append({"symbol": sym, "flows": fig(t["flows"]), "prior_flows": fig(t["prior_flows"]),
+                      "balance": fig(t["balance"]), "shares": fig(t["shares"]),
+                      "latest_filed": str(t["latest_filed"]) if t["latest_filed"] else None})
+    return {"items": items}
+
+
 @router.get("/earnings/{symbol}", response_model=models.EarningsResponse)
 def earnings(symbol: str, limit: int = Query(24, le=60),
              plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):

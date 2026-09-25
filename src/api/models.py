@@ -492,3 +492,28 @@ class ProfileResponse(BaseModel):
     adr_ratio: float = 1.0
     #: The 20-F / 40-F it was read from; empty when no ratio is on record.
     adr_ratio_source: str = ""
+
+
+class TtmFigure(BaseModel):
+    """One figure: its value, the period it runs to, and how it was formed
+    (quarters, rollforward or annual for flows; absent for balances)."""
+
+    value: float
+    period_end: str
+    basis: str | None = None
+
+
+class FundamentalsItem(BaseModel):
+    symbol: str
+    flows: dict[str, TtmFigure] = {}
+    #: The same flows a year earlier, for growth.
+    prior_flows: dict[str, TtmFigure] = {}
+    balance: dict[str, TtmFigure] = {}
+    shares: dict[str, TtmFigure] = {}
+    latest_filed: str | None = None
+
+
+class FundamentalsResponse(BaseModel):
+    """Trailing-twelve-month fundamentals from filed statements."""
+
+    items: list[FundamentalsItem]
