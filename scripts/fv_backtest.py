@@ -8,6 +8,12 @@ return in excess of SPY.
     python scripts/fv_backtest.py build  OUT_DIR
     python scripts/fv_backtest.py run    OUT_DIR  PATH_TO_API_BINARY
     python scripts/fv_backtest.py score  OUT_DIR
+    python scripts/fv_backtest.py track-record OUT_DIR
+
+`track-record` prints what each verdict went on to deliver over three years,
+relative to the average stock on the same date — the constants
+`fair_value::track_record` in stock-comparison-api carries. Re-run it after any
+model change.
 
 What "as could have been known" means here, and where it falls short:
 
@@ -578,6 +584,55 @@ def score(out_dir: str):
     print(json.dumps(rep, indent=1, default=str))
 
 
+def track_record(out_dir: str, years: int = 3):
+    """Three-year outcome of each verdict, relative to the average stock.
+
+    Per date: each stock's return less the universe mean that date (the
+    period's mega-cap run put every group behind SPY, which says nothing about
+    the model), then averaged across dates so no one quarter dominates.
+    """
+    ch = _client()
+    uni = pd.read_json(os.path.join(out_dir, "universe.jsonl"), lines=True, dtype={"sic": str})
+    out = pd.read_json(os.path.join(out_dir, "outputs.jsonl"), lines=True)
+    df = uni.merge(out[["key", "verdict", "fair_value"]], on="key").dropna(subset=["verdict"])
+    df["date"] = pd.to_datetime(df["date"]).astype("datetime64[ns]")
+    px = ch.query_df(
+        "SELECT symbol, dt, adj_close FROM eod_bars FINAL WHERE symbol IN %(s)s AND dt >= %(lo)s",
+        parameters={"s": sorted(set(df.symbol)), "lo": str(df.date.min().date())},
+    )
+    px["dt"] = pd.to_datetime(px["dt"]).astype("datetime64[ns]")
+    px = px.sort_values(["symbol", "dt"])
+    by = {s: (g.dt.values, g.adj_close.values) for s, g in px.groupby("symbol")}
+    days = 365 * years
+
+    def ret(sym, t0):
+        g = by.get(sym)
+        if g is None:
+            return np.nan
+        dts, p = g
+        t1 = np.datetime64(t0 + pd.Timedelta(days=days))
+        if t1 > dts[-1]:
+            return np.nan
+        i0 = np.searchsorted(dts, np.datetime64(t0), side="right") - 1
+        i1 = np.searchsorted(dts, t1, side="right") - 1
+        if i0 < 0 or i1 <= i0 or p[i0] <= 0:
+            return np.nan
+        return p[i1] / p[i0] - 1
+
+    df["r"] = [ret(s, t) for s, t in zip(df.symbol, df.date)]
+    df = df.dropna(subset=["r"])
+    lo, hi = df.r.quantile([0.01, 0.99])
+    df["r"] = df.r.clip(lo, hi)
+    df["rel"] = df.r - df.groupby("date").r.transform("mean")
+    df["beat"] = df.r > df.groupby("date").r.transform("median")
+    rel = df.groupby(["date", "verdict"]).rel.mean().unstack().mean()
+    beat = df.groupby(["date", "verdict"]).beat.mean().unstack().mean()
+    n = df.verdict.value_counts()
+    print(f"{years}y outcomes, {df.date.min().date()}..{df.date.max().date()}, {df.date.nunique()} dates")
+    for v in ("undervalued", "fair", "expensive"):
+        print(f'        "{v}" => ({rel[v] * 100:.1f}, {beat[v]:.3f}, {int(n[v]):_}),')
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1]
     if cmd == "build":
@@ -586,3 +641,5 @@ if __name__ == "__main__":
         run(sys.argv[2], sys.argv[3])
     elif cmd == "score":
         score(sys.argv[2])
+    elif cmd == "track-record":
+        track_record(sys.argv[2])
