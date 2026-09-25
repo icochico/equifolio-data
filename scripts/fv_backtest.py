@@ -17,11 +17,10 @@ model change.
 
 What "as could have been known" means here, and where it falls short:
 
-* Timing. `financials_std` keeps one row per period — the latest restatement —
-  and its `filed` column is that restatement's date, a median 404 days after
-  the period ended. It cannot say when a figure was first public. A period is
-  therefore treated as known 50 days after it ends (a quarter) or 95 days
-  (a fiscal year): the SEC's 45- and 90-day outer deadlines plus a margin.
+* Timing. A period is visible from its `first_filed` date — the earliest
+  filing of any version of it, recorded at normalisation (median 44 days
+  after a quarter ends). `filed` is the last restatement's, a median 404 days
+  later, and would hide most recent quarters.
 * Values are the latest restatement, not the figure first filed. Restatements
   are mostly reclassifications, but this is a small lookahead.
 * Survivorship. `eod_bars` holds what the vendor still lists; companies that
@@ -51,8 +50,6 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
-Q_KNOWN = 50   # days after a quarter ends before it is treated as public
-A_KNOWN = 95   # the same for a fiscal year
 MIN_MCAP = 500e6
 MIN_PRICE = 2.0
 N_PEERS = 10
@@ -96,15 +93,22 @@ def quarter_ends(start: date, end: date) -> list[date]:
 def load(ch, grid: list[date]):
     lo = (grid[0] - timedelta(days=6 * 365)).isoformat()
     fields = sorted(set(FLOW_Q) | set(FLOW_A) | set(BAL) | {"shares_diluted"})
+    # One row per period: the latest restated value, visible from the first
+    # filing of any version. The table keeps a row per filing date, so an
+    # ungrouped read returns some periods twice and a "last four quarters"
+    # can hold the same quarter twice.
     fin = ch.query_df(
-        "SELECT symbol, period_type, period_end, field, value FROM financials_std FINAL "
-        "WHERE period_end >= %(lo)s AND field IN %(f)s",
+        "SELECT symbol, period_type, period_end, field, argMax(value, filed) AS value, "
+        "min(first_filed) AS known FROM financials_std FINAL "
+        "WHERE period_end >= %(lo)s AND field IN %(f)s "
+        "GROUP BY symbol, period_type, period_end, field",
         parameters={"lo": lo, "f": fields},
     )
     fin["period_end"] = pd.to_datetime(fin["period_end"]).dt.date
-    series: dict = defaultdict(list)  # (symbol, period_type, field) -> [(end, value)]
-    for s, pt, pe, f, v in fin.itertuples(index=False):
-        series[(s, pt, f)].append((pe, v))
+    fin["known"] = pd.to_datetime(fin["known"]).dt.date
+    series: dict = defaultdict(list)  # (symbol, period_type, field) -> [(end, value, known)]
+    for s, pt, pe, f, v, k in fin.itertuples(index=False):
+        series[(s, pt, f)].append((pe, v, k))
     for k in series:
         series[k].sort()
     print(f"statements: {len(fin):,} rows, {fin.symbol.nunique():,} filers", file=sys.stderr)
@@ -203,11 +207,10 @@ def betas(wk: pd.DataFrame, d: date) -> dict[str, float]:
     return out
 
 
-def _known(rows, d: date, lag: int):
-    """Rows whose period ended at least `lag` days before d, newest first."""
-    cut = d - timedelta(days=lag)
-    i = bisect.bisect_right(rows, (cut, math.inf))
-    return rows[:i][::-1]
+def _known(rows, d: date):
+    """(end, value) for periods first filed on or before d, newest first."""
+    i = bisect.bisect_right(rows, (d, math.inf, date.max))
+    return [(e, v) for e, v, k in reversed(rows[:i]) if k <= d]
 
 
 def ttm(series, s, f, d):
@@ -218,12 +221,12 @@ def ttm(series, s, f, d):
     latest fiscal year, plus the quarters filed since it, less the same
     quarters a year before. Failing that, the fiscal year itself.
     """
-    q = _known(series.get((s, "quarterly", f), []), d, Q_KNOWN)
+    q = _known(series.get((s, "quarterly", f), []), d)
     q4 = q[:4]
     if (len(q4) == 4 and (d - q4[0][0]).days <= 200
             and all(70 <= (a - b).days <= 110 for (a, _), (b, _) in zip(q4, q4[1:]))):
         return sum(v for _, v in q4)
-    a = _known(series.get((s, "annual", f), []), d, A_KNOWN)
+    a = _known(series.get((s, "annual", f), []), d)
     if not a or (d - a[0][0]).days > 460:
         return None
     fy_end, fy_val = a[0]
@@ -243,15 +246,15 @@ def ttm_prior(series, s, f, d):
 
 
 def latest(series, s, f, d):
-    for pt, lag in (("quarterly", Q_KNOWN), ("annual", A_KNOWN)):
-        k = _known(series.get((s, pt, f), []), d, lag)
+    for pt in ("quarterly", "annual"):
+        k = _known(series.get((s, pt, f), []), d)
         if k and (d - k[0][0]).days <= 400:
             return k[0][1], k[0][0]
     return None, None
 
 
 def annual(series, s, f, d, n=5):
-    return _known(series.get((s, "annual", f), []), d, A_KNOWN)[:n]
+    return _known(series.get((s, "annual", f), []), d)[:n]
 
 
 def effective_tax(t, p):
