@@ -477,3 +477,37 @@ def test_a_restated_cumulative_figure_supersedes_the_original():
 def test_a_single_point_yields_nothing():
     assert norm._ytd_to_quarters([_pt("2025-02-03", "2025-05-04", 284e6, "Q1")]) == []
     assert norm._ytd_to_quarters([]) == []
+
+
+def _share_rows(diluted: float, cover: float) -> list[dict]:
+    return [
+        {"field": "shares_diluted", "period_end": "2026-06-30", "period_type": "quarterly",
+         "value": diluted, "tag": "WeightedAverageNumberOfDilutedSharesOutstanding"},
+        {"field": "shares_outstanding", "period_end": "2026-08-03", "period_type": "quarterly",
+         "value": cover, "tag": "EntityCommonStockSharesOutstanding"},
+    ]
+
+
+def test_a_share_count_filed_in_thousands_is_rescaled_to_shares():
+    """Nutanix files 292,183 diluted shares against 270.6 million on its cover."""
+    rows = norm._rescale_share_counts(_share_rows(292_183, 270_570_179))
+    dil = next(r for r in rows if r["field"] == "shares_diluted")
+    assert dil["value"] == 292_183_000
+    assert "rescaled x1000" in dil["tag"]
+
+
+def test_a_share_count_scaled_twice_is_brought_back_down():
+    """Waters files 98,204,000,000 against 98,248,111."""
+    rows = norm._rescale_share_counts(_share_rows(98_204_000_000, 98_248_111))
+    dil = next(r for r in rows if r["field"] == "shares_diluted")
+    assert dil["value"] == 98_204_000
+    assert "rescaled /1000" in dil["tag"]
+
+
+def test_a_real_gap_between_share_counts_is_left_as_filed():
+    """Off by 30x is not a scale slip — an ADR ratio or another share class.
+    Only a clean power of a thousand that lands near the cover count is fixed."""
+    rows = norm._rescale_share_counts(_share_rows(9_000_000, 270_000_000))
+    assert next(r for r in rows if r["field"] == "shares_diluted")["value"] == 9_000_000
+    rows = norm._rescale_share_counts(_share_rows(271_000_000, 270_000_000))
+    assert next(r for r in rows if r["field"] == "shares_diluted")["value"] == 271_000_000

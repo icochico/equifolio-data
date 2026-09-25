@@ -12,6 +12,7 @@ CLI:  python -m src.transform.normalize 0000320193   # live AAPL sample
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 from datetime import date, timedelta
@@ -390,9 +391,74 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     # where three quarters and the annual figure are all present, and never over
     # a period the filer did report.
     dei_fields = {f["field"] for f in gmap if f.get("taxonomy") == "dei"}
-    rows = _drop_cover_page_periods(list(best.values()), dei_fields)
+    rows = _rescale_share_counts(list(best.values()))
+    rows = _drop_cover_page_periods(rows, dei_fields)
     return sorted(rows, key=lambda r: (r["field"], r["period_end"]))
 
+
+
+#: How close a rescaled share count must come to the cover page's to count as
+#: the same number. Dilution, buybacks and a weighted average against a point
+#: count move the two apart by percent, not by multiples.
+_SHARE_SCALE_TOLERANCE = 2.0
+#: How far apart in time the two counts may be dated and still be compared.
+_SHARE_SCALE_WINDOW_DAYS = 120
+
+
+def _rescale_share_counts(rows: list[dict]) -> list[dict]:
+    """Correct weighted diluted share counts filed at the wrong scale.
+
+    Statements are presented "in thousands" and many filers tag the weighted
+    share count without the scale: Nutanix files 292,183 diluted shares against
+    270,570,179 on its cover page, Karyopharm 28,938 against 22.7 million. A few
+    apply it twice: Waters files 98,204,000,000 against 98,248,111. Every
+    per-share figure and market value built on those counts is off a thousand
+    times over — Waters was served at a $30.8 trillion market cap, Nutanix at
+    $14.6 million, and Landmark Bancorp ranked as a peer of JPMorgan. About 220
+    filers are affected.
+
+    The cover-page count (`dei:EntityCommonStockSharesOutstanding`) is the
+    yardstick: it is a plain count of shares, never presented in thousands.
+    A diluted count is rescaled only when it is off by a whole power of a
+    thousand AND the rescaled figure lands within 2x of the cover count dated
+    nearest to it. Anything else — a real share-class mismatch, an ADR ratio, a
+    count from before a large issuance — is left exactly as filed. The tag
+    records the correction, so the value can be traced back to the filing.
+    """
+    covers: list[tuple[date, float]] = []
+    for r in rows:
+        if r["field"] == "shares_outstanding" and r["value"] > 0:
+            try:
+                covers.append((date.fromisoformat(r["period_end"]), r["value"]))
+            except ValueError:
+                continue
+    if not covers:
+        return rows
+
+    out = []
+    for r in rows:
+        if r["field"] != "shares_diluted" or not r["value"] > 0:
+            out.append(r)
+            continue
+        try:
+            end = date.fromisoformat(r["period_end"])
+        except ValueError:
+            out.append(r)
+            continue
+        gap, cover = min((abs((d - end).days), v) for d, v in covers)
+        ratio = r["value"] / cover
+        if gap > _SHARE_SCALE_WINDOW_DAYS or 1 / _SHARE_SCALE_TOLERANCE <= ratio <= _SHARE_SCALE_TOLERANCE:
+            out.append(r)
+            continue
+        power = round(math.log10(ratio) / 3)
+        fixed = r["value"] / 1000 ** power
+        if power != 0 and 1 / _SHARE_SCALE_TOLERANCE <= fixed / cover <= _SHARE_SCALE_TOLERANCE:
+            scale = f"/{1000 ** power:g}" if power > 0 else f"x{1000 ** -power:g}"
+            out.append({**r, "value": fixed,
+                        "tag": f"{r.get('tag', '')} (rescaled {scale})"})
+        else:
+            out.append(r)
+    return out
 
 
 def _drop_cover_page_periods(rows: list[dict], dei_fields: set[str]) -> list[dict]:
