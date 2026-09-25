@@ -77,6 +77,14 @@ def audit(symbols: list[str], today: date | None = None) -> list[dict]:
     ltd = last_trading_day(today)
     q13f = last_13f_quarter(today)
     ch = _client()
+    # Trading days of the last month, and how many symbols each has. A day
+    # most of the market lacks is a vendor hole (reported once); a day the
+    # market has and a symbol lacks is that symbol's gap.
+    cov = dict(ch.query("SELECT dt, uniqExact(symbol) FROM eod_bars WHERE dt >= today() - 35 "
+                        "AND dt < today() GROUP BY dt").result_rows)
+    typical = sorted(cov.values())[len(cov) // 2] if cov else 0
+    market_days = sorted(d for d, n in cov.items() if n >= typical * 0.5)
+    vendor_holes = sorted(d for d, n in cov.items() if n < typical * 0.5)
     rows = []
     for sym in symbols:
         prof = ch.query("SELECT cik, sic, name FROM company_profiles FINAL WHERE symbol = %(s)s LIMIT 1",
@@ -85,6 +93,9 @@ def audit(symbols: list[str], today: date | None = None) -> list[dict]:
         is_fund = not sic  # funds and ETFs carry no SIC in the submissions profile
         r = {"symbol": sym, "name": name, "cik": cik, "sic": sic, "fund": is_fund}
         r["eod"] = _latest(ch, "SELECT max(dt) FROM eod_bars WHERE symbol = %(s)s", sym)
+        have = {x[0] for x in ch.query("SELECT DISTINCT dt FROM eod_bars WHERE symbol = %(s)s "
+                                       "AND dt >= today() - 35", parameters={"s": sym}).result_rows}
+        r["eod_gaps"] = [str(d) for d in market_days if d not in have and (r["eod"] or date.min) > d]
         r["price_analytics"] = _latest(ch, "SELECT max(dt) FROM price_analytics WHERE symbol = %(s)s", sym)
         r["market_cap"] = _latest(ch, "SELECT max(dt) FROM metric_values WHERE metric='market_cap' AND symbol = %(s)s", sym)
         r["statements_period"] = _latest(ch, "SELECT max(period_end) FROM financials_std WHERE symbol = %(s)s AND statement='income'", sym)
@@ -105,6 +116,8 @@ def audit(symbols: list[str], today: date | None = None) -> list[dict]:
             if expected and (got is None or got < expected):
                 issues.append(f"{label}: have {got}, expected {expected}")
         gap("eod", ltd, "prices")
+        if r["eod_gaps"]:
+            issues.append(f"price gaps on days the market has: {', '.join(r['eod_gaps'])}")
         gap("price_analytics", ltd, "price analytics")
         if not is_fund:
             if ref.get("periodic"):
@@ -125,6 +138,8 @@ def audit(symbols: list[str], today: date | None = None) -> list[dict]:
             issues.append("ETF holdings: none")
         r["issues"] = issues
         rows.append(r)
+    if vendor_holes:
+        print(f"vendor-wide price holes (under half the usual symbols): {', '.join(map(str, vendor_holes))}")
     return rows
 
 
