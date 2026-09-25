@@ -117,7 +117,12 @@ def _duration_ok(p: dict, period_type: str) -> bool:
     except (ValueError, KeyError):
         return True
     if period_type == "quarterly":
-        return days <= 120          # a single quarter (drops 6/9-month YTD)
+        # A single quarter: drops 6/9-month YTD above, and sub-quarter figures
+        # below. Realty Income files a January-only buyback total; accepted as
+        # a "quarter" it became a period of its own on 2026-01-31, between two
+        # real quarters, and broke every trailing-twelve-month sum that needs
+        # four consecutive ones. 60 days still admits 52/53-week quarters.
+        return 60 <= days <= 120
     return 300 <= days <= 400       # a full year (drops partial-year)
 
 

@@ -50,11 +50,32 @@ def statements(symbol: str, statement: str, period_type: str,
     # both returned 8,200 period-field pairs twice across the platform, left each
     # consumer to pick one, and where a later filing restated the number, the
     # pick was whichever row happened to arrive last.
+    #
+    # And only periods that carry the statement's own lines. A stray fact —
+    # Realty Income's January-only buyback total — used to arrive as a period
+    # of its own between two real quarters, and every consumer summing four
+    # consecutive quarters found a gap there. The normaliser no longer makes
+    # such periods; this keeps the ones already stored from being served.
+    anchors = _STATEMENT_ANCHORS.get(statement)
+    anchored = ""
+    if anchors:
+        anchored = (" AND period_end IN (SELECT period_end FROM financials_std "
+                    "WHERE symbol = {symbol:String} AND statement = {statement:String} "
+                    "AND period_type = {ptype:String} AND field IN {anchors:Array(String)})")
+        params["anchors"] = anchors
     sql = ("SELECT period_end, field, argMax(value, filed) AS value FROM financials_std FINAL "
            "WHERE symbol = {symbol:String} AND statement = {statement:String} "
            "AND period_type = {ptype:String}"
-           f"{floor} GROUP BY period_end, field ORDER BY period_end DESC, field")
+           f"{floor}{anchored} GROUP BY period_end, field ORDER BY period_end DESC, field")
     return sql, params
+
+
+#: The lines that make a period a statement rather than a stray fact.
+_STATEMENT_ANCHORS = {
+    "income": ["revenue", "net_income", "operating_income", "pretax_income"],
+    "cashflow": ["operating_cash_flow", "investing_cash_flow"],
+    "balance": ["total_assets", "stockholders_equity", "cash_and_equivalents"],
+}
 
 
 def eod(symbol: str, frm: str, to: str, since: str | None = None,

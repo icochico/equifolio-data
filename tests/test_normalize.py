@@ -616,3 +616,10 @@ def test_a_cover_rescale_that_moves_away_from_the_diluted_count_is_refused():
              "value": 479_601_442.0, "tag": "WeightedAverageNumberOfDilutedSharesOutstanding"}]
     out = norm._rescale_cover_counts(rows)
     assert out[1]["value"] == 480_807_156
+
+
+def test_a_one_month_figure_is_not_a_quarter():
+    """Realty Income's January-only buyback total became a quarter of its own."""
+    assert not norm._duration_ok({"start": "2026-01-01", "end": "2026-01-31"}, "quarterly")
+    assert norm._duration_ok({"start": "2026-01-01", "end": "2026-03-31"}, "quarterly")
+    assert norm._duration_ok({"start": "2025-12-29", "end": "2026-03-29"}, "quarterly")
