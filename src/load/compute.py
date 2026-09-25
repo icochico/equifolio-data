@@ -499,6 +499,22 @@ def _distinct_symbols(client) -> list[str]:
         return []
 
 
+def _priced_symbols(client) -> list[str]:
+    """Every symbol with a bar in the last month: the price family needs
+    prices, not statements.
+
+    It used to take the statement universe, so no ETF or fund was ever
+    computed — SGOV, SMH, VT and the rest had no moving averages, volatility
+    or 52-week range, though their bars were all there.
+    """
+    try:
+        rows = client.query(
+            "SELECT DISTINCT symbol FROM eod_bars WHERE dt >= today() - 30 AND symbol != ''").result_rows
+        return sorted(r[0] for r in rows)
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _chunks(seq: list, n: int):
     for i in range(0, len(seq), n):
         yield seq[i:i + n]
@@ -817,7 +833,7 @@ def _materialize_price_analytics(client, reg: R.Registry | None = None,
     """
     reg = reg or R.load()
     metrics = daily_price_metrics(reg)
-    targets = sorted(symbols) if symbols is not None else _distinct_symbols(client)
+    targets = sorted(symbols) if symbols is not None else _priced_symbols(client)
     if not metrics or not targets:
         return {"produced": [], "failed": []}
 
