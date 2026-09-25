@@ -101,13 +101,18 @@ class EightKScraper(BaseScraper):
     source = "sec"
     dataset = "eightk_events"
 
-    def __init__(self, days: list[date], cik_to_symbol: dict[str, str] | None = None,
+    def __init__(self, days: list[date], cik_to_symbol: dict[str, str | list[str]] | None = None,
                  data_dir=None) -> None:
         super().__init__(data_dir)
         self.days = days
-        #: CIK (as an int-like string) -> ticker. A filer we cannot name by
-        #: ticker is skipped: an event card needs a symbol to attach to.
-        self.cik_to_symbol = cik_to_symbol or {}
+        #: CIK (as an int-like string) -> its tickers. A filer we cannot name
+        #: by ticker is skipped: an event card needs a symbol to attach to.
+        #: Every ticker, not one: a CIK lists its share classes, warrants and
+        #: notes, and keeping one per CIK kept whichever came last — Alphabet's
+        #: 8-Ks were filed under GOOGN and CleanSpark's under its warrant,
+        #: CLSKW, so GOOG, GOOGL and CLSK showed no events at all.
+        self.cik_to_symbol = {k: ([v] if isinstance(v, str) else list(v))
+                              for k, v in (cik_to_symbol or {}).items()}
         self.fetch_errors = 0
 
     def fetch(self, date_str: str) -> Path:
@@ -154,20 +159,21 @@ class EightKScraper(BaseScraper):
                 # name, and a card with an empty body is worse than no card.
                 continue
             accession = f.stem
-            rows.append({
-                "symbol": self.cik_to_symbol.get(str(int(cik)), ""),
-                "cik": int(cik),
-                "company": info["company"],
-                "accession": accession,
-                "filed": _iso(filed),
-                "period": info["period"],
-                "accepted_at": info["accepted_at"],
-                # One row per filing, items joined: an 8-K is one event with
-                # several triggers, not several events.
-                "items": " · ".join(info["items"]),
-                "url": filing_url(cik, accession),
-                "fetched_at": ts,
-            })
+            for symbol in self.cik_to_symbol.get(str(int(cik)), [""]):
+                rows.append({
+                    "symbol": symbol,
+                    "cik": int(cik),
+                    "company": info["company"],
+                    "accession": accession,
+                    "filed": _iso(filed),
+                    "period": info["period"],
+                    "accepted_at": info["accepted_at"],
+                    # One row per filing, items joined: an 8-K is one event with
+                    # several triggers, not several events.
+                    "items": " · ".join(info["items"]),
+                    "url": filing_url(cik, accession),
+                    "fetched_at": ts,
+                })
         schema = {"symbol": pl.Utf8, "cik": pl.Int64, "company": pl.Utf8,
                   "accession": pl.Utf8, "filed": pl.Utf8, "period": pl.Utf8,
                   "accepted_at": pl.Utf8, "items": pl.Utf8, "url": pl.Utf8,
@@ -175,14 +181,16 @@ class EightKScraper(BaseScraper):
         return pl.DataFrame(rows, schema=schema) if rows else pl.DataFrame(schema=schema)
 
 
-def ingest_eightk(days: int = 5, as_of: str | None = None,
-                  data_dir: str | None = None) -> int:  # pragma: no cover - network
+def ingest_eightk(days: int = 10, as_of: str | None = None,
+                  data_dir: str | None = None, day_list: list[date] | None = None) -> int:  # pragma: no cover - network
     from src.ingest.symbols import fetch_symbols
 
     as_of = as_of or datetime.now(UTC).date().isoformat()
-    cik_to_symbol = {str(int(r["cik"])): r["ticker"].upper()
-                     for r in fetch_symbols() if r.get("ticker") and r.get("cik")}
-    scraper = EightKScraper(recent_days(days), cik_to_symbol=cik_to_symbol,
+    cik_to_symbol: dict[str, list[str]] = {}
+    for r in fetch_symbols():
+        if r.get("ticker") and r.get("cik"):
+            cik_to_symbol.setdefault(str(int(r["cik"])), []).append(r["ticker"].upper())
+    scraper = EightKScraper(day_list or recent_days(days), cik_to_symbol=cik_to_symbol,
                             data_dir=data_dir or os.environ.get("DATA_DIR", "./data"))
     df = scraper.parse(scraper.fetch(as_of))
     scraper.write_silver(df, as_of)

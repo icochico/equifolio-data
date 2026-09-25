@@ -68,3 +68,17 @@ def test_events_are_newest_first():
     sql, params = queries.events("low", limit=5)
     assert "ORDER BY filed DESC" in sql
     assert params == {"symbol": "LOW", "lim": 5}
+
+
+def test_an_8k_is_filed_under_every_ticker_of_its_cik(tmp_path):
+    """Keeping one ticker per CIK kept whichever came last: Alphabet's 8-Ks
+    landed on GOOGN and CleanSpark's on its warrant, CLSKW."""
+    from src.ingest.eightk import EightKScraper
+
+    bronze = tmp_path / "b"
+    bronze.mkdir()
+    (bronze / "0001652044-26-000001.html").write_text("1652044\t20260810\n" + _HEADER)
+    sc = EightKScraper([date(2026, 8, 10)], cik_to_symbol={"1652044": ["GOOGL", "GOOG", "GOOGN"]},
+                       data_dir=tmp_path)
+    df = sc.parse(bronze)
+    assert sorted(df["symbol"].to_list()) == ["GOOG", "GOOGL", "GOOGN"]

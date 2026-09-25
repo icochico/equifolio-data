@@ -579,7 +579,11 @@ def _ingest_eightk(as_of: str, data_dir: str | None = None) -> int:
     """Material events from Form 8-K, over a rolling window of recent days."""
     from src.ingest.eightk import ingest_eightk
 
-    return ingest_eightk(days=5, as_of=as_of, data_dir=data_dir)
+    # Ten weekdays, not five: the job runs before the prior day's index is
+    # published, so each run relies on the next one's window, and five days
+    # lost everything filed while the scheduler was down longer than that
+    # (15-22 July, 4 and 18 September).
+    return ingest_eightk(days=10, as_of=as_of, data_dir=data_dir)
 
 
 def _ingest_narrative(as_of: str, data_dir: str | None = None) -> int:
