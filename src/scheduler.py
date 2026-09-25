@@ -94,6 +94,12 @@ JOBS: dict[str, Schedule] = {
     # Daily, unlike the rest: an event feed a day stale is not an event feed.
     # The rolling window re-reads recent days, so a missed run self-heals.
     "ingest:8k": Schedule(hour=2, minute=0),
+    # Earnings dates. The companies due to report are refreshed each weekday
+    # evening (23:30 UTC, after the after-close releases), so a quarter moves
+    # from projected to reported the night it comes out; the whole history is
+    # rebuilt weekly from the SEC's bulk submissions archive.
+    "ingest:earnings-due": Schedule(hour=23, minute=30, weekdays=WEEKDAYS),
+    "ingest:earnings-bulk": Schedule(hour=18, minute=0, weekdays=frozenset({6})),
     # After the US close (20:00 UTC) so the day's volume is final, and before
     # the filing jobs start. A chain fetched mid-session measures half a day.
     "ingest:options-sentiment": Schedule(hour=21, minute=0, weekdays=WEEKDAYS),

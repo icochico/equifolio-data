@@ -332,6 +332,57 @@ class EventsResponse(BaseModel):
     events: list[MaterialEvent]
 
 
+class EarningsDate(BaseModel):
+    symbol: str
+    name: str = ""
+    #: The release date: as filed when reported, as projected otherwise.
+    date: str
+    #: "bmo" before the open, "dmh" during market hours, "amc" after the close
+    #: (US Eastern), from EDGAR's acceptance stamp.
+    session: str = ""
+    #: "reported" (filed with the SEC) or "projected" (an estimate).
+    status: str
+    period_end: str
+    fiscal_period: str = ""
+    #: For a projection: the release a year earlier it is carried forward from.
+    basis_released: str = ""
+
+
+class EarningsCalendarResponse(BaseModel):
+    start: str
+    end: str
+    source: str
+    dates: list[EarningsDate]
+
+
+class EarningsRelease(BaseModel):
+    period_end: str
+    fiscal_period: str
+    released_at: str
+    session: str
+    form: str
+    accession: str
+    #: True while the results are out but the 10-Q/10-K is not yet filed; the
+    #: period end is then inferred from the company's fiscal calendar.
+    inferred_period: bool = False
+
+
+class EarningsProjection(BaseModel):
+    period_end: str
+    fiscal_period: str
+    expected_date: str
+    session: str
+    method: str
+    basis_period_end: str
+    basis_released: str
+
+
+class EarningsDatesResponse(BaseModel):
+    symbol: str
+    next: list[EarningsProjection]
+    history: list[EarningsRelease]
+
+
 class SentimentPoint(BaseModel):
     """One day of per-stock sentiment inputs.
 

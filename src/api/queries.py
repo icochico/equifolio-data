@@ -988,3 +988,64 @@ def events(symbol: str, limit: int = 25) -> tuple[str, dict]:
             "FROM eightk_events FINAL WHERE symbol = {symbol:String} "
             "ORDER BY filed DESC, accepted_at DESC LIMIT {lim:UInt32}"), \
            {"symbol": symbol.upper(), "lim": limit}
+
+
+def earnings_calendar(start: str, end: str, symbols: list[str] | None = None) -> tuple[str, dict]:
+    """Earnings releases between two dates: reported ones from the filings, and
+    projected ones for the periods not yet reported.
+
+    A projection is served only from its filer's newest run, and only while its
+    period is still unreported — once results for that quarter are filed, the
+    release row replaces it.
+    """
+    sym = "AND symbol IN {syms:Array(String)}" if symbols else ""
+    psym = "AND p.symbol IN {syms:Array(String)}" if symbols else ""
+    sql = f"""
+SELECT e.symbol, e.d, e.session, e.status, e.period_end, e.fiscal_period, e.basis, c.name
+FROM (
+    SELECT symbol, release_date AS d, session, 'reported' AS status, period_end,
+           fiscal_period, toNullable(toDate('1970-01-01')) AS basis
+    FROM earnings_releases FINAL
+    WHERE release_date BETWEEN {{start:Date}} AND {{end:Date}} {sym}
+    UNION ALL
+    SELECT p.symbol, p.expected_date, p.session, 'projected', p.period_end,
+           p.fiscal_period, toNullable(p.basis_released)
+    FROM earnings_projections AS p FINAL
+    INNER JOIN (SELECT symbol, max(computed_at) AS run
+                FROM earnings_projections GROUP BY symbol) AS n
+        ON n.symbol = p.symbol AND n.run = p.computed_at
+    LEFT JOIN (SELECT symbol, max(period_end) AS last_p
+               FROM earnings_releases FINAL GROUP BY symbol) AS r
+        ON r.symbol = p.symbol
+    WHERE p.expected_date BETWEEN {{start:Date}} AND {{end:Date}} {psym}
+      AND p.period_end > r.last_p + 20
+) AS e
+LEFT JOIN (SELECT symbol, any(name) AS name FROM company_profiles FINAL GROUP BY symbol) AS c
+    ON c.symbol = e.symbol
+ORDER BY e.d, e.symbol
+"""
+    params: dict = {"start": start, "end": end}
+    if symbols:
+        params["syms"] = [s.upper() for s in symbols]
+    return sql, params
+
+
+def earnings_dates(symbol: str, limit: int = 12) -> tuple[str, dict]:
+    """A company's reported releases, newest first."""
+    return ("SELECT period_end, fiscal_period, released_at, session, form, accession, "
+            "inferred_period "
+            "FROM earnings_releases FINAL WHERE symbol = {symbol:String} "
+            "ORDER BY period_end DESC LIMIT {lim:UInt32}"), {"symbol": symbol.upper(), "lim": limit}
+
+
+def earnings_next(symbol: str) -> tuple[str, dict]:
+    """A company's projected releases for periods not yet reported, soonest first."""
+    return ("SELECT p.period_end, p.fiscal_period, p.expected_date, p.session, p.method, "
+            "p.basis_period_end, p.basis_released "
+            "FROM earnings_projections AS p FINAL "
+            "WHERE p.symbol = {symbol:String} "
+            "AND p.computed_at = (SELECT max(computed_at) FROM earnings_projections "
+            "WHERE symbol = {symbol:String}) "
+            "AND p.period_end > (SELECT max(period_end) FROM earnings_releases FINAL "
+            "WHERE symbol = {symbol:String}) + 20 "
+            "ORDER BY p.expected_date"), {"symbol": symbol.upper()}

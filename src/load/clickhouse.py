@@ -42,6 +42,8 @@ DATASET_TABLE = {
     "eps_guidance": "eps_guidance",
     "eps_reported": "eps_reported",
     "eightk_events": "eightk_events",
+    "earnings_releases": "earnings_releases",
+    "earnings_projections": "earnings_projections",
     "short_interest": "short_interest",
     "price_marks": "price_marks",
     "etf_holdings": "etf_holdings",

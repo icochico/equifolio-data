@@ -1,0 +1,493 @@
+"""Earnings dates from SEC filings: when each quarter's results came out, and
+when the next are expected.
+
+The dashboard's earnings calendar came from Finnhub and Yahoo — neither
+licensed for resale — and was wrong where it mattered: Micron carried two
+dates nine days apart, and Microsoft, Alphabet, Meta and AMD had no upcoming
+date at all. The facts it needs are filed with the SEC:
+
+* **Reported.** A company announcing results furnishes the press release on
+  Form 8-K under Item 2.02, "Results of Operations and Financial Condition",
+  minutes after it crosses the wire. EDGAR stamps the acceptance to the second,
+  which dates the release and says whether it came before the open, during
+  the session or after the close. A company that issues no release makes its
+  results public in the 10-Q or 10-K itself, and that filing is the date.
+* **Expected.** Companies keep to a rhythm: the same quarter a year ago, the
+  same number of days after the period end, on the same weekday. A projected
+  date carries that basis. It is an estimate, labelled as one — a confirmed
+  date is announced by press release, which is not a filing, and no
+  public-domain source carries it.
+
+Both are derived from public-domain filings, so both may be resold.
+
+History comes from the SEC's nightly bulk submissions archive (one download,
+every filer); between those, the companies due to report are refreshed one
+submissions document each.
+
+CLI:
+    python -m src.ingest.earnings_dates bulk        # full rebuild from the archive
+    python -m src.ingest.earnings_dates due         # refresh companies due now
+    python -m src.ingest.earnings_dates backtest    # projection accuracy
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import zipfile
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from statistics import median
+from zoneinfo import ZoneInfo
+
+ET = ZoneInfo("America/New_York")
+BULK_URL = "https://www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip"
+SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
+
+#: Forms that report a fiscal period. Amendments are left out: an amended
+#: 10-Q restates a quarter whose results were public months earlier.
+PERIODIC = {"10-Q", "10-K", "10-KT", "20-F", "40-F"}
+ANNUAL = {"10-K", "10-KT", "20-F", "40-F"}
+#: How long after a period end its results can still be the release for it.
+RELEASE_WINDOW_DAYS = 120
+#: A company silent for longer than this has stopped reporting (acquired,
+#: delisted, deregistered) and gets no projection.
+DORMANT_DAYS = 400
+
+_OPEN = 9 * 60 + 30
+_CLOSE = 16 * 60
+_BULK_NAME = re.compile(r"CIK(\d{10})(?:-submissions-\d+)?\.json$")
+
+
+# ---------------------------------------------------------------------------
+# Parsing (pure)
+
+def accepted_et(stamp: str) -> datetime | None:
+    """EDGAR's acceptanceDateTime, which is UTC, as naive US Eastern time."""
+    if not stamp:
+        return None
+    try:
+        t = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=UTC)
+    return t.astimezone(ET).replace(tzinfo=None)
+
+
+def session(t: datetime) -> str:
+    """Before the open, during market hours, or after the close (Eastern)."""
+    m = t.hour * 60 + t.minute
+    return "bmo" if m < _OPEN else "amc" if m >= _CLOSE else "dmh"
+
+
+def filings(cols: dict) -> list[dict]:
+    """The filings that matter here, from one columnar submissions block.
+
+    `cols` is `filings.recent` of a submissions document, or a whole
+    `-submissions-NNN.json` page, which has the same columns at top level.
+    """
+    n = len(cols.get("form") or [])
+
+    def col(k):
+        v = cols.get(k) or []
+        return v if len(v) == n else [""] * n
+
+    form, filed, report = col("form"), col("filingDate"), col("reportDate")
+    accepted, items, acc = col("acceptanceDateTime"), col("items"), col("accessionNumber")
+    out = []
+    for i in range(n):
+        f = form[i]
+        if f in PERIODIC or (f == "8-K" and "2.02" in str(items[i] or "").split(",")):
+            out.append({"form": f, "filed": filed[i], "report": report[i],
+                        "accepted": accepted[i], "accession": acc[i]})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Pairing releases with periods (pure)
+
+def _when(r: dict) -> datetime | None:
+    t = accepted_et(r.get("accepted") or "")
+    if t is None and r.get("filed"):
+        t = datetime.fromisoformat(r["filed"])
+    return t
+
+
+def _replace_year(d: date, year: int) -> date:
+    try:
+        return d.replace(year=year)
+    except ValueError:        # 29 February
+        return d.replace(year=year, day=28)
+
+
+def _month_end(d: date) -> bool:
+    return (d + timedelta(days=1)).day == 1
+
+
+def _add_months_end(d: date, months: int) -> date:
+    y, m = divmod(d.month - 1 + months, 12)
+    first_next = date(d.year + y + (m + 1) // 12, (m + 1) % 12 + 1, 1)
+    return first_next - timedelta(days=1)
+
+
+def same_quarter(a: date, b: date, tolerance: int = 12) -> bool:
+    """Whether two period ends are the same fiscal quarter in different years."""
+    diff = abs((a - _replace_year(b, a.year)).days)
+    return min(diff, 365 - diff) <= tolerance
+
+
+def next_year_period(p: date, history: list[date]) -> date:
+    """The period end one fiscal year after `p`.
+
+    Calendar filers end on a month end. A 52/53-week filer ends on a fixed
+    weekday nearest a fixed date, so a year is 364 days, or 371 once every five
+    or six years. Which one is read from the history of the same quarter: its
+    period ends straddle the anchor date, and the candidate nearer the middle
+    of that spread is the one the company's rule picks. Micron's fiscal year
+    ends on the Thursday nearest 31 August — 28 August 2025, then 3 September
+    2026, not 27 August.
+    """
+    same = [d for d in history if same_quarter(d, p)] or [p]
+    if all(_month_end(d) for d in same):
+        return _add_months_end(p, 12)
+    offsets = [(d - _replace_year(p, d.year)).days for d in same]
+    centre = _replace_year(p, p.year + 1) + timedelta(days=(min(offsets) + max(offsets)) / 2)
+    short, long_ = p + timedelta(days=364), p + timedelta(days=371)
+    return long_ if abs((long_ - centre).days) < abs((short - centre).days) else short
+
+
+def _next_period(periods: list[date]) -> date:
+    """The quarter after the last one, for a release whose report is not filed."""
+    last = periods[-1]
+    year_ago = [p for p in periods if 350 <= (last - p).days <= 380]
+    if len(periods) >= 4 and year_ago:
+        # Three quarters before the last, a year on: keeps 52/53-week rhythm.
+        base = periods[-4]
+        if 250 <= (last - base).days <= 290:
+            return next_year_period(base, periods)
+    return _add_months_end(last, 3) if _month_end(last) else last + timedelta(days=91)
+
+
+def releases(rows: list[dict]) -> list[dict]:
+    """One release per reported period, oldest first.
+
+    For each period a 10-Q or 10-K reports, the release is the Item 2.02 8-K
+    accepted after the period ended and no later than the day after the report
+    itself. When there are several — a preliminary announcement in January,
+    full results in February — the last one is the results. With none, the
+    periodic report is the release.
+    """
+    periodic: dict[date, dict] = {}
+    for r in rows:
+        if r["form"] not in PERIODIC or not r.get("report"):
+            continue
+        try:
+            p = date.fromisoformat(r["report"][:10])
+        except ValueError:
+            continue
+        t = _when(r)
+        if t is None:
+            continue
+        if p not in periodic or t < periodic[p]["_t"]:
+            periodic[p] = {**r, "_t": t}
+    eightks = sorted((t, r) for r in rows if r["form"] == "8-K" and (t := _when(r)) is not None)
+    used: set[str] = set()
+    out: list[dict] = []
+    for p in sorted(periodic):
+        f = periodic[p]
+        cands = [(t, r) for t, r in eightks
+                 if r["accession"] not in used
+                 and p < t.date() <= f["_t"].date() + timedelta(days=1)
+                 and (t.date() - p).days <= RELEASE_WINDOW_DAYS]
+        t, r = cands[-1] if cands else (f["_t"], f)
+        used.add(r["accession"])
+        out.append({"period_end": p, "annual": f["form"] in ANNUAL, "released_at": t,
+                    "session": session(t), "accession": r["accession"], "form": r["form"],
+                    "inferred_period": False})
+    # Results out, report not yet filed: the newest quarter.
+    if out:
+        periods = [r["period_end"] for r in out]
+        nxt = _next_period(periods)
+        late = [(t, r) for t, r in eightks
+                if r["accession"] not in used and t > out[-1]["released_at"]
+                and 0 < (t.date() - nxt).days <= RELEASE_WINDOW_DAYS]
+        if late:
+            t, r = late[-1]
+            year_ago = [x for x in out if same_quarter(x["period_end"], nxt)]
+            out.append({"period_end": nxt, "annual": bool(year_ago and year_ago[-1]["annual"]),
+                        "released_at": t, "session": session(t), "accession": r["accession"],
+                        "form": r["form"], "inferred_period": True})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Projection (pure)
+
+def _on_weekday(d: date, weekday: int) -> date:
+    """The date nearest `d` that falls on `weekday` (ties go later)."""
+    ahead = (weekday - d.weekday()) % 7
+    return d + timedelta(days=ahead) if ahead <= 3 else d - timedelta(days=7 - ahead)
+
+
+def _expected(prev: dict, period: date) -> date:
+    lag = (prev["released_at"].date() - prev["period_end"]).days
+    return _on_weekday(period + timedelta(days=lag), prev["released_at"].weekday())
+
+
+def project(rels: list[dict], today: date, horizon_days: int = 200) -> list[dict]:
+    """Expected releases for the periods not yet reported, soonest first.
+
+    Each is the same quarter a year earlier carried forward: its period end one
+    fiscal year on, released the same number of days after, on the same
+    weekday, in the same session. A company with less than a year of history
+    gets its next quarter at its median reporting lag instead.
+    """
+    if not rels:
+        return []
+    last = rels[-1]
+    if (today - last["released_at"].date()).days > DORMANT_DAYS:
+        return []
+    history = [r["period_end"] for r in rels]
+    out = []
+    for prev in rels[-4:]:
+        p = next_year_period(prev["period_end"], history)
+        if p <= last["period_end"] + timedelta(days=20):
+            continue
+        exp = _expected(prev, p)
+        if (exp - today).days > horizon_days:
+            continue
+        out.append({"period_end": p, "annual": prev["annual"], "expected": exp,
+                    "session": prev["session"], "method": "same_quarter",
+                    "basis_period_end": prev["period_end"],
+                    "basis_released": prev["released_at"].date()})
+    if not out and len(rels) < 4:
+        # Under a year of history: the next quarter at the median lag.
+        p = _next_period(history)
+        lags = [(r["released_at"].date() - r["period_end"]).days for r in rels if not r["annual"]] \
+            or [(r["released_at"].date() - r["period_end"]).days for r in rels]
+        exp = _on_weekday(p + timedelta(days=round(median(lags))), last["released_at"].weekday())
+        if (exp - today).days <= horizon_days:
+            out.append({"period_end": p, "annual": False, "expected": exp,
+                        "session": last["session"],
+                        "method": "median_lag", "basis_period_end": last["period_end"],
+                        "basis_released": last["released_at"].date()})
+    return sorted(out, key=lambda r: r["expected"])
+
+
+def backtest(rels: list[dict]) -> list[int]:
+    """Days by which each release missed the projection a year earlier would
+    have made (positive: later than projected). Uses only what was known then."""
+    errors = []
+    for i, r in enumerate(rels):
+        if r["inferred_period"]:
+            continue
+        prior = rels[:i]
+        prev = [x for x in prior if same_quarter(x["period_end"], r["period_end"])
+                and 350 <= (r["period_end"] - x["period_end"]).days <= 380]
+        if not prev:
+            continue
+        p = next_year_period(prev[-1]["period_end"], [x["period_end"] for x in prior])
+        errors.append((r["released_at"].date() - _expected(prev[-1], p)).days)
+    return errors
+
+
+# ---------------------------------------------------------------------------
+# Rows (pure)
+
+def rows_for(cik: int, symbols: list[str], filing_rows: list[dict], today: date,
+             computed_at: str) -> tuple[list[dict], list[dict]]:
+    """(release rows, projection rows) for one filer, one per ticker."""
+    rels = releases(filing_rows)
+    proj = project(rels, today)
+    rel_rows, proj_rows = [], []
+    for sym in symbols:
+        for r in rels:
+            rel_rows.append({
+                "symbol": sym, "cik": cik, "period_end": r["period_end"].isoformat(),
+                "fiscal_period": "FY" if r["annual"] else "Q",
+                "released_at": r["released_at"].isoformat(sep=" ", timespec="seconds"),
+                "release_date": r["released_at"].date().isoformat(), "session": r["session"],
+                "form": r["form"], "accession": r["accession"],
+                "inferred_period": int(r["inferred_period"]), "computed_at": computed_at})
+        for p in proj:
+            proj_rows.append({
+                "symbol": sym, "cik": cik, "period_end": p["period_end"].isoformat(),
+                "fiscal_period": "FY" if p["annual"] else "Q",
+                "expected_date": p["expected"].isoformat(), "session": p["session"],
+                "method": p["method"], "basis_period_end": p["basis_period_end"].isoformat(),
+                "basis_released": p["basis_released"].isoformat(), "computed_at": computed_at})
+    return rel_rows, proj_rows
+
+
+# ---------------------------------------------------------------------------
+# Sources (network)
+
+def read_bulk(zip_path: Path, ciks: set[int]) -> dict[int, list[dict]]:
+    """Filing rows per filer from the bulk submissions archive."""
+    out: dict[int, list[dict]] = {}
+    with zipfile.ZipFile(zip_path) as zf:
+        for name in zf.namelist():
+            m = _BULK_NAME.search(name)
+            if not m or int(m.group(1)) not in ciks:
+                continue
+            doc = json.loads(zf.read(name))
+            cols = doc.get("filings", {}).get("recent", {}) if "filings" in doc else doc
+            out.setdefault(int(m.group(1)), []).extend(filings(cols))
+    return out
+
+
+def download_bulk(dest: Path) -> Path:  # pragma: no cover - network
+    """Stream the ~1.5 GB archive to disk (never into memory)."""
+    import shutil
+    import urllib.request
+
+    from src.ingest import sec
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists() and dest.stat().st_size > 100_000_000:
+        return dest
+    tmp = dest.with_suffix(".part")
+    ua = os.environ.get("SEC_USER_AGENT", sec.UA)
+    req = urllib.request.Request(BULK_URL, headers={"User-Agent": ua})
+    with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as fh:
+        shutil.copyfileobj(resp, fh, length=1 << 20)
+    tmp.rename(dest)
+    return dest
+
+
+def fetch_one(cik: int) -> list[dict]:  # pragma: no cover - network
+    from src.ingest import sec
+
+    doc = json.loads(sec.get_text(SUBMISSIONS_URL.format(cik=cik)))
+    return filings(doc.get("filings", {}).get("recent", {}))
+
+
+def _cik_symbols() -> dict[int, list[str]]:  # pragma: no cover - network
+    from src.ingest.symbols import fetch_symbols
+
+    out: dict[int, list[str]] = {}
+    for r in fetch_symbols():
+        if r.get("ticker") and r.get("cik"):
+            out.setdefault(int(r["cik"]), []).append(r["ticker"].upper())
+    return out
+
+
+def _write(rel_rows: list[dict], proj_rows: list[dict], part: str, data_dir: str) -> None:
+    import polars as pl
+
+    for dataset, rows in (("earnings_releases", rel_rows), ("earnings_projections", proj_rows)):
+        path = Path(data_dir) / "silver" / dataset / f"dt={part}" / "data.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pl.DataFrame(rows).write_parquet(path)
+
+
+def build(by_cik: dict[int, list[dict]], cik_symbols: dict[int, list[str]], today: date,
+          ) -> tuple[list[dict], list[dict]]:
+    ts = datetime.now(UTC).replace(tzinfo=None).isoformat(sep=" ", timespec="seconds")
+    rel_rows, proj_rows = [], []
+    for cik, rows in by_cik.items():
+        r, p = rows_for(cik, cik_symbols.get(cik, []), rows, today, ts)
+        rel_rows += r
+        proj_rows += p
+    return rel_rows, proj_rows
+
+
+def ingest_bulk(as_of: str, data_dir: str | None = None,
+                ch=None) -> int:  # pragma: no cover - network
+    """Every filer's release history and projections, from the nightly archive."""
+    data_dir = data_dir or os.environ.get("DATA_DIR", "./data")
+    root = Path(data_dir) / "bronze" / "sec" / "submissions"
+    zip_path = download_bulk(root / f"dt={as_of}" / "submissions.zip")
+    cik_symbols = _cik_symbols()
+    rel_rows, proj_rows = build(read_bulk(zip_path, set(cik_symbols)), cik_symbols,
+                                date.fromisoformat(as_of))
+    _write(rel_rows, proj_rows, as_of, data_dir)
+    # Keep only the newest archive: each is the whole history again.
+    for old in root.glob("dt=*"):
+        if old.name != f"dt={as_of}":
+            for f in old.iterdir():
+                f.unlink()
+            old.rmdir()
+    if ch is not None:
+        _load(ch, as_of)
+    return len(rel_rows)
+
+
+def due_ciks(ch, today: date) -> list[int]:  # pragma: no cover - needs ClickHouse
+    """Filers expected to have reported by now and not yet seen to."""
+    rows = ch.query(
+        "SELECT DISTINCT cik FROM earnings_projections FINAL "
+        "WHERE expected_date BETWEEN {lo:Date} AND {hi:Date}",
+        parameters={"lo": today - timedelta(days=30), "hi": today + timedelta(days=1)},
+    ).result_rows
+    return [int(r[0]) for r in rows]
+
+
+def ingest_due(as_of: str, data_dir: str | None = None,
+               ch=None) -> int:  # pragma: no cover - network
+    """Refresh the filers due to report, one submissions document each.
+
+    Run in the evening, after the after-close releases: a company that reported
+    today moves from projected to reported the same night, and its next quarter
+    is projected from the release just seen.
+    """
+    from src.cli import _ch_client
+
+    data_dir = data_dir or os.environ.get("DATA_DIR", "./data")
+    ch = ch or _ch_client()
+    today = date.fromisoformat(as_of)
+    cik_symbols = _cik_symbols()
+    by_cik: dict[int, list[dict]] = {}
+    for cik in due_ciks(ch, today):
+        try:
+            by_cik[cik] = fetch_one(cik)
+        except Exception:  # noqa: BLE001 - one filer must not stop the run
+            continue
+    rel_rows, proj_rows = build(by_cik, cik_symbols, today)
+    part = f"{as_of}-due"
+    _write(rel_rows, proj_rows, part, data_dir)
+    _load(ch, part)
+    return len(by_cik)
+
+
+def _load(ch, part: str) -> None:  # pragma: no cover - needs ClickHouse
+    from src.load import clickhouse
+
+    for dataset in ("earnings_releases", "earnings_projections"):
+        try:
+            clickhouse.load(ch, dataset, part)
+        except FileNotFoundError:
+            pass
+
+
+def main() -> int:  # pragma: no cover - operator entry point
+    import sys
+    from collections import Counter
+
+    from src.cli import _ch_client
+
+    mode = sys.argv[1] if len(sys.argv) > 1 else "due"
+    as_of = datetime.now(UTC).date().isoformat()
+    if mode == "bulk":
+        print("releases:", ingest_bulk(as_of, ch=_ch_client()))
+    elif mode == "due":
+        print("filers refreshed:", ingest_due(as_of))
+    elif mode == "backtest":
+        data_dir = os.environ.get("DATA_DIR", "./data")
+        root = Path(data_dir) / "bronze" / "sec" / "submissions"
+        zips = sorted(root.glob("dt=*/submissions.zip"))
+        cik_symbols = _cik_symbols()
+        errs = []
+        for rows in read_bulk(zips[-1], set(cik_symbols)).values():
+            errs += [e for e in backtest(releases(rows))]
+        n = len(errs)
+        c = Counter(abs(e) for e in errs)
+        within = lambda k: sum(v for d, v in c.items() if d <= k) / n  # noqa: E731
+        print(f"{n} releases  exact {within(0):.1%}  ±1d {within(1):.1%}  ±3d {within(3):.1%}  "
+              f"±7d {within(7):.1%}  ±14d {within(14):.1%}")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

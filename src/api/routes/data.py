@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+from datetime import date
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
@@ -493,6 +494,52 @@ def events(symbol: str, limit: int = Query(25, le=200),
                         "accepted_at": str(a or ""), "items": i,
                         "url": u, "accession": acc}
                        for f, p, a, i, u, acc in rows]}
+
+
+_EARNINGS_SOURCE = ("SEC EDGAR: Form 8-K Item 2.02 and 10-Q/10-K acceptance times; "
+                    "projections carry the same quarter a year earlier forward")
+
+
+@router.get("/earnings-calendar", response_model=models.EarningsCalendarResponse)
+def earnings_calendar(start: str = Query(..., alias="from"), end: str = Query(..., alias="to"),
+                      symbols: str | None = None,
+                      plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Earnings releases between two dates, from SEC filings.
+
+    Reported dates are when the results were filed; the rest are projected
+    from each company's own reporting rhythm and say so. Public domain, so
+    unlike a vendor calendar it may be resold.
+    """
+    try:
+        lo, hi = date.fromisoformat(start), date.fromisoformat(end)
+    except ValueError:
+        raise HTTPException(422, "from and to must be YYYY-MM-DD") from None
+    if (hi - lo).days > 400 or hi < lo:
+        raise HTTPException(422, "the range must run forwards and span at most 400 days")
+    syms = [s.strip().upper() for s in symbols.split(",") if s.strip()] if symbols else None
+    rows = _rows(client, *queries.earnings_calendar(lo.isoformat(), hi.isoformat(), syms))
+    return {"start": lo.isoformat(), "end": hi.isoformat(), "source": _EARNINGS_SOURCE,
+            "dates": [{"symbol": s, "name": n or "", "date": str(d), "session": ses,
+                       "status": st, "period_end": str(p), "fiscal_period": fp,
+                       "basis_released": "" if not b or str(b) == "1970-01-01" else str(b)}
+                      for s, d, ses, st, p, fp, b, n in rows]}
+
+
+@router.get("/earnings-dates/{symbol}", response_model=models.EarningsDatesResponse)
+def earnings_dates(symbol: str, limit: int = Query(12, le=80),
+                   plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """A company's earnings releases as filed, newest first, and the next ones
+    projected from its reporting rhythm."""
+    sym = symbol.strip().upper()
+    hist = _rows(client, *queries.earnings_dates(sym, limit=limit))
+    nxt = _rows(client, *queries.earnings_next(sym))
+    return {"symbol": sym,
+            "next": [{"period_end": str(p), "fiscal_period": fp, "expected_date": str(d),
+                      "session": ses, "method": m, "basis_period_end": str(bp),
+                      "basis_released": str(br)} for p, fp, d, ses, m, bp, br in nxt],
+            "history": [{"period_end": str(p), "fiscal_period": fp, "released_at": str(t),
+                         "session": ses, "form": f, "accession": a, "inferred_period": bool(i)}
+                        for p, fp, t, ses, f, a, i in hist]}
 
 
 @router.get("/fear-greed/{symbol}", response_model=models.FearGreedResponse)

@@ -586,6 +586,15 @@ def _ingest_eightk(as_of: str, data_dir: str | None = None) -> int:
     return ingest_eightk(days=10, as_of=as_of, data_dir=data_dir)
 
 
+def _ingest_earnings(ch_client, as_of: str, *, bulk: bool) -> int:
+    """Earnings release dates and projections from SEC filings."""
+    from src.ingest import earnings_dates
+
+    if bulk:
+        return earnings_dates.ingest_bulk(as_of, ch=ch_client)
+    return earnings_dates.ingest_due(as_of, ch=ch_client)
+
+
 def _ingest_narrative(as_of: str, data_dir: str | None = None) -> int:
     """Business description and headcount from each company's latest 10-K.
 
@@ -801,6 +810,8 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:activist"] = lambda: _ingest_activist(pg_conn, as_of())
     if ch_client is not None:
         runners["ingest:options-sentiment"] = lambda: _ingest_options_sentiment(as_of())
+        runners["ingest:earnings-due"] = lambda: _ingest_earnings(ch_client, as_of(), bulk=False)
+        runners["ingest:earnings-bulk"] = lambda: _ingest_earnings(ch_client, as_of(), bulk=True)
         runners["load:all"] = lambda: _load_all(ch_client, as_of())
         runners["compute:metrics"] = lambda: _compute_metrics(ch_client)
         runners["compute:price-analytics"] = lambda: _compute_price_analytics(ch_client)
