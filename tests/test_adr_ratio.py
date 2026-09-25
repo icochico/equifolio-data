@@ -111,3 +111,22 @@ def test_the_newest_periodic_report_is_read_whatever_its_form():
     recent = {"form": ["8-K", "10-Q", "8-K", "10-K", "20-F"]}
     assert adr_ratio.latest_report(recent) == 1
     assert adr_ratio.latest_report({"form": ["8-K", "6-K"]}) is None
+
+
+def test_a_penny_share_programme_ratio_is_read_from_the_cover():
+    """DXF's ADS is 60,000 class A shares; the old 5,000 ceiling dropped it."""
+    text = ("Securities registered pursuant to Section 12(b) of the Act: American depositary "
+            "shares, each representing 60,000 class A ordinary shares DXF NYSE American LLC")
+    assert extract_ratio(text)[0] == 60_000
+
+
+def test_a_large_number_in_the_body_is_still_a_count_not_a_ratio():
+    text = ("x " * 20_000) + ("We sold ADSs representing 2,500,000 ordinary shares in the "
+                              "offering. Each ADS represents two ordinary shares.")
+    assert extract_ratio(text)[0] == 2
+
+
+def test_a_filing_that_says_it_has_no_ads_is_direct():
+    assert extract_ratio("D. American Depositary Shares The Company does not have any "
+                         "outstanding American Depositary Shares or American Depositary Receipts.")[0] == 1.0
+    assert extract_ratio("D. American Depositary Shares None. PART II")[0] == 1.0

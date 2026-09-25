@@ -106,7 +106,11 @@ _MENTIONS_DEPOSITARY = re.compile(r"\bADSs?\b|American\s+Depositary", re.I)
 #: applicable" (Bitdeer), or a programme ended in favour of a direct listing
 #: (AstraZeneca, 2026).
 _NO_ADS = re.compile(
-    r"(?:American\s+Depositary\s+Shares?|ADSs?)\s*[.:\u2013\u2014-]?\s*Not\s+applicable"
+    r"(?:American\s+Depositary\s+Shares?|ADSs?)\s*[.:\u2013\u2014-]?\s*(?:Not\s+applicable|None\b)"
+    # "The Company does not have any outstanding American Depositary Shares"
+    # (Radware), "...securities registered as American Depositary Receipts".
+    r"|does\s+not\s+have\s+(?:any\s+)?(?:outstanding\s+|securities\s+registered\s+as\s+)?"
+    r"American\s+Depositary"
     r"|terminat\w*\s+(?:its|the|our)\s+(?:American\s+Depositary\s+(?:Receipts?|Shares?)|ADRs?|ADSs?)"
     r"(?:\s*\(\W*AD[RS]\W*\))?\s+(?:programme|program|facility)",
     re.I)
@@ -149,6 +153,9 @@ def _value(token: str) -> float | None:
 #: whole filing. On a 20-F of several million characters, scanning everywhere
 #: cost minutes per document; the windows cover the same text in seconds.
 _WINDOW_BACK, _WINDOW_FWD = 200, 400
+#: Largest ratio believed outside the cover page, and on it.
+_MAX_BODY_RATIO = 5000
+_MAX_COVER_RATIO = 1_000_000
 
 
 def candidates(text: str) -> list[tuple[float, int, str]]:
@@ -166,8 +173,12 @@ def candidates(text: str) -> list[tuple[float, int, str]]:
                     continue
                 v = _value(m.group("num"))
                 # A depositary bundles between a hundredth and a few thousand
-                # shares; outside that the match caught a count, not a ratio.
-                if v is None or not 0.001 <= v <= 5000:
+                # shares; beyond that the match usually caught a count, not a
+                # ratio. Penny-share programmes are the exception — DXF's ADS
+                # is 60,000 shares, Azul's 500,000 — so larger values are kept
+                # here and `extract_ratio` accepts them from the cover only,
+                # where a count of shares sold is never stated.
+                if v is None or not 0.001 <= v <= _MAX_COVER_RATIO:
                     continue
                 out[start] = (v, start, m.group(0)[:240])
     return sorted(out.values(), key=lambda c: c[1])
@@ -189,6 +200,9 @@ def extract_ratio(text: str) -> tuple[float, str, str] | None:
         return None
     lo, hi = _cover_span(text)
     cover = [c for c in found if lo <= c[1] < hi]
+    found = [c for c in found if lo <= c[1] < hi or c[0] <= _MAX_BODY_RATIO]
+    if not found:
+        return None
     if cover:
         v, _, snippet = cover[0]
         return v, "cover", snippet
