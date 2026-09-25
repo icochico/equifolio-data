@@ -418,59 +418,84 @@ _SHARE_SCALE_TOLERANCE = 2.0
 _SHARE_SCALE_WINDOW_DAYS = 120
 
 
+#: How close a share count implied by the filer's own EPS must be to count as
+#: the same number. Rounding of EPS to the cent is the main source of spread.
+_EPS_SCALE_TOLERANCE = 1.25
+#: EPS below this is rounded too coarsely to imply a share count.
+_MIN_EPS_FOR_SCALE = 0.05
+
+
+def _power_of_thousand_fix(value: float, target: float, tolerance: float) -> float | None:
+    """`value` rescaled by a whole power of a thousand to within `tolerance` of
+    `target`, or None when it is already there or no power gets it there."""
+    ratio = value / target
+    if 1 / tolerance <= ratio <= tolerance:
+        return None
+    power = round(math.log10(ratio) / 3)
+    fixed = value / 1000 ** power
+    if power != 0 and 1 / tolerance <= fixed / target <= tolerance:
+        return fixed
+    return None
+
+
 def _rescale_share_counts(rows: list[dict]) -> list[dict]:
     """Correct weighted diluted share counts filed at the wrong scale.
 
-    Statements are presented "in thousands" and many filers tag the weighted
-    share count without the scale: Nutanix files 292,183 diluted shares against
-    270,570,179 on its cover page, Karyopharm 28,938 against 22.7 million. A few
-    apply it twice: Waters files 98,204,000,000 against 98,248,111. Every
-    per-share figure and market value built on those counts is off a thousand
-    times over — Waters was served at a $30.8 trillion market cap, Nutanix at
-    $14.6 million, and Landmark Bancorp ranked as a peer of JPMorgan. About 220
-    filers are affected.
+    Statements are presented "in thousands" or "in millions" and many filers
+    tag the weighted share count without the scale: Nutanix files 292,183
+    diluted shares where it has 292 million, Karyopharm 28,938. A few apply it
+    twice: Waters files 98,204,000,000 against 98.2 million. Every per-share
+    figure and market value built on those counts is off a thousand times over
+    — Waters was served at a $30.8 trillion market cap, Nutanix at $14.6
+    million, and Landmark Bancorp ranked as a peer of JPMorgan.
 
-    The cover-page count (`dei:EntityCommonStockSharesOutstanding`) is the
-    yardstick: it is a plain count of shares, never presented in thousands.
-    A diluted count is rescaled only when it is off by a whole power of a
-    thousand AND the rescaled figure lands within 2x of the cover count dated
-    nearest to it. Anything else — a real share-class mismatch, an ADR ratio, a
-    count from before a large issuance — is left exactly as filed. The tag
-    records the correction, so the value can be traced back to the filing.
+    The referee is the filer's own arithmetic: net income over diluted EPS is
+    the share count it actually divided by. Where both are filed for the
+    period, the count is kept when it is within 2x of that, and rescaled only
+    when a whole power of a thousand brings it within 25%. The cover-page count
+    was tried as the yardstick first and got 504 of 2,820 cases wrong — Alcoa's
+    and AEP's counts were right and their cover figures were the ones off — so
+    it is used only where no EPS is filed. Anything that fits neither rule is
+    left exactly as filed. The tag records every correction.
     """
+    by_period: dict[tuple, dict[str, float]] = {}
     covers: list[tuple[date, float]] = []
     for r in rows:
-        if r["field"] == "shares_outstanding" and r["value"] > 0:
+        if r["field"] in ("net_income", "eps_diluted"):
+            by_period.setdefault((r["period_end"], r["period_type"]), {})[r["field"]] = r["value"]
+        elif r["field"] == "shares_outstanding" and r["value"] > 0:
             try:
                 covers.append((date.fromisoformat(r["period_end"]), r["value"]))
             except ValueError:
                 continue
-    if not covers:
-        return rows
 
     out = []
     for r in rows:
         if r["field"] != "shares_diluted" or not r["value"] > 0:
             out.append(r)
             continue
-        try:
-            end = date.fromisoformat(r["period_end"])
-        except ValueError:
+        facts = by_period.get((r["period_end"], r["period_type"]), {})
+        ni, eps = facts.get("net_income"), facts.get("eps_diluted")
+        fixed = None
+        if ni and eps and abs(eps) >= _MIN_EPS_FOR_SCALE and ni / eps > 0:
+            implied = ni / eps
+            if not 0.5 <= r["value"] / implied <= 2.0:
+                fixed = _power_of_thousand_fix(r["value"], implied, _EPS_SCALE_TOLERANCE)
+        elif covers:
+            try:
+                end = date.fromisoformat(r["period_end"])
+            except ValueError:
+                end = None
+            if end is not None:
+                gap, cover = min((abs((d - end).days), v) for d, v in covers)
+                if gap <= _SHARE_SCALE_WINDOW_DAYS:
+                    fixed = _power_of_thousand_fix(r["value"], cover, _SHARE_SCALE_TOLERANCE)
+        if fixed is None:
             out.append(r)
             continue
-        gap, cover = min((abs((d - end).days), v) for d, v in covers)
-        ratio = r["value"] / cover
-        if gap > _SHARE_SCALE_WINDOW_DAYS or 1 / _SHARE_SCALE_TOLERANCE <= ratio <= _SHARE_SCALE_TOLERANCE:
-            out.append(r)
-            continue
-        power = round(math.log10(ratio) / 3)
-        fixed = r["value"] / 1000 ** power
-        if power != 0 and 1 / _SHARE_SCALE_TOLERANCE <= fixed / cover <= _SHARE_SCALE_TOLERANCE:
-            scale = f"/{1000 ** power:g}" if power > 0 else f"x{1000 ** -power:g}"
-            out.append({**r, "value": fixed,
-                        "tag": f"{r.get('tag', '')} (rescaled {scale})"})
-        else:
-            out.append(r)
+        power = round(math.log10(r["value"] / fixed) / 3)
+        scale = f"/{1000 ** power:g}" if power > 0 else f"x{1000 ** -power:g}"
+        out.append({**r, "value": fixed, "tag": f"{r.get('tag', '')} (rescaled {scale})"})
     return out
 
 

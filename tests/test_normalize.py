@@ -527,3 +527,29 @@ def test_first_filed_is_the_original_filing_not_the_restatement():
     assert rows[0]["value"] == 101.0
     assert rows[0]["filed"] == "2026-05-01"
     assert rows[0]["first_filed"] == "2025-05-01"
+
+
+def test_the_filers_own_eps_overrules_a_misscaled_cover_page():
+    """Alcoa's diluted count agreed with its EPS; the cover figure was the one
+    off by a million. The EPS arithmetic decides, so the count stays."""
+    rows = _share_rows(185_000_000, 185.0)
+    rows += [
+        {"field": "net_income", "period_end": "2026-06-30", "period_type": "quarterly",
+         "value": 370_000_000.0, "tag": "NetIncomeLoss"},
+        {"field": "eps_diluted", "period_end": "2026-06-30", "period_type": "quarterly",
+         "value": 2.0, "tag": "EarningsPerShareDiluted"},
+    ]
+    out = norm._rescale_share_counts(rows)
+    assert next(r for r in out if r["field"] == "shares_diluted")["value"] == 185_000_000
+
+
+def test_eps_confirms_a_count_filed_in_thousands():
+    rows = _share_rows(292_183, 270_570_179)
+    rows += [
+        {"field": "net_income", "period_end": "2026-06-30", "period_type": "quarterly",
+         "value": 58_436_600.0, "tag": "NetIncomeLoss"},
+        {"field": "eps_diluted", "period_end": "2026-06-30", "period_type": "quarterly",
+         "value": 0.20, "tag": "EarningsPerShareDiluted"},
+    ]
+    out = norm._rescale_share_counts(rows)
+    assert next(r for r in out if r["field"] == "shares_diluted")["value"] == 292_183_000
