@@ -86,8 +86,11 @@ JOBS: dict[str, Schedule] = {
     # later, so a weekly pull is as fresh as the source gets. Ahead of the CUSIP
     # bootstrap, which consumes it.
     # Short interest settles twice a month and publishes on the 7th business day
-    # after, so a weekly pull always lands inside the lag.
-    "ingest:short-interest": Schedule(hour=5, minute=30, weekdays=frozenset({6})),
+    # after. Weekly (Sundays) left a published file unused for up to five days:
+    # the 15 September settlement, out on the 24th, was still missing on the
+    # 25th. A run re-reads two months of files, a handful of downloads, so daily
+    # costs nothing and lands each file the morning after it appears.
+    "ingest:short-interest": Schedule(hour=5, minute=30),
     # Daily, unlike the rest: an event feed a day stale is not an event feed.
     # The rolling window re-reads recent days, so a missed run self-heals.
     "ingest:8k": Schedule(hour=2, minute=0),
