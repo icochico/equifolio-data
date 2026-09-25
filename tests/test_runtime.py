@@ -27,17 +27,30 @@ def test_form4_runner_prefers_accession_driven_then_falls_back(monkeypatch):
     monkeypatch.delenv("FORM4_CIKS")
     calls.clear()
 
-    # discovery -> accession-driven path
-    monkeypatch.setattr(runtime, "_ownership_filings",
-                        lambda forms, as_of: [{"cik": "1", "accession": "a", "filed": "x"}])
-    assert runtime._ingest_form4("2026-07-24") == 1
-    assert calls["filings"][0]["accession"] == "a"
-    calls.clear()
+    # discovery -> accession-driven path over a lookback window, skipping
+    # accessions already ingested and marking the new ones seen
+    days = []
 
-    # empty daily index -> seed fallback (per-CIK)
-    monkeypatch.setattr(runtime, "_ownership_filings", lambda forms, as_of: [])
-    assert runtime._ingest_form4("2026-07-25") == 2
-    assert calls["ciks"] == runtime._DEFAULT_FORM4_CIKS
+    def fake_between(start, end):
+        days.append((start, end))
+        return [{"cik": "1", "accession": "a", "filed": "x"},
+                {"cik": "2", "accession": "old", "filed": "x"}]
+
+    class FakeConn:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def commit(self): pass
+
+    marked = []
+    monkeypatch.setattr(runtime, "form4_filings_between", fake_between)
+    monkeypatch.setattr("src.db.pg.connect", lambda: FakeConn())
+    monkeypatch.setattr("src.db.pg.seen_among", lambda conn, accs: {"old"})
+    monkeypatch.setattr("src.db.pg.mark_seen", lambda conn, fs: marked.extend(f["accession"] for f in fs))
+    assert runtime._ingest_form4("2026-07-24") == 1
+    assert [f["accession"] for f in calls["filings"]] == ["a"]
+    assert marked == ["a"]
+    from datetime import date
+    assert days == [(date(2026, 7, 19), date(2026, 7, 24))], "five days back, not just the run date"
 
 
 def test_ownership_filings_maps_and_caps(monkeypatch):

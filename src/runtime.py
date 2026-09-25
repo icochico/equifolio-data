@@ -298,7 +298,6 @@ def _ingest_fx(as_of: str) -> int:
 
 # Seed filers used only as a fallback when the EDGAR daily index is empty
 # (weekend/holiday) or unreachable.
-_DEFAULT_FORM4_CIKS = ["0000320193", "0000789019", "0001018724", "0001045810"]
 _DEFAULT_13F_CIKS = ["0001067983", "0001350694", "0001649339", "0001336528"]
 
 
@@ -329,15 +328,71 @@ def _ownership_filings(forms: set[str], as_of: str) -> list[dict]:
     return out
 
 
+#: Days of the EDGAR daily index each Form 4 run reads. The run date's own
+#: index is published that evening, after the job, so reading only that date
+#: found a fraction of the day's filings; and a day the scheduler was down
+#: was lost for good. Five days back reaches over a weekend and heals a missed
+#: run; accessions already ingested are skipped, so the overlap costs no SEC
+#: requests.
+FORM4_LOOKBACK_DAYS = int(os.environ.get("FORM4_LOOKBACK_DAYS", "5"))
+#: Filings fetched per silver part, so a long backfill writes as it goes.
+FORM4_CHUNK = 500
+
+
+def form4_filings_between(start, end) -> list[dict]:
+    """Every Form 4 / 4-A in the EDGAR daily indexes for [start, end]."""
+    from datetime import timedelta
+
+    from src.ingest.daily_index import filings_for
+
+    out: list[dict] = []
+    d = start
+    while d <= end:
+        if d.weekday() < 5:
+            try:
+                for r in filings_for(d, {"4", "4/A"}):
+                    ymd = r["date"]
+                    out.append({"cik": r["cik"], "company": r["company"], "form": r["form"],
+                                "accession": r["accession"],
+                                "filed": f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:8]}"})
+            except Exception as exc:  # noqa: BLE001 - an unpublished index is not an error
+                print(f"[form4] no daily index for {d}: {str(exc)[:80]}", flush=True)
+        d += timedelta(days=1)
+    return out
+
+
+def ingest_form4_window(start, end, as_of: str) -> int:
+    """Ingest the Form 4s filed in [start, end] not already ingested.
+
+    Used by the daily job (a short lookback) and by a backfill (a long one):
+    the same skip-what-we-have rule makes both resumable.
+    """
+    from src.db import pg
+    from src.ingest.form4 import ingest_insider_filings
+
+    filings = form4_filings_between(start, end)
+    rows = 0
+    with pg.connect() as conn:
+        seen = pg.seen_among(conn, [f["accession"] for f in filings])
+        todo = [f for f in filings if f["accession"] not in seen]
+        print(f"[form4] {start}..{end}: {len(filings)} filings, {len(todo)} new", flush=True)
+        for i in range(0, len(todo), FORM4_CHUNK):
+            chunk = todo[i:i + FORM4_CHUNK]
+            rows += ingest_insider_filings(chunk, as_of=as_of)
+            pg.mark_seen(conn, chunk)
+            conn.commit()
+    return rows
+
+
 def _ingest_form4(as_of: str) -> int:
-    from src.ingest.form4 import ingest_insider, ingest_insider_filings
+    from datetime import date, timedelta
+
+    from src.ingest.form4 import ingest_insider
 
     if override := _env_ciks("FORM4_CIKS"):
         return ingest_insider(override, as_of=as_of)
-    filings = _ownership_filings({"4", "4/A"}, as_of)
-    if filings:
-        return ingest_insider_filings(filings, as_of=as_of)
-    return ingest_insider(_DEFAULT_FORM4_CIKS, as_of=as_of)
+    end = date.fromisoformat(as_of)
+    return ingest_form4_window(end - timedelta(days=FORM4_LOOKBACK_DAYS), end, as_of)
 
 
 def _ingest_13f(pg_conn, as_of: str) -> int:

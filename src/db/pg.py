@@ -97,6 +97,15 @@ def seen_accessions(conn, limit: int = 5000) -> set[str]:
         return {r[0] for r in cur.fetchall()}
 
 
+def seen_among(conn, accessions: list[str]) -> set[str]:
+    """Which of `accessions` have already been ingested."""
+    if not accessions:
+        return set()
+    with conn.cursor() as cur:
+        cur.execute("SELECT accession FROM seen_filings WHERE accession = ANY(%s)", (list(accessions),))
+        return {r[0] for r in cur.fetchall()}
+
+
 def mark_seen(conn, filings: list[dict]) -> int:
     """Record accessions as ingested (idempotent)."""
     if not filings:

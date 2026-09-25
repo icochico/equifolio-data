@@ -95,7 +95,13 @@ _SCHEMA = {"symbol": "Utf8", "insider_name": "Utf8", "insider_role": "Utf8",
 def _write_silver(rows: list[dict], root: Path, as_of: str) -> int:
     import polars as pl
 
-    out = root / "silver" / "insider_transactions" / f"dt={as_of}" / "data.parquet"
+    # A part file per call, not one `data.parquet` per day: the real-time
+    # poller and the daily crawl both write today's partition, and a fixed
+    # name let whichever ran last erase the other's rows from silver (the
+    # serving table kept them, a rebuild from silver would not). The loader
+    # reads every parquet file in the partition.
+    import time
+    out = root / "silver" / "insider_transactions" / f"dt={as_of}" / f"part-{time.time_ns()}.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)
     pl.DataFrame(rows, schema={k: getattr(pl, v) for k, v in _SCHEMA.items()}).write_parquet(out)
     return len(rows)

@@ -83,7 +83,7 @@ def test_accession_driven_form4_ingest(tmp_path, monkeypatch):
         [{"cik": "320193", "accession": "0000066740-26-000255", "filed": "2026-07-24"}],
         as_of="2026-07-24", data_dir=str(tmp_path))
     assert n == 1
-    df = pl.read_parquet(tmp_path / "silver" / "insider_transactions" / "dt=2026-07-24" / "data.parquet")
+    df = pl.read_parquet(str(tmp_path / "silver" / "insider_transactions" / "dt=2026-07-24" / "*.parquet"))
     r = df.row(0, named=True)
     assert r["symbol"] == "AAPL" and r["code"] == "S" and r["filed"] == "2026-07-24"
     # exactly one full-submission fetch, no submissions.json/index.json
