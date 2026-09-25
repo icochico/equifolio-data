@@ -404,7 +404,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         best[key] = {**r, "first_filed": first.get(key) or r["filed"]}
 
     dei_fields = {f["field"] for f in gmap if f.get("taxonomy") == "dei"}
-    rows = _rescale_share_counts(list(best.values()))
+    rows = _rescale_share_counts(_rescale_cover_counts(list(best.values())))
     rows = _drop_cover_page_periods(rows, dei_fields)
     return sorted(rows, key=lambda r: (r["field"], r["period_end"]))
 
@@ -436,6 +436,62 @@ def _power_of_thousand_fix(value: float, target: float, tolerance: float) -> flo
     if power != 0 and 1 / tolerance <= fixed / target <= tolerance:
         return fixed
     return None
+
+
+#: How far apart two cover-page counts may be dated and still vouch for each
+#: other's scale.
+_COVER_NEIGHBOUR_DAYS = 400
+#: A cover rescaled to its neighbours must land this close to them. Wider than
+#: the diluted tolerance: a company can double its shares between two covers
+#: (Karyopharm went from 8.7 to 17.1 million in a quarter).
+_COVER_SCALE_TOLERANCE = 3.0
+
+
+def _rescale_cover_counts(rows: list[dict]) -> list[dict]:
+    """Correct cover-page share counts filed at the wrong scale.
+
+    The cover page is usually the reliable count, but not always: Karyopharm's
+    November 2025 10-Q puts 17,050,876,000 shares on it, between covers of 8.7
+    and 18.3 million. The market-cap metric reads the cover count directly, and
+    the diluted-count check below leans on it, so a bad cover spreads.
+
+    A cover is judged against the two covers dated nearest to it, within 400
+    days, and rescaled only when a whole power of a thousand brings it within
+    3x of both. Two, not one: judged against its single neighbour, the correct
+    8.7 million cover was "corrected" to match the broken one beside it.
+
+    Neighbours can be wrong together — AEP's 2010 covers sit either side of a
+    correct 480.8 million — so a rescale must also not move the cover further
+    from a diluted count filed within 120 days. Karyopharm's fix moves toward
+    its diluted count; AEP's would have moved a million times away from it.
+    """
+    idx = [(i, date.fromisoformat(r["period_end"]), r["value"])
+           for i, r in enumerate(rows)
+           if r["field"] == "shares_outstanding" and r["value"] > 0
+           and len(r["period_end"]) == 10]
+    idx.sort(key=lambda t: t[1])
+    diluted = [(date.fromisoformat(r["period_end"]), r["value"]) for r in rows
+               if r["field"] == "shares_diluted" and r["value"] > 0
+               and len(r["period_end"]) == 10]
+    out = list(rows)
+    for pos, (i, when, value) in enumerate(idx):
+        nearest = sorted((abs((d - when).days), v) for j, (_, d, v) in enumerate(idx) if j != pos)
+        neighbours = [v for gap, v in nearest[:2] if gap <= _COVER_NEIGHBOUR_DAYS]
+        if len(neighbours) < 2:
+            continue
+        fixes = [_power_of_thousand_fix(value, n, _COVER_SCALE_TOLERANCE) for n in neighbours]
+        if all(f is not None for f in fixes) and len({round(f) for f in fixes}) == 1:
+            fixed = fixes[0]
+            near = [v for d, v in diluted if abs((d - when).days) <= _SHARE_SCALE_WINDOW_DAYS]
+            if near:
+                dil = min(near, key=lambda v: abs(math.log(v / value)))
+                if abs(math.log(fixed / dil)) > abs(math.log(value / dil)):
+                    continue
+            power = round(math.log10(value / fixed) / 3)
+            scale = f"/{1000 ** power:g}" if power > 0 else f"x{1000 ** -power:g}"
+            out[i] = {**rows[i], "value": fixed,
+                      "tag": f"{rows[i].get('tag', '')} (rescaled {scale})"}
+    return out
 
 
 def _rescale_share_counts(rows: list[dict]) -> list[dict]:
@@ -494,9 +550,13 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
                 # 6.1 billion, and their ratio "confirms" 6,119 shares. A count
                 # the cover page contradicts is not a correction; the cover
                 # page's own rescale is tried instead.
-                if fixed is not None and cover is not None and not (
+                # The EPS may also be too coarse to land within 25% — Karyopharm's
+                # Q1 2026 loss per share implies 18.1 million shares against
+                # 24.7 million weighted — so a count off by a clean power of a
+                # thousand falls back to the cover page as well.
+                if cover is not None and (fixed is None or not (
                     1 / _SHARE_SCALE_TOLERANCE <= fixed / cover <= _SHARE_SCALE_TOLERANCE
-                ):
+                )):
                     fixed = _power_of_thousand_fix(r["value"], cover, _SHARE_SCALE_TOLERANCE)
         elif cover is not None:
             fixed = _power_of_thousand_fix(r["value"], cover, _SHARE_SCALE_TOLERANCE)

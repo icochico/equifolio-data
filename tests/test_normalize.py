@@ -568,3 +568,51 @@ def test_a_rescale_the_cover_page_contradicts_is_not_applied():
     ]
     out = norm._rescale_share_counts(rows)
     assert next(r for r in out if r["field"] == "shares_diluted")["value"] == 6_118_861
+
+
+def test_a_coarse_eps_falls_back_to_the_cover_page():
+    """Karyopharm Q1 2026: 24,715 filed, a loss per share implying 18.1M, and
+    22.7M on the cover. The EPS rescale misses its tolerance; the cover's lands."""
+    rows = _share_rows(24_715, 22_662_943)
+    rows += [
+        {"field": "net_income", "period_end": "2026-06-30", "period_type": "quarterly",
+         "value": -22_392_000.0, "tag": "NetIncomeLoss"},
+        {"field": "eps_diluted", "period_end": "2026-06-30", "period_type": "quarterly",
+         "value": -1.24, "tag": "EarningsPerShareDiluted"},
+    ]
+    out = norm._rescale_share_counts(rows)
+    assert next(r for r in out if r["field"] == "shares_diluted")["value"] == 24_715_000
+
+
+def _cover(end: str, value: float) -> dict:
+    return {"field": "shares_outstanding", "period_end": end, "period_type": "quarterly",
+            "value": value, "tag": "EntityCommonStockSharesOutstanding"}
+
+
+def test_a_cover_count_out_of_scale_with_its_neighbours_is_rescaled():
+    """Karyopharm: 8.7M, then 17,050,876,000, then 18.3M."""
+    rows = [_cover("2025-08-06", 8_671_278), _cover("2025-10-30", 17_050_876_000),
+            _cover("2026-02-05", 18_343_968)]
+    out = norm._rescale_cover_counts(rows)
+    assert out[1]["value"] == 17_050_876
+    assert "rescaled /1000" in out[1]["tag"]
+    assert out[0]["value"] == 8_671_278 and out[2]["value"] == 18_343_968
+
+
+def test_a_real_jump_in_cover_counts_is_left_alone():
+    """A 10-for-1 split or a large issuance is not a power-of-a-thousand slip."""
+    rows = [_cover("2025-08-06", 10_000_000), _cover("2025-10-30", 100_000_000),
+            _cover("2026-02-05", 100_500_000)]
+    out = norm._rescale_cover_counts(rows)
+    assert [r["value"] for r in out] == [10_000_000, 100_000_000, 100_500_000]
+
+
+def test_a_cover_rescale_that_moves_away_from_the_diluted_count_is_refused():
+    """AEP 2010: both neighbouring covers are the broken ones. The diluted count
+    beside the middle cover says it is right, so it is left alone."""
+    rows = [_cover("2010-08-01", 480_000_000_000_000), _cover("2010-12-31", 480_807_156),
+            _cover("2011-02-01", 481_000_000_000_000),
+            {"field": "shares_diluted", "period_end": "2010-12-31", "period_type": "annual",
+             "value": 479_601_442.0, "tag": "WeightedAverageNumberOfDilutedSharesOutstanding"}]
+    out = norm._rescale_cover_counts(rows)
+    assert out[1]["value"] == 480_807_156
