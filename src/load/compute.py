@@ -21,8 +21,10 @@ metrics materialize once eod_bars is populated by an equity price feed.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
+import time
 
 _ENGINE = os.path.join(os.path.dirname(__file__), "..", "..", "metrics", "engine")
 sys.path.insert(0, _ENGINE)
@@ -533,9 +535,68 @@ def _release_memory(client) -> None:
             pass
 
 
+#: One materialisation at a time, across every process that runs one.
+_LOCK_KEY = "findata:compute"
+#: Longer than any run takes, so a crashed holder's lock expires on its own.
+_LOCK_TTL_S = 4 * 3600
+
+
+@contextlib.contextmanager
+def _exclusive(what: str):
+    """Hold the cross-process compute lock for the length of a run.
+
+    A run points `facts_wide`, `prices` and `financials_q` at the symbols of
+    the batch it is on. Those are shared, global views, so two runs at once
+    redefine them under each other: a batch computes from another run's
+    companies, or finds a view mid-replacement. The scheduler runs its own jobs
+    one at a time, but a manual `compute-metrics` beside it was not serialised
+    with anything — on 2026-09-25 the five-minute real-time job re-pointed the
+    views in the middle of a full rebuild and `revenue_stability` failed for
+    the whole universe. Redis is shared by the scheduler container and host
+    runs; without it (tests, a bare checkout) there is nothing to serialise
+    against and the lock is skipped.
+    """
+    lock = None
+    url = os.environ.get("REDIS_URL")
+    if url:
+        try:
+            import redis
+
+            client = redis.from_url(url, socket_timeout=10, socket_connect_timeout=2)
+            client.ping()
+            lock = client.lock(_LOCK_KEY, timeout=_LOCK_TTL_S, blocking_timeout=_LOCK_TTL_S)
+        except Exception:  # noqa: BLE001 - no Redis: nothing shared to guard
+            lock = None
+    if lock is None:
+        yield
+        return
+    t0 = time.monotonic()
+    if not lock.acquire(blocking=False):
+        print(f"[compute] {what}: waiting for another run to finish", flush=True)
+        if not lock.acquire():
+            raise RuntimeError(f"{what}: compute lock still held after {_LOCK_TTL_S}s")
+        print(f"[compute] {what}: lock acquired after {time.monotonic() - t0:.0f}s", flush=True)
+    try:
+        yield
+    finally:
+        try:
+            lock.release()
+        except Exception:  # noqa: BLE001 - expired locks release themselves
+            pass
+
+
 def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
                 *, symbols=None, metrics=None, batch_size: int = 400,
                 metrics_per_insert: int = 25) -> int:
+    """(Re)compute metrics + scores into metric_values. See `_materialize`."""
+    with _exclusive("metrics"):
+        return _materialize(client, reg, as_of, symbols=symbols, metrics=metrics,
+                            batch_size=batch_size, metrics_per_insert=metrics_per_insert)
+
+
+def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
+                 *, symbols=None, metrics=None, batch_size: int = 400,
+                 metrics_per_insert: int = 25) -> int:
     """(Re)compute metrics + scores into metric_values.
 
     Scope, narrowest first:
@@ -708,6 +769,16 @@ def materialize_price_analytics(client, reg: R.Registry | None = None,
                                 symbols=None, batch_size: int = 120,
                                 metrics_per_insert: int = 3,
                                 years: int | None = None) -> dict:
+    """The daily price family into `price_analytics`. See `_materialize_price_analytics`."""
+    with _exclusive("price-analytics"):
+        return _materialize_price_analytics(client, reg, symbols=symbols, batch_size=batch_size,
+                                            metrics_per_insert=metrics_per_insert, years=years)
+
+
+def _materialize_price_analytics(client, reg: R.Registry | None = None,
+                                 symbols=None, batch_size: int = 120,
+                                 metrics_per_insert: int = 3,
+                                 years: int | None = None) -> dict:
     """Compute the daily price family from `eod_bars` into `price_analytics`.
 
     Deliberately separate from `materialize`: it pins the price source to
