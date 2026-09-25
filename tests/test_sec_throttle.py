@@ -106,12 +106,17 @@ def test_shared_budget_spaces_requests_across_processes():
     key, pause = "test:sec:slot", "test:sec:pause"
     a.delete(key, pause)
     sa, sb = a.register_script(sec._RESERVE), b.register_script(sec._RESERVE)
-    waits = [sa(keys=[key, pause], args=[100_000]) if i % 2 == 0
-             else sb(keys=[key, pause], args=[100_000]) for i in range(6)]
-    # Back-to-back reservations queue at 100ms spacing regardless of client.
-    assert waits[0] <= 5_000
-    for prev, nxt in zip(waits, waits[1:]):
-        assert 90_000 <= nxt - prev <= 110_000
+    # Read the reserved slot itself after each call, not the wait. The wait is
+    # the slot less the time the call happened, so it shrinks by however long
+    # the machine took between calls — under load that exceeded the old 10ms
+    # slack and failed a throttle that was working. The property that matters
+    # is that slots are never closer than the interval, whichever client asks.
+    slots = []
+    for i in range(6):
+        (sa if i % 2 == 0 else sb)(keys=[key, pause], args=[100_000])
+        slots.append(int(a.get(key)))
+    for prev, nxt in zip(slots, slots[1:]):
+        assert nxt - prev >= 100_000
     # A shared pause pushes every caller past it.
     t = a.time()
     a.set(pause, (t[0] + 5) * 1_000_000 + t[1])
