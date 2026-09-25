@@ -141,3 +141,18 @@ def test_both_derived_sources_are_redistributable():
 
     assert {SOURCE_13F, SOURCE_NPORT} <= set(DERIVED_SOURCES)
     assert {SOURCE_13F, SOURCE_NPORT} <= set(redistributable_providers())
+
+
+def test_a_fails_to_deliver_price_is_the_prior_trading_days_close():
+    """Settled Monday 3 Aug: the price printed is Friday 31 July's close."""
+    import polars as pl
+
+    from src.transform.price_marks import SOURCE_FTD, ftd_marks
+    df = pl.DataFrame({"symbol": ["TTAM", "TTAM", "TTAM", "X"],
+                       "settlement_date": ["2026-08-03", "2026-08-03", "2026-08-05", "2026-08-05"],
+                       "price": [15.48, 15.50, 15.9, 0.0]})
+    out = ftd_marks(df).sort("dt")
+    # July's last mark and August's (also the newest)
+    assert out["dt"].cast(pl.Utf8).to_list() == ["2026-07-31", "2026-08-04"]
+    assert out["close"].to_list()[0] == 15.49
+    assert set(out["source"]) == {SOURCE_FTD}

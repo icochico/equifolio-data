@@ -48,6 +48,54 @@ MAX_SPREAD = 0.01
 #: of the series on identical arithmetic.
 SOURCE_13F = "sec_13f"
 SOURCE_NPORT = "sec_nport"
+#: The SEC fails-to-deliver file prints the prior trading day's close for every
+#: security with fails outstanding — most listed stocks, several times a month.
+#: Public domain like the others, and far denser: with only quarter ends,
+#: every market value findata served was up to three months old, and a
+#: company listed since the last quarter end (Cerebras, SpaceX) had none.
+SOURCE_FTD = "sec_ftd"
+#: Which source wins when two mark the same day: many filers over few.
+_SOURCE_RANK = {SOURCE_13F: 0, SOURCE_NPORT: 1, SOURCE_FTD: 2}
+
+
+def ftd_marks(df):
+    """Closing prices from fails-to-deliver rows: one per symbol and day.
+
+    PRICE is the close of the trading day BEFORE the settlement date (checked
+    against vendor closes in both the T+2 and T+1 eras), so the mark is dated
+    the prior weekday. Several CUSIPs can share a symbol and day; their median
+    is taken. Non-positive prices are placeholders, not prices.
+    """
+    import polars as pl
+
+    d = pl.col("settlement_date").str.to_date(strict=False)
+    prior = (pl.when(d.dt.weekday() == 1).then(d - pl.duration(days=3))
+             .otherwise(d - pl.duration(days=1)))
+    daily = (
+        df.filter((pl.col("price") > 0) & (pl.col("symbol") != ""))
+        .with_columns(prior.alias("dt"))
+        .drop_nulls("dt")
+        .group_by(["symbol", "dt"])
+        .agg(pl.col("price").median().alias("close"), pl.len().cast(pl.UInt32).alias("filers"))
+    )
+    # One mark a month — the last — plus the newest. The valuation metrics are
+    # computed at every mark, and a mark every few days turned 26,000 market
+    # values into millions for no gain: a month-end series and today's value
+    # are what is read.
+    # Months only for the last two years: before that the quarterly 13F
+    # series is history enough, and ten years of monthly marks would put
+    # millions of rows into every valuation metric.
+    horizon = daily.select(pl.col("dt").max()).item()
+    cutoff = horizon.replace(year=horizon.year - 2) if horizon else None
+    last_of_month = (
+        daily.filter(pl.col("dt") >= cutoff) if cutoff else daily
+    ).with_columns(pl.col("dt").dt.truncate("1mo").alias("_m")).sort("dt").group_by(["symbol", "_m"]).last().drop("_m")
+    newest = daily.sort("dt").group_by("symbol").last()
+    return (
+        pl.concat([last_of_month, newest]).unique(subset=["symbol", "dt"])
+        .with_columns(pl.lit(0.0).alias("spread"), pl.lit(SOURCE_FTD).alias("source"))
+        .select(["symbol", "dt", "close", "filers", "spread", "source"])
+    )
 
 
 def derive_marks(df, min_filers: int = MIN_FILERS, max_spread: float = MAX_SPREAD,
@@ -120,14 +168,25 @@ def build(data_dir: str | None = None, as_of: str | None = None,
               .filter(pl.col("symbol") != "").collect(),
             min_filers=min_filers, source=SOURCE_NPORT))
 
+    fails = sorted(glob.glob(os.path.join(data_dir, "silver", "ftd", "dt=*", "*.parquet")))
+    if fails:
+        frames.append(ftd_marks(
+            pl.scan_parquet(fails).select(["symbol", "settlement_date", "price"]).collect()))
+
     if not frames:
         return 0
-    marks = pl.concat(frames)
-    # A quarter end is reported by both. 13F wins there — thousands of filers
-    # against dozens of funds — and N-PORT supplies the months between.
+    frames = [f.with_columns(pl.col("dt").cast(pl.Date), pl.col("filers").cast(pl.UInt32),
+                             pl.col("close").cast(pl.Float64), pl.col("spread").cast(pl.Float64))
+              for f in frames]
+    marks = pl.concat(frames, how="diagonal_relaxed")
+    # A day marked by several sources keeps the one with the most observers:
+    # 13F (thousands of filers), then N-PORT (dozens of funds), then the
+    # fails file, which supplies the days between.
     marks = (
-        marks.sort("source")               # sec_13f sorts before sec_nport
+        marks.with_columns(pl.col("source").replace_strict(_SOURCE_RANK, default=9).alias("_rank"))
+        .sort(["symbol", "dt", "_rank"])
         .unique(subset=["symbol", "dt"], keep="first")
+        .drop("_rank")
         .sort(["symbol", "dt"])
     )
 
