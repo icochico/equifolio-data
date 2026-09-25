@@ -648,6 +648,13 @@ def peer_identity(symbol: str) -> tuple[str, dict]:
 #: same scale.
 _SIZE_BAND_LOG = 2.303
 
+#: Beyond this — a hundred times either way — a shared industry code stops
+#: making two companies comparable. Apple's exact code, 3571, holds One Stop
+#: Systems, Zepp and Socket Mobile at a few hundred million dollars; JPMorgan's
+#: 6021 holds community banks. They outranked every same-sector company of
+#: Apple's or JPMorgan's scale, because industry beat sector absolutely.
+_FAR_SIZE_LOG = 4.605
+
 
 def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
     """Comparable companies: same SIC industry, nearest in size.
@@ -749,14 +756,19 @@ def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
         # Within an order of magnitude on market cap. Turtle Beach shares
         # Lumentum's exact SIC code at 0.3% of its size, and a $0.2bn company
         # does not price like a $67bn one whatever the code says.
-        f"         if(abs(log(c.mcap) - log((SELECT mcap FROM my_cap))) "
-        f"            <= {_SIZE_BAND_LOG}, 0, 1) AS size_tier, "
-        # Industry beats sector absolutely; inside a real industry match, being
-        # the right SIZE beats being the exact code. So a same-group company of
-        # comparable scale (Ciena) outranks a same-code microcap (Turtle Beach),
-        # while a merely same-sector name never outranks either.
-        "         if(sic_code_tier <= 1, size_tier * 2 + sic_code_tier, "
-        "            4 + size_tier) AS sic_tier "
+        f"         multiIf(abs(log(c.mcap) - log((SELECT mcap FROM my_cap))) "
+        f"            <= {_SIZE_BAND_LOG}, 0, "
+        f"            abs(log(c.mcap) - log((SELECT mcap FROM my_cap))) "
+        f"            <= {_FAR_SIZE_LOG}, 1, 2) AS size_tier, "
+        # Inside a real industry match, being the right SIZE beats being the
+        # exact code, so a same-group company of comparable scale (Ciena)
+        # outranks a same-code microcap (Turtle Beach). Industry beats sector
+        # down to a hundredfold size gap; past that, a same-sector company of
+        # comparable scale ranks first, and the industry match is a filler.
+        "         multiIf(sic_code_tier <= 1 AND size_tier <= 1, size_tier * 2 + sic_code_tier, "
+        "                 sic_code_tier > 1 AND size_tier = 0, 4, "
+        "                 sic_code_tier <= 1, 5 + sic_code_tier, "
+        "                 6 + size_tier) AS sic_tier "
         "  FROM company_profiles AS p "
         "  INNER JOIN caps AS c ON c.symbol = p.symbol "
         "  LEFT JOIN gms AS g ON g.symbol = p.symbol "

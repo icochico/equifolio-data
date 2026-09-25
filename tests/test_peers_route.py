@@ -121,8 +121,23 @@ def test_an_industry_group_outranks_a_bare_sector_match():
     # The middle tier admits the three-digit group...
     assert "substring(p.sic, 1, 3) " in sql
     assert "= substring((SELECT sic FROM me), 1, 3), 1," in sql
-    # ...and a sector-only match can never outrank either industry tier.
-    assert "4 + size_tier) AS sic_tier" in sql
+    # ...and a sector-only match outranks neither industry tier while the
+    # industry peer is within a hundredfold of the subject's size.
+    assert "sic_code_tier > 1 AND size_tier = 0, 4," in sql
+
+
+def test_a_hundredfold_size_gap_drops_an_industry_match_below_the_sector():
+    """Apple's exact code, 3571, holds One Stop Systems and Zepp at a few
+    hundred million dollars, and JPMorgan's 6021 holds community banks. Ranked
+    ahead of every same-sector company of comparable scale, they filled the
+    peer lists of the two largest companies in their industries.
+    """
+    sql, _ = queries.peers("AAPL")
+    assert f"<= {queries._FAR_SIZE_LOG}, 1, 2) AS size_tier" in sql
+    # Industry within 100x ranks first; comparable-size sector next (4); an
+    # industry match beyond 100x only after that (5, 6).
+    assert "sic_code_tier <= 1 AND size_tier <= 1, size_tier * 2 + sic_code_tier" in sql
+    assert "sic_code_tier <= 1, 5 + sic_code_tier" in sql
 
 
 def test_size_outranks_code_exactness_inside_an_industry():
