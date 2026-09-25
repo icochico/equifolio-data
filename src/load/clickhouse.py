@@ -69,11 +69,15 @@ def _coerce(ch_type: str):
         def conv(v):
             if v is None or isinstance(v, datetime):
                 return v
+            if not str(v).strip():
+                return None  # a blank field is a missing one, not a bad one
             return datetime.fromisoformat(str(v).replace("Z", "").strip())
     elif inner.startswith("Date"):
         def conv(v):
             if v is None or isinstance(v, date):
                 return v
+            if not str(v).strip():
+                return None
             return date.fromisoformat(str(v)[:10])
     else:
         def conv(v):
