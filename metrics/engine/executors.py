@@ -416,6 +416,11 @@ _VAL_FROM = (
     "    LIMIT 1 BY symbol, filed\n"
     ") AS f\n"
     "  ON p.symbol = f.symbol AND p.dt >= f.filed\n"
+    "ASOF LEFT JOIN (\n"
+    "    SELECT symbol, known, max(shares) AS shares FROM cover_shares\n"
+    "    GROUP BY symbol, known\n"
+    ") AS c\n"
+    "  ON p.symbol = c.symbol AND p.dt >= c.known\n"
     "LEFT JOIN (\n"
     "    SELECT symbol AS adr_symbol, argMax(ratio, ingested_at) AS ratio\n"
     "    FROM adr_ratios GROUP BY symbol\n"
@@ -426,7 +431,17 @@ _VAL_FROM = (
 # shares, Banco de Chile's two hundred, whose P/E read in the thousands. No row
 # (the LEFT JOIN's 0) is ratio 1, as before the table existed.
 _R = "if(r.ratio > 0, r.ratio, 1)"
-_MC = f"(p.close * f.shares_outstanding / {_R})"  # market cap
+# Shares for market value: the larger of the snapshot's diluted count and the
+# latest cover-page count filed by that date. The cover is the current count,
+# where the diluted figure is last quarter's weighted average — Karyopharm's
+# doubled share count showed up a quarter late. But a cover can list one class
+# of several (Mastercard, CME, Interactive Brokers) or a placeholder (1 share
+# for FOX), and then it is far BELOW the real count. The larger of the two
+# takes the cover when issuance raised it and ignores it when it is partial;
+# after buybacks the two sit within a percent of each other. A missing cover
+# joins as 0, which leaves the diluted count.
+_SH = "greatest(f.shares_outstanding, c.shares)"
+_MC = f"(p.close * {_SH} / {_R})"  # market cap
 _EV = f"({_MC} + f.net_debt)"                   # enterprise value
 
 

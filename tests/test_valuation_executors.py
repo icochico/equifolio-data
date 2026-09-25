@@ -34,7 +34,7 @@ def test_pe_guards_negative_earnings() -> None:
 
 
 def test_ev_uses_market_cap_plus_net_debt() -> None:
-    assert f"(p.close * f.shares_outstanding / {R}) + f.net_debt" in E.render("enterprise_value")
+    assert f"(p.close * greatest(f.shares_outstanding, c.shares) / {R}) + f.net_debt" in E.render("enterprise_value")
 
 
 def test_valuation_puts_price_and_fundamentals_on_one_security() -> None:

@@ -389,6 +389,23 @@ def build_valuation_grid(client) -> None:
     client.command(f"CREATE OR REPLACE VIEW prices AS {_prices_sql(None)}")
     client.command("CREATE OR REPLACE VIEW fundamentals_snapshot AS "
                    + _fundamentals_snapshot_sql())
+    client.command("CREATE OR REPLACE VIEW cover_shares AS " + _COVER_SHARES_SQL)
+
+
+#: Every cover-page share count, visible from the day it was first filed.
+#:
+#: The snapshot's count is the quarter's weighted diluted average, and only a
+#: 10-Q adds a quarterly snapshot — so between a 10-K and the next 10-Q the
+#: market value kept dividing by the Q3 average, and a weighted average trails
+#: any issuance. Karyopharm went from 8.7 to 18.3 million shares; its market
+#: cap read $48m against $102m on its own February cover.
+_COVER_SHARES_SQL = (
+    # `known`, not `filed`: aliasing to a column the other aggregate reads
+    # makes ClickHouse see an aggregate inside an aggregate.
+    "SELECT symbol, min(first_filed) AS known, argMax(value, filed) AS shares\n"
+    "FROM financials_std WHERE field = 'shares_outstanding' AND value > 0\n"
+    "GROUP BY symbol, period_end"
+)
 
 
 def _metric_select(mid: str, reg: R.Registry, producer: str, as_of: str) -> str | None:
