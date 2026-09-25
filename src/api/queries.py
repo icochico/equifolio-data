@@ -669,6 +669,11 @@ def peer_identity(symbol: str) -> tuple[str, dict]:
 #: same scale.
 _SIZE_BAND_LOG = 2.303
 
+#: How the SEC fails file describes an exchange-traded note or a listed debt
+#: security: UBS "ETRACS", Barclays "iPath", "ETN", "NOTE DUE". Word-bounded,
+#: so UiPath is not an iPath note.
+_NOTE_PATTERN = r"(ETRACS|\\bETNS?\\b|\\bIPATH\\b|EXCHANGE TRADED N|\\bNOTES?\\b)"
+
 #: Beyond this — a hundred times either way — a shared industry code stops
 #: making two companies comparable. Apple's exact code, 3571, holds One Stop
 #: Systems, Zepp and Socket Mobile at a few hundred million dollars; JPMorgan's
@@ -794,6 +799,13 @@ def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
         "  INNER JOIN caps AS c ON c.symbol = p.symbol "
         "  LEFT JOIN gms AS g ON g.symbol = p.symbol "
         "  WHERE p.symbol != {symbol:String} "
+        # Not a note. A bank registers its exchange-traded notes under its own
+        # CIK, so UBS AG's ETRACS notes carry the bank's SIC code and market
+        # value and ranked as JPMorgan peers (UCIB). The symbol master has no
+        # security type, but the SEC fails file describes each security.
+        f"    AND p.symbol NOT IN (SELECT DISTINCT symbol FROM fails_to_deliver "
+        f"      WHERE settlement_date >= today() - 730 "
+        f"        AND match(upper(description), '{_NOTE_PATTERN}')) "
         "    AND c.mcap > 0 "
         "    AND (p.cik = 0 OR p.cik != (SELECT cik FROM me)) "
         "    AND ((p.sic != '' AND p.sic = (SELECT sic FROM me)) "

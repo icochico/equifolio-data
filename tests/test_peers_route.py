@@ -152,3 +152,17 @@ def test_size_outranks_code_exactness_inside_an_industry():
         "inside a real industry match, scale must outrank code exactness"
     )
     assert "abs(log(c.mcap) - log((SELECT mcap FROM my_cap)))" in sql
+
+
+def test_an_exchange_traded_note_is_not_a_peer():
+    """UBS AG's ETRACS notes share the bank's CIK, SIC and market value; UCIB
+    ranked as a JPMorgan peer. UiPath must not match iPath."""
+    import re
+
+    sql, _ = queries.peers("JPM")
+    assert "NOT IN (SELECT DISTINCT symbol FROM fails_to_deliver" in sql
+    pattern = queries._NOTE_PATTERN.replace("\\\\", "\\")
+    assert re.search(pattern, "UBS AG LONDON BRETRACS UBS BLO")
+    assert re.search(pattern, "BARCLAYS BK PLC IPATH ETN LKD")
+    assert not re.search(pattern, "UIPATH INC CL A")
+    assert not re.search(pattern, "JPMORGAN CHASE & CO COM STK")

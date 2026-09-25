@@ -40,8 +40,19 @@ from src.ingest.company_narrative import strip_html
 SILVER_COLUMNS = ("symbol", "cik", "ratio", "basis", "evidence", "accession",
                   "filed", "fetched_at")
 
-#: Annual reports a foreign private issuer files. A 10-K filer has no ADS.
-ANNUAL_FORMS = ("20-F", "40-F")
+#: Periodic reports whose cover page lists the registered securities, the ADS
+#: among them. Not only a foreign private issuer's 20-F or 40-F: a foreign
+#: company can lose that status and file 10-Ks and 10-Qs while its ADS stays
+#: listed. DBV Technologies did, and reading only 20-Fs kept its 2020 ratio of
+#: one-half an ordinary share per ADS against a current five — a $10bn market
+#: cap for a company worth about one.
+PERIODIC_FORMS = ("20-F", "40-F", "10-K", "10-Q")
+
+
+def latest_report(recent: dict) -> int | None:
+    """Index of the newest periodic report in a submissions `recent` block
+    (which runs newest first), or None when there is none."""
+    return next((i for i, f in enumerate(recent.get("form", [])) if f in PERIODIC_FORMS), None)
 
 #: US exchanges. A ratio describes the listed depositary share; an OTC line for
 #: the same company (TSMWF) trades the ordinary share itself.
@@ -255,9 +266,9 @@ class AdrRatioScraper(BaseScraper):
         out = bdir / f"{cik}.txt"
         try:
             r = sec.submissions(str(cik)).get("filings", {}).get("recent", {})
-            idx = next((i for i, f in enumerate(r.get("form", [])) if f in ANNUAL_FORMS), None)
+            idx = latest_report(r)
             if idx is None:
-                _write(out, "")  # a 10-K filer: nothing to read
+                _write(out, "")  # no periodic report: nothing to read
                 return True
             accession, doc = r["accessionNumber"][idx], r["primaryDocument"][idx]
             raw = sec.get_text(sec.doc_url(str(cik), accession, doc))

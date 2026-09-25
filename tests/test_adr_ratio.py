@@ -2,6 +2,7 @@
 real filing; the expected ratio is that depositary's published ratio."""
 import pytest
 
+from src.ingest import adr_ratio
 from src.ingest.adr_ratio import extract_ratio, is_foreign, listed_tickers
 
 COVER_PAD = "x " * 20_000  # pushes a statement past the cover window
@@ -102,3 +103,11 @@ def test_cover_is_found_by_its_12b_table_not_its_position():
             "Depositary Shares, each representing 2.5 ordinary shares TKC. " + COVER_PAD
             + "ADSs represent five of our ordinary shares. ADSs represent five of our ordinary shares.")
     assert extract_ratio(text)[:2] == (2.5, "cover")
+
+
+def test_the_newest_periodic_report_is_read_whatever_its_form():
+    """DBV Technologies moved from 20-F to 10-K/10-Q; its 2020 20-F said half an
+    ordinary share per ADS, its 2026 10-Q says five."""
+    recent = {"form": ["8-K", "10-Q", "8-K", "10-K", "20-F"]}
+    assert adr_ratio.latest_report(recent) == 1
+    assert adr_ratio.latest_report({"form": ["8-K", "6-K"]}) is None
