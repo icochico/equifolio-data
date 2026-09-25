@@ -476,20 +476,30 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
             continue
         facts = by_period.get((r["period_end"], r["period_type"]), {})
         ni, eps = facts.get("net_income"), facts.get("eps_diluted")
+        cover = None
+        try:
+            end = date.fromisoformat(r["period_end"])
+            gap, nearest = min((abs((d - end).days), v) for d, v in covers) if covers else (None, None)
+            if gap is not None and gap <= _SHARE_SCALE_WINDOW_DAYS:
+                cover = nearest
+        except ValueError:
+            pass
         fixed = None
         if ni and eps and abs(eps) >= _MIN_EPS_FOR_SCALE and ni / eps > 0:
             implied = ni / eps
             if not 0.5 <= r["value"] / implied <= 2.0:
                 fixed = _power_of_thousand_fix(r["value"], implied, _EPS_SCALE_TOLERANCE)
-        elif covers:
-            try:
-                end = date.fromisoformat(r["period_end"])
-            except ValueError:
-                end = None
-            if end is not None:
-                gap, cover = min((abs((d - end).days), v) for d, v in covers)
-                if gap <= _SHARE_SCALE_WINDOW_DAYS:
+                # Net income can be mis-scaled in the same filing: Landmark
+                # Bancorp's 2025 10-K has it at 18,775 and the share count at
+                # 6.1 billion, and their ratio "confirms" 6,119 shares. A count
+                # the cover page contradicts is not a correction; the cover
+                # page's own rescale is tried instead.
+                if fixed is not None and cover is not None and not (
+                    1 / _SHARE_SCALE_TOLERANCE <= fixed / cover <= _SHARE_SCALE_TOLERANCE
+                ):
                     fixed = _power_of_thousand_fix(r["value"], cover, _SHARE_SCALE_TOLERANCE)
+        elif cover is not None:
+            fixed = _power_of_thousand_fix(r["value"], cover, _SHARE_SCALE_TOLERANCE)
         if fixed is None:
             out.append(r)
             continue

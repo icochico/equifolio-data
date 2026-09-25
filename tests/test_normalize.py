@@ -553,3 +553,18 @@ def test_eps_confirms_a_count_filed_in_thousands():
     ]
     out = norm._rescale_share_counts(rows)
     assert next(r for r in out if r["field"] == "shares_diluted")["value"] == 292_183_000
+
+
+def test_a_rescale_the_cover_page_contradicts_is_not_applied():
+    """Landmark's 2025 10-K: net income 18,775 (thousands, unscaled) and
+    6,118,861,000 diluted shares (scaled twice). Their ratio implies 6,119
+    shares; the cover page says 6.1 million, and that is the fix taken."""
+    rows = _share_rows(6_118_861_000, 6_098_324)
+    rows += [
+        {"field": "net_income", "period_end": "2026-06-30", "period_type": "quarterly",
+         "value": 18_775.0, "tag": "NetIncomeLoss"},
+        {"field": "eps_diluted", "period_end": "2026-06-30", "period_type": "quarterly",
+         "value": 3.07, "tag": "EarningsPerShareDiluted"},
+    ]
+    out = norm._rescale_share_counts(rows)
+    assert next(r for r in out if r["field"] == "shares_diluted")["value"] == 6_118_861
