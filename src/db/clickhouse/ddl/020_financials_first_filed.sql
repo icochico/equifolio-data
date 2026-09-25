@@ -1,0 +1,14 @@
+-- When a period's figure first became public, beside the restated value.
+--
+-- The normaliser keeps the latest-filed value per period, so `filed` is the
+-- date of the last restatement — a median 404 days after the period ended,
+-- because every 10-Q and 10-K repeats prior periods as comparatives. It could
+-- not say when a number was first known, which is what a point-in-time read
+-- needs: a backtest had to assume a filing lag, and the valuation snapshot's
+-- `min(filed)` worked only for periods whose older versions happened to
+-- survive from earlier incremental loads (18% of revenue periods).
+--
+-- companyfacts carries every version of every fact with its filing date, so
+-- the earliest is recorded at normalisation. Existing rows default to `filed`
+-- until they are re-normalised.
+ALTER TABLE financials_std ADD COLUMN IF NOT EXISTS first_filed Date DEFAULT filed;

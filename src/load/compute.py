@@ -276,12 +276,14 @@ def _quarterly_snapshot_sql() -> str:
         # for a $144.6bn company. That bad size band is why Salesforce was
         # excluded from its peer set, being a decade away by market value.
         #
-        # `min(filed)` is when the period first became public, which is what
-        # point-in-time visibility actually means. Values stay `argMax(value,
+        # `min(first_filed)` is when the period first became public, which is
+        # what point-in-time visibility actually means. `first_filed` is set at
+        # normalisation from every version companyfacts holds; `min(filed)`
+        # only worked where older versions survived earlier loads. Values stay `argMax(value,
         # filed)` — the restated figures — because a split restatement expresses
         # the same fact in current units and must match the price's basis.
         "        SELECT symbol, period_end, field, argMax(value, filed) AS v, "
-        "min(filed) AS field_filed\n"
+        "min(first_filed) AS field_filed\n"
         "        FROM financials_std WHERE period_type = 'quarterly'\n"
         "        GROUP BY symbol, period_end, field\n"
         "    )\n"
@@ -333,7 +335,7 @@ def _annual_snapshot_sql(capable_sql: str) -> str:
         f"{a_cols},\n{_COVER_COL}\n"
         "    FROM (\n"
         "        SELECT symbol, period_end, field, argMax(value, filed) AS v, "
-        "min(filed) AS field_filed\n"
+        "min(first_filed) AS field_filed\n"
         "        FROM financials_std WHERE period_type = 'annual'\n"
         f"          AND symbol NOT IN ({capable_sql})\n"
         "        GROUP BY symbol, period_end, field\n"

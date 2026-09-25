@@ -30,7 +30,8 @@ FACTS = {
 
 _DDL = [
     "CREATE TABLE financials_std (symbol String, period_end Date, period_type String, "
-    "field String, value Float64, filed Date) ENGINE=MergeTree ORDER BY (symbol, period_end, field, filed)",
+    "field String, value Float64, filed Date, first_filed Date DEFAULT filed) "
+    "ENGINE=MergeTree ORDER BY (symbol, period_end, field, filed)",
     "CREATE TABLE eod_bars (symbol String, dt Date, close Float64, adj_close Float64, "
     "high Float64, low Float64, volume Float64) ENGINE=MergeTree ORDER BY (symbol, dt)",
     # The default price relation for metrics: 13F-derived quarter-end marks, the
@@ -83,7 +84,7 @@ def test_materialize_produces_metrics_and_scores():
     sess = chs.Session()
     for ddl in _DDL:
         sess.query(ddl)
-    sess.query("INSERT INTO financials_std VALUES " + _fixture_rows())
+    sess.query("INSERT INTO financials_std (symbol, period_end, period_type, field, value, filed) VALUES " + _fixture_rows())
     # 13F fixture: H1 holds AAA in Q2 then exits (closed); H3 holds AAA through
     # both quarters; H2 holds BBB in Q3.
     #
@@ -192,7 +193,7 @@ def test_missing_fact_is_null_not_zero():
                          ("net_income", 100), ("total_assets", 5000),
                          ("stockholders_equity", 2000)):
             vals.append(f"('ZZZ','{q}','quarterly','{field}',{v},'{q}')")
-    sess.query("INSERT INTO financials_std VALUES " + ",".join(vals))
+    sess.query("INSERT INTO financials_std (symbol, period_end, period_type, field, value, filed) VALUES " + ",".join(vals))
     compute.materialize(_Client(sess))
 
     def q(sql: str) -> str:
@@ -215,7 +216,7 @@ def test_batching_and_incremental_refresh():
     sess = chs.Session()
     for ddl in _DDL:
         sess.query(ddl)
-    sess.query("INSERT INTO financials_std VALUES " + _fixture_rows())
+    sess.query("INSERT INTO financials_std (symbol, period_end, period_type, field, value, filed) VALUES " + _fixture_rows())
     c = _Client(sess)
 
     def nm(sym: str) -> float:
@@ -228,7 +229,7 @@ def test_batching_and_incremental_refresh():
     assert nm("AAA") == 20.0 and nm("BBB") == 5.0
 
     # restate AAA's latest net income; refresh ONLY AAA (incremental)
-    sess.query("INSERT INTO financials_std VALUES "
+    sess.query("INSERT INTO financials_std (symbol, period_end, period_type, field, value, filed) VALUES "
                "('AAA','2025-12-31','quarterly','net_income',400,'2026-02-01')")
     compute.materialize(c, symbols=["AAA"])
     assert nm("AAA") == 40.0    # 400/1000 -> updated
@@ -399,7 +400,7 @@ def test_annual_only_filers_get_a_snapshot_from_their_filed_years():
     assert "(revenue) AS ttm_revenue" in sql, "the filed year is used as-is, not summed"
     assert f"net_income / {compute._SHARES}" in sql
     assert "OVER w4" not in sql, "no window: nothing is summed on this path"
-    assert "min(filed)" in sql, "visibility keys on the original filing date"
+    assert "min(first_filed)" in sql, "visibility keys on the original filing date"
 
 
 def test_paths_are_disjoint_and_routed_by_whether_quarters_yield_a_ttm():

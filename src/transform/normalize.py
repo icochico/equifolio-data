@@ -390,6 +390,19 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     # The fourth quarter, which a 10-K never reports separately. Added only
     # where three quarters and the annual figure are all present, and never over
     # a period the filer did report.
+    # When each period's figure first became public. Every 10-Q and 10-K
+    # repeats earlier periods as comparatives, so the winner above carries the
+    # LAST filing date — a median 404 days after the period ended. The earliest
+    # filing of any version is when the number was first known, which is what
+    # a point-in-time read needs; the value stays the restated one.
+    first: dict[tuple, str] = {}
+    for r in raw + derived_rows:
+        key = (r["field"], r["period_end"], r["period_type"])
+        if r["filed"] and (key not in first or r["filed"] < first[key]):
+            first[key] = r["filed"]
+    for key, r in best.items():
+        best[key] = {**r, "first_filed": first.get(key) or r["filed"]}
+
     dei_fields = {f["field"] for f in gmap if f.get("taxonomy") == "dei"}
     rows = _rescale_share_counts(list(best.values()))
     rows = _drop_cover_page_periods(rows, dei_fields)

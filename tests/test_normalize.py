@@ -511,3 +511,19 @@ def test_a_real_gap_between_share_counts_is_left_as_filed():
     assert next(r for r in rows if r["field"] == "shares_diluted")["value"] == 9_000_000
     rows = norm._rescale_share_counts(_share_rows(271_000_000, 270_000_000))
     assert next(r for r in rows if r["field"] == "shares_diluted")["value"] == 271_000_000
+
+
+def test_first_filed_is_the_original_filing_not_the_restatement():
+    """A 10-Q repeats last year's quarter as a comparative a year later. The
+    value kept is the latest; the date a point-in-time read needs is the first."""
+    cf = {"cik": 1, "facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+        {"start": "2025-01-01", "end": "2025-03-31", "val": 100.0, "fy": 2025, "fp": "Q1",
+         "form": "10-Q", "filed": "2025-05-01"},
+        {"start": "2025-01-01", "end": "2025-03-31", "val": 101.0, "fy": 2026, "fp": "Q1",
+         "form": "10-Q", "filed": "2026-05-01"},
+    ]}}}}}
+    rows = [r for r in norm.standardize_company(cf) if r["field"] == "revenue"]
+    assert len(rows) == 1
+    assert rows[0]["value"] == 101.0
+    assert rows[0]["filed"] == "2026-05-01"
+    assert rows[0]["first_filed"] == "2025-05-01"
