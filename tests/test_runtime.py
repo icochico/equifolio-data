@@ -155,7 +155,7 @@ def test_realtime_compute_failure_does_not_lose_ingest(monkeypatch):
 
 def test_default_runners_are_a_subset_of_scheduled_jobs():
     pg_only = runtime.default_runners(pg_conn=object())
-    assert set(pg_only) == {"ingest:symbols", "ingest:edgar", "ingest:eod",
+    assert set(pg_only) == {"ingest:symbols", "ingest:edgar", "ingest:eod", "ingest:eod-settle",
                             "ingest:realtime", "ingest:crypto", "ingest:fx",
                             "ingest:form4", "ingest:ftd", "ingest:short-interest",
                             "derive:price-marks", "ingest:form4-bulk",
@@ -163,7 +163,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "ingest:13f-bulk", "ingest:nport", "ingest:activist", "ops:health"}
 
     with_ch = runtime.default_runners(pg_conn=object(), ch_client=object())
-    assert set(with_ch) == {"ingest:symbols", "ingest:edgar", "ingest:eod",
+    assert set(with_ch) == {"ingest:symbols", "ingest:edgar", "ingest:eod", "ingest:eod-settle",
                             "ingest:realtime", "ingest:crypto", "ingest:fx",
                             "ingest:form4", "ingest:ftd", "ingest:short-interest",
                             "derive:price-marks", "ingest:form4-bulk",

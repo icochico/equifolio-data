@@ -800,6 +800,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:symbols"] = lambda: _ingest_symbols(pg_conn)
         runners["ingest:edgar"] = lambda: _ingest_edgar(pg_conn, as_of())
         runners["ingest:eod"] = lambda: _ingest_eod(pg_conn, as_of())
+        runners["ingest:eod-settle"] = lambda: _ingest_eod(pg_conn, as_of())
         # ch_client may be None (ingest-only); when present the poller also loads +
         # recomputes the affected symbols, so metrics update minutes after a filing.
         runners["ingest:realtime"] = lambda: _ingest_realtime(pg_conn, as_of(), ch_client)

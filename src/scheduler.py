@@ -69,6 +69,13 @@ JOBS: dict[str, Schedule] = {
     "ingest:13f": Schedule(hour=5, minute=0),
     "ingest:activist": Schedule(hour=5, minute=30),
     "ingest:eod": Schedule(hour=22, minute=30, weekdays=WEEKDAYS),
+    # The evening run is too early to be complete: at 22:30 UTC the vendor has
+    # published only 60-85% of the day's bars (8,418 of ~14,100 symbols for
+    # Friday 25 September), and the rest arrived with the NEXT evening's run —
+    # which for a Friday is Monday night, leaving 40% of prices a weekend
+    # stale. A morning re-run, Tuesday to Saturday, completes the previous day
+    # before load:all at 07:00. Same rolling-window ingest, so it only fills.
+    "ingest:eod-settle": Schedule(hour=5, minute=0, weekdays=frozenset({1, 2, 3, 4, 5})),
     "ingest:crypto": Schedule(hour=2, minute=0),  # 24/7 market -> daily
     # Health check every 15 min, all day: catches a stalled poller or a failing job
     # within one SLA window instead of at the next nightly run.
