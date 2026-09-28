@@ -337,23 +337,58 @@ def read_bulk(zip_path: Path, ciks: set[int]) -> dict[int, list[dict]]:
     return out
 
 
-def download_bulk(dest: Path) -> Path:  # pragma: no cover - network
-    """Stream the ~1.5 GB archive to disk (never into memory)."""
+def _complete_zip(path: Path) -> bool:
+    """Whether `path` is a whole zip: its central directory, at the very end of
+    the file, reads. A download cut short fails this however large it is."""
+    if not path.exists():
+        return False
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return bool(zf.namelist())
+    except (zipfile.BadZipFile, OSError):
+        return False
+
+
+def download_bulk(dest: Path, attempts: int = 3) -> Path:  # pragma: no cover - network
+    """Stream the ~1.5 GB archive to disk (never into memory).
+
+    A dropped connection does not always raise: the stream simply ends, and
+    the first scheduled run saved 21 MB of 1.5 GB as the archive and failed
+    reading it ("File is not a zip file"). The byte count is checked against
+    Content-Length and the zip against its own directory before the file is
+    kept; anything short is discarded and fetched again.
+    """
     import shutil
+    import time
     import urllib.request
 
     from src.ingest import sec
 
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists() and dest.stat().st_size > 100_000_000:
+    if _complete_zip(dest):
         return dest
+    dest.unlink(missing_ok=True)
     tmp = dest.with_suffix(".part")
     ua = os.environ.get("SEC_USER_AGENT", sec.UA)
-    req = urllib.request.Request(BULK_URL, headers={"User-Agent": ua})
-    with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as fh:
-        shutil.copyfileobj(resp, fh, length=1 << 20)
-    tmp.rename(dest)
-    return dest
+    last: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            req = urllib.request.Request(BULK_URL, headers={"User-Agent": ua})
+            with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as fh:
+                expected = int(resp.headers.get("Content-Length") or 0)
+                shutil.copyfileobj(resp, fh, length=1 << 20)
+            got = tmp.stat().st_size
+            if expected and got != expected:
+                raise OSError(f"archive cut short: {got:,} of {expected:,} bytes")
+            if not _complete_zip(tmp):
+                raise OSError("archive is not a complete zip")
+            tmp.rename(dest)
+            return dest
+        except Exception as exc:  # noqa: BLE001 - retried, then raised
+            last = exc
+            tmp.unlink(missing_ok=True)
+            time.sleep(30 * (attempt + 1))
+    raise OSError(f"submissions archive download failed after {attempts} attempts: {last}")
 
 
 def fetch_one(cik: int) -> list[dict]:  # pragma: no cover - network

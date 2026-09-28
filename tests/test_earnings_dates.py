@@ -129,3 +129,15 @@ def test_calendar_query_serves_projections_only_while_the_period_is_unreported()
     assert "'reported'" in sql and "'projected'" in sql
     assert "p.period_end > r.last_p + 20" in sql
     assert "max(computed_at)" in sql
+
+
+def test_a_truncated_archive_is_not_taken_for_a_complete_one(tmp_path):
+    import zipfile
+    whole = tmp_path / "whole.zip"
+    with zipfile.ZipFile(whole, "w") as zf:
+        zf.writestr("CIK0000000001.json", "{}" * 5000)
+    cut = tmp_path / "cut.zip"
+    cut.write_bytes(whole.read_bytes()[: whole.stat().st_size // 2])
+    assert ed._complete_zip(whole)
+    assert not ed._complete_zip(cut)
+    assert not ed._complete_zip(tmp_path / "missing.zip")
