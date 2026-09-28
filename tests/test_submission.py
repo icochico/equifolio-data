@@ -18,7 +18,7 @@ CONFORMED PERIOD OF REPORT:	20260722
 <XML>
 <?xml version="1.0"?>
 <ownershipDocument>
-  <issuer><issuerTradingSymbol>AAPL</issuerTradingSymbol></issuer>
+  <issuer><issuerCik>0000320193</issuerCik><issuerTradingSymbol>AAPL</issuerTradingSymbol></issuer>
   <reportingOwner><reportingOwnerId><rptOwnerName>COOK TIMOTHY D</rptOwnerName></reportingOwnerId>
     <reportingOwnerRelationship><officerTitle>CEO</officerTitle></reportingOwnerRelationship></reportingOwner>
   <nonDerivativeTable><nonDerivativeTransaction>
@@ -89,3 +89,35 @@ def test_accession_driven_form4_ingest(tmp_path, monkeypatch):
     # exactly one full-submission fetch, no submissions.json/index.json
     assert (tmp_path / "bronze" / "edgar" / "insider_transactions" / "dt=2026-07-24"
             / "0000320193__0000066740-26-000255.xml").exists()
+
+
+def test_a_form4_that_could_not_be_read_is_not_reported_done(tmp_path, monkeypatch):
+    """Only filings actually read may be marked seen. A failed fetch used to be
+    skipped silently while the batch was marked seen, and was never retried."""
+    pytest.importorskip("polars")
+
+    def flaky(cik, acc):
+        if acc == "bad":
+            raise OSError("connection reset")
+        return FORM4_TXT
+    monkeypatch.setattr("src.ingest.sec.full_submission", flaky)
+    from src.ingest.form4 import ingest_insider_filings
+
+    done: list[dict] = []
+    ingest_insider_filings(
+        [{"cik": "320193", "accession": "bad", "filed": "2026-07-24"},
+         {"cik": "320193", "accession": "0000066740-26-000255", "filed": "2026-07-24"}],
+        as_of="2026-07-24", data_dir=str(tmp_path), done=done)
+    assert [f["accession"] for f in done] == ["0000066740-26-000255"]
+
+
+def test_a_form4_is_recorded_under_every_ticker_of_its_issuer():
+    """Alphabet's Form 4s name GOOGL; GOOG is the same issuer and had none."""
+    from src.ingest.form4 import insider_rows, issuer_cik
+    from src.ingest.submission import ownership_xml
+    xml = ownership_xml(FORM4_TXT)
+    cik = issuer_cik(xml)
+    assert cik
+    rows = insider_rows(xml, "2026-07-24", aliases={cik: ["AAPL", "AAPL.X"]})
+    assert sorted({r["symbol"] for r in rows}) == ["AAPL", "AAPL.X"]
+    assert len(rows) == 2 * len(insider_rows(xml, "2026-07-24"))

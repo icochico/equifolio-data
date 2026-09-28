@@ -10,8 +10,10 @@ from src.scheduler import JOBS
 def test_form4_runner_prefers_accession_driven_then_falls_back(monkeypatch):
     calls = {}
 
-    def fake_filings(filings, as_of=None):
+    def fake_filings(filings, as_of=None, done=None, aliases=None):
         calls["filings"] = filings
+        if done is not None:
+            done.extend(filings)
         return 1
 
     def fake_ciks(ciks, as_of=None):
@@ -45,6 +47,7 @@ def test_form4_runner_prefers_accession_driven_then_falls_back(monkeypatch):
     monkeypatch.setattr(runtime, "form4_filings_between", fake_between)
     monkeypatch.setattr("src.db.pg.connect", lambda: FakeConn())
     monkeypatch.setattr("src.db.pg.seen_among", lambda conn, accs: {"old"})
+    monkeypatch.setattr("src.db.pg.all_symbols", lambda conn: [])
     monkeypatch.setattr("src.db.pg.mark_seen", lambda conn, fs: marked.extend(f["accession"] for f in fs))
     assert runtime._ingest_form4("2026-07-24") == 1
     assert [f["accession"] for f in calls["filings"]] == ["a"]
@@ -79,7 +82,7 @@ def _realtime_env(monkeypatch, *, feed, changed=("AAPL",)):
     monkeypatch.setattr("src.ingest.edgar.ingest_fundamentals",
                         lambda syms, as_of, state=None, **kw: (10, list(changed), {}))
     monkeypatch.setattr("src.ingest.form4.ingest_insider_filings",
-                        lambda filings, as_of=None: len(filings))
+                        lambda filings, as_of=None, done=None, aliases=None: (done.extend(filings) if done is not None else None) or len(filings))
     monkeypatch.setattr("src.load.clickhouse.load",
                         lambda c, dataset, dt: rec["loaded"].append(dataset))
     monkeypatch.setattr("src.load.compute.materialize",
@@ -113,7 +116,7 @@ def test_realtime_ownership_refreshes_only_ownership_metrics(monkeypatch):
     monkeypatch.setattr("src.db.pg.cusip_map", lambda conn: {})
     monkeypatch.setattr("src.db.pg.all_symbols", lambda conn: [])
     monkeypatch.setattr("src.ingest.form4.ingest_insider_filings",
-                        lambda filings, as_of=None: len(filings))
+                        lambda filings, as_of=None, done=None, aliases=None: (done.extend(filings) if done is not None else None) or len(filings))
     monkeypatch.setattr("src.load.clickhouse.load",
                         lambda c, dataset, dt: rec["loaded"].append(dataset))
 

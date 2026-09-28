@@ -169,7 +169,11 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
         if not batch:
             continue
         if dataset == "insider_transactions":
-            fn(batch, as_of=as_of)
+            # Only the Form 4s actually read are marked seen; a failed fetch is
+            # retried on the next poll or by the daily window.
+            read: list[dict] = []
+            fn(batch, as_of=as_of, done=read, aliases=_issuer_tickers(pg_conn))
+            batch = read
         else:
             fn(batch, cusip_map=cmap, as_of=as_of)
         datasets.append(dataset)
@@ -361,6 +365,17 @@ def form4_filings_between(start, end) -> list[dict]:
     return out
 
 
+def _issuer_tickers(pg_conn) -> dict[str, list[str]]:
+    """{unpadded CIK: every listed ticker}, from the symbols master."""
+    from src.db import pg
+
+    out: dict[str, list[str]] = {}
+    for r in pg.all_symbols(pg_conn):
+        if r.get("cik") and r.get("ticker"):
+            out.setdefault(str(int(r["cik"])), []).append(r["ticker"].upper())
+    return out
+
+
 def ingest_form4_window(start, end, as_of: str) -> int:
     """Ingest the Form 4s filed in [start, end] not already ingested.
 
@@ -375,11 +390,13 @@ def ingest_form4_window(start, end, as_of: str) -> int:
     with pg.connect() as conn:
         seen = pg.seen_among(conn, [f["accession"] for f in filings])
         todo = [f for f in filings if f["accession"] not in seen]
+        aliases = _issuer_tickers(conn)
         print(f"[form4] {start}..{end}: {len(filings)} filings, {len(todo)} new", flush=True)
         for i in range(0, len(todo), FORM4_CHUNK):
             chunk = todo[i:i + FORM4_CHUNK]
-            rows += ingest_insider_filings(chunk, as_of=as_of)
-            pg.mark_seen(conn, chunk)
+            read: list[dict] = []
+            rows += ingest_insider_filings(chunk, as_of=as_of, done=read, aliases=aliases)
+            pg.mark_seen(conn, read)
             conn.commit()
     return rows
 

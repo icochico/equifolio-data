@@ -73,17 +73,35 @@ def parse_form4(xml: str) -> list[dict]:
     return rows
 
 
-def insider_rows(xml: str, filed: str) -> list[dict]:
+def issuer_cik(xml: str) -> str:
+    """The issuer's CIK as filed, unpadded ("" when absent)."""
+    root = _strip_ns(ET.fromstring(xml))
+    return (root.findtext("./issuer/issuerCik") or "").strip().lstrip("0")
+
+
+def insider_rows(xml: str, filed: str,
+                 aliases: dict[str, list[str]] | None = None) -> list[dict]:
     """Form 4 XML + filing date -> insider_transactions rows (pure). Drops the
-    parser's acquired_disposed and stamps the PIT `filed` date."""
+    parser's acquired_disposed and stamps the PIT `filed` date.
+
+    `aliases` maps an issuer CIK (unpadded) to every ticker it lists. A Form 4
+    names one trading symbol, and Alphabet's name GOOGL: GOOG, the same company,
+    showed no insider activity at all. With aliases each transaction is
+    recorded under every ticker of the issuer, as the 8-K events are."""
+    tickers: list[str] = []
+    if aliases:
+        tickers = aliases.get(issuer_cik(xml), [])
     out: list[dict] = []
     for r in parse_form4(xml):
-        out.append({
-            "symbol": r["symbol"], "insider_name": r["insider_name"],
-            "insider_role": r["insider_role"], "txn_date": r["txn_date"],
-            "code": r["code"], "shares": r["shares"], "price": r["price"],
-            "value": r["value"], "filed": filed,
-        })
+        for sym in dict.fromkeys([r["symbol"], *tickers]):
+            if not sym:
+                continue
+            out.append({
+                "symbol": sym, "insider_name": r["insider_name"],
+                "insider_role": r["insider_role"], "txn_date": r["txn_date"],
+                "code": r["code"], "shares": r["shares"], "price": r["price"],
+                "value": r["value"], "filed": filed,
+            })
     return out
 
 
@@ -138,10 +156,17 @@ def ingest_insider(ciks: list[str], as_of: str | None = None, data_dir=None,
     return _write_silver(rows, root, as_of)
 
 
-def ingest_insider_filings(filings: list[dict], as_of: str | None = None, data_dir=None) -> int:
+def ingest_insider_filings(filings: list[dict], as_of: str | None = None, data_dir=None,
+                           done: list[dict] | None = None,
+                           aliases: dict[str, list[str]] | None = None) -> int:
     """Accession-driven: fetch exactly the Form 4 filings discovered from the EDGAR
     daily index — one full-submission request each, no submissions.json/index.json.
-    `filings` = [{cik, accession, filed}]. Returns transaction-row count."""
+    `filings` = [{cik, accession, filed}]. Returns transaction-row count.
+
+    `done`, when given, collects the filings actually read. Only those may be
+    marked seen: a fetch that failed is skipped here without an error, and
+    marking the whole batch seen lost it for good — LEU's CFO's August Form 4
+    was recorded as ingested and never retried, not even by a backfill."""
     import os
 
     from src.ingest.submission import ownership_xml
@@ -158,9 +183,11 @@ def ingest_insider_filings(filings: list[dict], as_of: str | None = None, data_d
             if not xml:
                 continue
             (bronze / f"{cik}__{acc}.xml").write_text(xml)
-            rows += insider_rows(xml, f.get("filed", ""))
+            rows += insider_rows(xml, f.get("filed", ""), aliases)
         except (ET.ParseError, OSError):
             continue
+        if done is not None:
+            done.append(f)
     return _write_silver(rows, root, as_of)
 
 
