@@ -171,7 +171,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "ingest:form4", "ingest:ftd", "ingest:short-interest",
                             "derive:price-marks", "ingest:form4-bulk",
                             "ingest:narrative", "ingest:adr-ratios", "ingest:splits", "ingest:guidance", "ingest:8k", "ingest:13f",
-                            "ingest:earnings-due", "ingest:earnings-bulk",
+                            "ingest:earnings-due", "ingest:earnings-bulk", "derive:business-peers",
                             "ingest:13f-bulk", "ingest:nport", "ingest:activist",
                             "ops:health", "load:all", "compute:metrics", "compute:price-analytics",
                             "bootstrap:cusip", "backfill:ownership-symbols",

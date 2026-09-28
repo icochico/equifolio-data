@@ -88,3 +88,25 @@ def test_an_absurd_figure_is_rejected():
 def test_no_headcount_is_absent_not_zero():
     """Exxon's 10-K states no company-wide total. Zero would be a claim."""
     assert extract_employees("Our workforce is diverse and global.") is None
+
+
+def test_a_recent_ipo_is_described_by_its_prospectus_summary():
+    from src.ingest.company_narrative import extract_prospectus_business
+    body = ("x " * 200 + "Our Mission Our mission is to make life multiplanetary. We design, manufacture "
+            "and launch advanced rockets and spacecraft, and operate Starlink, a satellite broadband "
+            "network serving millions of customers. " * 4)
+    text = ("TABLE OF CONTENTS PROSPECTUS SUMMARY 1 RISK FACTORS 20 " + "filler " * 400
+            + "PROSPECTUS SUMMARY This summary highlights information contained elsewhere in this "
+            "prospectus. " + body)
+    got = extract_prospectus_business(text)
+    assert got.startswith("Our Mission") and "launch advanced rockets" in got
+    assert extract_prospectus_business("no summary here") == ""
+
+
+def test_a_contents_page_is_not_the_business():
+    from src.ingest.company_narrative import extract_business
+    toc = ("Item 1. Business 3 Item 1 A . Unresolved Staff Comments 32 Item 1C . Cybersecurity 32 "
+           "Item 2. Properties 34 Item 3. Legal Proceedings 36 Item 4. Mine Safety 36 " + "x " * 900)
+    real = "Item 1. Business We deliver packages overnight across 220 countries. " + "Our network. " * 200
+    got = extract_business(toc + real + " Item 1A. Risk Factors")
+    assert got.startswith("We deliver packages")

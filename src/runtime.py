@@ -612,6 +612,13 @@ def _ingest_earnings(ch_client, as_of: str, *, bulk: bool) -> int:
     return earnings_dates.ingest_due(as_of, ch=ch_client)
 
 
+def _business_peers(ch_client, as_of: str) -> int:
+    """Companies in the same business, from their filed descriptions."""
+    from src.transform import business_peers
+
+    return business_peers.build(ch_client, as_of)
+
+
 def _ingest_narrative(as_of: str, data_dir: str | None = None) -> int:
     """Business description and headcount from each company's latest 10-K.
 
@@ -828,6 +835,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:activist"] = lambda: _ingest_activist(pg_conn, as_of())
     if ch_client is not None:
         runners["ingest:options-sentiment"] = lambda: _ingest_options_sentiment(as_of())
+        runners["derive:business-peers"] = lambda: _business_peers(ch_client, as_of())
         runners["ingest:earnings-due"] = lambda: _ingest_earnings(ch_client, as_of(), bulk=False)
         runners["ingest:earnings-bulk"] = lambda: _ingest_earnings(ch_client, as_of(), bulk=True)
         runners["load:all"] = lambda: _load_all(ch_client, as_of())

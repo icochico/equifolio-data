@@ -101,12 +101,27 @@ def _get(symbol: str, as_of: str, full_history: bool) -> str:
     raise last if last else RuntimeError("yahoo eod fetch failed")
 
 
-def parse_yahoo_json(doc: dict, symbol: str) -> list[dict]:
+def session_closed(day: str, now: datetime | None = None) -> bool:
+    """Whether the US session dated `day` is over (16:30 New York, a margin
+    past the close). A bar for an open session is an intraday print."""
+    from zoneinfo import ZoneInfo
+
+    ny = (now or datetime.now(UTC)).astimezone(ZoneInfo("America/New_York"))
+    today = ny.date().isoformat()
+    return day < today or (day == today and (ny.hour, ny.minute) >= (16, 30))
+
+
+def parse_yahoo_json(doc: dict, symbol: str, now: datetime | None = None) -> list[dict]:
     """Chart payload -> canonical EOD rows. Pure, so it is fixture-testable.
 
     Yahoo pads its arrays with nulls for sessions it has no data for (halts,
     partial days). A row is emitted only when a close exists — a bar with no
     close is not a bar, and inserting zero would corrupt every derived metric.
+
+    Nor is a bar for a session still trading: Yahoo serves today's bar live,
+    and a run that ran past the open (a slow completion run, 28 September)
+    stored 2,356 intraday prints as closes. Such a bar is dropped; the next
+    run takes it once the session has closed.
     """
     chart = (doc or {}).get("chart") or {}
     results = chart.get("result")
@@ -132,6 +147,8 @@ def parse_yahoo_json(doc: dict, symbol: str) -> list[dict]:
     for i, ts in enumerate(stamps):
         close = at(closes, i)
         if close is None:
+            continue
+        if not session_closed(datetime.fromtimestamp(ts, UTC).date().isoformat(), now):
             continue
         adj = at(adjs, i)
         volume = at(vols, i)

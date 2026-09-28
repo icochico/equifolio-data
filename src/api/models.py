@@ -307,6 +307,11 @@ class Peer(BaseModel):
     market_cap: float | None = None
     #: True when the peer shares the exact SIC code rather than only the sector.
     same_industry: bool = False
+    #: Why it is a peer: "business" (its filed description reads like the
+    #: subject's), "industry" (same SIC group) or "sector" (size filler).
+    basis: str = ""
+    #: Description similarity, 0-1, for business matches.
+    similarity: float | None = None
 
 
 class PeersResponse(BaseModel):

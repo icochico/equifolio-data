@@ -449,14 +449,21 @@ def eod(symbol: str, frm: str = Query(..., alias="from"), to: str = Query(...),
             "license": notice}
 
 
+def _own_cap(client, symbol: str) -> float | None:
+    rows = _rows(client, "SELECT argMax(value, dt) FROM metric_values WHERE metric = 'market_cap' "
+                         "AND symbol = {symbol:String}", {"symbol": symbol})
+    return rows[0][0] if rows and rows[0][0] else None
+
+
 @router.get("/peers/{symbol}", response_model=models.PeersResponse)
 def peers(symbol: str, limit: int = Query(10, le=50),
           plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
-    """Comparable companies, by SIC industry and size.
+    """Comparable companies, by what they do, their SIC industry and size.
 
-    Derived from filings rather than asserted: the industry is the code the
-    company files under and the size is its market cap, both public domain, and
-    the ordering is reproducible by anyone holding the same data.
+    Derived from filings rather than asserted: the business is the description
+    the company files, the industry the code it files under and the size its
+    market cap — all public domain, and the ordering reproducible by anyone
+    holding the same data. Each peer says which of these put it on the list.
     """
     sym = symbol.strip().upper()
     # The subject's own classification, read directly — deriving it from the
@@ -465,16 +472,28 @@ def peers(symbol: str, limit: int = Query(10, le=50),
     ident = _rows(client, *queries.peer_identity(sym))
     own_sic, own_industry = (ident[0][0], ident[0][1]) if ident else ("", "")
 
-    sql, params = queries.peers(sym, limit=limit)
-    rows = _rows(client, sql, params)
+    from src.transform.business_peers import merge_peers
+
+    cols = ("symbol", "name", "sic", "industry", "sector", "market_cap", "cik")
+    sql, params = queries.peers(sym, limit=max(limit * 3, 30))
+    sic_rows = [dict(zip(cols, r)) for r in _rows(client, sql, params)]
+    try:
+        biz_rows = [dict(zip((*cols, "similarity"), r))
+                    for r in _rows(client, *queries.business_peers(sym))]
+    except Exception:  # noqa: BLE001 - before the first build the table is absent
+        biz_rows = []
+    own_cap = _own_cap(client, sym)
+    merged = merge_peers(own_sic, sic_rows, biz_rows, limit, own_cap=own_cap)
     return {
         "symbol": sym,
         "sic": own_sic,
         "industry": own_industry,
-        "peers": [{"symbol": s, "name": n, "sic": sic, "industry": ind,
-                   "sector": sec, "market_cap": cap,
-                   "same_industry": bool(sic) and sic == own_sic}
-                  for s, n, sic, ind, sec, cap in rows],
+        "peers": [{"symbol": r["symbol"], "name": r["name"], "sic": r["sic"],
+                   "industry": r["industry"], "sector": r["sector"],
+                   "market_cap": r["market_cap"],
+                   "same_industry": bool(r["sic"]) and r["sic"] == own_sic,
+                   "basis": r["basis"], "similarity": r.get("similarity")}
+                  for r in merged],
     }
 
 

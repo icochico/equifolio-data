@@ -757,7 +757,7 @@ def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
         # single issuer occupying several slots. The survivor is the highest
         # market cap, which is the common stock — a warrant or a thin second
         # class never carries the larger capitalisation.
-        "SELECT symbol, name, sic, industry, sector, mcap FROM ("
+        "SELECT symbol, name, sic, industry, sector, mcap, cik FROM ("
         "  SELECT p.symbol AS symbol, p.name AS name, p.sic AS sic, "
         "         p.industry AS industry, p.sector AS sector, c.mcap AS mcap, "
         "         p.cik AS cik, "
@@ -808,6 +808,12 @@ def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
         f"        AND match(upper(description), '{_NOTE_PATTERN}')) "
         "    AND c.mcap > 0 "
         "    AND (p.cik = 0 OR p.cik != (SELECT cik FROM me)) "
+        # Not a peer by registration code alone when its filed description
+        # says it is in another business: SpaceX (7370, as software) is no
+        # peer of Microsoft's. It still ranks wherever its business matches.
+        "    AND p.symbol NOT IN (SELECT DISTINCT symbol FROM business_peers "
+        "        WHERE code_misfit = 1 "
+        "          AND computed_at = (SELECT max(computed_at) FROM business_peers)) "
         "    AND ((p.sic != '' AND p.sic = (SELECT sic FROM me)) "
         "         OR (p.sic != '' AND substring(p.sic, 1, 3) "
         "             = substring((SELECT sic FROM me), 1, 3)) "
@@ -1049,3 +1055,35 @@ def earnings_next(symbol: str) -> tuple[str, dict]:
             "AND p.period_end > (SELECT max(period_end) FROM earnings_releases FINAL "
             "WHERE symbol = {symbol:String}) + 20 "
             "ORDER BY p.expected_date"), {"symbol": symbol.upper()}
+
+
+#: Description matches smaller than this are left out: a shell company can
+#: describe the business it hopes to have in the same words as the real one.
+BUSINESS_MIN_CAP = 500_000_000
+
+
+def business_peers(symbol: str, limit: int = 30) -> tuple[str, dict]:
+    """Companies whose filed business description reads like this one's,
+    most similar first, one ticker per issuer (the largest), the subject's own
+    issuer excluded."""
+    sql = (
+        "WITH me AS (SELECT cik FROM company_profiles WHERE symbol = {symbol:String} LIMIT 1), "
+        "caps AS (SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
+        "         WHERE metric = 'market_cap' GROUP BY symbol), "
+        # The newest BUILD only, across the table: a pair that dropped out of
+        # this week's matches keeps its row from an earlier build, and a
+        # company whose description stopped being usable keeps all of them
+        # (FedEx kept a 0.88 match to Clorox from a contents page).
+        "b AS (SELECT peer, similarity AS sim FROM business_peers FINAL "
+        "      WHERE symbol = {symbol:String} "
+        "        AND computed_at = (SELECT max(computed_at) FROM business_peers)) "
+        "SELECT symbol, name, sic, industry, sector, mcap, cik, sim FROM ("
+        "  SELECT p.symbol AS symbol, p.name AS name, p.sic AS sic, p.industry AS industry, "
+        "         p.sector AS sector, c.mcap AS mcap, p.cik AS cik, b.sim AS sim, "
+        "         row_number() OVER (PARTITION BY p.cik ORDER BY c.mcap DESC) AS rn "
+        "  FROM b INNER JOIN company_profiles AS p ON p.symbol = b.peer "
+        "  INNER JOIN caps AS c ON c.symbol = p.symbol "
+        "  WHERE c.mcap >= {floor:Float64} AND (p.cik = 0 OR p.cik != (SELECT cik FROM me))"
+        ") WHERE rn = 1 ORDER BY sim DESC LIMIT {lim:UInt32}"
+    )
+    return sql, {"symbol": symbol.upper(), "lim": limit, "floor": float(BUSINESS_MIN_CAP)}

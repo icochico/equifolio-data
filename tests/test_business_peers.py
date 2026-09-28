@@ -1,0 +1,79 @@
+"""Peers by what companies do, from their filed business descriptions."""
+from src.transform import business_peers as bp
+
+DOCS = {
+    "SPCX": "We design, manufacture and launch advanced rockets and spacecraft. Our Starlink "
+            "satellite broadband constellation serves customers. Launch services for payloads.",
+    "RKLB": "Rocket Lab is an end-to-end space company delivering launch services, spacecraft "
+            "manufacturing and satellite components for payloads to orbit.",
+    "KO": "The Coca-Cola Company is a total beverage company selling sparkling soft drinks, "
+          "water, juice and coffee through bottling partners.",
+    "KDP": "Keurig Dr Pepper is a beverage company selling soft drinks, coffee and juice "
+           "through bottling and distribution partners.",
+    "MSFT": "This report contains forward-looking statements. Actual results may differ. "
+            "We develop software, cloud computing and productivity applications.",
+    "BANK": "This report contains forward-looking statements. Actual results may differ. "
+            "We take deposits and make commercial loans to small businesses.",
+}
+
+
+def test_same_business_ranks_first_whatever_the_code():
+    sims = bp.similar(bp.vectors(DOCS, min_terms=1), floor=0.0)
+    assert sims["SPCX"][0][0] == "RKLB"
+    assert sims["KO"][0][0] == "KDP"
+
+
+def test_boilerplate_does_not_make_companies_alike():
+    """Microsoft's Item 1 opens with a forward-looking notice; a bank carrying
+    the same notice must not read as its peer."""
+    sims = dict(bp.similar(bp.vectors(DOCS, min_terms=1), floor=0.0)["MSFT"])
+    assert sims.get("BANK", 0) < 0.05
+
+
+def _r(sym, sic, sim=None, cik=None, cap=1e10):
+    return {"symbol": sym, "sic": sic, "cik": cik or sym, "similarity": sim, "market_cap": cap}
+
+
+def test_description_leads_when_the_code_disagrees_with_the_business():
+    """SpaceX files under 7370 (software); its business matches are 3760s."""
+    sic = [_r("META", "7370"), _r("GOOGL", "7370"), _r("MSFT", "7372")]
+    biz = [_r("RKLB", "3760", 0.17, cap=43e9), _r("PL", "3812", 0.10), _r("LUNR", "3760", 0.09)]
+    got = bp.merge_peers("7370", sic, biz, 5, own_cap=830e9)
+    assert [r["symbol"] for r in got] == ["RKLB", "PL", "LUNR", "META", "GOOGL"]
+    assert got[0]["basis"] == "business" and got[3]["basis"] == "industry"
+
+
+def test_the_code_leads_when_it_agrees_and_descriptions_replace_the_filler():
+    """NVIDIA's code is right: AMD and Broadcom first, then description matches,
+    then the sector filler."""
+    sic = [_r("AMD", "3674"), _r("AVGO", "3674"), _r("ORCL", "7372")]
+    biz = [_r("RMBS", "3674", 0.11), _r("SMCI", "3571", 0.11),
+           _r("IREN", "6199", 0.14, cap=13e9), _r("CRWV", "7374", 0.12, cap=46e9)]
+    got = [r["symbol"] for r in bp.merge_peers("3674", sic, biz, 7, own_cap=5.4e12)]
+    assert got == ["AMD", "AVGO", "RMBS", "SMCI", "IREN", "CRWV", "ORCL"]
+
+
+def test_one_issuer_takes_one_slot():
+    sic = [_r("GOOGL", "7370", cik=1), _r("GOOG", "7370", cik=1)]
+    got = bp.merge_peers("7370", sic, [], 5)
+    assert [r["symbol"] for r in got] == ["GOOGL"]
+
+
+def test_one_same_group_match_is_evidence_for_the_code():
+    """Gallagher (6411): Brown & Brown shares its code; insurers do not overrule it."""
+    biz = [_r("BRO", "6411", 0.14), _r("UVE", "6331", 0.14), _r("CNA", "6331", 0.12)]
+    assert not bp.code_disagrees("6411", 1e10, biz)
+
+
+def test_decisive_matches_must_agree_with_each_other():
+    """AES: a cement maker and an office REIT say nothing coherent."""
+    incoherent = [_r("EXP", "3241", 0.17), _r("BXP", "6798", 0.13)]
+    assert not bp.code_disagrees("4991", 1e10, incoherent)
+    coherent = [_r("A", "3760", 0.15), _r("B", "3761", 0.13)]
+    assert bp.code_disagrees("4991", 1e10, coherent)
+
+
+def test_corporate_particulars_are_not_the_business():
+    text = ("AT&T Inc. is a holding company incorporated under the laws of the State of Delaware. "
+            "Its principal executive offices are in Dallas. We provide wireless and fiber broadband.")
+    assert "Delaware" not in bp.clean(text) and "fiber broadband" in bp.clean(text)

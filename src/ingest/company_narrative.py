@@ -89,6 +89,9 @@ def strip_html(raw: str) -> str:
     return re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip()
 
 
+_ITEM_HEADING = re.compile(r"\bItem\s*\d+[A-C]?\s*\.", re.I)
+
+
 def extract_business(text: str) -> str:
     """The opening of Item 1, trimmed to a readable summary. "" when absent.
 
@@ -115,7 +118,12 @@ def extract_business(text: str) -> str:
             start = m.end()
             stop = next((e for e in ends if e > start), len(text))
             body = text[start:stop].strip()
-            if len(body) >= MIN_SECTION:
+            # A table of contents whose "Item 1A" line is spelled so the end
+            # pattern misses it ("Item 1 A .") passes the length floor: 122
+            # companies, Bank of America and FedEx among them, were described
+            # by their own contents page. Four item headings in the opening
+            # stretch is a contents page, not a business.
+            if len(body) >= MIN_SECTION and len(_ITEM_HEADING.findall(body[:MIN_SECTION])) < 4:
                 return body
         return ""
 
@@ -125,6 +133,35 @@ def extract_business(text: str) -> str:
     # Filings open the section with boilerplate before the business itself.
     body = re.sub(r"^\W+", "", body)
     return _trim_at_sentence(body, MAX_DESCRIPTION)
+
+
+#: A prospectus has no Item 1. Its summary opens with a notice that it is a
+#: summary, then the business under one of these headings.
+_SUMMARY = re.compile(r"PROSPECTUS\s+SUMMARY", re.I)
+_SUMMARY_LEAD = re.compile(
+    r"\b(?:Our\s+Mission|Overview|Our\s+Company|Who\s+We\s+Are|Our\s+Business)\b")
+_SUMMARY_WINDOW = 4_000
+
+
+def extract_prospectus_business(text: str) -> str:
+    """The business, from an IPO prospectus's summary. "" when absent.
+
+    For a company that has listed but not yet filed an annual report — SpaceX
+    listed in June 2026 with only a 10-Q since — the prospectus is the only
+    filing that says what it does. The LAST "Prospectus Summary" heading is the
+    section (the first is the table of contents), and the business starts at
+    the first of its usual headings after the standard "this summary
+    highlights..." notice.
+    """
+    heads = list(_SUMMARY.finditer(text))
+    if not heads:
+        return ""
+    start = heads[-1].end()
+    lead = _SUMMARY_LEAD.search(text, start, start + _SUMMARY_WINDOW)
+    if not lead:
+        return ""
+    body = text[lead.start():lead.start() + MAX_DESCRIPTION * 3]
+    return _trim_at_sentence(body, MAX_DESCRIPTION) if len(body) >= 300 else ""
 
 
 def _trim_at_sentence(text: str, limit: int) -> str:
@@ -180,7 +217,13 @@ class CompanyNarrativeScraper(BaseScraper):
             if out.exists():          # idempotent: a re-run resumes
                 continue
             try:
+                # A listed company without an annual report yet (a recent IPO)
+                # is described by its prospectus instead.
+                form = "10-K"
                 filings = sec.recent_filings(str(cik).zfill(10), "10-K", limit=1)
+                if not filings:
+                    form = "424B4"
+                    filings = sec.recent_filings(str(cik).zfill(10), "424B4", limit=1)
                 if not filings:
                     continue
                 f = filings[0]
@@ -191,7 +234,7 @@ class CompanyNarrativeScraper(BaseScraper):
                 continue
             # First line is metadata, the rest is the stripped filing.
             out.write_text(
-                f"{cik}\t{f['accession']}\t{f['filing_date']}\n{strip_html(raw)}",
+                f"{cik}\t{f['accession']}\t{f['filing_date']}\t{form}\n{strip_html(raw)}",
                 encoding="utf-8")
         self.fetch_errors = errors
         return bdir
@@ -206,10 +249,12 @@ class CompanyNarrativeScraper(BaseScraper):
         for f in sorted(bronze_dir.glob("*.txt")):
             head, _, body = f.read_text(encoding="utf-8").partition("\n")
             parts = head.split("\t")
-            if len(parts) != 3:
+            if len(parts) not in (3, 4):
                 continue
-            cik, accession, filed = parts
-            description = extract_business(body)
+            cik, accession, filed = parts[:3]
+            form = parts[3] if len(parts) == 4 else "10-K"
+            description = (extract_prospectus_business(body) if form == "424B4"
+                           else extract_business(body))
             employees = extract_employees(body)
             if not description and employees is None:
                 continue  # nothing extracted is not a row

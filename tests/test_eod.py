@@ -131,3 +131,17 @@ def test_a_rate_limit_backs_off_in_tens_of_seconds():
     assert list(yahoo_eod._RATE_LIMIT_BACKOFF_SECONDS) == sorted(
         yahoo_eod._RATE_LIMIT_BACKOFF_SECONDS
     ), "backoff must grow"
+
+
+def test_a_bar_for_a_session_still_trading_is_not_a_close():
+    from datetime import UTC, datetime
+    from src.ingest.yahoo_eod import parse_yahoo_json
+    mon = int(datetime(2026, 9, 28, 13, 30, tzinfo=UTC).timestamp())
+    fri = int(datetime(2026, 9, 25, 13, 30, tzinfo=UTC).timestamp())
+    doc = {"chart": {"result": [{"timestamp": [fri, mon], "indicators": {
+        "quote": [{"open": [1, 2], "high": [1, 2], "low": [1, 2], "close": [1.0, 2.0],
+                   "volume": [10, 20]}], "adjclose": [{"adjclose": [1.0, 2.0]}]}}]}}
+    during = datetime(2026, 9, 28, 17, 0, tzinfo=UTC)      # 13:00 in New York
+    after = datetime(2026, 9, 28, 21, 0, tzinfo=UTC)       # 17:00 in New York
+    assert [r["dt"] for r in parse_yahoo_json(doc, "X", now=during)] == ["2026-09-25"]
+    assert [r["dt"] for r in parse_yahoo_json(doc, "X", now=after)] == ["2026-09-25", "2026-09-28"]
