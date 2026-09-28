@@ -51,7 +51,10 @@ def test_the_code_leads_when_it_agrees_and_descriptions_replace_the_filler():
     biz = [_r("RMBS", "3674", 0.11), _r("SMCI", "3571", 0.11),
            _r("IREN", "6199", 0.14, cap=13e9), _r("CRWV", "7374", 0.12, cap=46e9)]
     got = [r["symbol"] for r in bp.merge_peers("3674", sic, biz, 7, own_cap=5.4e12)]
-    assert got == ["AMD", "AVGO", "RMBS", "SMCI", "IREN", "CRWV", "ORCL"]
+    # Six real peers: the sector filler (ORCL) is not needed.
+    assert got == ["AMD", "AVGO", "RMBS", "SMCI", "IREN", "CRWV"]
+    thin = [r["symbol"] for r in bp.merge_peers("3674", sic, biz[:1], 7, own_cap=5.4e12)]
+    assert thin == ["AMD", "AVGO", "RMBS", "ORCL"]
 
 
 def test_one_issuer_takes_one_slot():

@@ -181,8 +181,33 @@ def add_cover_shares(cf: dict, cik: int | str) -> bool:  # pragma: no cover - ne
     shares = ((extra or {}).get("facts", {}).get("dei") or {}).get("EntityCommonStockSharesOutstanding")
     if not shares:
         return False
-    merge_into(cf, {"facts": {"dei": {"EntityCommonStockSharesOutstanding": shares}}})
+    # Filed under the report's period end, not the cover date. A cover count
+    # dated on its own (28 July for a June quarter) makes a period holding
+    # nothing else, which the standardizer rightly drops as a cover-page
+    # artefact — and a multi-class filer has no balance-sheet total to fall
+    # back on. The count is as of the cover date, days after the period end:
+    # nearer the truth than anything else on file for a company that just
+    # listed.
+    ends = [p["end"] for key in _FINANCIAL
+            for concept in ((cf.get("facts") or {}).get(key) or {}).values()
+            for pts in (concept.get("units") or {}).values()
+            for p in pts if p.get("accn") == latest[0] and p.get("end")]
+    period_end = max(ends) if ends else None
+    moved = {"units": {}}
+    for unit, pts in (shares.get("units") or {}).items():
+        for p in pts:
+            q = dict(p)
+            if period_end and 0 <= (_days(q["end"]) - _days(period_end)) <= 120:
+                q["end"] = period_end
+            moved["units"].setdefault(unit, []).append(q)
+    merge_into(cf, {"facts": {"dei": {"EntityCommonStockSharesOutstanding": moved}}})
     return True
+
+
+def _days(iso: str) -> int:
+    from datetime import date
+
+    return date.fromisoformat(iso[:10]).toordinal()
 
 
 #: Taxonomies that carry financial statements. A filing present only through

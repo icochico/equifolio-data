@@ -147,6 +147,8 @@ SIZE_RATIO = 50
 #: registered under 7370; one decisive match is enough to overrule these.
 CATCH_ALL = frozenset({"7370", "7372", "7374", "6770", "8742", "9995"})
 CATCH_ALL_DECISIVE = 0.15
+#: Below this many industry and business peers, the sector filler tops up.
+MIN_REAL_PEERS = 5
 
 
 def code_disagrees(own_sic: str, own_cap: float | None, biz_rows: list[dict]) -> bool:
@@ -212,6 +214,11 @@ def merge_peers(own_sic: str, sic_rows: list[dict], biz_rows: list[dict],
     # slots after its space companies and set half the multiple.
     if mismatch and own_sic in CATCH_ALL:
         industry = []
+    # The sector filler only tops up a thin list. With five real peers a
+    # shorter list beats a padded one: Rocket Lab's tenth slot went to
+    # BeiGene, a biotech that shares its broad "Manufacturing" sector.
+    if len({r.get("cik") or r["symbol"] for r in biz + industry}) >= MIN_REAL_PEERS:
+        sector = []
     order = biz + industry + sector if mismatch else industry + biz + sector
     out, seen = [], set()
     for r in order:
