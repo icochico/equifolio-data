@@ -51,7 +51,7 @@ def terms(text: str) -> list[str]:
     """Words and adjacent word pairs, stop words removed."""
     words = [w.strip("-") for w in _WORD.findall(text.lower())]
     words = [w for w in words if w and w not in STOP]
-    return words + [f"{a} {b}" for a, b in zip(words, words[1:])]
+    return words + [f"{a} {b}" for a, b in zip(words, words[1:], strict=False)]
 
 
 _ITEM_HEADING = re.compile(r"\bItem\s*\d+[A-C]?\s*\.", re.I)
@@ -219,7 +219,8 @@ def merge_peers(own_sic: str, sic_rows: list[dict], biz_rows: list[dict],
     return out
 
 
-def build(ch, as_of: str, data_dir: str | None = None) -> int:  # pragma: no cover - needs ClickHouse
+def build(ch, as_of: str,
+          data_dir: str | None = None) -> int:  # pragma: no cover - needs ClickHouse
     """Compute every company's description matches and load them.
 
     One description per issuer (the ticker with the largest market cap stands
@@ -257,7 +258,8 @@ def build(ch, as_of: str, data_dir: str | None = None) -> int:  # pragma: no cov
     docs = {sym: desc for sym, desc, _ in by_cik.values()}
     sims = similar(vectors(docs), k=50, floor=0.03)
     rep_cik = {sym: cik for cik, (sym, _, _) in by_cik.items()}
-    sic = dict(ch.query("SELECT symbol, any(sic) FROM company_profiles FINAL GROUP BY symbol").result_rows)
+    sic = dict(ch.query(
+        "SELECT symbol, any(sic) FROM company_profiles FINAL GROUP BY symbol").result_rows)
     cap = {sym: c for sym, _, c in by_cik.values()}
     misfit = {}
     for sym, matches in sims.items():
