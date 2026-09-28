@@ -69,8 +69,14 @@ def parse_instance(xml: bytes | str, *, accession: str, filed: str) -> dict:
     root = ET.fromstring(xml if isinstance(xml, bytes) else xml.encode())
 
     contexts: dict[str, dict] = {}
+    #: Dimensional instants, kept for one purpose: a multi-class filer's cover
+    #: states shares outstanding per class and never as a total.
+    class_instants: dict[str, str] = {}
     for ctx in root.iter(f"{{{_XBRLI}}}context"):
         if ctx.find(f".//{{{_XBRLI}}}segment") is not None or ctx.find(f".//{{{_XBRLI}}}scenario") is not None:
+            inst = ctx.findtext(f"{{{_XBRLI}}}period/{{{_XBRLI}}}instant")
+            if inst:
+                class_instants[ctx.get("id")] = inst.strip()
             continue  # dimensional: a breakdown, not the reported total
         period = ctx.find(f"{{{_XBRLI}}}period")
         if period is None:
@@ -128,7 +134,55 @@ def parse_instance(xml: bytes | str, *, accession: str, filed: str) -> dict:
         point = {**contexts[ref], "val": val, **meta}
         (facts.setdefault(tax, {}).setdefault(local, {"units": {}})["units"]
          .setdefault(unit, []).append(point))
+    # The cover share count of a multi-class filer, summed across its classes.
+    # SpaceX states 7,696,293,669 Class A and 5,485,486,276 Class B shares and
+    # no total; companyfacts drops dimensional facts, so findata had no share
+    # count at all and valued SpaceX on a weighted average from a quarter it
+    # spent mostly private — 5.9 billion shares against 13.2 billion in issue.
+    if "EntityCommonStockSharesOutstanding" not in facts.get("dei", {}):
+        by_instant: dict[str, float] = {}
+        for el in root:
+            ns, local = _split(el.tag)
+            if (_taxonomy(ns) != "dei" or local != "EntityCommonStockSharesOutstanding"
+                    or el.get("contextRef") not in class_instants):
+                continue
+            try:
+                v = float((el.text or "").strip())
+            except ValueError:
+                continue
+            end = class_instants[el.get("contextRef")]
+            by_instant[end] = by_instant.get(end, 0.0) + v
+        for end, total in by_instant.items():
+            val = int(total) if float(total).is_integer() else total
+            (facts.setdefault("dei", {}).setdefault("EntityCommonStockSharesOutstanding", {"units": {}})
+             ["units"].setdefault("shares", []).append({"end": end, "val": val, **meta}))
     return {"facts": facts, "dei": dei}
+
+
+def add_cover_shares(cf: dict, cik: int | str) -> bool:  # pragma: no cover - network
+    """Read the cover share count from the latest periodic filing's instance
+    when companyfacts does not carry it (multi-class filers). Adds only that
+    fact. True when one was added."""
+    periodic = ("10-Q", "10-K", "10-Q/A", "10-K/A", "20-F", "40-F")
+    latest: tuple[str, str] | None = None
+    for key in _FINANCIAL:
+        for concept in ((cf.get("facts") or {}).get(key) or {}).values():
+            for pts in (concept.get("units") or {}).values():
+                for p in pts:
+                    if p.get("form") in periodic and p.get("accn") and p.get("filed"):
+                        if latest is None or p["filed"] > latest[1]:
+                            latest = (p["accn"], p["filed"])
+    if latest is None:
+        return False
+    have = (((cf.get("facts") or {}).get("dei") or {}).get("EntityCommonStockSharesOutstanding") or {})
+    if any(p.get("accn") == latest[0] for pts in (have.get("units") or {}).values() for p in pts):
+        return False
+    extra = fetch_instance(cik, latest[0], latest[1])
+    shares = ((extra or {}).get("facts", {}).get("dei") or {}).get("EntityCommonStockSharesOutstanding")
+    if not shares:
+        return False
+    merge_into(cf, {"facts": {"dei": {"EntityCommonStockSharesOutstanding": shares}}})
+    return True
 
 
 #: Taxonomies that carry financial statements. A filing present only through

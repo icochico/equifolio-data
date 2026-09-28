@@ -206,6 +206,12 @@ def merge_peers(own_sic: str, sic_rows: list[dict], biz_rows: list[dict],
                 if own3 and (r.get("sic") or "")[:3] == own3]
     sector = [dict(r, basis="sector") for r in sic_rows
               if not (own3 and (r.get("sic") or "")[:3] == own3)]
+    # A catch-all code says nothing about the business, so when the description
+    # overrules it its same-code companies are not peers at all — SpaceX's
+    # 7370 neighbours are Meta and Alphabet, which would otherwise fill the
+    # slots after its space companies and set half the multiple.
+    if mismatch and own_sic in CATCH_ALL:
+        industry = []
     order = biz + industry + sector if mismatch else industry + biz + sector
     out, seen = [], set()
     for r in order:

@@ -39,8 +39,9 @@ def test_description_leads_when_the_code_disagrees_with_the_business():
     sic = [_r("META", "7370"), _r("GOOGL", "7370"), _r("MSFT", "7372")]
     biz = [_r("RKLB", "3760", 0.17, cap=43e9), _r("PL", "3812", 0.10), _r("LUNR", "3760", 0.09)]
     got = bp.merge_peers("7370", sic, biz, 5, own_cap=830e9)
-    assert [r["symbol"] for r in got] == ["RKLB", "PL", "LUNR", "META", "GOOGL"]
-    assert got[0]["basis"] == "business" and got[3]["basis"] == "industry"
+    # 7370 is a catch-all: its same-code companies are not peers once overruled.
+    assert [r["symbol"] for r in got] == ["RKLB", "PL", "LUNR"]
+    assert got[0]["basis"] == "business"
 
 
 def test_the_code_leads_when_it_agrees_and_descriptions_replace_the_filler():

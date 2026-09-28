@@ -220,6 +220,10 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
             if added:
                 print(f"[edgar] {tkr}: {len(added)} filing(s) read from the instance "
                       f"(not in companyfacts): {', '.join(added)}", flush=True)
+            # A new periodic filing whose cover share count companyfacts left
+            # out (it drops the per-class counts of a multi-class filer).
+            if filing_xbrl.add_cover_shares(cf, cik):
+                print(f"[edgar] {tkr}: cover share count read from the filing", flush=True)
         std = normalize.standardize_company(cf, fx=fx)
         if not std:
             del cf

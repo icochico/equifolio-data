@@ -50,3 +50,26 @@ def test_a_filing_known_only_by_its_cover_page_is_not_present():
     merge_into(cf, parse_instance(INSTANCE, accession="0001-26-000001", filed="2026-04-16"))
     assert "0001-26-000001" in accessions_in(cf)
     assert cf["facts"]["ifrs-full"]["Revenue"]["units"]["TWD"][0]["fy"] == 2025
+
+
+def test_a_multi_class_cover_count_is_summed():
+    """SpaceX states its shares per class and no total; companyfacts drops the
+    per-class facts, which left it with no share count at all."""
+    from src.ingest.filing_xbrl import parse_instance
+    xml = """<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+      xmlns:dei="http://xbrl.sec.gov/dei/2024" xmlns:xbrldi="http://xbrl.org/2006/xbrldi">
+      <xbrli:context id="A"><xbrli:entity><xbrli:identifier scheme="x">1</xbrli:identifier>
+        <xbrli:segment><xbrldi:explicitMember dimension="us-gaap:StatementClassOfStockAxis">us-gaap:CommonClassAMember</xbrldi:explicitMember></xbrli:segment>
+        </xbrli:entity><xbrli:period><xbrli:instant>2026-07-28</xbrli:instant></xbrli:period></xbrli:context>
+      <xbrli:context id="B"><xbrli:entity><xbrli:identifier scheme="x">1</xbrli:identifier>
+        <xbrli:segment><xbrldi:explicitMember dimension="us-gaap:StatementClassOfStockAxis">us-gaap:CommonClassBMember</xbrldi:explicitMember></xbrli:segment>
+        </xbrli:entity><xbrli:period><xbrli:instant>2026-07-28</xbrli:instant></xbrli:period></xbrli:context>
+      <xbrli:unit id="sh"><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unit>
+      <dei:DocumentType>10-Q</dei:DocumentType>
+      <dei:EntityCommonStockSharesOutstanding contextRef="A" unitRef="sh" decimals="INF">7696293669</dei:EntityCommonStockSharesOutstanding>
+      <dei:EntityCommonStockSharesOutstanding contextRef="B" unitRef="sh" decimals="INF">5485486276</dei:EntityCommonStockSharesOutstanding>
+    </xbrli:xbrl>"""
+    doc = parse_instance(xml, accession="0001628280-26-052535", filed="2026-08-04")
+    pts = doc["facts"]["dei"]["EntityCommonStockSharesOutstanding"]["units"]["shares"]
+    assert pts == [{"end": "2026-07-28", "val": 13181779945, "accn": "0001628280-26-052535",
+                    "filed": "2026-08-04", "fy": None, "fp": None, "form": "10-Q"}]
