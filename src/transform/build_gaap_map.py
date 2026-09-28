@@ -38,6 +38,8 @@ def build() -> list[dict]:
                 # `select: max` ranks candidate tags by value rather than by
                 # position — see the dedupe in normalize.py.
                 **({"select": f["select"]} if f.get("select") else {}),
+                # Tags that win outright when filed, ahead of `select`.
+                **({"prefer": f["prefer"]} if f.get("prefer") else {}),
                 # IFRS equivalents, read from the `ifrs-full` taxonomy for
                 # foreign private issuers filing 20-F/40-F.
                 **({"ifrs_tags": f["ifrs"]} if f.get("ifrs") else {}),

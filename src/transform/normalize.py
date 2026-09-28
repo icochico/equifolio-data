@@ -377,9 +377,14 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     # It is not a licence to take the biggest number on the page: the candidates
     # are fixed by the registry, and all of them are total-revenue concepts.
     max_select = {f["field"] for f in gmap if f.get("select") == "max"}
+    # A field's `prefer` tags beat every other tag in the same filing, whatever
+    # `select` says: they name the exact concept, where the value rule is there
+    # to choose among approximations of it.
+    preferred = {(f["field"], t) for f in gmap for t in f.get("prefer") or []}
 
-    def _rank(r: dict) -> float:
-        return r["value"] if r["field"] in max_select else -r["tag_rank"]
+    def _rank(r: dict) -> tuple:
+        within = r["value"] if r["field"] in max_select else -r["tag_rank"]
+        return ((r["field"], r["tag"]) in preferred, within)
 
     best: dict[tuple, dict] = {}
     for r in sorted(raw, key=lambda x: (x["filed"], _rank(x))):

@@ -623,3 +623,36 @@ def test_a_one_month_figure_is_not_a_quarter():
     assert not norm._duration_ok({"start": "2026-01-01", "end": "2026-01-31"}, "quarterly")
     assert norm._duration_ok({"start": "2026-01-01", "end": "2026-03-31"}, "quarterly")
     assert norm._duration_ok({"start": "2025-12-29", "end": "2026-03-29"}, "quarterly")
+
+
+def _instant(tags: dict[str, float], end: str = "2026-07-26") -> dict:
+    return {"cik": 1045810, "facts": {"us-gaap": {
+        tag: {"units": {"USD": [
+            {"end": end, "fp": "Q2", "fy": 2027, "form": "10-Q", "filed": "2026-08-26", "val": val},
+        ]}} for tag, val in tags.items()}}}
+
+
+def _field(cf: dict, field: str) -> dict:
+    return next(r for r in norm.standardize_company(cf) if r["field"] == field)
+
+
+def test_noncurrent_debt_prefers_the_exact_concept_over_the_larger_total():
+    """NVIDIA files LongTermDebt ($33.4B, current portion included) beside
+    LongTermDebtNoncurrent ($32.4B). By value the first won, and total debt —
+    current plus non-current — counted the $1B current portion twice."""
+    row = _field(_instant({"LongTermDebt": 33_366e6, "LongTermDebtNoncurrent": 32_366e6}), "debt_noncurrent")
+    assert row["tag"] == "LongTermDebtNoncurrent" and row["value"] == 32_366e6
+
+
+def test_noncurrent_debt_still_takes_the_largest_note_without_the_exact_concept():
+    """The value rule stays for filers who tag instruments, not totals: TeraWulf's
+    convertible notes are its debt, and a smaller tag must not win."""
+    row = _field(_instant({"ConvertibleDebt": 1_500e6, "SecuredDebt": 300e6}), "debt_noncurrent")
+    assert row["value"] == 1_500e6
+
+
+def test_short_term_investments_read_debt_securities_current():
+    """NVIDIA moved its marketable securities to DebtSecuritiesCurrent in fiscal
+    2027 and had no short-term investments for three quarters."""
+    row = _field(_instant({"DebtSecuritiesCurrent": 34_143e6}), "short_term_investments")
+    assert row["value"] == 34_143e6

@@ -287,6 +287,7 @@
   - ShortTermInvestments
   - AvailableForSaleSecuritiesCurrent
   - MarketableSecuritiesCurrent
+  - DebtSecuritiesCurrent
   ifrs_tags:
   - CurrentInvestments
 - field: debt_current
@@ -321,6 +322,8 @@
   - LongTermDebtAndCapitalLeaseObligations
   - NotesPayable
   select: max
+  prefer:
+  - LongTermDebtNoncurrent
 - field: debt_total
   statement: balance
   unit: currency

@@ -278,7 +278,13 @@
   name: Short-term Investments
   statement: balance
   unit: currency
-  xbrl: [ShortTermInvestments, AvailableForSaleSecuritiesCurrent, MarketableSecuritiesCurrent]
+  # DebtSecuritiesCurrent last: NVIDIA moved its marketable securities there
+  # in fiscal 2027 ($34.1B at July 2026) after tagging them
+  # MarketableSecuritiesCurrent, and had no short-term investments at all for
+  # three quarters — $34-49B missing from its cash, and a net-debt figure
+  # stuck at October 2025.
+  xbrl: [ShortTermInvestments, AvailableForSaleSecuritiesCurrent, MarketableSecuritiesCurrent,
+         DebtSecuritiesCurrent]
   ifrs: [CurrentInvestments]
   sign: as_reported
 
@@ -304,6 +310,12 @@
          LongTermNotesPayable, LongTermLoansPayable, OtherLongTermDebtNoncurrent,
          LongTermDebtAndCapitalLeaseObligations, NotesPayable]
   select: max
+  # ...except the exact concept. LongTermDebt includes the current portion, so
+  # by value it beat LongTermDebtNoncurrent in every filing that reports both,
+  # and total debt (current + non-current) counted the current portion twice:
+  # NVIDIA $34.4B against a filed $33.4B. When the filer tags the non-current
+  # figure itself, that wins; the value rule decides among the rest.
+  prefer: [LongTermDebtNoncurrent]
   sign: as_reported
 
 - id: debt_total
