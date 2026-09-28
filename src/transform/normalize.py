@@ -192,6 +192,40 @@ def _ytd_to_quarters(points: list[dict]) -> list[dict]:
     return out
 
 
+def _first_quarter_from_half(points: list[dict]) -> list[dict]:
+    """The first quarter, as the half-year less the second quarter.
+
+    A company whose first 10-Q is for its second quarter — SpaceX listed in
+    June 2026 — reports the discrete quarter and the six months to date, and
+    never files a first quarter. Q1 = H1 - Q2 recovers it (SpaceX: $12.51bn -
+    $7.81bn = $4.69bn revenue), and with it half a year's growth rate where
+    one quarter's was all there was. Derived, so it only fills a gap.
+    """
+    out: list[dict] = []
+    halves = [p for p in points if p.get("start") and p.get("end")]
+    for h in halves:
+        try:
+            hs, he = date.fromisoformat(h["start"]), date.fromisoformat(h["end"])
+        except ValueError:
+            continue
+        if not 150 <= (he - hs).days <= 200:
+            continue
+        for q in halves:
+            if q["end"] != h["end"] or q is h:
+                continue
+            try:
+                qs = date.fromisoformat(q["start"])
+            except ValueError:
+                continue
+            if not 80 <= (qs - hs).days <= 100:
+                continue
+            out.append({**h, "start": h["start"],
+                        "end": (qs - timedelta(days=1)).isoformat(),
+                        "val": h["val"] - q["val"], "fp": "Q1"})
+            break
+    return out
+
+
 def _component_sum(source: dict, comps: list[str], unit_key: str,
                    mode: str = "all") -> list[dict]:
     """Sum component tags aligned on (start, end, fp).
@@ -304,12 +338,22 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                     per_tag.setdefault((tag, rank), []).append(pt_)
             for (tag, rank), pts in per_tag.items():
                 ytd += [(tag, rank, d) for d in _ytd_to_quarters(pts)]
+        # Money only: a per-share figure or a weighted share count does not
+        # add across quarters, and H1 - Q2 of either is not a first quarter
+        # (SpaceX's came out at -985 million shares).
+        if field.get("statement") in ("income", "cashflow") and field.get("unit") == "currency":
+            per_tag_h: dict[tuple[str, int], list[dict]] = {}
+            for tag, rank, pt_, ccy in collected:
+                if ccy == "USD":
+                    per_tag_h.setdefault((tag, rank), []).append(pt_)
+            for (tag, rank), pts in per_tag_h.items():
+                ytd += [(tag, rank, d) for d in _first_quarter_from_half(pts)]
 
         label = "+".join(field.get("components") or [])
         for tag, rank, p, ccy, is_derived in (
             [(t, r, pt_, c, False) for t, r, pt_, c in collected]
             + [(label, len(field["tags"]), d, "USD", True) for d in derived]
-            + [(t, r, d, "USD", True) for t, r, d in ytd]
+            + [(t, r, d, "USD", "ytd") for t, r, d in ytd]
         ):
             pt = _period_type(p.get("fp"), p)
             if pt is None or "end" not in p:
@@ -340,6 +384,9 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 # Position in the field's fallback list. Carried through so the
                 # dedupe can prefer the tag the map ranks first.
                 "tag_rank": rank,
+                # Differenced from the filer's own cumulative figures: arithmetic
+                # on reported numbers, not an accounting identity to verify.
+                **({"arithmetic": True} if is_derived == "ytd" else {}),
             })
 
     # PIT dedupe: keep the latest-filed value per (field, period_end, period_type),
@@ -707,8 +754,11 @@ def _validated_derived(best: dict, derived_rows: list[dict],
     for r in derived_rows:
         by_field.setdefault(r["field"], []).append(r)
 
-    out: list[dict] = []
+    out: list[dict] = [r for r in derived_rows if r.get("arithmetic")]
     for field, rows in by_field.items():
+        rows = [r for r in rows if not r.get("arithmetic")]
+        if not rows:
+            continue
         if field not in verify_fields:
             out.extend(rows)   # a sum of parts needs no proof
             continue

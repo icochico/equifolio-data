@@ -672,3 +672,29 @@ def test_a_share_count_off_by_a_thousand_is_judged_by_its_neighbours():
            if r["field"] == "shares_diluted"}
     assert got["2026-06-30"] == 291_392_907 and got["2025-06-30"] == 313_572_282
     assert got["2025-09-30"] == 305_679_079
+
+
+def test_a_first_quarter_is_the_half_year_less_the_second():
+    """SpaceX's first 10-Q is for Q2: six months and the quarter, no Q1."""
+    def pt(start, end, val, fp):
+        return {"start": start, "end": end, "val": val, "fp": fp, "fy": 2026, "form": "10-Q",
+                "filed": "2026-08-04", "accn": "a"}
+    cf = {"cik": 1181412, "facts": {"us-gaap": {"RevenueFromContractWithCustomerExcludingAssessedTax": {
+        "units": {"USD": [pt("2026-01-01", "2026-06-30", 12_508e6, "Q2"),
+                          pt("2026-04-01", "2026-06-30", 7_814e6, "Q2")]}}}}}
+    rows = [r for r in norm.standardize_company(cf) if r["field"] == "revenue"]
+    q = {r["period_end"]: r["value"] for r in rows if r["period_type"] == "quarterly"}
+    assert q == {"2026-03-31": 4_694e6, "2026-06-30": 7_814e6}
+
+
+def test_per_share_and_share_counts_are_not_differenced_into_a_first_quarter():
+    def pt(start, end, val):
+        return {"start": start, "end": end, "val": val, "fp": "Q2", "fy": 2026, "form": "10-Q",
+                "filed": "2026-08-04", "accn": "a"}
+    cf = {"cik": 1181412, "facts": {"us-gaap": {
+        "EarningsPerShareDiluted": {"units": {"USD/shares": [pt("2026-01-01", "2026-06-30", -1.12),
+                                                           pt("2026-04-01", "2026-06-30", -0.09)]}},
+        "WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": [
+            pt("2026-01-01", "2026-06-30", 4_879e6), pt("2026-04-01", "2026-06-30", 5_864e6)]}}}}}
+    rows = norm.standardize_company(cf)
+    assert not [r for r in rows if r["period_end"] == "2026-03-31"]
