@@ -656,3 +656,19 @@ def test_short_term_investments_read_debt_securities_current():
     2027 and had no short-term investments for three quarters."""
     row = _field(_instant({"DebtSecuritiesCurrent": 34_143e6}), "short_term_investments")
     assert row["value"] == 34_143e6
+
+
+def test_a_share_count_off_by_a_thousand_is_judged_by_its_neighbours():
+    """Taboola: a one-cent EPS cannot referee, the cover count is two years old,
+    and two quarters are filed at 313.6bn and 291.4bn between ~300m quarters."""
+    def row(end, v, field="shares_diluted"):
+        return {"field": field, "period_end": end, "period_type": "quarterly", "value": v, "tag": "T"}
+    rows = [row("2025-06-30", 313_572_282_000), row("2025-09-30", 305_679_079),
+            row("2026-03-31", 288_764_244), row("2026-06-30", 291_392_907_000),
+            row("2026-06-30", 4_317_000, "net_income"), row("2026-06-30", 0.01, "eps_diluted"),
+            row("2025-06-30", -4_345_000, "net_income"), row("2025-06-30", -0.01, "eps_diluted"),
+            row("2025-09-30", 5_244_000, "net_income"), row("2025-09-30", 0.02, "eps_diluted")]
+    got = {r["period_end"]: r["value"] for r in norm._rescale_share_counts(rows)
+           if r["field"] == "shares_diluted"}
+    assert got["2026-06-30"] == 291_392_907 and got["2025-06-30"] == 313_572_282
+    assert got["2025-09-30"] == 305_679_079

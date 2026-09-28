@@ -433,6 +433,9 @@ _SHARE_SCALE_WINDOW_DAYS = 120
 _EPS_SCALE_TOLERANCE = 1.25
 #: EPS below this is rounded too coarsely to imply a share count.
 _MIN_EPS_FOR_SCALE = 0.05
+#: A diluted share count above this is judged by the filer's neighbouring
+#: periods when no other referee can (see `_rescale_share_counts`).
+_IMPLAUSIBLE_SHARE_COUNT = 20e9
 
 
 def _power_of_thousand_fix(value: float, target: float, tolerance: float) -> float | None:
@@ -535,6 +538,26 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
             except ValueError:
                 continue
 
+    diluted: list[tuple[date, float]] = []
+    for r in rows:
+        if r["field"] == "shares_diluted" and r["value"] > 0:
+            try:
+                diluted.append((date.fromisoformat(r["period_end"]), r["value"]))
+            except ValueError:
+                continue
+
+    def neighbours(end: date, value: float) -> float | None:
+        """The median diluted count of the periods around this one, when at
+        least two exist within a year either side and agree with each other."""
+        near = sorted(v for d, v in diluted if d != end and abs((d - end).days) <= 400)
+        if len(near) < 2:
+            return None
+        # Robust to a neighbour that is itself mis-scaled (Taboola's two bad
+        # quarters are a year apart): keep those within 1.5x of the median.
+        mid = near[len(near) // 2]
+        agree = [v for v in near if 1 / 1.5 <= v / mid <= 1.5]
+        return agree[len(agree) // 2] if len(agree) >= 2 else None
+
     out = []
     for r in rows:
         if r["field"] != "shares_diluted" or not r["value"] > 0:
@@ -570,6 +593,37 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
                     fixed = _power_of_thousand_fix(r["value"], cover, _SHARE_SCALE_TOLERANCE)
         elif cover is not None:
             fixed = _power_of_thousand_fix(r["value"], cover, _SHARE_SCALE_TOLERANCE)
+        # The third referee, for a period neither of the others can judge: the
+        # filer's own counts around it. Taboola's EPS is a cent — too coarse —
+        # and its cover count stops in 2024, and its Q2 counts are filed at
+        # 313.6 and 291.4 billion between quarters of ~300 million: a $1.09
+        # trillion market cap for a $1 billion company.
+        eps_confirms = bool(ni and eps and abs(eps) >= _MIN_EPS_FOR_SCALE and ni / eps > 0
+                            and 0.5 <= r["value"] / (ni / eps) <= 2.0)
+        # An EPS too coarse to referee can still veto: a one-cent EPS says
+        # "hundreds of millions of shares", not which hundreds. A count within
+        # 3x of it is left alone, and a fix that lands outside 3x is refused —
+        # the neighbours can be the mis-scaled ones (Taboola's are, twice).
+        coarse = ni / eps if ni and eps and ni / eps > 0 else None
+
+        def near_coarse(v: float) -> bool:
+            return coarse is not None and 1 / 3 <= v / coarse <= 3
+
+        # Only for counts no company has: a neighbour majority can itself be the
+        # mis-scaled side (Acorn Energy's quarters around 2015 are filed in
+        # thousands), so the rule scales DOWN a count above 20 billion and does
+        # nothing else. Lloyds' ~60 billion ordinary shares have neighbours of
+        # the same size and never trigger it.
+        if (fixed is None and not eps_confirms and not near_coarse(r["value"])
+                and r["value"] > _IMPLAUSIBLE_SHARE_COUNT):
+            try:
+                ref = neighbours(date.fromisoformat(r["period_end"]), r["value"])
+            except ValueError:
+                ref = None
+            if ref is not None and not 0.5 <= r["value"] / ref <= 2.0:
+                fixed = _power_of_thousand_fix(r["value"], ref, _SHARE_SCALE_TOLERANCE)
+                if fixed is not None and coarse is not None and not near_coarse(fixed):
+                    fixed = None
         if fixed is None:
             out.append(r)
             continue
