@@ -92,7 +92,8 @@ _VERB = r"(?:represent(?:s|ing|ed)?|evidenc(?:es|ing)|equal(?:s|ing)?(?:\s+to)?)
 _BETWEEN = r"(?:\s*\(\s*[\d.,/]+\s*\))?(?:\s+of\s+(?:one|an?))?(?:\s+[\w’'.-]+){0,5}?"
 
 _FORWARD = re.compile(
-    rf"{_ANCHOR}[^.;]{{0,80}}?\b{_VERB}\s+(?:an?\s+aggregate\s+of\s+)?{_NUM}{_BETWEEN}\s+shares?\b",
+    rf"{_ANCHOR}[^.;]{{0,80}}?\b{_VERB}\s+(?:the\s+right\s+to\s+receive\s+)?"
+    rf"(?:an?\s+aggregate\s+of\s+)?{_NUM}{_BETWEEN}\s+shares?\b",
     re.I)
 _REVERSE = re.compile(
     rf"{_NUM}{_BETWEEN}\s+shares?\s+(?:per|for\s+each|for\s+every)\s+"
@@ -102,6 +103,11 @@ _REVERSE = re.compile(
 #: stay in: Itaú's and Petrobras's listed ADSs are preferred-share ADSs.
 _EXCLUDE = re.compile(r"warrant|\bnotes?\b|debenture", re.I)
 _MENTIONS_DEPOSITARY = re.compile(r"\bADSs?\b|American\s+Depositary", re.I)
+#: Whether a filing speaks of a depositary programme at all. "ADS"
+#: counts only in capitals: the case-insensitive match above also hits "ads",
+#: and MercadoLibre, Wix, Fiverr and Taboola — advertising businesses listed
+#: directly — read as unparsed ADRs.
+_NAMES_DEPOSITARY = re.compile(r"(?i:American\s+Depositary)|\bADSs?\b")
 #: A filing that says it has no depositary shares: Item 12.D answered "Not
 #: applicable" (Bitdeer), or a programme ended in favour of a direct listing
 #: (AstraZeneca, 2026).
@@ -109,8 +115,14 @@ _NO_ADS = re.compile(
     r"(?:American\s+Depositary\s+Shares?|ADSs?)\s*[.:\u2013\u2014-]?\s*(?:Not\s+applicable|None\b)"
     # "The Company does not have any outstanding American Depositary Shares"
     # (Radware), "...securities registered as American Depositary Receipts".
-    r"|does\s+not\s+have\s+(?:any\s+)?(?:outstanding\s+|securities\s+registered\s+as\s+)?"
+    r"|do(?:es)?\s+not\s+have\s+(?:any\s+)?(?:outstanding\s+|securities\s+registered\s+as\s+)?"
     r"American\s+Depositary"
+    # A programme that has ended: "ICON plc's American Depositary Receipt
+    # ("ADR") program was terminated" (2013), "prior to termination of the
+    # depositary agreement" (Yidi), "removal of the ADS program" (Boqii).
+    r"|(?:AD[RS]\W*\)?|Receipts?|Shares?)\s+program(?:me)?\s+was\s+terminated"
+    r"|prior\s+to\s+(?:the\s+)?termination\s+of\s+the\s+depositary\s+agreement"
+    r"|removal\s+of\s+the\s+AD[SR]\s+program"
     r"|terminat\w*\s+(?:its|the|our)\s+(?:American\s+Depositary\s+(?:Receipts?|Shares?)|ADRs?|ADSs?)"
     r"(?:\s*\(\W*AD[RS]\W*\))?\s+(?:programme|program|facility)",
     re.I)
@@ -126,6 +138,7 @@ _COVER_SPAN = 4_000
 #: The old side of a ratio change — "changed the ADS ratio from one ADS
 #: representing one ordinary share to one ADS representing two" (Himax).
 _RATIO_FROM = re.compile(r"\bfrom\s+(?:one|an?|each)?\s*$", re.I)
+_HISTORICAL = re.compile(r"[^.;]{0,120}?\b(?:before|prior\s+to)\s+the\b", re.I)
 
 
 def _cover_span(text: str) -> tuple[int, int]:
@@ -171,6 +184,11 @@ def candidates(text: str) -> list[tuple[float, int, str]]:
                     continue
                 if _RATIO_FROM.search(text[max(0, start - 20):start]):
                     continue
+                # A ratio that held until a change: "each represented 150 Class A
+                # ordinary shares before the mandatory exchange of the ADSs"
+                # (Boqii, whose programme ended in 2025).
+                if _HISTORICAL.match(text, lo + m.end()):
+                    continue
                 v = _value(m.group("num"))
                 # A depositary bundles between a hundredth and a few thousand
                 # shares; beyond that the match usually caught a count, not a
@@ -184,6 +202,25 @@ def candidates(text: str) -> list[tuple[float, int, str]]:
     return sorted(out.values(), key=lambda c: c[1])
 
 
+_INVISIBLE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
+_NUMBER_WORD = (r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen"
+                r"|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty"
+                r"|seventy|eighty|ninety|hundred|thousand|and)")
+#: "thirty-five (35) Ordinary Shares", "ten thousand (10,000) Ordinary Shares":
+#: the figure in brackets is the number the words spell, and the only one of
+#: the two a parser can read without a grammar of English numerals.
+_WORDS_THEN_DIGITS = re.compile(
+    rf"\b{_NUMBER_WORD}(?:[\s-]+{_NUMBER_WORD})*\s*\(\s*(\d[\d,]*(?:\.\d+)?)\s*\)", re.I)
+
+
+def _clean(text: str) -> str:
+    """Zero-width characters out (they split "Shares" from "Not applicable" in
+    typeset covers), and spelled-out numbers with a bracketed figure reduced to
+    the figure."""
+    text = _INVISIBLE.sub("", text).replace("\u00a0", " ")
+    return _WORDS_THEN_DIGITS.sub(lambda m: m.group(1), text)
+
+
 def extract_ratio(text: str) -> tuple[float, str, str] | None:
     """(ratio, basis, evidence) from a 20-F's stripped text, or None.
 
@@ -191,9 +228,10 @@ def extract_ratio(text: str) -> tuple[float, str, str] | None:
     does (the most-stated value wins, and must be stated more often than any
     rival), "direct" when the filing never mentions depositary shares.
     """
+    text = _clean(text)
     found = candidates(text)
     if not found:
-        if not _MENTIONS_DEPOSITARY.search(text):
+        if not _NAMES_DEPOSITARY.search(text):
             return 1.0, "direct", ""
         if m := _NO_ADS.search(text):
             return 1.0, "direct", m.group(0)[:240]

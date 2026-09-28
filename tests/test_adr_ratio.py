@@ -130,3 +130,43 @@ def test_a_filing_that_says_it_has_no_ads_is_direct():
     assert extract_ratio("D. American Depositary Shares The Company does not have any "
                          "outstanding American Depositary Shares or American Depositary Receipts.")[0] == 1.0
     assert extract_ratio("D. American Depositary Shares None. PART II")[0] == 1.0
+
+
+def test_spelled_numbers_are_read_by_their_bracketed_figure():
+    """Quoin and RedHill spell the count out and give the digits in brackets."""
+    assert extract_ratio("American Depositary Shares , each representing thirty-five (35) Ordinary Shares, "
+                         "no par value")[0] == 35
+    assert extract_ratio("American Depositary Shares, each representing ten thousand (10,000) Ordinary "
+                         "Shares (1) RDHL")[0] == 10_000
+
+
+def test_the_right_to_receive_one_share_is_a_ratio():
+    """Davide Campari: "each representing the right to receive one Class A ordinary share"."""
+    assert extract_ratio("American Depositary Shares, each representing the right to receive one "
+                         "Class A ordinary share, nominal value")[0] == 1
+
+
+def test_zero_width_spaces_do_not_hide_not_applicable():
+    r = extract_ratio("D. American Depositary Shares ​ Not applicable . ​ 152 Table of Contents")
+    assert r[:2] == (1.0, "direct")
+
+
+def test_filings_without_depositary_shares_are_direct():
+    for text in (
+        "D. American Depositary Shares We do not have any American Depositary Shares. PART II",
+        "ICON plc's American Depositary Receipt (“ADR”) program was terminated on January 31, 2013",
+        "“ADSs” refers to our American depositary shares, each of which represented our "
+        "ordinary share, prior to termination of the depositary agreement in May 2025",
+    ):
+        assert extract_ratio(text)[:2] == (1.0, "direct"), text
+    # Lower-case "ads" are advertisements, not a depositary programme.
+    assert extract_ratio("Revenue from ads on our marketplace grew; ads pricing rose.")[:2] == (1.0, "direct")
+
+
+def test_a_ratio_that_held_before_a_change_is_not_the_current_one():
+    """Boqii: "each represented 150 Class A ordinary shares before the mandatory
+    exchange of the ADSs ... and removal of the ADS program"."""
+    r = extract_ratio("“ADSs” refers to the American depositary shares, each represented 150 Class A "
+                      "ordinary shares (defined below) before the mandatory exchange of the ADSs for Class A "
+                      "ordinary shares and removal of the ADS program effective July 11, 2025")
+    assert r[:2] == (1.0, "direct")
