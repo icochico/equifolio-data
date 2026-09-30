@@ -208,7 +208,11 @@ def compute(periods: dict[str, dict], quarterly: bool) -> list[dict]:
         prior_flows = None
         if prior_end:
             prior_flows = _with_derived(dict(periods[prior_end]))
-        row = {"period_end": end, **period_ratios(v, flows, prior, prior_flows)}
+        # The period's own lines ride along, so a reader drawing it (a
+        # revenue-to-profit flow, a capital-allocation split) needs nothing else.
+        row = {"period_end": end, **{f: v.get(f) for f in FLOWS},
+               "shares_diluted": v.get("shares_diluted"), "eps_diluted": v.get("eps_diluted"),
+               **period_ratios(v, flows, prior, prior_flows)}
         if quarterly:
             row["ttm_quarters"] = flows.get("ttm_quarters")
         out.append(row)
