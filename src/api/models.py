@@ -428,6 +428,45 @@ class GuidanceResponse(BaseModel):
     history: list[GuidanceFigure]
 
 
+class Deal(BaseModel):
+    """An acquisition or disposal as the company's 8-K reported it."""
+
+    accession: str
+    filed: str
+    item: str                       # "1.01" | "2.01" | "3.02"
+    status: str                     # "announced" | "completed"
+    role: str                       # "acquirer" | "target" | "seller"
+    counterparty: str = ""
+    agreement: str = ""
+    consideration: float | None = None
+    consideration_basis: str = ""
+    cash: float | None = None
+    contingent: float | None = None
+    shares_issued: float | None = None
+    per_share: float | None = None
+    form: str = ""                  # "cash" | "stock" | "mixed" | ""
+    #: Announced and not yet reported complete.
+    pending: bool = False
+    #: Completed after the latest filed balance sheet, so the statements do not
+    #: include it yet.
+    unreflected: bool = False
+    #: Completed before that balance sheet was FILED: its cover-page share
+    #: count, taken weeks after the period ended, already includes any shares
+    #: issued in the deal.
+    in_share_count: bool = False
+    evidence: str = ""
+    url: str = ""
+
+
+class DealsResponse(BaseModel):
+    symbol: str
+    source: str
+    #: The period end of the latest balance sheet the deals are set against.
+    balance_sheet_as_of: str | None = None
+    balance_sheet_filed: str | None = None
+    deals: list[Deal]
+
+
 class SentimentPoint(BaseModel):
     """One day of per-stock sentiment inputs.
 

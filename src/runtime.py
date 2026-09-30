@@ -660,6 +660,23 @@ def _company_guidance(ch_client, as_of: str, *, recent_days: int | None) -> int:
     return n
 
 
+def _deals(ch_client, as_of: str) -> int:
+    """Acquisitions and disposals from the last ten days of deal 8-Ks.
+
+    Ten days, like the 8-K feed it reads, so a scheduler down for a week loses
+    nothing. Loaded straight away: a deal is news the day it is filed.
+    """
+    from datetime import date, timedelta
+
+    from src.ingest import deals
+    from src.load.clickhouse import load
+
+    since = (date.fromisoformat(as_of) - timedelta(days=10)).isoformat()
+    n = deals.ingest(ch_client, since=since, as_of=as_of)
+    load(ch_client, "corporate_deals", as_of)
+    return n
+
+
 def _ingest_splits(as_of: str, data_dir: str | None = None) -> int:
     """Stock splits, so per-share history stays on one basis.
 
@@ -854,6 +871,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
     if ch_client is not None:
         runners["ingest:options-sentiment"] = lambda: _ingest_options_sentiment(as_of())
         runners["derive:business-peers"] = lambda: _business_peers(ch_client, as_of())
+        runners["ingest:deals"] = lambda: _deals(ch_client, as_of())
         runners["ingest:company-guidance"] = lambda: _company_guidance(ch_client, as_of(), recent_days=4)
         runners["ingest:company-guidance-all"] = lambda: _company_guidance(ch_client, as_of(), recent_days=None)
         runners["ingest:earnings-due"] = lambda: _ingest_earnings(ch_client, as_of(), bulk=False)

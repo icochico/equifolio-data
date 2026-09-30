@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+import re
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -629,6 +630,51 @@ def guidance(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depend
     strip = lambda f: {k: v for k, v in f.items() if k != "_end"}  # noqa: E731
     return {"symbol": sym, "source": _GUIDANCE_SOURCE,
             "current": [strip(f) for f in current], "history": [strip(f) for f in figures]}
+
+
+_DEALS_SOURCE = ("SEC EDGAR: Form 8-K Items 1.01 (agreement), 2.01 (completion) and 3.02 "
+                 "(shares issued as consideration).")
+#: An announcement with no completion after this long is not treated as pending:
+#: most deals close within a year, and one that has not is stale or dead.
+_PENDING_DAYS = 540
+
+
+def _deal_key(name: str) -> str:
+    """"Anysphere, Inc." -> "anysphere": enough to pair an announcement with
+    its completion."""
+    words = re.findall(r"[a-z0-9]+", name.lower())
+    return words[0] if words else ""
+
+
+@router.get("/deals/{symbol}", response_model=models.DealsResponse)
+def deals(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Acquisitions and disposals from the company's 8-Ks, each marked pending
+    (announced, not yet completed) or unreflected (completed after the latest
+    balance sheet, so the filed statements do not include it yet)."""
+    sym = symbol.strip().upper()
+    rows = _rows(client, *queries.corporate_deals(sym))
+    bs = _rows(client, *queries.latest_balance_sheet(sym))
+    as_of, bs_filed = (bs[0][0], bs[0][1]) if bs else (None, None)
+    cols = ("accession", "filed", "item", "status", "role", "counterparty", "agreement",
+            "consideration", "consideration_basis", "cash", "contingent", "shares_issued",
+            "per_share", "form", "evidence", "url")
+    out = [dict(zip(cols, r, strict=True)) for r in rows]
+    today = date.today()
+    for d in out:
+        filed = d["filed"]
+        if d["status"] == "announced":
+            key = _deal_key(d["counterparty"])
+            closed = any(o["status"] == "completed" and o["filed"] >= filed
+                         and (not key or _deal_key(o["counterparty"]) == key) for o in out)
+            d["pending"] = not closed and (today - filed).days <= _PENDING_DAYS
+        d["unreflected"] = d["status"] == "completed" and as_of is not None and filed > as_of
+        d["in_share_count"] = d["status"] == "completed" and bs_filed is not None \
+            and filed <= bs_filed
+    for d in out:
+        d["filed"] = str(d["filed"])
+    return {"symbol": sym, "source": _DEALS_SOURCE,
+            "balance_sheet_as_of": str(as_of) if as_of else None,
+            "balance_sheet_filed": str(bs_filed) if bs_filed else None, "deals": out}
 
 
 @router.get("/fear-greed/{symbol}", response_model=models.FearGreedResponse)

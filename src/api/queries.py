@@ -984,6 +984,25 @@ def company_guidance(symbol: str, limit: int = 400) -> tuple[str, dict]:
     ), {"symbol": symbol.upper(), "lim": limit}
 
 
+def corporate_deals(symbol: str, limit: int = 100) -> tuple[str, dict]:
+    """A company's deal 8-Ks, newest first."""
+    return (
+        "SELECT accession, filed, item, status, role, counterparty, agreement, consideration, "
+        "consideration_basis, cash, contingent, shares_issued, per_share, form, evidence, url "
+        "FROM corporate_deals FINAL WHERE symbol = {symbol:String} "
+        "ORDER BY filed DESC LIMIT {lim:UInt32}"
+    ), {"symbol": symbol.upper(), "lim": limit}
+
+
+def latest_balance_sheet(symbol: str) -> tuple[str, dict]:
+    """The latest filed balance sheet: its period end and the day it was filed."""
+    return (
+        "SELECT period_end, min(first_filed) FROM financials_std FINAL "
+        "WHERE symbol = {symbol:String} AND field IN ('total_assets', 'stockholders_equity') "
+        "GROUP BY period_end ORDER BY period_end DESC LIMIT 1"
+    ), {"symbol": symbol.upper()}
+
+
 def revenue_actuals(symbol: str) -> tuple[str, dict]:
     """Filed revenue by period, quarters and years, for guidance to be read against."""
     return (

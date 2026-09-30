@@ -140,6 +140,8 @@ JOBS: dict[str, Schedule] = {
     # the 8-K feed has caught up, and the whole universe on Sunday night so a
     # company missing from the feed is not missed for good.
     "ingest:company-guidance": Schedule(hour=7, minute=15),
+    # After load:all has brought in the night's 8-K events.
+    "ingest:deals": Schedule(hour=7, minute=45),
     "ingest:company-guidance-all": Schedule(hour=19, minute=0, weekdays=frozenset({6})),
     "bootstrap:cusip": Schedule(hour=7, minute=30, weekdays=frozenset({6})),
     # Runs after the CUSIP map is refreshed: every 13F ingest resolves tickers
