@@ -63,10 +63,27 @@ def statements(symbol: str, statement: str, period_type: str,
                     "WHERE symbol = {symbol:String} AND statement = {statement:String} "
                     "AND period_type = {ptype:String} AND field IN {anchors:Array(String)})")
         params["anchors"] = anchors
-    sql = ("SELECT period_end, field, argMax(value, filed) AS value FROM financials_std FINAL "
-           "WHERE symbol = {symbol:String} AND statement = {statement:String} "
-           "AND period_type = {ptype:String}"
-           f"{floor}{anchored} GROUP BY period_end, field ORDER BY period_end DESC, field")
+    # Per-share figures and share counts on today's share basis. NVIDIA's
+    # fiscal 2022 diluted count was filed as 2.54bn, before its 10-for-1 split;
+    # fiscal 2023's, restated in a post-split 10-K, as 25.07bn. Served as filed
+    # they chart a tenfold jump in shares that never happened. A split after the
+    # filing that supplied the served value is applied; one before it is already
+    # in the number (see `earnings` for the same rule).
+    sql = ("WITH (SELECT groupArray((dt, amount)) FROM corporate_actions FINAL "
+           "      WHERE symbol = {symbol:String} AND kind = 'split' AND amount > 0) AS splits "
+           "SELECT period_end, field, multiIf("
+           "  field IN ('eps_diluted', 'eps_basic'), v / factor, "
+           "  field IN ('shares_diluted', 'shares_outstanding'), v * factor, v) AS value "
+           "FROM (SELECT period_end, field, v, "
+           "        if(empty(arrayFilter(x -> x.1 > last_filed, splits)), 1, "
+           "           arrayProduct(arrayMap(x -> x.2, arrayFilter(x -> x.1 > last_filed, splits))))"
+           "        AS factor "
+           "      FROM (SELECT period_end, field, argMax(value, filed) AS v, max(filed) AS last_filed "
+           "            FROM financials_std FINAL "
+           "            WHERE symbol = {symbol:String} AND statement = {statement:String} "
+           "            AND period_type = {ptype:String}"
+           f"{floor}{anchored} GROUP BY period_end, field)) "
+           "ORDER BY period_end DESC, field")
     return sql, params
 
 
@@ -103,6 +120,24 @@ def eod(symbol: str, frm: str, to: str, since: str | None = None,
         f"{licence} ORDER BY dt"
     )
     return sql, params
+
+
+def latest_close(symbol: str, sources: list[str] | None = None) -> tuple[str, dict]:
+    """The latest close the caller may receive, and where it came from."""
+    params: dict = {"symbol": symbol.upper()}
+    licence = ""
+    if sources is not None:
+        licence = " AND source IN {sources:Array(String)}"
+        params["sources"] = sources
+    return ("SELECT dt, close, source FROM eod_bars FINAL WHERE symbol = {symbol:String} "
+            f"AND close > 0{licence} ORDER BY dt DESC LIMIT 1"), params
+
+
+def latest_mark(symbol: str) -> tuple[str, dict]:
+    """The latest 13F-derived price mark: public domain, so any key may have it."""
+    return ("SELECT dt, close, 'price_marks' FROM price_marks FINAL "
+            "WHERE symbol = {symbol:String} AND close > 0 ORDER BY dt DESC LIMIT 1"), \
+        {"symbol": symbol.upper()}
 
 
 def eod_withheld_count(symbol: str, frm: str, to: str, since: str | None = None,

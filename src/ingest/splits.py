@@ -65,6 +65,10 @@ def _points(cf: dict, tag: str) -> list[dict]:
 SAME_EVENT_DAYS = 180
 
 
+#: How far either side of a split the share counts compared are filed.
+SHARE_WINDOW_DAYS = 400
+
+
 def _days(a: str, b: str) -> int:
     from datetime import date
 
@@ -118,6 +122,14 @@ def share_ratio(cf: dict, date: str) -> float | None:
             # pre-split period restated later lands in `after` — which is what
             # the comparison needs: the basis, not the period.
             filed = p.get("filed") or ""
+            # And only figures filed near the split. A company that has split
+            # before has a third basis further back: NVIDIA's counts from
+            # before its 2021 4-for-1 pulled the "before" median of its 2024
+            # 10-for-1 down to 608m, the observed ratio came out at 40, and the
+            # split was refused — leaving every pre-2024 per-share figure ten
+            # times too large.
+            if not filed or _days(filed, date) > SHARE_WINDOW_DAYS:
+                continue
             (after if filed >= date else before).append(float(val))
     if not before or not after:
         return None

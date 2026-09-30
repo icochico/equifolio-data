@@ -105,3 +105,25 @@ def test_two_real_splits_of_the_same_ratio_stay_separate():
          {"end": "2024-10-31", "val": 400_000_000, "filed": "2024-11-20"}],
     )
     assert [d for d, _ in splits.declared_splits(cf)] == ["2021-07-19", "2024-06-07"]
+
+
+def test_a_second_split_is_judged_against_the_basis_just_before_it():
+    """NVIDIA: 4-for-1 in 2021, 10-for-1 in 2024. Counts from before 2021 sit
+    on a third basis and must not drag the 2024 comparison to 40x."""
+    from src.ingest.splits import corroborated
+
+    def c(filed, end, val):
+        return {"filed": filed, "end": end, "val": val}
+    shares = ([c(f"20{y}-03-01", f"20{y}-01-31", 610e6) for y in range(16, 21)]      # pre-2021
+              + [c("2020-11-20", "2020-10-25", 620e6), c("2021-05-26", "2021-05-02", 626e6)]
+              + [c("2021-08-18", "2021-08-01", 2_520e6)]
+              + [c(f"20{y}-05-26", f"20{y}-04-30", 2_480e6) for y in range(22, 25)]  # 2021-24
+              + [c("2023-11-21", "2023-10-29", 2_494e6)]
+              + [c("2024-08-28", "2024-07-28", 24_578e6), c("2024-11-20", "2024-10-27", 24_774e6)])
+    cf = {"facts": {"us-gaap": {
+        "StockholdersEquityNoteStockSplitConversionRatio1": {"units": {"pure": [
+            {"end": "2021-07-19", "val": 4, "filed": "2021-08-18"},
+            {"end": "2024-06-30", "val": 10, "filed": "2024-08-28"}]}},
+        "WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": shares}}}}}
+    confirmed, rejected = corroborated(cf)
+    assert confirmed == [("2021-07-19", 4.0), ("2024-06-30", 10.0)] and rejected == []

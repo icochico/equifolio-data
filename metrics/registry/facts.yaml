@@ -99,8 +99,42 @@
   name: Interest Expense
   statement: income
   unit: currency
-  xbrl: [InterestExpense, InterestExpenseDebt, InterestAndDebtExpense]
+  # InterestExpenseNonoperating second: the 2024 taxonomy moved the income
+  # statement's interest line there, and NVIDIA, Microsoft, Alphabet, Tesla,
+  # Amazon, Meta, Micron and CrowdStrike all file it and nothing above it —
+  # 25 of 35 watchlist companies had no interest expense in their latest
+  # quarter, and every interest-coverage figure went stale with it.
+  xbrl: [InterestExpense, InterestExpenseNonoperating, InterestExpenseDebt, InterestAndDebtExpense]
   ifrs: [InterestExpense]
+  sign: as_reported
+
+- id: operating_expenses
+  name: Operating Expenses
+  statement: income
+  unit: currency
+  xbrl: [OperatingExpenses]
+  ifrs: [OperatingExpense]
+  sign: as_reported
+  notes: "Total operating expenses as filed. Readers fall back to gross profit
+    less operating income where a filer reports no total."
+
+- id: research_and_development
+  name: Research & Development
+  statement: income
+  unit: currency
+  xbrl: [ResearchAndDevelopmentExpense, ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost]
+  ifrs: [ResearchAndDevelopmentExpense]
+  sign: as_reported
+
+- id: selling_general_admin
+  name: Selling, General & Administrative
+  statement: income
+  unit: currency
+  xbrl: [SellingGeneralAndAdministrativeExpense]
+  ifrs: [SellingGeneralAndAdministrativeExpense]
+  # Microsoft, Alphabet, Meta and CrowdStrike file no combined line: selling
+  # and marketing, and general and administrative, as two. Both, or nothing.
+  components: [SellingAndMarketingExpense, GeneralAndAdministrativeExpense]
   sign: as_reported
 
 - id: eps_diluted
@@ -157,6 +191,23 @@
   ifrs: [CashFlowsFromUsedInInvestingActivities]
   sign: as_reported
 
+- id: financing_cash_flow
+  name: Financing Cash Flow
+  statement: cashflow
+  unit: currency
+  xbrl: [NetCashProvidedByUsedInFinancingActivities, NetCashProvidedByUsedInFinancingActivitiesContinuingOperations]
+  ifrs: [CashFlowsFromUsedInFinancingActivities]
+  sign: as_reported
+
+- id: acquisitions
+  name: Acquisitions, net of cash acquired
+  statement: cashflow
+  unit: currency
+  xbrl: [PaymentsToAcquireBusinessesNetOfCashAcquired, PaymentsToAcquireBusinessesGross]
+  ifrs: [CashFlowsUsedInObtainingControlOfSubsidiariesOrOtherBusinessesClassifiedAsInvestingActivities]
+  sign: abs
+  notes: "Cash paid for businesses bought; a positive outflow, like capex."
+
 - id: capex
   name: Capital Expenditure
   statement: cashflow
@@ -179,7 +230,11 @@
   unit: currency
   xbrl: [DepreciationDepletionAndAmortization, DepreciationAmortizationAndAccretionNet, DepreciationAndAmortization, DepreciationAmortizationAndOther]
   ifrs: [DepreciationAndAmortisationExpense]
-  components: [Depreciation, AmortizationOfIntangibleAssets]
+  # Summed where present ('any'): AMD files depreciation and "other D&A" with
+  # no total, Broadcom depreciation alone; requiring every line left both,
+  # and their EBITDA, blank.
+  components: [Depreciation, AmortizationOfIntangibleAssets, OtherDepreciationAndAmortization]
+  components_mode: any
   sign: as_reported
   notes: "Cash-flow add-back for EBITDA. Some filers (e.g. MSFT) split D&A into
     components rather than a combined tag; when no combined tag is present, SUM the
@@ -284,7 +339,7 @@
   # three quarters — $34-49B missing from its cash, and a net-debt figure
   # stuck at October 2025.
   xbrl: [ShortTermInvestments, AvailableForSaleSecuritiesCurrent, MarketableSecuritiesCurrent,
-         DebtSecuritiesCurrent]
+         DebtSecuritiesCurrent, AvailableForSaleSecuritiesDebtSecuritiesCurrent]
   ifrs: [CurrentInvestments]
   sign: as_reported
 
@@ -330,6 +385,23 @@
   xbrl: [DebtInstrumentCarryingAmount, DebtAndCapitalLeaseObligations,
          DebtLongtermAndShorttermCombinedAmount]
   select: max
+  sign: as_reported
+
+- id: ppe_net
+  name: Property, Plant & Equipment (net)
+  statement: balance
+  unit: currency
+  xbrl: [PropertyPlantAndEquipmentNet,
+         PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAfterAccumulatedDepreciationAndAmortization]
+  ifrs: [PropertyPlantAndEquipment]
+  sign: as_reported
+
+- id: deferred_revenue
+  name: Deferred Revenue (current)
+  statement: balance
+  unit: currency
+  xbrl: [ContractWithCustomerLiabilityCurrent, DeferredRevenueCurrent]
+  ifrs: [CurrentContractLiabilities]
   sign: as_reported
 
 - id: inventory

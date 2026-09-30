@@ -212,6 +212,62 @@ def statements(symbol: str, statement: str = "income", period: str = "quarterly"
             "rows": [{"period_end": str(pe), "field": f, "value": v} for pe, f, v in rows]}
 
 
+@router.get("/ratios/{symbol}", response_model=models.RatiosResponse)
+def ratios(symbol: str, period: str = "quarterly",
+           plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Every period's ratios, computed from the statements now — never older
+    than the latest filing — with the trailing twelve months and valuation at
+    the latest close. See `api/fin_ratios.py` for the definitions."""
+    from src.api import fin_ratios
+
+    if period not in _PERIODS:
+        raise HTTPException(400, f"unknown period '{period}' (quarterly, annual)")
+    sym = symbol.strip().upper()
+    since = auth.history_floor(plan)
+    periods: dict[str, dict] = {}
+    for stmt in ("income", "balance", "cashflow", "dei"):
+        for pe, field, value in _rows(client, *queries.statements(sym, stmt, period, since=since)):
+            periods.setdefault(str(pe), {})[field] = value
+    if period == "quarterly":
+        # A fiscal year's last quarter has no quarterly balance sheet: the
+        # 10-K files the year-end one as annual. Microsoft's June quarter came
+        # back with no equity, cash or debt, and no return, liquidity or
+        # leverage ratio at all. The year-end instants are that quarter's.
+        for stmt in ("balance", "dei"):
+            for pe, field, value in _rows(client, *queries.statements(sym, stmt, "annual",
+                                                                      since=since)):
+                q = periods.get(str(pe))
+                if q is not None and field not in q:
+                    q[field] = value
+    # Cover-page counts can sit on a date of their own; they belong to the
+    # statement period they were filed with, and valuation wants the latest.
+    covers = sorted((pe, v["shares_outstanding"]) for pe, v in periods.items()
+                    if "shares_outstanding" in v)
+    stmt_periods = {pe: v for pe, v in periods.items()
+                    if {"revenue", "net_income", "total_assets"} & v.keys()}
+    rows = fin_ratios.compute(stmt_periods, quarterly=period == "quarterly")
+    t = fin_ratios.ttm(stmt_periods) if period == "quarterly" else None
+
+    latest = None
+    if stmt_periods:
+        end = max(stmt_periods)
+        latest = dict(stmt_periods[end])
+        balance_end = max((pe for pe, v in stmt_periods.items() if "total_assets" in v), default=end)
+        latest.update({k: stmt_periods[balance_end].get(k) for k in fin_ratios.INSTANTS})
+        if covers:
+            latest["shares_outstanding"] = covers[-1][1]
+    sources = licensing.servable_eod_sources(plan)
+    price = _rows(client, *queries.latest_close(sym, sources)) if sources != [] else []
+    if not price:
+        price = _rows(client, *queries.latest_mark(sym))
+    px_date, px, px_source = price[0] if price else (None, None, None)
+    valuation = fin_ratios.valuation(px, str(px_date) if px_date else None, px_source,
+                                     latest, t)
+    return {"symbol": sym, "period": period,
+            "latest_period": max(stmt_periods) if stmt_periods else None,
+            "periods": rows, "ttm": t, "valuation": valuation}
+
+
 @router.get("/fundamentals", response_model=models.FundamentalsResponse)
 def fundamentals(symbols: str = Query(..., description="Comma-separated, at most 60"),
                  plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):

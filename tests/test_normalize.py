@@ -698,3 +698,95 @@ def test_per_share_and_share_counts_are_not_differenced_into_a_first_quarter():
             pt("2026-01-01", "2026-06-30", 4_879e6), pt("2026-04-01", "2026-06-30", 5_864e6)]}}}}}
     rows = norm.standardize_company(cf)
     assert not [r for r in rows if r["period_end"] == "2026-03-31"]
+
+
+# --- the fourth quarter on the income statement --------------------------------
+
+def _q(start, end, val, fp, filed):
+    return {"start": start, "end": end, "val": val, "fp": fp, "fy": 2025, "filed": filed}
+
+
+def _revenue_rows(points):
+    cf = {"cik": 1045810, "facts": {"us-gaap": {
+        "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": points}}}}}
+    return {(r["period_end"], r["period_type"]): r for r in norm.standardize_company(cf)
+            if r["field"] == "revenue"}
+
+
+def test_the_income_statement_fourth_quarter_is_the_year_less_nine_months():
+    """NVIDIA fiscal 2025: the 10-K reports $130.5bn for the year, the Q3 10-Q
+    $91.2bn for nine months, so the fourth quarter was $39.3bn."""
+    got = _revenue_rows([
+        _q("2024-01-29", "2024-04-28", 26.04e9, "Q1", "2024-05-29"),
+        _q("2024-04-29", "2024-07-28", 30.04e9, "Q2", "2024-08-28"),
+        _q("2024-01-29", "2024-07-28", 56.08e9, "Q2", "2024-08-28"),
+        _q("2024-07-29", "2024-10-27", 35.08e9, "Q3", "2024-11-20"),
+        _q("2024-01-29", "2024-10-27", 91.16e9, "Q3", "2024-11-20"),
+        _q("2024-01-29", "2025-01-26", 130.50e9, "FY", "2025-02-26"),
+    ])
+    q4 = got[("2025-01-26", "quarterly")]
+    assert round(q4["value"] / 1e9, 2) == 39.34
+    assert q4["arithmetic"] and q4["first_filed"] == "2025-02-26"
+    assert round(got[("2024-10-27", "quarterly")]["value"] / 1e9, 2) == 35.08, "reported Q3 kept"
+
+
+def test_without_a_year_to_date_column_the_fourth_quarter_is_the_year_less_three():
+    got = _revenue_rows([
+        _q("2024-01-01", "2024-03-31", 100.0e6, "Q1", "2024-05-01"),
+        _q("2024-04-01", "2024-06-30", 110.0e6, "Q2", "2024-08-01"),
+        _q("2024-07-01", "2024-09-30", 120.0e6, "Q3", "2024-11-01"),
+        _q("2024-01-01", "2024-12-31", 460.0e6, "FY", "2025-02-20"),
+    ])
+    assert got[("2024-12-31", "quarterly")]["value"] == 130.0e6
+
+
+def test_a_reported_fourth_quarter_is_never_replaced_and_an_impossible_one_is_refused():
+    reported = _revenue_rows([
+        _q("2024-01-01", "2024-03-31", 100.0e6, "Q1", "2024-05-01"),
+        _q("2024-04-01", "2024-06-30", 110.0e6, "Q2", "2024-08-01"),
+        _q("2024-07-01", "2024-09-30", 120.0e6, "Q3", "2024-11-01"),
+        _q("2024-10-01", "2024-12-31", 125.0e6, "Q4", "2025-02-20"),
+        _q("2024-01-01", "2024-12-31", 460.0e6, "FY", "2025-02-20"),
+    ])
+    assert reported[("2024-12-31", "quarterly")]["value"] == 125.0e6
+    # The year does not cover those quarters (a changed fiscal calendar):
+    # a negative quarter of revenue is not a quarter.
+    odd = _revenue_rows([
+        _q("2024-01-01", "2024-03-31", 100.0e6, "Q1", "2024-05-01"),
+        _q("2024-04-01", "2024-06-30", 110.0e6, "Q2", "2024-08-01"),
+        _q("2024-07-01", "2024-09-30", 120.0e6, "Q3", "2024-11-01"),
+        _q("2024-01-01", "2024-12-31", 300.0e6, "FY", "2025-02-20"),
+    ])
+    assert ("2024-12-31", "quarterly") not in odd
+
+
+def test_liabilities_come_from_the_balance_sheet_identity_when_none_is_filed():
+    """AMD tags assets and equity, never a liabilities total."""
+    def pt(end, val):
+        return {"end": end, "val": val, "fp": "Q2", "fy": 2026, "filed": "2026-08-05"}
+    cf = {"cik": 2488, "facts": {"us-gaap": {
+        "Assets": {"units": {"USD": [pt("2026-06-27", 80.0e9)]}},
+        "StockholdersEquity": {"units": {"USD": [pt("2026-06-27", 62.0e9)]}}}}}
+    rows = {r["field"]: r for r in norm.standardize_company(cf)}
+    assert rows["total_liabilities"]["value"] == 18.0e9
+    assert rows["total_liabilities"]["arithmetic"]
+
+
+def test_new_fields_read_the_tags_filers_use():
+    """R&D and SG&A lines, and Microsoft's selling-and-marketing plus G&A."""
+    def pt(val):
+        return {"start": "2026-04-01", "end": "2026-06-30", "val": val, "fp": "Q4", "fy": 2026,
+                "filed": "2026-07-29"}
+    cf = {"cik": 789019, "facts": {"us-gaap": {
+        "ResearchAndDevelopmentExpense": {"units": {"USD": [pt(8.0e9)]}},
+        "SellingAndMarketingExpense": {"units": {"USD": [pt(6.0e9)]}},
+        "GeneralAndAdministrativeExpense": {"units": {"USD": [pt(2.0e9)]}},
+        "InterestExpenseNonoperating": {"units": {"USD": [pt(0.7e9)]}},
+        "NetCashProvidedByUsedInFinancingActivities": {"units": {"USD": [pt(-12.0e9)]}},
+        "PaymentsToAcquireBusinessesNetOfCashAcquired": {"units": {"USD": [pt(1.5e9)]}}}}}
+    got = {r["field"]: r["value"] for r in norm.standardize_company(cf)
+           if r["period_type"] == "quarterly"}
+    assert got["research_and_development"] == 8.0e9
+    assert got["selling_general_admin"] == 8.0e9
+    assert got["interest_expense"] == 0.7e9
+    assert got["financing_cash_flow"] == -12.0e9 and got["acquisitions"] == 1.5e9

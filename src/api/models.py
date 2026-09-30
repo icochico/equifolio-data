@@ -80,6 +80,24 @@ class StatementsResponse(BaseModel):
     rows: list[StatementRow]
 
 
+class RatiosResponse(BaseModel):
+    """Ratios computed from the filed statements at request time (see
+    `api/fin_ratios.py`). Each period is a free-form mapping of ratio name to
+    value: percentages for margins, growth, returns and shares of revenue,
+    multiples for coverage, liquidity and leverage; None where an input is
+    not filed."""
+
+    symbol: str
+    period: str
+    #: The latest period end any statement reaches, and its first filing date.
+    latest_period: str | None = None
+    periods: list[dict]
+    #: The latest trailing twelve months (quarterly requests only).
+    ttm: dict | None = None
+    #: Market value and multiples at the latest close the key may receive.
+    valuation: dict | None = None
+
+
 class EarningsQuarter(BaseModel):
     """One fiscal quarter as the company filed it."""
 

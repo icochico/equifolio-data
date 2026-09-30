@@ -1,0 +1,84 @@
+"""Ratios computed from filed statements at read time. NVIDIA's quarters, $bn."""
+import pytest
+
+from src.api import fin_ratios as fr
+
+Q = {
+    "2025-04-27": dict(revenue=44.06, gross_profit=26.67, operating_income=21.64, net_income=18.77,
+                       operating_cash_flow=27.41, capex=1.23, pretax_income=21.90,
+                       income_tax_expense=3.13, shares_diluted=24.61),
+    "2025-07-27": dict(revenue=46.74, gross_profit=33.85, operating_income=28.44, net_income=26.42,
+                       operating_cash_flow=15.37, capex=1.90, pretax_income=31.20,
+                       income_tax_expense=4.78, shares_diluted=24.53),
+    "2025-10-26": dict(revenue=57.01, gross_profit=41.85, operating_income=36.01, net_income=31.91,
+                       operating_cash_flow=23.75, capex=1.64, pretax_income=37.94,
+                       income_tax_expense=6.03, shares_diluted=24.48),
+    "2026-01-25": dict(revenue=68.13, gross_profit=51.09, operating_income=44.30, net_income=42.96,
+                       operating_cash_flow=36.19, capex=1.28, pretax_income=50.40,
+                       income_tax_expense=7.44),
+    "2026-04-26": dict(revenue=81.61, gross_profit=61.16, operating_income=53.54, net_income=58.32,
+                       operating_cash_flow=50.34, capex=1.76, pretax_income=69.90,
+                       income_tax_expense=11.58, shares_diluted=24.39),
+    "2026-07-26": dict(revenue=96.22, gross_profit=72.14, operating_income=63.73, net_income=59.69,
+                       operating_cash_flow=24.08, capex=2.68, pretax_income=71.51,
+                       income_tax_expense=11.82, shares_diluted=24.29, total_assets=320.27,
+                       stockholders_equity=228.98, cash_and_equivalents=22.44,
+                       short_term_investments=34.14, debt_current=1.0, debt_noncurrent=33.37,
+                       current_assets=197.41, current_liabilities=43.02, inventory=31.57,
+                       shares_outstanding=24.3),
+}
+
+
+def latest(rows):
+    return rows[0]
+
+
+def test_a_quarter_carries_its_margins_growth_and_trailing_returns():
+    r = latest(fr.compute(Q, quarterly=True))
+    assert r["period_end"] == "2026-07-26"
+    assert r["gross_margin"] == pytest.approx(74.97, abs=0.01)
+    assert r["revenue_growth_yoy"] == pytest.approx(105.86, abs=0.01)
+    assert r["share_count_growth_yoy"] == pytest.approx(-0.98, abs=0.01)
+    assert r["free_cash_flow"] == pytest.approx(21.40)
+    # Returns over the trailing four quarters against the period-end balance.
+    assert r["ttm_quarters"] == ["2025-10-26", "2026-01-25", "2026-04-26", "2026-07-26"]
+    assert r["roe"] == pytest.approx(192.88 / 228.98 * 100, abs=0.01)
+    assert r["net_cash"] == pytest.approx(56.58 - 34.37)
+    assert r["current_ratio"] == pytest.approx(4.59, abs=0.01)
+
+
+def test_absent_inputs_are_absent_not_zero():
+    r = latest(fr.compute(Q, quarterly=True))
+    assert r["interest_coverage"] is None      # no interest expense filed
+    assert r["rd_pct_revenue"] is None
+    older = [x for x in fr.compute(Q, quarterly=True) if x["period_end"] == "2025-04-27"][0]
+    assert older["roe"] is None                # no balance sheet, no four quarters
+    assert older["net_cash"] is None
+
+
+def test_no_borrowings_on_a_filed_balance_sheet_is_no_debt():
+    q = {k: dict(v) for k, v in Q.items()}
+    for k in ("debt_current", "debt_noncurrent"):
+        q["2026-07-26"].pop(k)
+    r = latest(fr.compute(q, quarterly=True))
+    assert r["debt"] is None and r["net_cash"] == pytest.approx(56.58)
+    assert r["debt_to_equity"] == 0
+
+
+def test_trailing_twelve_months_and_valuation_at_the_latest_close():
+    t = fr.ttm(Q)
+    assert t["revenue"] == pytest.approx(302.97)
+    assert t["free_cash_flow"] == pytest.approx(127.0)
+    assert t["gross_margin"] == pytest.approx(226.24 / 302.97 * 100, abs=0.01)
+    v = fr.valuation(230.0, "2026-09-29", "yahoo", Q["2026-07-26"], t)
+    assert v["market_cap"] == pytest.approx(230.0 * 24.3)
+    assert v["enterprise_value"] == pytest.approx(230.0 * 24.3 + 34.37 - 56.58)
+    assert v["pe"] == pytest.approx(230.0 * 24.3 / 192.88, abs=0.05)
+    assert v["ev_ebitda"] is None          # no D&A in the fixture
+    q = {k: dict(x, depreciation_amortization=1.0) for k, x in Q.items()}
+    assert fr.valuation(230.0, "2026-09-29", "yahoo", q["2026-07-26"], fr.ttm(q))["ev_ebitda"] > 0
+
+
+def test_four_quarters_must_be_consecutive():
+    q = {k: v for k, v in Q.items() if k != "2026-01-25"}
+    assert fr.trailing(q, "2026-07-26") is None

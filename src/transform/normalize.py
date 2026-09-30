@@ -331,7 +331,12 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         # duration to difference, and an income-statement figure is already
         # reported per quarter by most filers.
         ytd: list[tuple[str, int, dict]] = []
-        if field.get("statement") == "cashflow":
+        # Income statements too: a 10-Q's income statement carries the
+        # year-to-date column beside the quarter, and a 10-K only the year, so
+        # the fourth quarter exists nowhere but as FY - 9M. Without it 69% of
+        # recent fiscal years had no Q4 (4,319 companies), and every quarterly
+        # chart had a hole every fourth bar. Money only, as below.
+        if field.get("statement") in ("income", "cashflow") and field.get("unit") == "currency":
             per_tag: dict[tuple[str, int], list[dict]] = {}
             for tag, rank, pt_, ccy in collected:
                 if ccy == "USD":
@@ -444,9 +449,6 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                     key=lambda x: x["filed"]):
         best.setdefault((r["field"], r["period_end"], r["period_type"]), r)
 
-    # The fourth quarter, which a 10-K never reports separately. Added only
-    # where three quarters and the annual figure are all present, and never over
-    # a period the filer did report.
     # When each period's figure first became public. Every 10-Q and 10-K
     # repeats earlier periods as comparatives, so the winner above carries the
     # LAST filing date — a median 404 days after the period ended. The earliest
@@ -457,6 +459,16 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         key = (r["field"], r["period_end"], r["period_type"])
         if r["filed"] and (key not in first or r["filed"] < first[key]):
             first[key] = r["filed"]
+    # The fourth quarter where the year-to-date route found none: the year
+    # less its three reported quarters (see `_fourth_quarters_from_quarters`).
+    flows = {f["field"] for f in gmap
+             if f.get("statement") in ("income", "cashflow") and f.get("unit") == "currency"}
+    for key, r, fy_key in _fourth_quarters_from_quarters(best, flows):
+        best[key] = r
+        first[key] = first.get(fy_key) or r["filed"]
+    for key, r, src_key in _liabilities_from_balance(best):
+        best[key] = r
+        first[key] = first.get(src_key) or r["filed"]
     for key, r in best.items():
         best[key] = {**r, "first_filed": first.get(key) or r["filed"]}
 
@@ -465,6 +477,92 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     rows = _drop_cover_page_periods(rows, dei_fields)
     return sorted(rows, key=lambda r: (r["field"], r["period_end"]))
 
+
+
+#: Fields that cannot be negative in any period: a derived fourth quarter below
+#: zero means the year and its quarters do not describe the same periods.
+_NON_NEGATIVE = frozenset({"revenue", "cost_of_revenue", "capex", "sbc", "dividends_paid",
+                           "buybacks", "depreciation_amortization", "interest_expense"})
+
+
+def _fourth_quarters_from_quarters(best: dict, flows: set[str]) -> list[tuple]:
+    """The fourth quarter as the year less its three reported quarters.
+
+    `_ytd_to_quarters` needs the nine-month year-to-date figure. A filer that
+    tags only the three-month columns in its 10-Qs never offers one, and its
+    Q4 is recoverable only as FY - (Q1 + Q2 + Q3). Used only where no quarter
+    ends with the year — never over a reported or year-to-date-derived one —
+    and only when exactly three quarters, each about a quarter apart, fall
+    inside that fiscal year. A result that cannot be (negative revenue, or a
+    revenue quarter far out of line with the other three) is left out: the
+    year and those quarters then do not describe the same periods.
+
+    Returns (key, row, key of the year it came from).
+    """
+    by_field: dict[str, list[dict]] = {}
+    for (fld, _pe, _pt), r in best.items():
+        if fld in flows:
+            by_field.setdefault(fld, []).append(r)
+    out: list[tuple] = []
+    for fld, rows in by_field.items():
+        quarters = sorted((date.fromisoformat(r["period_end"]), r) for r in rows
+                          if r["period_type"] == "quarterly")
+        q_ends = [d for d, _ in quarters]
+        for y in (r for r in rows if r["period_type"] == "annual"):
+            try:
+                end = date.fromisoformat(y["period_end"])
+            except ValueError:
+                continue
+            if any(abs((d - end).days) <= 10 for d in q_ends):
+                continue            # the fourth quarter is already there
+            inside = [(d, r) for d, r in quarters if 45 <= (end - d).days <= 300]
+            if len(inside) != 3:
+                continue
+            gaps = [(b[0] - a[0]).days for a, b in zip(inside, inside[1:], strict=False)]
+            gaps.append((end - inside[-1][0]).days)
+            if not all(60 <= g <= 120 for g in gaps):
+                continue
+            parts = [r["value"] for _, r in inside]
+            q4 = y["value"] - sum(parts)
+            if fld in _NON_NEGATIVE and q4 < 0:
+                continue
+            if fld == "revenue":
+                mean = sum(parts) / 3
+                if mean <= 0 or not 0.2 <= q4 / mean <= 2.5:
+                    continue
+            key = (fld, y["period_end"], "quarterly")
+            out.append((key, {**y, "period_type": "quarterly", "fp": "Q4", "value": float(q4),
+                              "tag": f"{y['tag']}-Q1..Q3", "arithmetic": True},
+                        (fld, y["period_end"], "annual")))
+    return out
+
+
+def _liabilities_from_balance(best: dict) -> list[tuple]:
+    """Total liabilities as total assets less equity, where none is filed.
+
+    AMD and Amazon never tag a liabilities total: their balance sheets list the
+    lines and go straight to "total liabilities and equity". The balance sheet
+    identity gives it back. The equity taken is the registry's (the parent's,
+    else including non-controlling interests), so a non-controlling interest,
+    where there is one, lands in liabilities — overstating them by that amount,
+    which is the conservative side. Only filled, never replacing a filed total.
+    """
+    out: list[tuple] = []
+    for (fld, pe, pt), assets in best.items():
+        if fld != "total_assets" or ("total_liabilities", pe, pt) in best:
+            continue
+        equity = best.get(("stockholders_equity", pe, pt))
+        if equity is None or assets["value"] <= 0:
+            continue
+        value = assets["value"] - equity["value"]
+        if value < 0:
+            continue
+        out.append((("total_liabilities", pe, pt),
+                    {**assets, "field": "total_liabilities", "value": float(value),
+                     "tag": "Assets-StockholdersEquity", "arithmetic": True,
+                     "filed": max(assets["filed"], equity["filed"])},
+                    ("total_assets", pe, pt)))
+    return out
 
 
 #: How close a rescaled share count must come to the cover page's to count as

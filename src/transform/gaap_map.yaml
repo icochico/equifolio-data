@@ -85,10 +85,42 @@
   taxonomy: us-gaap
   tags:
   - InterestExpense
+  - InterestExpenseNonoperating
   - InterestExpenseDebt
   - InterestAndDebtExpense
   ifrs_tags:
   - InterestExpense
+- field: operating_expenses
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - OperatingExpenses
+  ifrs_tags:
+  - OperatingExpense
+- field: research_and_development
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - ResearchAndDevelopmentExpense
+  - ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost
+  ifrs_tags:
+  - ResearchAndDevelopmentExpense
+- field: selling_general_admin
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - SellingGeneralAndAdministrativeExpense
+  components:
+  - SellingAndMarketingExpense
+  - GeneralAndAdministrativeExpense
+  ifrs_tags:
+  - SellingGeneralAndAdministrativeExpense
 - field: eps_diluted
   statement: income
   unit: per_share
@@ -148,6 +180,26 @@
   - NetCashProvidedByUsedInInvestingActivitiesContinuingOperations
   ifrs_tags:
   - CashFlowsFromUsedInInvestingActivities
+- field: financing_cash_flow
+  statement: cashflow
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - NetCashProvidedByUsedInFinancingActivities
+  - NetCashProvidedByUsedInFinancingActivitiesContinuingOperations
+  ifrs_tags:
+  - CashFlowsFromUsedInFinancingActivities
+- field: acquisitions
+  statement: cashflow
+  unit: currency
+  sign: abs
+  taxonomy: us-gaap
+  tags:
+  - PaymentsToAcquireBusinessesNetOfCashAcquired
+  - PaymentsToAcquireBusinessesGross
+  ifrs_tags:
+  - CashFlowsUsedInObtainingControlOfSubsidiariesOrOtherBusinessesClassifiedAsInvestingActivities
 - field: capex
   statement: cashflow
   unit: currency
@@ -180,6 +232,8 @@
   components:
   - Depreciation
   - AmortizationOfIntangibleAssets
+  - OtherDepreciationAndAmortization
+  components_mode: any
   ifrs_tags:
   - DepreciationAndAmortisationExpense
 - field: sbc
@@ -288,6 +342,7 @@
   - AvailableForSaleSecuritiesCurrent
   - MarketableSecuritiesCurrent
   - DebtSecuritiesCurrent
+  - AvailableForSaleSecuritiesDebtSecuritiesCurrent
   ifrs_tags:
   - CurrentInvestments
 - field: debt_current
@@ -334,6 +389,26 @@
   - DebtAndCapitalLeaseObligations
   - DebtLongtermAndShorttermCombinedAmount
   select: max
+- field: ppe_net
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - PropertyPlantAndEquipmentNet
+  - PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAfterAccumulatedDepreciationAndAmortization
+  ifrs_tags:
+  - PropertyPlantAndEquipment
+- field: deferred_revenue
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - ContractWithCustomerLiabilityCurrent
+  - DeferredRevenueCurrent
+  ifrs_tags:
+  - CurrentContractLiabilities
 - field: inventory
   statement: balance
   unit: currency
