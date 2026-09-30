@@ -186,7 +186,8 @@ def ingest_institutional(ciks: list[str], cusip_map: dict[str, str] | None = Non
 
 
 def ingest_institutional_filings(filings: list[dict], cusip_map: dict[str, str] | None = None,
-                                 as_of: str | None = None, data_dir=None) -> int:
+                                 as_of: str | None = None, data_dir=None,
+                                 done: list[dict] | None = None) -> int:
     """Accession-driven: fetch exactly the 13F-HR filings from the daily index — one
     full-submission request each (carries the info table AND the report period, so
     no submissions.json/index.json lookup). `filings` = [{cik, company, accession,
@@ -206,8 +207,13 @@ def ingest_institutional_filings(filings: list[dict], cusip_map: dict[str, str] 
         try:
             sub = sec.full_submission(cik, acc)
         except OSError:
-            continue
+            continue  # not in `done`: retried by the next poll or daily window
         xml = infotable_xml(sub)
+        if done is not None:
+            # Read, whatever it held. Only these may be marked seen: marking a
+            # failed fetch seen lost BlackRock's, Vanguard's and FMR's June 2026
+            # 13Fs for good — no later run would try them again.
+            done.append(f)
         if not xml:
             continue
         (bronze / f"{cik}__{acc}.xml").write_text(xml)

@@ -168,11 +168,14 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
         batch = buckets[dataset]
         if not batch:
             continue
+        # Only the filings actually read are marked seen; a failed fetch is
+        # retried on the next poll or by the daily window.
+        read: list[dict] = []
         if dataset == "insider_transactions":
-            # Only the Form 4s actually read are marked seen; a failed fetch is
-            # retried on the next poll or by the daily window.
-            read: list[dict] = []
             fn(batch, as_of=as_of, done=read, aliases=_issuer_tickers(pg_conn))
+            batch = read
+        elif dataset == "institutional_holdings":
+            fn(batch, cusip_map=cmap, as_of=as_of, done=read)
             batch = read
         else:
             fn(batch, cusip_map=cmap, as_of=as_of)
@@ -443,8 +446,9 @@ def ingest_13f_window(start, end, as_of: str, cusip_map: dict[str, str]) -> int:
         print(f"[13f] {start}..{end}: {len(filings)} filings, {len(todo)} new", flush=True)
         for i in range(0, len(todo), THIRTEENF_CHUNK):
             chunk = todo[i:i + THIRTEENF_CHUNK]
-            rows += ingest_institutional_filings(chunk, cusip_map=cusip_map, as_of=as_of)
-            pg.mark_seen(conn, chunk)
+            read: list[dict] = []
+            rows += ingest_institutional_filings(chunk, cusip_map=cusip_map, as_of=as_of, done=read)
+            pg.mark_seen(conn, read)
             print(f"[13f] {i + len(chunk)}/{len(todo)} filings, {rows:,} rows", flush=True)
     return rows
 
