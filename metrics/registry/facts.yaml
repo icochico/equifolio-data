@@ -338,8 +338,12 @@
   # MarketableSecuritiesCurrent, and had no short-term investments at all for
   # three quarters — $34-49B missing from its cash, and a net-debt figure
   # stuck at October 2025.
+  # DebtSecuritiesAvailableForSaleExcludingAccruedInterestCurrent: Everpure
+  # (formerly Pure Storage) files its $622M of marketable securities there
+  # and nothing above, and its net cash read $386M instead of $1.0B.
   xbrl: [ShortTermInvestments, AvailableForSaleSecuritiesCurrent, MarketableSecuritiesCurrent,
-         DebtSecuritiesCurrent, AvailableForSaleSecuritiesDebtSecuritiesCurrent]
+         DebtSecuritiesCurrent, AvailableForSaleSecuritiesDebtSecuritiesCurrent,
+         DebtSecuritiesAvailableForSaleExcludingAccruedInterestCurrent]
   ifrs: [CurrentInvestments]
   sign: as_reported
 

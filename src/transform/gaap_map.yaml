@@ -343,6 +343,7 @@
   - MarketableSecuritiesCurrent
   - DebtSecuritiesCurrent
   - AvailableForSaleSecuritiesDebtSecuritiesCurrent
+  - DebtSecuritiesAvailableForSaleExcludingAccruedInterestCurrent
   ifrs_tags:
   - CurrentInvestments
 - field: debt_current

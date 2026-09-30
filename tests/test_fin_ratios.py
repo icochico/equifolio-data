@@ -82,3 +82,14 @@ def test_trailing_twelve_months_and_valuation_at_the_latest_close():
 def test_four_quarters_must_be_consecutive():
     q = {k: v for k, v in Q.items() if k != "2026-01-25"}
     assert fr.trailing(q, "2026-07-26") is None
+
+
+def test_roic_is_not_measured_against_capital_that_cash_has_all_but_cancelled():
+    """NetApp, July 2026: equity $1.5bn, debt $2.5bn, cash and investments
+    $3.6bn. Net of cash that leaves $0.4bn and a 352% return."""
+    q = {k: dict(v) for k, v in Q.items()}
+    q["2026-07-26"].update(stockholders_equity=1.495, debt_current=0.0, debt_noncurrent=2.488,
+                           cash_and_equivalents=3.576, short_term_investments=0.0)
+    r = fr.compute(q, quarterly=True)[0]
+    assert r["roic_basis"] == "equity plus debt"
+    assert r["roic"] < 5000       # on 3.983, not 0.407

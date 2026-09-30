@@ -130,7 +130,16 @@ def period_ratios(v: dict, flows: dict, prior: dict | None, prior_flows: dict | 
     cash = (v.get("cash_and_equivalents") or 0) + (v.get("short_term_investments") or 0)
     borrowings = debt(v)
     balance_filed = assets is not None
-    invested = (equity + (borrowings or 0) - cash) if equity is not None else None
+    # Invested capital nets out cash, except where cash eats nearly all of
+    # it: NetApp's $3.6bn of cash against $1.5bn of equity and $2.5bn of debt
+    # left $0.4bn "invested" and a return of 352%, a number that says only
+    # that the denominator is small. Below a quarter of equity plus debt the
+    # return is measured on equity plus debt, and the row says which.
+    gross_capital = (equity + (borrowings or 0)) if equity is not None else None
+    invested = (gross_capital - cash) if gross_capital is not None else None
+    roic_basis = "net of cash"
+    if invested is not None and gross_capital and gross_capital > 0 and invested < 0.25 * gross_capital:
+        invested, roic_basis = gross_capital, "equity plus debt"
     ca, cl = v.get("current_assets"), v.get("current_liabilities")
     quick = (ca - (v.get("inventory") or 0)) if ca is not None else None
 
@@ -159,6 +168,7 @@ def period_ratios(v: dict, flows: dict, prior: dict | None, prior_flows: dict | 
         "roa": _pct(f_ni, assets),
         "roic": (_pct(f_oi * (1 - rate), invested)
                  if f_oi is not None and invested and invested > 0 else None),
+        "roic_basis": roic_basis if f_oi is not None and invested and invested > 0 else None,
         "cash_conversion": _ratio(f_ocf, f_ni) if f_ni and f_ni > 0 else None,
         "interest_coverage": _ratio(oi, v.get("interest_expense"), 1)
         if (v.get("interest_expense") or 0) > 0 else None,
