@@ -345,6 +345,11 @@ FORM4_CHUNK = 500
 
 def form4_filings_between(start, end) -> list[dict]:
     """Every Form 4 / 4-A in the EDGAR daily indexes for [start, end]."""
+    return filings_between(start, end, {"4", "4/A"}, "form4")
+
+
+def filings_between(start, end, forms: set[str], label: str) -> list[dict]:
+    """Every filing of `forms` in the EDGAR daily indexes for [start, end]."""
     from datetime import timedelta
 
     from src.ingest.daily_index import filings_for
@@ -354,13 +359,13 @@ def form4_filings_between(start, end) -> list[dict]:
     while d <= end:
         if d.weekday() < 5:
             try:
-                for r in filings_for(d, {"4", "4/A"}):
+                for r in filings_for(d, forms):
                     ymd = r["date"]
                     out.append({"cik": r["cik"], "company": r["company"], "form": r["form"],
                                 "accession": r["accession"],
                                 "filed": f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:8]}"})
             except Exception as exc:  # noqa: BLE001 - an unpublished index is not an error
-                print(f"[form4] no daily index for {d}: {str(exc)[:80]}", flush=True)
+                print(f"[{label}] no daily index for {d}: {str(exc)[:80]}", flush=True)
         d += timedelta(days=1)
     return out
 
@@ -412,17 +417,52 @@ def _ingest_form4(as_of: str) -> int:
     return ingest_form4_window(end - timedelta(days=FORM4_LOOKBACK_DAYS), end, as_of)
 
 
-def _ingest_13f(pg_conn, as_of: str) -> int:
+#: Days of the EDGAR daily index each 13F run reads. Reading only the run
+#: date's index — published that evening, after a 5am job — found almost
+#: nothing: the June 2026 quarter had 380 of ~8,700 managers six weeks after
+#: the filing deadline, and the SEC's bulk data set for that window was not
+#: yet out. Accessions already ingested are skipped, so the overlap is free.
+THIRTEENF_LOOKBACK_DAYS = int(os.environ.get("THIRTEENF_LOOKBACK_DAYS", "5"))
+THIRTEENF_CHUNK = 200
+
+
+def ingest_13f_window(start, end, as_of: str, cusip_map: dict[str, str]) -> int:
+    """Ingest the 13F-HRs filed in [start, end] not already ingested.
+
+    The daily job's short lookback and a quarter's backfill are the same call,
+    resumable by the same skip-what-we-have rule as Form 4.
+    """
     from src.db import pg
-    from src.ingest.thirteenf import ingest_institutional, ingest_institutional_filings
+    from src.ingest.thirteenf import ingest_institutional_filings
+
+    filings = filings_between(start, end, {"13F-HR", "13F-HR/A"}, "13f")
+    rows = 0
+    with pg.connect() as conn:
+        seen = pg.seen_among(conn, [f["accession"] for f in filings])
+        todo = [f for f in filings if f["accession"] not in seen]
+        print(f"[13f] {start}..{end}: {len(filings)} filings, {len(todo)} new", flush=True)
+        for i in range(0, len(todo), THIRTEENF_CHUNK):
+            chunk = todo[i:i + THIRTEENF_CHUNK]
+            rows += ingest_institutional_filings(chunk, cusip_map=cusip_map, as_of=as_of)
+            pg.mark_seen(conn, chunk)
+            print(f"[13f] {i + len(chunk)}/{len(todo)} filings, {rows:,} rows", flush=True)
+    return rows
+
+
+def _ingest_13f(pg_conn, as_of: str) -> int:
+    from datetime import date, timedelta
+
+    from src.db import pg
+    from src.ingest.thirteenf import ingest_institutional
 
     cmap = pg.cusip_map(pg_conn)
     if override := _env_ciks("THIRTEENF_CIKS"):
         return ingest_institutional(override, cusip_map=cmap, as_of=as_of)
-    filings = _ownership_filings({"13F-HR", "13F-HR/A"}, as_of)
-    if filings:
-        return ingest_institutional_filings(filings, cusip_map=cmap, as_of=as_of)
-    return ingest_institutional(_DEFAULT_13F_CIKS, cusip_map=cmap, as_of=as_of)
+    try:
+        end = date.fromisoformat(as_of)
+    except ValueError:
+        return ingest_institutional(_DEFAULT_13F_CIKS, cusip_map=cmap, as_of=as_of)
+    return ingest_13f_window(end - timedelta(days=THIRTEENF_LOOKBACK_DAYS), end, as_of, cmap)
 
 
 #: Days of the EDGAR daily index each activist run reads. The run date's own

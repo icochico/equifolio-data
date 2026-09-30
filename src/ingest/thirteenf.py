@@ -142,7 +142,11 @@ _SCHEMA = {"holder_cik": "Int64", "holder_name": "Utf8", "symbol": "Utf8",
 def _write_silver(rows: list[dict], root: Path, as_of: str) -> int:
     import polars as pl
 
-    out = root / "silver" / "institutional_holdings" / f"dt={as_of}" / "data.parquet"
+    # A part file per call, as for Form 4: the real-time poller, the daily
+    # crawl and a backfill all write today's partition, and one fixed
+    # `data.parquet` let whichever ran last erase the others' rows from silver.
+    import time
+    out = root / "silver" / "institutional_holdings" / f"dt={as_of}" / f"part-{time.time_ns()}.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)
     pl.DataFrame(rows, schema={k: getattr(pl, v) for k, v in _SCHEMA.items()}).write_parquet(out)
     return len(rows)
