@@ -219,7 +219,36 @@ def merge_peers(own_sic: str, sic_rows: list[dict], biz_rows: list[dict],
     # BeiGene, a biotech that shares its broad "Manufacturing" sector.
     if len({r.get("cik") or r["symbol"] for r in biz + industry}) >= MIN_REAL_PEERS:
         sector = []
-    order = biz + industry + sector if mismatch else industry + biz + sector
+    if mismatch:
+        order = biz + industry + sector
+    else:
+        # The code is right, but a code is a whole industry ordered by size:
+        # Fluence's 3690 lists Spectrum Brands and Energizer (consumer
+        # batteries) before Eos and Energy Vault (grid storage). Same-code
+        # companies whose descriptions also match lead; then unmistakable
+        # description matches of comparable size under other codes (Clearway,
+        # SunEdison for Fluence); then the rest of the code.
+        # Under a catch-all code sharing the code is no evidence, so it cannot
+        # promote anyone either.
+        described = {} if own_sic in CATCH_ALL else \
+            {b.get("cik") or b["symbol"]: b["similarity"] for b in biz}
+        def ident(r: dict):
+            return r.get("cik") or r["symbol"]
+
+        both = sorted((r for r in industry if ident(r) in described),
+                      key=lambda r: -described[ident(r)])
+        rest = [r for r in industry if ident(r) not in described]
+
+        def comparable(b: dict) -> bool:
+            cap = b.get("market_cap") or 0
+            return bool(own_cap and cap) and max(cap, own_cap) / min(cap, own_cap) <= SIZE_RATIO
+
+        # Not from a catch-all or a commodity trust: a code that says nothing
+        # about a business is no second opinion (CoreWeave matched CrowdStrike
+        # on "cloud"; the gold trust JPMorgan is custodian for matched JPMorgan).
+        decisive = [b for b in biz if b["similarity"] >= DECISIVE and comparable(b)
+                    and (b.get("sic") or "") not in CATCH_ALL | {"6221"}]
+        order = both + decisive + rest + biz + sector
     out, seen = [], set()
     for r in order:
         key = r.get("cik") or r["symbol"]

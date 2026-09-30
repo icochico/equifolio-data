@@ -81,3 +81,18 @@ def test_corporate_particulars_are_not_the_business():
     text = ("AT&T Inc. is a holding company incorporated under the laws of the State of Delaware. "
             "Its principal executive offices are in Dallas. We provide wireless and fiber broadband.")
     assert "Delaware" not in bp.clean(text) and "fiber broadband" in bp.clean(text)
+
+
+def test_a_confirmed_code_puts_described_companies_first():
+    from src.transform.business_peers import merge_peers
+    sic_rows = [dict(symbol=s, name=s, sic="3690", industry="", sector="", market_cap=c, cik=i)
+                for i, (s, c) in enumerate([("SPB", 2e9), ("ENR", 2e9), ("EOSE", 3e9)], 1)]
+    biz = [dict(symbol="EOSE", name="", sic="3690", industry="", sector="", market_cap=3e9,
+                cik=3, similarity=0.14),
+           dict(symbol="CWEN", name="", sic="4911", industry="", sector="", market_cap=6e9, cik=9,
+                similarity=0.21),
+           dict(symbol="GLD", name="", sic="6221", industry="", sector="", market_cap=9e9, cik=8,
+                similarity=0.20)]
+    got = [r["symbol"] for r in merge_peers("3690", sic_rows, biz, 10, own_cap=1.4e9)]
+    assert got[:4] == ["EOSE", "CWEN", "SPB", "ENR"]
+    assert got.index("GLD") > got.index("ENR")  # a commodity trust is never promoted

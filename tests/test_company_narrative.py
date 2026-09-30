@@ -110,3 +110,25 @@ def test_a_contents_page_is_not_the_business():
     real = "Item 1. Business We deliver packages overnight across 220 countries. " + "Our network. " * 200
     got = extract_business(toc + real + " Item 1A. Risk Factors")
     assert got.startswith("We deliver packages")
+
+
+def test_a_corporate_structure_opening_gives_way_to_the_overview():
+    from src.ingest.company_narrative import skip_corporate_preamble
+    body = ("Inception and Organization Fluence Energy, Inc., a Delaware corporation (the "
+            "“Company”), was initially formed on June 21, 2021 and completed its initial public "
+            "offering (the “IPO”) on November 1, 2021. Fluence Energy, LLC was formed on June 30, "
+            "2017 as a joint venture between Siemens Industry and AES Grid Stability. As the sole "
+            "managing member of Fluence Energy, LLC, the Company records a non-controlling "
+            "interest. Overview Fluence is a global market leader delivering intelligent energy "
+            "storage and optimization software for renewables and storage.")
+    assert skip_corporate_preamble(body).startswith("Overview Fluence is a global market leader")
+
+
+def test_an_opening_that_is_the_business_is_kept():
+    from src.ingest.company_narrative import skip_corporate_preamble
+    body = ("We design and sell semiconductors for data centers. Our products include GPUs and "
+            "networking. Overview of our segments: Compute and Networking, Graphics.")
+    assert skip_corporate_preamble(body) == body
+    spac = ("We are a blank check company incorporated as a Delaware corporation for the purpose "
+            "of effecting a merger. We completed our initial public offering in 2021.")
+    assert skip_corporate_preamble(spac) == spac

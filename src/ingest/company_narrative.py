@@ -132,7 +132,44 @@ def extract_business(text: str) -> str:
         return ""
     # Filings open the section with boilerplate before the business itself.
     body = re.sub(r"^\W+", "", body)
-    return _trim_at_sentence(body, MAX_DESCRIPTION)
+    return _trim_at_sentence(skip_corporate_preamble(body), MAX_DESCRIPTION)
+
+
+#: The words of a corporate-structure paragraph: formation, listing, the
+#: holding-company plumbing.
+_LEGAL = re.compile(
+    r"was (?:initially )?(?:formed|incorporated|organized)|Delaware (?:corporation|limited)"
+    r"|initial public offering|\bIPO\b|joint venture|managing member|non-controlling interest"
+    r"|reorganization|business combination|spin-?off|we refer to|subsidiar", re.I)
+#: A heading that starts the business proper.
+_OVERVIEW = re.compile(
+    r"(?<=[.”)\s])(?:Business\s+)?Overview\b|(?<=[.”)\s])Our\s+(?:Company|Business)\b"
+    r"(?!\s+(?:Segments?|Strateg\w*|Model|Lines?|Units?|Operations)\b)(?=\s+[A-Z])"
+    r"|(?<=[.”)\s])(?:Company|Business)\s+Overview\b")
+_PREAMBLE_SPAN = 4_000
+
+
+def skip_corporate_preamble(body: str) -> str:
+    """Item 1 from its "Overview", when it opens with corporate structure.
+
+    Fluence's Item 1 opens with "Inception and Organization": the Siemens and
+    AES joint venture, the IPO, the managing-member structure — 1,300
+    characters that filled the whole description, so the one sentence that
+    says what Fluence does ("a global market leader delivering intelligent
+    energy storage") never made it in, and its description matched other
+    holding companies instead of other energy-storage firms.
+
+    The opening is skipped only when an Overview heading follows soon and the
+    text before it is mostly legal structure. A blank-check company, whose
+    formation is its business, has no such heading and keeps its opening.
+    """
+    m = _OVERVIEW.search(body, 1, _PREAMBLE_SPAN)
+    if not m:
+        return body
+    head = body[:m.start()]
+    if len(_LEGAL.findall(head)) < 3:
+        return body
+    return body[m.start():]
 
 
 #: A prospectus has no Item 1. Its summary opens with a notice that it is a
