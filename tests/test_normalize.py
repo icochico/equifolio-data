@@ -790,3 +790,32 @@ def test_new_fields_read_the_tags_filers_use():
     assert got["selling_general_admin"] == 8.0e9
     assert got["interest_expense"] == 0.7e9
     assert got["financing_cash_flow"] == -12.0e9 and got["acquisitions"] == 1.5e9
+
+
+def test_the_fourth_quarter_eps_is_the_year_less_three_when_net_income_agrees():
+    """NetApp fiscal 2026: $6.35 for the year, $1.15 + $1.51 + $1.67 in the
+    10-Qs, so $2.02 for the April quarter — $404M over about 200M shares."""
+    def pt(start, end, val, fp, filed):
+        return {"start": start, "end": end, "val": val, "fp": fp, "fy": 2026, "filed": filed}
+    quarters = [("2025-04-26", "2025-07-25", "Q1", "2025-08-27", 1.15, 233e6, 203e6),
+                ("2025-07-26", "2025-10-24", "Q2", "2025-11-25", 1.51, 305e6, 202e6),
+                ("2025-10-25", "2026-01-23", "Q3", "2026-02-26", 1.67, 334e6, 200e6)]
+    fy = ("2025-04-26", "2026-04-24", "FY", "2026-06-05")
+
+    def facts(fy_eps):
+        return {"cik": 1002047, "facts": {"us-gaap": {
+            "EarningsPerShareDiluted": {"units": {"USD/shares": [
+                pt(a, b, e, fp, f) for a, b, fp, f, e, _n, _s in quarters] + [pt(*fy[:2], fy_eps, *fy[2:])]}},
+            "NetIncomeLoss": {"units": {"USD": [
+                pt(a, b, n, fp, f) for a, b, fp, f, _e, n, _s in quarters] + [pt(*fy[:2], 1276e6, *fy[2:])]}},
+            "WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": [
+                pt(a, b, sh, fp, f) for a, b, fp, f, _e, _n, sh in quarters] + [pt(*fy[:2], 201e6, *fy[2:])]}}}}}
+
+    def q4(fy_eps):
+        return {(r["field"], r["period_end"], r["period_type"]): r
+                for r in norm.standardize_company(facts(fy_eps))}.get(("eps_diluted", "2026-04-24", "quarterly"))
+
+    got = q4(6.35)
+    assert got["value"] == 2.02 and got["arithmetic"] and got["first_filed"] == "2026-06-05"
+    # A year's EPS the quarter's own earnings cannot produce is refused.
+    assert q4(7.35) is None

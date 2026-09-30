@@ -466,6 +466,9 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     for key, r, fy_key in _fourth_quarters_from_quarters(best, flows):
         best[key] = r
         first[key] = first.get(fy_key) or r["filed"]
+    for key, r, fy_key in _fourth_quarter_eps(best):
+        best[key] = r
+        first[key] = first.get(fy_key) or r["filed"]
     for key, r, src_key in _liabilities_from_balance(best):
         best[key] = r
         first[key] = first.get(src_key) or r["filed"]
@@ -530,6 +533,58 @@ def _fourth_quarters_from_quarters(best: dict, flows: set[str]) -> list[tuple]:
                 mean = sum(parts) / 3
                 if mean <= 0 or not 0.2 <= q4 / mean <= 2.5:
                     continue
+            key = (fld, y["period_end"], "quarterly")
+            out.append((key, {**y, "period_type": "quarterly", "fp": "Q4", "value": float(q4),
+                              "tag": f"{y['tag']}-Q1..Q3", "arithmetic": True},
+                        (fld, y["period_end"], "annual")))
+    return out
+
+
+#: Per-share fields and the share count each is struck over.
+_EPS_SHARES = {"eps_diluted": "shares_diluted", "eps_basic": "shares_basic"}
+
+
+def _fourth_quarter_eps(best: dict) -> list[tuple]:
+    """Fourth-quarter EPS as the year's EPS less its three reported quarters.
+
+    A 10-K reports EPS for the year and nowhere for its last three months, so
+    every December filer's fourth quarter had net income and no EPS — NetApp's
+    April 2026 quarter, Everpure's February one. EPS is not additive the way a
+    flow is (each quarter is struck over its own share count), so the
+    difference is checked against the quarter's own net income over the latest
+    quarterly share count, and refused where the two disagree by more than
+    five percent or two cents: the share count then moved too much within the
+    year for the difference to stand for the quarter.
+
+    Returns (key, row, key of the year it came from).
+    """
+    out: list[tuple] = []
+    for fld, shares_fld in _EPS_SHARES.items():
+        years = [r for (f, _pe, pt), r in best.items() if f == fld and pt == "annual"]
+        quarters = sorted((date.fromisoformat(r["period_end"]), r)
+                          for (f, _pe, pt), r in best.items() if f == fld and pt == "quarterly")
+        for y in years:
+            try:
+                end = date.fromisoformat(y["period_end"])
+            except ValueError:
+                continue
+            if any(abs((d - end).days) <= 10 for d, _ in quarters):
+                continue
+            inside = [(d, r) for d, r in quarters if 45 <= (end - d).days <= 300]
+            if len(inside) != 3:
+                continue
+            gaps = [(b[0] - a[0]).days for a, b in zip(inside, inside[1:], strict=False)]
+            gaps.append((end - inside[-1][0]).days)
+            if not all(60 <= g <= 120 for g in gaps):
+                continue
+            ni = best.get(("net_income", y["period_end"], "quarterly"))
+            shares = best.get((shares_fld, inside[-1][1]["period_end"], "quarterly"))
+            if not ni or not shares or shares["value"] <= 0:
+                continue
+            q4 = round(y["value"] - sum(r["value"] for _, r in inside), 2)
+            check = ni["value"] / shares["value"]
+            if abs(q4 - check) > max(0.02, 0.05 * abs(check)):
+                continue
             key = (fld, y["period_end"], "quarterly")
             out.append((key, {**y, "period_type": "quarterly", "fp": "Q4", "value": float(q4),
                               "tag": f"{y['tag']}-Q1..Q3", "arithmetic": True},

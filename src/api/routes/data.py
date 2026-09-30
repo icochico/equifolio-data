@@ -331,6 +331,20 @@ def earnings(symbol: str, limit: int = Query(24, le=60),
          "split_factor": factor or 1.0}
         for pe, epsd, epsb, ni, rev, filed, factor in rows
     ]
+    # The day a quarter reached the public is its earnings release, where we
+    # hold one: Everpure announced its August 2026 quarter in an 8-K on
+    # August 26 and filed the 10-Q on September 4. A release is an SEC filing
+    # carrying the quarter, so it is the earliest one — an enrichment, and a
+    # failure here leaves the statement dates standing.
+    try:
+        released = {str(pe): str(at)[:10] for pe, _fp, at, *_ in
+                    _rows(client, *queries.earnings_dates(sym, limit=max(limit, 12) + 8))}
+    except Exception:  # noqa: BLE001
+        released = {}
+    for q in quarters:
+        r = released.get(q["period_end"])
+        if r and (q["filed"] is None or r < q["filed"]):
+            q["filed"] = r
 
     # What was expected of each quarter. The company's own guidance where it
     # published one; otherwise a forecast from its filed history, which is ours

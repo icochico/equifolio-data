@@ -921,7 +921,7 @@ def earnings(symbol: str, since: str | None = None, limit: int = 24) -> tuple[st
     a different, un-auditable figure — so a dashboard that wants to show what
     the company actually reported has to read the filing, which is this.
 
-    `argMax(value, filed)` for the value and `min(filed)` for the date answer
+    `argMax(value, filed)` for the value and `min(first_filed)` for the date answer
     two different questions about the same quarter: the newest restatement is
     the figure that stands, while the ORIGINAL filing is when the quarter became
     public. Taking `max(filed)` for both would re-date a two-year-old quarter to
@@ -957,7 +957,7 @@ def earnings(symbol: str, since: str | None = None, limit: int = 24) -> tuple[st
         "WITH (SELECT groupArray((dt, amount)) FROM corporate_actions FINAL "
         "      WHERE symbol = {symbol:String} AND kind = 'split' AND amount > 0) AS splits "
     )
-    _applicable = "arrayMap(x -> x.2, arrayFilter(x -> x.1 > f.first_filed, splits))"
+    _applicable = "arrayMap(x -> x.2, arrayFilter(x -> x.1 > f.last_filed, splits))"
     split_factor = f"if(empty({_applicable}), 1, arrayProduct({_applicable}))"
     sql = (
         # toNullable, because argMaxIf over no matching rows returns 0 for a
@@ -970,7 +970,13 @@ def earnings(symbol: str, since: str | None = None, limit: int = 24) -> tuple[st
         "       argMaxIf(toNullable(value), filed, field = 'revenue') AS revenue,"
         # Aliased away from `filed`: naming it `filed` makes ClickHouse resolve
         # the argMaxIf order-by column to this aggregate and refuse the query.
-        "       min(filed) AS first_filed "
+        # The ORIGINAL filing from `first_filed`: a rebuild keeps one row per
+        # figure, stamped with its latest filing, so `min(filed)` had become
+        # the comparative a year later — NetApp's July 2025 quarter dated to
+        # September 2026. The latest filing is still what the split factor
+        # needs, since the value served is the one struck in it.
+        "       min(first_filed) AS released,"
+        "       max(filed) AS last_filed "
         "FROM financials_std FINAL "
         "WHERE symbol = {symbol:String} AND period_type = 'quarterly' "
         "  AND field IN ('eps_diluted', 'eps_basic', 'net_income', 'revenue')"
@@ -987,7 +993,7 @@ def earnings(symbol: str, since: str | None = None, limit: int = 24) -> tuple[st
         "SELECT period_end,"
         f"       eps_diluted / {split_factor} AS eps_diluted,"
         f"       eps_basic / {split_factor} AS eps_basic,"
-        "       net_income, revenue, first_filed,"
+        "       net_income, revenue, released,"
         f"       {split_factor} AS split_factor "
         f"FROM ({sql}) AS f "
         "ORDER BY period_end DESC"
