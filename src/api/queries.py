@@ -974,6 +974,25 @@ def eps_guidance(symbol: str, limit: int = 60) -> tuple[str, dict]:
     ), {"symbol": symbol.upper(), "lim": limit}
 
 
+def company_guidance(symbol: str, limit: int = 400) -> tuple[str, dict]:
+    """Every revenue / EBITDA / FCF figure a company guided, newest filing first."""
+    return (
+        "SELECT metric, basis, scope, fiscal_year, fiscal_quarter, period_end, unit, low, high, "
+        "prior_low, prior_high, filed, accession, url, evidence "
+        "FROM company_guidance FINAL WHERE symbol = {symbol:String} "
+        "ORDER BY filed DESC, metric, period_end LIMIT {lim:UInt32}"
+    ), {"symbol": symbol.upper(), "lim": limit}
+
+
+def revenue_actuals(symbol: str) -> tuple[str, dict]:
+    """Filed revenue by period, quarters and years, for guidance to be read against."""
+    return (
+        "SELECT period_type, period_end, argMax(value, first_filed) FROM financials_std FINAL "
+        "WHERE symbol = {symbol:String} AND field = 'revenue' AND value > 0 "
+        "AND period_type IN ('quarterly', 'annual') GROUP BY period_type, period_end"
+    ), {"symbol": symbol.upper()}
+
+
 def eps_reported(symbol: str, limit: int = 80) -> tuple[str, dict]:
     """EPS as the company reported it, both bases, newest release first."""
     return (

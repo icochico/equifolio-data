@@ -388,6 +388,46 @@ class EarningsDatesResponse(BaseModel):
     history: list[EarningsRelease]
 
 
+class GuidanceFigure(BaseModel):
+    """One guided figure as a company filed it in an earnings release."""
+
+    #: revenue | revenue_growth | adjusted_ebitda | free_cash_flow
+    metric: str
+    basis: str = ""
+    scope: str                      # 'quarter' | 'year'
+    fiscal_year: int
+    fiscal_quarter: int = 0
+    period_end: str
+    unit: str                       # 'usd' | 'pct'
+    low: float
+    high: float
+    mid: float
+    #: The range the release says this one replaces, when it says so.
+    prior_low: float | None = None
+    prior_high: float | None = None
+    #: Change of the midpoint against the previous filing that guided the same
+    #: period (or the stated prior range): a fraction for amounts, percentage
+    #: points for growth rates. None for a first statement.
+    revision: float | None = None
+    #: Filed revenue for the same period a year earlier, and the growth the
+    #: guided midpoint implies against it, in percent. Revenue only.
+    year_ago: float | None = None
+    implied_growth: float | None = None
+    filed: str
+    accession: str
+    url: str = ""
+    evidence: str = ""
+
+
+class GuidanceResponse(BaseModel):
+    symbol: str
+    source: str
+    #: The newest statement for each period not yet reported.
+    current: list[GuidanceFigure]
+    #: Every statement, newest filing first: the revision history.
+    history: list[GuidanceFigure]
+
+
 class SentimentPoint(BaseModel):
     """One day of per-stock sentiment inputs.
 

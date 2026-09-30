@@ -642,6 +642,24 @@ def _ingest_guidance(as_of: str, data_dir: str | None = None) -> int:
     return ingest_guidance(as_of=as_of, data_dir=data_dir)
 
 
+def _company_guidance(ch_client, as_of: str, *, recent_days: int | None) -> int:
+    """Revenue, EBITDA and free-cash-flow guidance from earnings releases.
+
+    Daily for the companies that reported in the last few days (the 8-K feed
+    says which), weekly for everyone. Loaded straight away: a revised outlook
+    is the one input to a valuation that is news on the day it is filed.
+    """
+    from src.ingest import company_guidance
+    from src.load.clickhouse import load
+
+    symbols = company_guidance.recent_reporters(ch_client, recent_days) if recent_days else None
+    if symbols == {}:
+        return 0
+    n = company_guidance.ingest(symbols, ch=ch_client, as_of=as_of)
+    load(ch_client, "company_guidance", as_of)
+    return n
+
+
 def _ingest_splits(as_of: str, data_dir: str | None = None) -> int:
     """Stock splits, so per-share history stays on one basis.
 
@@ -836,6 +854,8 @@ def default_runners(*, pg_conn=None, ch_client=None,
     if ch_client is not None:
         runners["ingest:options-sentiment"] = lambda: _ingest_options_sentiment(as_of())
         runners["derive:business-peers"] = lambda: _business_peers(ch_client, as_of())
+        runners["ingest:company-guidance"] = lambda: _company_guidance(ch_client, as_of(), recent_days=4)
+        runners["ingest:company-guidance-all"] = lambda: _company_guidance(ch_client, as_of(), recent_days=None)
         runners["ingest:earnings-due"] = lambda: _ingest_earnings(ch_client, as_of(), bulk=False)
         runners["ingest:earnings-bulk"] = lambda: _ingest_earnings(ch_client, as_of(), bulk=True)
         runners["load:all"] = lambda: _load_all(ch_client, as_of())

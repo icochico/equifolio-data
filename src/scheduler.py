@@ -136,6 +136,11 @@ JOBS: dict[str, Schedule] = {
     # A press release per company per quarter: heavy, and it only changes when
     # a company reports, so it runs after the rest of the Sunday window.
     "ingest:guidance": Schedule(hour=17, minute=0, weekdays=frozenset({6})),
+    # Revenue / EBITDA / FCF outlook: the week's reporters every morning after
+    # the 8-K feed has caught up, and the whole universe on Sunday night so a
+    # company missing from the feed is not missed for good.
+    "ingest:company-guidance": Schedule(hour=7, minute=15),
+    "ingest:company-guidance-all": Schedule(hour=19, minute=0, weekdays=frozenset({6})),
     "bootstrap:cusip": Schedule(hour=7, minute=30, weekdays=frozenset({6})),
     # Runs after the CUSIP map is refreshed: every 13F ingest resolves tickers
     # against the map as it stood at ingest time, so a newly-mapped CUSIP only

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import math
-from datetime import date
+from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
@@ -559,6 +559,76 @@ def earnings_dates(symbol: str, limit: int = Query(12, le=80),
             "history": [{"period_end": str(p), "fiscal_period": fp, "released_at": str(t),
                          "session": ses, "form": f, "accession": a, "inferred_period": bool(i)}
                         for p, fp, t, ses, f, a, i in hist]}
+
+
+_GUIDANCE_SOURCE = ("SEC EDGAR: the earnings release furnished under Form 8-K Item 2.02 "
+                    "(EX-99). The company's own outlook, not analyst consensus.")
+
+
+def _year_ago(actuals: dict[str, list[tuple[date, float]]], scope: str, end: date) -> float | None:
+    """Filed revenue for the period one year before `end`. Guided periods are
+    dated to the month end and 52/53-week years close up to a week either side
+    of it, so the match allows a little over three weeks."""
+    series = actuals.get("quarterly" if scope == "quarter" else "annual", [])
+    target = date(end.year - 1, end.month, min(end.day, 28))
+    best = min(series, key=lambda pv: abs((pv[0] - target).days), default=None)
+    return best[1] if best and abs((best[0] - target).days) <= 24 else None
+
+
+@router.get("/guidance/{symbol}", response_model=models.GuidanceResponse)
+def guidance(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Revenue, EBITDA and free-cash-flow guidance from the company's earnings
+    releases: the current outlook for each period not yet reported, and every
+    statement before it, with the revision each made."""
+    sym = symbol.strip().upper()
+    rows = _rows(client, *queries.company_guidance(sym))
+    actuals: dict[str, list[tuple[date, float]]] = {}
+    for ptype, pend, value in _rows(client, *queries.revenue_actuals(sym)):
+        actuals.setdefault(ptype, []).append((pend, float(value)))
+    last_reported = max((p for p, _ in actuals.get("quarterly", [])), default=None)
+
+    figures = []
+    for (metric, basis, scope, fy, fq, pend, unit, low, high, plow, phigh,
+         filed, acc, url, ev) in rows:
+        mid = (low + high) / 2
+        fig = {"metric": metric, "basis": basis, "scope": scope, "fiscal_year": int(fy),
+               "fiscal_quarter": int(fq), "period_end": str(pend), "unit": unit,
+               "low": low, "high": high, "mid": mid, "prior_low": plow, "prior_high": phigh,
+               "revision": None, "year_ago": None, "implied_growth": None,
+               "filed": str(filed), "accession": acc, "url": url, "evidence": ev,
+               "_end": pend}
+        if metric == "revenue":
+            base = _year_ago(actuals, scope, pend)
+            if base:
+                fig["year_ago"] = base
+                fig["implied_growth"] = (mid / base - 1) * 100
+        elif metric == "revenue_growth":
+            fig["implied_growth"] = mid
+        figures.append(fig)
+
+    # Revisions: each statement against the one before it for the same period.
+    # Rows are newest first, so the previous statement is the next one down.
+    by_key: dict[tuple, list[dict]] = {}
+    for f in figures:
+        by_key.setdefault((f["metric"], f["basis"], f["period_end"]), []).append(f)
+    for series in by_key.values():
+        for newer, older in zip(series, [*series[1:], None], strict=True):
+            ref = (older["mid"] if older else
+                   (newer["prior_low"] + newer["prior_high"]) / 2
+                   if newer["prior_low"] is not None and newer["prior_high"] is not None else None)
+            if ref is None:
+                continue
+            if newer["unit"] == "pct":
+                newer["revision"] = newer["mid"] - ref
+            elif ref:
+                newer["revision"] = newer["mid"] / abs(ref) - 1 if ref > 0 else None
+
+    current = [series[0] for series in by_key.values()
+               if last_reported is None or series[0]["_end"] > last_reported + timedelta(days=20)]
+    current.sort(key=lambda f: (f["period_end"], f["metric"]))
+    strip = lambda f: {k: v for k, v in f.items() if k != "_end"}  # noqa: E731
+    return {"symbol": sym, "source": _GUIDANCE_SOURCE,
+            "current": [strip(f) for f in current], "history": [strip(f) for f in figures]}
 
 
 @router.get("/fear-greed/{symbol}", response_model=models.FearGreedResponse)

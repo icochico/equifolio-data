@@ -1,0 +1,765 @@
+"""Revenue, EBITDA and free-cash-flow guidance, read from earnings releases.
+
+A company's outlook is filed: it is in the press release furnished under Item
+2.02 (or 7.01) of an 8-K, so it is public-domain and resellable, unlike analyst
+consensus. It is also the one forward-looking figure a filing carries, and the
+input a valuation most wants: Fluence cut its fiscal 2026 revenue outlook from
+$3.2-3.6 billion to $2.9-3.1 billion on 5 August 2026, and nothing in the
+10-Q history says so.
+
+Releases state it three ways, and each is read:
+
+* prose — "Revenue of approximately $2.9 billion to $3.1 billion";
+* point and tolerance — "Revenue is expected to be $108.0 billion, plus or
+  minus 2%" (NVIDIA), "$50.0 billion ± $1.0 billion" (Micron);
+* a table row under period headers — "Q3 FY27 Guidance | Full Year FY27
+  Guidance / Total revenue $1,523.2 - $1,529.2 million $5,991.1 - $6,011.1
+  million" (CrowdStrike);
+
+and a growth rate stands in for an amount where that is all a company gives
+("net sales are expected to grow 3.0% to 3.75%", Walmart).
+
+Parsing prose is where accuracy goes quietly wrong, so nothing is accepted on
+the parse alone:
+
+* the period must resolve to a fiscal quarter or year that ends AFTER the
+  filing — a reported figure ("Revenue of $649.8 million, compared to...")
+  names a period already over, and so is never mistaken for an outlook;
+* an amount must be the right size for its period against the company's last
+  filed quarter (`plausible`): a quarter guided at ten times the last one is a
+  misread scope or scale;
+* an amount without a stated unit ("million", "billion", or a "$ millions"
+  table header) is skipped rather than scaled by guesswork;
+* every figure keeps the words it was read from, and those words contain the
+  printed numbers verbatim.
+
+A range stays a range, as filed. A revision is kept two ways: the prior range
+when the release states it ("compared to the prior guidance range of..."), and,
+on read, by comparing filings that guided the same period.
+
+CLI:  python -m src.ingest.company_guidance FLNC NVDA CRWD
+"""
+from __future__ import annotations
+
+import calendar
+import re
+from dataclasses import dataclass
+from datetime import date, timedelta
+
+SILVER_COLUMNS = ("symbol", "cik", "accession", "filed", "metric", "basis", "scope",
+                  "fiscal_year", "fiscal_quarter", "period_end", "unit", "low", "high",
+                  "prior_low", "prior_high", "evidence", "url", "ingested_at")
+
+# ── Values ───────────────────────────────────────────────────────────────────
+
+_SCALE = {"billion": 1e9, "bn": 1e9, "b": 1e9, "million": 1e6, "mm": 1e6, "m": 1e6,
+          "thousand": 1e3}
+_UNIT = r"(?:\s*(billion|million|thousand|bn|mm)\b|\s?([bm])\b)?"
+#: An amount: "$2.9 billion", "$1,523.2", "($30.0) million" (a parenthesised
+#: figure is negative, as in a financial table).
+_NUM = r"(\(?)\$\s*(\(?\d[\d,]*(?:\.\d+)?\)?)" + _UNIT
+_NUM_BARE = r"(\(?)\$?\s*(\(?\d[\d,]*(?:\.\d+)?\)?)" + _UNIT
+_SEP = r"\s*(?:to|and|through|[-–—])\s*"
+_RANGE = re.compile(r"(?:between\s+)?" + _NUM + _SEP + _NUM_BARE, re.I)
+_PLUS_MINUS = re.compile(
+    _NUM + r",?\s*(?:plus\s+or\s+minus|±|\+/-|\+/−)\s*(?:" + _NUM + r"|(\d+(?:\.\d+)?)\s*%)", re.I)
+_SINGLE = re.compile(_NUM, re.I)
+_PCT = r"(-?\d+(?:\.\d+)?)\s*(?:%|percent\b)"
+_PCT_RANGE = re.compile(_PCT.replace("(?:%|percent\\b)", "(?:%|percent)?") + _SEP + _PCT, re.I)
+_PCT_SINGLE = re.compile(r"(?:around|approximately|about)?\s*" + _PCT, re.I)
+
+#: A table header naming the unit for amounts that carry none of their own.
+_HEADER_UNIT = re.compile(
+    r"\((?:\$|us\$|usd)?\s*(?:in\s+)?(millions|billions|thousands)\)|\$\s*(millions|billions)"
+    r"|in\s+(millions|billions)", re.I)
+
+# ── Metrics ──────────────────────────────────────────────────────────────────
+
+#: Words before "revenue" that make it a part of revenue, not the total.
+_PART = re.compile(
+    r"(recurring|subscription|segment|product|services?|professional|license|licensing|cloud|"
+    r"data\s+center|gaming|interest|other|deferred|unearned|platform|advertising|"
+    r"contract|backlog|organic|comparable|comp|store|digital|fuel|same-store)\s*$", re.I)
+
+
+@dataclass(frozen=True)
+class Metric:
+    key: str
+    label: re.Pattern
+    #: Whether a growth-rate statement of this metric is kept (as `<key>_growth`).
+    growth: bool = False
+
+
+METRICS = (
+    Metric("revenue", re.compile(
+        r"(?<![a-z-])(?:total\s+|net\s+|consolidated\s+)?(?:revenues?|net\s+sales|sales)\b", re.I),
+        growth=True),
+    Metric("adjusted_ebitda", re.compile(r"\badjusted\s+ebitda\b", re.I)),
+    Metric("free_cash_flow", re.compile(r"\b(?:adjusted\s+)?free\s+cash\s+flows?\b", re.I)),
+)
+
+#: Words that may sit directly before "revenue" / "sales" without making it a
+#: part of the total. Anything else — "shipbuilding revenue", "Marketplace
+#: Revenue", "comparable restaurant sales", "system-wide sales" — names a
+#: segment or a same-store measure, not what the income statement reports.
+_LEAD_OK = frozenset("""
+total net consolidated gaap non-gaap reported quarterly annual full-year year quarter fiscal
+expect expects expected anticipate anticipates sees see projects project guides estimate
+estimates forecasting forecast forecasts generate deliver achieve targets range now will
+basis of to that for and with our its the in on at company company's guidance outlook
+actual current updated prior previous revised million billion approximately about
+""".split())
+
+
+def _qualified(text: str, start: int) -> bool:
+    """Whether the word straight before a label (spaces only between) makes it
+    a part of revenue rather than the whole."""
+    m = re.search(r"([A-Za-z][A-Za-z'’\-]*)\s+$", text[max(0, start - 40):start])
+    if not m:
+        return False  # a bullet, a colon, a number, a footnote mark
+    return m.group(1).lower() not in _LEAD_OK
+
+
+#: Between a label and its figure: no other metric, and no sentence end.
+_OTHER_METRIC = re.compile(
+    r"margin|income|expenses?|\beps\b|per\s+share|ebitda|cash\s+flow|tax|shares|capital|"
+    r"backlog|bookings|arr\b|capex|[.;•▪]\s", re.I)
+_GAP = 70
+
+# ── Periods ──────────────────────────────────────────────────────────────────
+
+_ORD = {"first": 1, "second": 2, "third": 3, "fourth": 4, "1st": 1, "2nd": 2, "3rd": 3, "4th": 4}
+_YEAR = r"'?(20\d\d|\d\d)\b"
+_PERIODS = (
+    # "third quarter of fiscal 2027", "fourth quarter 2026", "second fiscal quarter of 2026"
+    ("q", re.compile(r"\b(first|second|third|fourth|1st|2nd|3rd|4th)[\s-]+(?:fiscal\s+)?quarter"
+                     r"(?:\s+of)?(?:\s+(?:fiscal|fy))?(?:\s+year)?\s*(?:" + _YEAR + r")?", re.I)),
+    ("q", re.compile(r"\bq([1-4])\s*(?:fy|f|fiscal)?\s*(?:" + _YEAR + r")?", re.I)),
+    ("q", re.compile(r"\bfq([1-4])[-\s]?" + _YEAR, re.I)),
+    ("q", re.compile(r"\b([1-4])q\s?" + _YEAR, re.I)),
+    # "fiscal year 2026", "full year 2026", "FY27", "fiscal 2027", "full-year"
+    ("y", re.compile(r"\b(?:full[\s-]+(?:fiscal\s+)?year(?:\s+(?:fy|fiscal))?"
+                     r"|fiscal\s+year|fiscal|fy)\s*"
+                     + _YEAR, re.I)),
+    ("y", re.compile(r"\b(20\d\d)\s+(?:full[\s-]+year|fiscal\s+year|annual)\b", re.I)),
+    ("y", re.compile(r"\b(?:full[\s-]+year|for\s+the\s+(?:fiscal\s+)?year)\b()", re.I)),
+    # "2025 Financial Outlook", "its 2026 financial guidance"
+    ("y", re.compile(r"\b(20\d\d)\s+(?:financial\s+)?(?:outlook|guidance)\b", re.I)),
+    # "expectations for 2026" — a bare year, taken only after everything above.
+    ("y", re.compile(r"\b(?:for|in)\s+(20\d\d)\b", re.I)),
+)
+_LOOKBACK = 900
+#: A table's period headers sit this close above its first row.
+_HEADER_SPAN = 300
+#: Forward-looking context: the clause or the section above it says so.
+#: Not "target": "Intermediate Financial Targets to Sales of $7 Billion" is a
+#: multi-year ambition, not an outlook for a period.
+_FORWARD = re.compile(r"expect|guidance|outlook|anticipat|forecast|project|\bsees\b|"
+                      r"\bestimat", re.I)
+_PRIOR = re.compile(r"(?:prior|previous|previously\s+(?:issued|provided)|earlier|original)\s+"
+                    r"(?:guidance|outlook|range|expectation)|\(\s*previously\b\s*:?", re.I)
+
+
+@dataclass(frozen=True)
+class Period:
+    scope: str           # 'quarter' | 'year'
+    fiscal_year: int
+    quarter: int         # 0 for a year
+    at: int              # where it was named in the text
+
+
+def _year(tok: str | None) -> int | None:
+    if not tok:
+        return None
+    y = int(tok)
+    return 2000 + y if y < 100 else y
+
+
+def periods_in(text: str, offset: int = 0) -> list[Period]:
+    """Every fiscal period the text names, in reading order. A period with no
+    year keeps fiscal_year 0 and is dated later, from the filing.
+
+    The patterns overlap — "third quarter of fiscal 2027" also contains "fiscal
+    2027" — and the more specific one, tried first, keeps the span.
+    """
+    spans: list[tuple[int, int]] = []
+    found: list[Period] = []
+    for kind, pat in _PERIODS:
+        for m in pat.finditer(text):
+            if any(a < m.end() and m.start() < b for a, b in spans):
+                continue
+            spans.append((m.start(), m.end()))
+            if kind == "q":
+                g1 = m.group(1).lower()
+                q = _ORD.get(g1) or int(g1)
+                fy = _year(m.group(2) if m.lastindex and m.lastindex >= 2 else None) or 0
+                found.append(Period("quarter", fy, q, offset + m.start()))
+            else:
+                fy = _year(m.group(1)) or 0
+                found.append(Period("year", fy, 0, offset + m.start()))
+    return sorted(found, key=lambda p: p.at)
+
+
+def _month_end(y: int, m: int) -> date:
+    return date(y, m, calendar.monthrange(y, m)[1])
+
+
+def period_end(p: Period, fye: str, filed: date, fy_offset: int = 0) -> tuple[date, int] | None:
+    """The end of a fiscal period, or None when it is not a period still to come.
+
+    `fye` is EDGAR's fiscalYearEnd ("0131"). A year ending in its first week
+    ("0103", "0201") belongs to the month before: Target's year that ends on
+    1 February closes January's books. `fy_offset` is how the company names its
+    years — label minus the calendar year the year ends in, read from its own
+    XBRL: 0 for NVIDIA (fiscal 2027 ends January 2027), -1 for Target (fiscal
+    2025 ended January 2026). Named that way, "Q3 FY26" is one date, not two.
+
+    Guidance is for a period that has not ended — the quarter in progress, the
+    year in progress, or at most the next year — so an end before the filing or
+    more than fifteen months after it is not guidance, whatever the words say.
+    """
+    try:
+        fm, fd = int(fye[:2]), int(fye[2:4])
+    except (TypeError, ValueError):
+        fm, fd = 12, 31
+    fm = fm if 1 <= fm <= 12 else 12
+
+    def end_of(label: int) -> date:
+        # The year's closing month, counted in the calendar year the offset was
+        # measured in (the end date less a week), so a "0103" year closing
+        # December books keeps its label's year rather than falling back one.
+        y, m = label - fy_offset, fm
+        if fd <= 7:
+            m = m - 1 or 12
+        if p.scope == "quarter":
+            m -= 3 * (4 - p.quarter)
+        while m <= 0:
+            m, y = m + 12, y - 1
+        return _month_end(y, m)
+
+    lo, hi = filed - timedelta(days=5), filed + timedelta(days=460)
+    if not p.fiscal_year:
+        # "The first quarter", with no year, is the one under way or the next:
+        # a release does not guide a quarter a year out without naming it.
+        hi = filed + timedelta(days=130 if p.scope == "quarter" else 400)
+    labels = [p.fiscal_year] if p.fiscal_year else \
+        [filed.year - 1, filed.year, filed.year + 1, filed.year + 2]
+    for label in labels:
+        end = end_of(label)
+        if lo <= end <= hi:
+            return end, label
+    return None
+
+
+# ── Parsing ──────────────────────────────────────────────────────────────────
+
+def _amount(neg_paren: str, raw: str, unit_word: str | None, unit_letter: str | None,
+            fallback_scale: float | None) -> float | None:
+    digits = raw.strip("()").replace(",", "")
+    try:
+        v = float(digits)
+    except ValueError:
+        return None
+    unit = (unit_word or unit_letter or "").lower()
+    scale = _SCALE.get(unit) or fallback_scale
+    if scale is None:
+        return None
+    negative = bool(neg_paren) or raw.startswith("(")
+    return (-v if negative else v) * scale
+
+
+def _header_scale(text: str) -> float | None:
+    m = None
+    for m in _HEADER_UNIT.finditer(text):  # noqa: B007 - the last one is the nearest
+        pass
+    if not m:
+        return None
+    word = next(g for g in m.groups() if g).lower()
+    return {"millions": 1e6, "billions": 1e9, "thousands": 1e3}[word]
+
+
+def _value_at(text: str, pos: int, table_scale: float | None):
+    """The figure starting at `pos`: (low, high, unit, end) or None.
+
+    Tried in order of specificity, so "$13 billion, plus or minus $300 million"
+    is a tolerance and not a lone $13 billion, and "$2.9 billion to $3.1
+    billion" is a range and not two figures.
+    """
+    s = text[pos:pos + 160]
+    m = _PLUS_MINUS.match(s)
+    if m:
+        mid = _amount(m.group(1), m.group(2), m.group(3), m.group(4), table_scale)
+        if mid is None:
+            return None
+        if m.group(9):
+            tol = abs(mid) * float(m.group(9)) / 100
+        else:
+            tol = _amount(m.group(5), m.group(6), m.group(7), m.group(8),
+                          _SCALE.get((m.group(3) or m.group(4) or "").lower()) or table_scale)
+            if tol is None:
+                return None
+            tol = abs(tol)
+        return mid - tol, mid + tol, "usd", pos + m.end()
+    m = _RANGE.match(s)
+    if m:
+        hi_unit = m.group(7) or m.group(8)
+        hi_scale = _SCALE.get((hi_unit or "").lower()) or table_scale
+        lo = _amount(m.group(1), m.group(2), m.group(3), m.group(4), hi_scale)
+        hi = _amount(m.group(5), m.group(6), m.group(7), m.group(8),
+                     _SCALE.get((m.group(3) or m.group(4) or "").lower()) or table_scale)
+        if lo is None or hi is None:
+            return None
+        return min(lo, hi), max(lo, hi), "usd", pos + m.end()
+    m = _SINGLE.match(s)
+    if m:
+        v = _amount(m.group(1), m.group(2), m.group(3), m.group(4), table_scale)
+        if v is None:
+            return None
+        return v, v, "usd", pos + m.end()
+    return None
+
+
+def _pct_at(text: str, pos: int):
+    s = text[pos:pos + 80]
+    m = _PCT_RANGE.match(s)
+    if m:
+        a, b = float(m.group(1)), float(m.group(2))
+        return min(a, b), max(a, b), "pct", pos + m.end()
+    m = _PCT_SINGLE.match(s)
+    if m:
+        v = float(m.group(1))
+        return v, v, "pct", pos + m.end()
+    return None
+
+
+_LEAD = re.compile(r"\s*(?:\(\d\)|\d(?=\s))?\s*"
+                   r"(?:is|are|was|were|will\s+be|to\s+be|of|at|in\s+the\s+range\s+of|"
+                   r"expected\s+to\s+be|expected\s+to\s+range\s+from|guidance|outlook|range|"
+                   r"approximately|about|roughly|around|between|of\s+between|:|,|–|—|\s)*", re.I)
+_GROWTH_LEAD = re.compile(
+    # "Net sales for FY27 are expected to grow": the period may sit between.
+    r"(?:\s+(?:for|in)\s+(?:the\s+)?(?:fiscal\s+)?(?:full[\s-]year\s+|year\s+)?(?:fy\s*)?'?\d{2,4})?"
+    r"\s*(?:growth|are\s+expected\s+to\s+(?:grow|increase|decline)|is\s+expected\s+to\s+"
+    r"(?:grow|increase|decline)|expected\s+to\s+(?:grow|increase)|to\s+(?:grow|increase)|"
+    r"(?:will\s+)?(?:grow|increase))"
+    r"(?:\s+(?:of|by|in\s+a\s+range(?:\s+around)?|in\s+the\s+range\s+of|approximately|about|"
+    r"around|between|from|at|,))*\s*", re.I)
+
+
+#: Words that make a figure a result rather than an outlook, before the label
+#: or between it and the figure: "Total revenue was $1.31 billion", "Q2 record
+#: free cash flow of $377 million".
+_REPORTED_BEFORE = re.compile(
+    r"\b(?:was|were|record|generated|delivered|achieved|reported|reports|totaled|grew|"
+    r"came\s+in)\b", re.I)
+#: A figure under "... for the first quarter ended March 29, 2026:" is a
+#: result, even an unaudited preliminary one — unless an outlook word follows.
+_ENDED = re.compile(r"\b(?:quarter|year|months|weeks|period)\s+ended\b", re.I)
+#: The same, straight after the figure: "$190.7 billion, up 5.6%", "$649.8
+#: million, compared to approximately $602.5 million in the same quarter last
+#: year". A comparison with the PRIOR GUIDANCE is a revision, not a result.
+_REPORTED_AFTER = re.compile(
+    r"^[\s,]*(?:(?:was|were)\b|up\b|down\b|an?\s+(?:\d+(?:\.\d+)?%\s+)?"
+    r"(?:increase|decrease|decline|improvement)|increas|decreas|"
+    r"(?:compared\s+(?:to|with)|versus|vs\.?)\s+(?!(?:the\s+|our\s+|its\s+)?"
+    r"(?:prior|previous|previously|earlier|original|(?:fiscal\s+)?20\d\d\b))|representing|which\s+represent|"
+    r"[+−]\s?\d|in\s+the\s+\w+\s+quarter\s+(?:were|was))", re.I)
+#: A heading that introduces a list of expectations: "Rocket Lab expects:",
+#: "Business Outlook", "Q3 FY27 Guidance".
+_FORWARD_HEADING = re.compile(r"guidance|outlook|expects?\s*:|as\s+follows", re.I)
+_HEADING_SPAN = 500
+
+
+def _clause_bounds(text: str, start: int, end: int) -> tuple[int, int]:
+    """The sentence or bullet holding text[start:end]."""
+    back = text[max(0, start - 400):start]
+    cut = max(back.rfind(". "), back.rfind("• "), back.rfind("▪ "), back.rfind("; "),
+              back.rfind("◦ "))
+    lo = max(0, start - 400) + cut + 2 if cut >= 0 else max(0, start - 400)
+    ahead = re.search(r"\.\s|•|▪|◦|;", text[end:end + 300])
+    hi = end + ahead.start() if ahead else min(len(text), end + 300)
+    return lo, hi
+
+
+def parse_release(text: str) -> list[dict]:
+    """Every guided figure a release states, before dating and plausibility.
+
+    One dict per figure: metric, basis, low, high, unit ('usd' | 'pct'),
+    prior when the release restates the guidance it replaces, the candidate
+    Periods nearest first, and the evidence it was read from.
+    """
+    text = re.sub(r"\s+", " ", text)
+    out: list[dict] = []
+    for metric in METRICS:
+        for lm in metric.label.finditer(text):
+            if _PART.search(text[max(0, lm.start() - 30):lm.start()]):
+                continue
+            if metric.key == "revenue" and _qualified(text, lm.start()):
+                continue
+            after = lm.end()
+            back = text[max(0, lm.start() - _LOOKBACK):lm.start()]
+            table_scale = _header_scale(back[-600:])
+            values: list[tuple] = []
+            unit = None
+            # Growth first: "net sales are expected to grow 3.0% to 3.75%" names
+            # a rate, and the dollar reading must not reach past it to a later $.
+            gm = _GROWTH_LEAD.match(text, after)
+            if metric.growth and gm and gm.end() > after + 2:
+                v = _pct_at(text, gm.end())
+                if v:
+                    values.append(v)
+                    unit = "pct"
+            start = after
+            if not values:
+                lead = _LEAD.match(text, after)
+                start = lead.end() if lead else after
+                if start - after > _GAP or _OTHER_METRIC.search(text[after:start]):
+                    continue
+                v = _value_at(text, start, table_scale)
+                if not v:
+                    continue
+                values.append(v)
+                unit = "usd"
+                # A second figure straight after the first is the next column
+                # of the same table row ("$1,523.2 - $1,529.2 million $5,991.1
+                # - $6,011.1 million"). A second column that repeats the first
+                # is GAAP beside non-GAAP (Micron), not another period.
+                for _ in range(2):
+                    last = values[-1]
+                    nxt = re.match(r"\s*(?:[—–-]\s*)?", text[last[3]:])
+                    w = _value_at(text, last[3] + (nxt.end() if nxt else 0), table_scale)
+                    if not w:
+                        break
+                    if (w[0], w[1]) != (last[0], last[1]):
+                        values.append(w)
+                    else:
+                        values[-1] = (last[0], last[1], last[2], w[3])
+            end = values[-1][3]
+            lo, hi = _clause_bounds(text, lm.start(), end)
+            clause = text[lo:hi]
+            # A result, not an outlook.
+            if _REPORTED_BEFORE.search(text[max(lo, lm.start() - 60):start]):
+                continue
+            if _REPORTED_AFTER.match(text[end:hi]):
+                continue
+            # An outlook says so: in its own sentence, or in the heading of the
+            # list or table it sits in.
+            # A range may rely on its heading; a lone figure in a table under
+            # an "Outlook" heading is as often last year's actual (AMD's free
+            # cash flow reconciliation), so it has to say so itself.
+            ranged = values[0][0] != values[0][1] or bool(
+                re.search(r"\bin\s+a\s+range|\brange\s+of\b", text[after:end], re.I))
+            if ranged:
+                if not (_FORWARD.search(clause) or _FORWARD_HEADING.search(back[-_HEADING_SPAN:])):
+                    continue
+            else:
+                # A lone figure needs its own sentence to say it is expected,
+                # before the figure, and a sentence rather than a flattened
+                # table (a clause that long has no sentence in it).
+                if lm.start() - lo > 250 or not _FORWARD.search(text[lo:start]):
+                    continue
+            # "...the first quarter ended March 29, 2026: • Revenue of
+            # approximately $970 million to $985 million" is a result.
+            ended = list(_ENDED.finditer(back[-250:]))
+            if ended and not _FORWARD.search(back[-250:][ended[-1].end():]):
+                continue
+            tail = text[end:end + 260]
+            prior = None
+            pm = _PRIOR.search(tail)
+            if pm and unit == "usd" and pm.start() < 120:
+                lead = _LEAD.match(tail, pm.end())
+                p = _value_at(tail, lead.end() if lead else pm.end(), table_scale)
+                if p:
+                    prior = (p[0], p[1])
+            evidence = text[max(lo, lm.start() - 120):min(len(text), max(hi, end + 60))].strip()
+            # Periods, nearest first: named in the clause after the label ("for
+            # Q3 and $2.80 to $2.87 for FY27"), then everything above it — the
+            # clause's own opening, then the headings.
+            # Only just past the figure: further on is the next list's heading
+            # ("$126 - $128 million Implied Fourth-quarter 2025:") or the next
+            # exhibit's title.
+            window = text[after:min(hi, end + 30)]
+            ahead = [p for p in periods_in(window, after)
+                     if re.search(r"\b(?:for|in|during|of)\s+(?:the\s+)?$",
+                                  text[max(0, p.at - 16):p.at], re.I)
+                     and ":" not in text[p.at:p.at + 22]]
+            above = periods_in(back, lm.start() - len(back))
+            basis = "non-gaap" if metric.key != "revenue" and re.search(
+                r"non-?gaap|adjusted", text[max(0, lm.start() - 40):lm.end()], re.I) else ""
+            key = metric.key + ("_growth" if unit == "pct" else "")
+            # Columns headed "Prior Guidance | Updated Guidance" (or "Current |
+            # Prior", or with an "Actual" column first) are one period's
+            # revision, not several periods.
+            head = back[-_HEADER_SPAN:]
+            roles = [m.group(1).lower() for m in re.finditer(
+                r"\b(actual|prior|previous|current|updated|revised|new)\b", head, re.I)]
+            if len(values) > 1 and len(roles) >= len(values) and \
+                    {"prior", "previous"} & set(roles[-len(values):]):
+                cols = roles[-len(values):]
+                pairs = list(zip(values, cols, strict=True))
+                now = [v for v, r in pairs if r in ("current", "updated", "revised", "new")]
+                was = [v for v, r in pairs if r in ("prior", "previous")]
+                if len(now) == 1:
+                    values, prior = now, ((was[0][0], was[0][1]) if was else prior)
+                else:
+                    values = values[:1]
+            if len(values) > 1:
+                # One period per column, from the header just above the row.
+                header = [p for p in above if lm.start() - p.at <= _HEADER_SPAN]
+                cols = header[-len(values):] if len(header) >= len(values) else None
+                if cols is None:
+                    values = values[:1]
+                else:
+                    for val, per in zip(values, cols, strict=True):
+                        out.append({"metric": key, "basis": basis, "low": val[0], "high": val[1],
+                                    "unit": val[2], "prior": None, "periods": [per],
+                                    "evidence": evidence})
+                    continue
+            val = values[0]
+            out.append({"metric": key, "basis": basis, "low": val[0], "high": val[1],
+                        "unit": val[2], "prior": prior,
+                        "periods": ahead + list(reversed(above)), "evidence": evidence})
+    return out
+
+
+#: A guided quarter against the last filed quarter, and a year against it.
+QUARTER_BAND = (0.4, 3.0)
+YEAR_BAND = (2.0, 12.0)
+
+
+def plausible(metric: str, scope: str, mid: float, last_quarter: float | None) -> bool:
+    """Whether a guided amount is the right size for its period.
+
+    Only revenue is checked against the filed quarter: EBITDA and cash flow can
+    swing through zero, so a ratio says nothing about them. Growth rates are
+    bounded on their own.
+    """
+    if metric.endswith("_growth"):
+        return -60.0 <= mid <= 300.0
+    if metric != "revenue":
+        return True
+    if mid <= 0:
+        return False
+    if not last_quarter or last_quarter <= 0:
+        return True  # a new filer: dated and unit-checked, not size-checked
+    lo, hi = QUARTER_BAND if scope == "quarter" else YEAR_BAND
+    return lo <= mid / last_quarter <= hi
+
+
+def _verbatim(row: dict) -> bool:
+    """The printed digits of each end appear in the evidence as filed."""
+    flat = row["evidence"].replace(",", "")
+
+    def printed(v: float) -> bool:
+        a = abs(v)
+        for scale in (1e9, 1e6, 1e3, 1.0):
+            x = a / scale
+            for dp in (0, 1, 2, 3):
+                s = f"{x:.{dp}f}"
+                if float(s) == round(x, dp) and abs(float(s) - x) < 1e-9 * max(1, x) and s in flat:
+                    return True
+        return False
+
+    if row["unit"] == "pct":
+        return printed(row["low"]) and printed(row["high"])
+    # A tolerance ("plus or minus 2%") prints the midpoint, not the ends.
+    mid = (row["low"] + row["high"]) / 2
+    return (printed(row["low"]) and printed(row["high"])) or printed(mid)
+
+
+def extract(text: str, *, filed: date, fye: str, fy_offset: int = 0,
+            last_quarter_revenue: float | None = None) -> tuple[list[dict], dict[str, int]]:
+    """Dated, checked guidance rows from one release, and why others were refused."""
+    refused = {"no_period": 0, "implausible": 0, "not_verbatim": 0}
+    rows: list[dict] = []
+    seen: set[tuple] = set()
+    for r in parse_release(text):
+        # The nearest period named is the figure's period. When that one is
+        # already over, the figure is a result or a base ("based on the
+        # following Q3 FY26 figures"), and a later period further up the page
+        # does not make it guidance.
+        got = period_end(r["periods"][0], fye, filed, fy_offset) if r["periods"] else None
+        dated = (r["periods"][0], *got) if got else None
+        if dated is None:
+            refused["no_period"] += 1
+            continue
+        p, end, label = dated
+        mid = (r["low"] + r["high"]) / 2
+        if not plausible(r["metric"], p.scope, mid, last_quarter_revenue):
+            refused["implausible"] += 1
+            continue
+        row = {"metric": r["metric"], "basis": r["basis"], "scope": p.scope,
+               "fiscal_year": label,
+               "fiscal_quarter": p.quarter, "period_end": end.isoformat(),
+               "unit": r["unit"], "low": r["low"], "high": r["high"],
+               "prior_low": r["prior"][0] if r["prior"] else None,
+               "prior_high": r["prior"][1] if r["prior"] else None,
+               "evidence": r["evidence"][:600]}
+        if not _verbatim(row):
+            refused["not_verbatim"] += 1
+            continue
+        key = (row["metric"], row["basis"], row["period_end"])
+        figure = ("fig", row["metric"], row["low"], row["high"])
+        if key in seen or figure in seen:
+            continue  # the same outlook, restated in the CFO commentary exhibit
+        seen.update((key, figure))
+        rows.append(row)
+    return rows, refused
+
+
+# ── Ingest ───────────────────────────────────────────────────────────────────
+
+_RELEASES = 8
+
+
+def releases(cik: int, limit: int = _RELEASES
+             ) -> tuple[list[dict], str]:  # pragma: no cover - network
+    """Recent results 8-Ks (Item 2.02), newest first, and the fiscal year end."""
+    from src.ingest import sec
+
+    sub = sec.submissions(str(cik))
+    recent = sub.get("filings", {}).get("recent", {})
+    forms = recent.get("form", [])
+    items = recent.get("items", [""] * len(forms))
+    out = []
+    for i, form in enumerate(forms):
+        if form not in ("8-K", "8-K/A") or "2.02" not in (items[i] or ""):
+            continue
+        out.append({"accession": recent["accessionNumber"][i], "filed": recent["filingDate"][i]})
+        if len(out) >= limit:
+            break
+    return out, sub.get("fiscalYearEnd") or "1231"
+
+
+def release_text(cik: int, accession: str, cache_dir) -> str:  # pragma: no cover - network
+    """A release's exhibits as text, kept in bronze: a filing never changes, so
+    a weekly run fetches only what is new."""
+    from pathlib import Path
+
+    from src.ingest.eps_guidance import release_text as fetch
+
+    path = Path(cache_dir) / f"{accession}.txt"
+    if path.exists():
+        return path.read_text()
+    text = fetch(cik, accession)
+    if text:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    return text
+
+
+def quarterly_revenue(ch, symbols: list[str] | None = None
+                      ) -> dict[str, list[tuple[date, float]]]:  # pragma: no cover - db
+    """Each company's filed quarterly revenue, oldest first, for the size check."""
+    where = "AND symbol IN {s:Array(String)}" if symbols else ""
+    rows = ch.query(
+        "SELECT symbol, period_end, argMax(value, first_filed) FROM financials_std FINAL "
+        "WHERE field = 'revenue' AND period_type = 'quarterly' AND value > 0 "
+        f"{where} GROUP BY symbol, period_end ORDER BY symbol, period_end",
+        parameters={"s": symbols} if symbols else None).result_rows
+    out: dict[str, list[tuple[date, float]]] = {}
+    for sym, end, v in rows:
+        out.setdefault(sym, []).append((end, float(v)))
+    return out
+
+
+def quarter_before(series: list[tuple[date, float]], filed: date) -> float | None:
+    """The latest quarter that had ended by the filing: guidance two years old
+    is sized against the business as it was then, not as it is now."""
+    before = [v for end, v in series if end < filed]
+    return before[-1] if before else None
+
+
+def recent_reporters(ch, days: int) -> dict[str, int]:  # pragma: no cover - db
+    """Companies that furnished an earnings release (Item 2.02) in the last
+    `days` days, from the 8-K event feed: the only ones whose guidance can have
+    changed since the last run."""
+    rows = ch.query(
+        "SELECT symbol, any(cik) FROM eightk_events FINAL "
+        "WHERE filed >= today() - {d:UInt32} AND items LIKE '%Results of Operations%' "
+        "AND symbol != '' GROUP BY symbol", parameters={"d": days}).result_rows
+    return {s: int(c) for s, c in rows}
+
+
+def fiscal_year_offsets(ch, symbols: list[str] | None = None
+                        ) -> dict[str, int]:  # pragma: no cover - db
+    """How each company names its fiscal years: the label its XBRL gives its
+    latest annual period, minus the calendar year that period ends in (early-
+    January ends counted to December). 0 for most; -1 for Target."""
+    where = "AND symbol IN {s:Array(String)}" if symbols else ""
+    rows = ch.query(
+        "SELECT symbol, argMax(toInt32(fy) - toYear(period_end - 7), period_end) "
+        "FROM financials_std FINAL "
+        f"WHERE field = 'revenue' AND period_type = 'annual' AND fy > 0 {where} GROUP BY symbol",
+        parameters={"s": symbols} if symbols else None).result_rows
+    return {s: int(v) for s, v in rows if v in (-1, 0, 1)}
+
+
+def ingest(symbols: dict[str, int] | None = None, *, ch=None, as_of: str | None = None,
+           data_dir: str | None = None,
+           limit: int = _RELEASES) -> int:  # pragma: no cover - network
+    import os
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    import polars as pl
+
+    from src.ingest.eightk import filing_url
+
+    as_of = as_of or datetime.now(UTC).date().isoformat()
+    ts = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds")
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+    if symbols is None:
+        from src.ingest.symbols import fetch_symbols
+
+        symbols = {r["ticker"].upper(): int(r["cik"])
+                   for r in fetch_symbols() if r.get("ticker") and r.get("cik")}
+    sizes = quarterly_revenue(ch, sorted(symbols)) if ch is not None else {}
+    offsets = fiscal_year_offsets(ch, sorted(symbols)) if ch is not None else {}
+
+    rows: list[dict] = []
+    refused = {"no_period": 0, "implausible": 0, "not_verbatim": 0}
+    guided = 0
+    for ticker, cik in sorted(symbols.items()):
+        try:
+            filings, fye = releases(cik, limit)
+        except Exception:  # noqa: BLE001 - one company must not stop the run
+            continue
+        any_row = False
+        for f in filings:
+            text = release_text(cik, f["accession"], root / "bronze" / "release_text")
+            if not text:
+                continue
+            filed = date.fromisoformat(f["filed"])
+            got, why = extract(text, filed=filed, fye=fye, fy_offset=offsets.get(ticker, 0),
+                               last_quarter_revenue=quarter_before(sizes.get(ticker, []), filed))
+            for k, v in why.items():
+                refused[k] += v
+            for g in got:
+                any_row = True
+                rows.append({"symbol": ticker, "cik": cik, "accession": f["accession"],
+                             "filed": f["filed"], **g,
+                             "url": filing_url(str(cik), f["accession"]), "ingested_at": ts})
+        guided += any_row
+
+    out = root / "silver" / "company_guidance" / f"dt={as_of}"
+    out.mkdir(parents=True, exist_ok=True)
+    schema = {c: pl.Utf8 for c in SILVER_COLUMNS}
+    schema.update({"cik": pl.Int64, "fiscal_year": pl.Int64, "fiscal_quarter": pl.Int64,
+                   "low": pl.Float64, "high": pl.Float64, "prior_low": pl.Float64,
+                   "prior_high": pl.Float64})
+    pl.DataFrame(rows, schema=schema).write_parquet(out / "data.parquet")
+    print(f"[company-guidance] {len(rows)} figure(s) from {guided} of {len(symbols)} companies; "
+          f"refused: {refused}", flush=True)
+    return len(rows)
+
+
+if __name__ == "__main__":  # pragma: no cover - operator entry point
+    import sys
+
+    from src.ingest.symbols import fetch_symbols
+
+    wanted = {s.upper() for s in sys.argv[1:]}
+    every = {r["ticker"].upper(): int(r["cik"]) for r in fetch_symbols()
+             if r.get("ticker") and r.get("cik")}
+    print(ingest({k: v for k, v in every.items() if not wanted or k in wanted}))

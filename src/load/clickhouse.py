@@ -41,6 +41,7 @@ DATASET_TABLE = {
     "corporate_actions": "corporate_actions",
     "eps_guidance": "eps_guidance",
     "eps_reported": "eps_reported",
+    "company_guidance": "company_guidance",
     "eightk_events": "eightk_events",
     "earnings_releases": "earnings_releases",
     "earnings_projections": "earnings_projections",

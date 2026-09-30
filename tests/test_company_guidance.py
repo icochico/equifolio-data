@@ -1,0 +1,149 @@
+"""Revenue / EBITDA / FCF guidance read from earnings releases.
+
+Every text below is a real release's wording, trimmed to the sentence or table
+row the figure sits in.
+"""
+from datetime import date
+
+import pytest
+
+from src.ingest.company_guidance import Period, extract, parse_release, period_end, plausible
+
+
+def rows(text, filed, fye="1231", offset=0, last_q=None):
+    got, _ = extract(text, filed=date.fromisoformat(filed), fye=fye, fy_offset=offset,
+                     last_quarter_revenue=last_q)
+    return got
+
+
+def one(text, filed, **kw):
+    got = rows(text, filed, **kw)
+    assert len(got) == 1, got
+    return got[0]
+
+
+def test_a_revised_range_keeps_the_range_it_replaces():
+    r = one("As a result, the Company is revising its fiscal year 2026 guidance as follows: "
+            "• Revenue of approximately $2.9 billion to $3.1 billion with a midpoint of $3.0 "
+            "billion compared to the prior guidance range of approximately $3.2 billion to "
+            "$3.6 billion with a midpoint of $3.4 billion.", "2026-08-05", fye="0930")
+    assert (r["metric"], r["scope"], r["period_end"]) == ("revenue", "year", "2026-09-30")
+    assert (r["low"], r["high"]) == (2.9e9, 3.1e9)
+    assert (r["prior_low"], r["prior_high"]) == (3.2e9, 3.6e9)
+
+
+def test_a_tolerance_is_a_range_around_the_midpoint():
+    r = one("Outlook NVIDIA's outlook for the third quarter of fiscal 2027 is as follows: "
+            "• Revenue is expected to be $108.0 billion, plus or minus 2%.", "2026-08-26",
+            fye="0125")
+    assert (r["scope"], r["fiscal_year"], r["fiscal_quarter"]) == ("quarter", 2027, 3)
+    assert r["period_end"] == "2026-10-31"
+    assert (r["low"], r["high"]) == pytest.approx((105.84e9, 110.16e9))
+
+
+def test_a_tolerance_in_dollars():
+    r = one("For the third quarter of 2026, AMD expects revenue to be approximately $13 "
+            "billion, plus or minus $300 million.", "2026-08-04")
+    assert (r["low"], r["high"]) == (12.7e9, 13.3e9)
+
+
+def test_table_columns_take_their_periods_from_the_header():
+    got = rows("Q3 FY27 Guidance Full Year FY27 Guidance Annual recurring revenue $6,184.4 - "
+               "$6,188.4 million $6,603.0 - $6,611.9 million Total revenue $1,523.2 - $1,529.2 "
+               "million $5,991.1 - $6,011.1 million Non-GAAP income from operations $372.7",
+               "2026-08-26", fye="0131")
+    by_scope = {r["scope"]: r for r in got}
+    assert by_scope["quarter"]["period_end"] == "2026-10-31"
+    assert by_scope["quarter"]["low"] == pytest.approx(1523.2e6)
+    assert by_scope["year"]["period_end"] == "2027-01-31"
+    assert by_scope["year"]["high"] == pytest.approx(6011.1e6)
+    assert all(r["metric"] == "revenue" for r in got)  # ARR is not revenue
+
+
+def test_prior_and_updated_columns_are_one_period_revised():
+    r = [g for g in rows(
+        "2025 Financial Outlook Based on performance through the end of the third quarter, the "
+        "Company is updating its 2025 guidance. (in millions, except per share data) Prior "
+        "Guidance Updated Guidance Total Revenue $5,025 - $5,225 $5,075 - $5,175 Adjusted "
+        "EBITDA $2,650 - $2,750 $2,665 - $2,715", "2025-11-04") if g["metric"] == "revenue"][0]
+    assert r["period_end"] == "2025-12-31"
+    assert (r["low"], r["high"]) == (5075e6, 5175e6)
+    assert (r["prior_low"], r["prior_high"]) == (5025e6, 5225e6)
+
+
+def test_a_growth_rate_is_kept_as_a_rate():
+    got = rows("For Q3, net sales are expected to grow 3.0% to 3.75% and adjusted operating "
+               "income to grow 2.0% to 4.0%. Net sales for FY27 are expected to grow 4.0% to "
+               "5.0% and adjusted operating income to grow 7.0% to 8.5%.", "2026-08-20",
+               fye="0131")
+    assert [(r["metric"], r["scope"], r["low"], r["high"]) for r in got] == [
+        ("revenue_growth", "quarter", 3.0, 3.75), ("revenue_growth", "year", 4.0, 5.0)]
+
+
+@pytest.mark.parametrize("text, filed", [
+    # results, not outlooks
+    ("Financial Highlights for Fiscal Quarter Ended June 30, 2026 • Revenue of approximately "
+     "$649.8 million, compared to approximately $602.5 million in the same quarter last year.",
+     "2026-08-05"),
+    ("Walmart Fourth Quarter Highlights • Revenue of $190.7 billion, up 5.6%, or 4.9% (cc)",
+     "2026-02-19"),
+    ("Q2 2026 Financial Highlights • Revenue: Total revenue was $1.47 billion, a 26% increase",
+     "2026-08-26"),
+    ("Total revenues of $3,987 million in Q2 2026, representing 24% year-over-year growth",
+     "2026-07-22"),
+    ("preliminary financial information related to the first quarter ended March 29, 2026: "
+     "• Revenue of approximately $970 million to $985 million (+9-11% vs LY)", "2026-04-23"),
+    # a base the guidance is measured from, for a period already over
+    ("The Company's third quarter fiscal 2027 guidance is based on the following Q3 FY26 "
+     "figures: Net sales: $177.8 billion, adjusted operating income: $7.3 billion", "2026-08-20"),
+    # a segment, a same-store measure, a multi-year target
+    ("FY26 shipbuilding revenue between $9.7 and $9.9 billion; expect shipbuilding operating "
+     "margin", "2026-02-05"),
+    ("For fiscal 2026, management anticipates the following: Comparable restaurant sales growth "
+     "of 1% to 3%", "2026-02-25"),
+    ("Increases Intermediate Financial Targets to Sales of $7 Billion and EBITDA Margins of 14%",
+     "2026-08-13"),
+])
+def test_what_is_not_guidance(text, filed):
+    assert rows(text, filed, fye="0131" if "Walmart" in text or "Q3 FY26" in text else "1231") == []
+
+
+def test_the_next_list_heading_is_not_the_figures_period():
+    got = rows("Financial Outlook* Today we update our full-year 2025 outlook and provide the "
+               "resulting implied performance for Q4: Full-year 2025:* ▪ Revenue of $1.08 to "
+               "$1.09 billion ▪ Adjusted EBITDA of $126 - $128 million Implied Fourth-quarter "
+               "2025:* ▪ Revenue: $280 - $290 million", "2025-10-30")
+    ebitda = [r for r in got if r["metric"] == "adjusted_ebitda"][0]
+    assert ebitda["scope"] == "year"
+
+
+def test_fiscal_years_named_for_the_year_they_start():
+    # Target's fiscal 2026 ends January 2027; its XBRL says so (offset -1).
+    r = one("Guidance The Company has the following updated expectations for 2026: • Net sales "
+            "growth in a range around 4 percent compared with 2025.", "2026-05-20", fye="0131",
+            offset=-1)
+    assert (r["metric"], r["period_end"], r["low"]) == ("revenue_growth", "2027-01-31", 4.0)
+
+
+def test_a_year_closing_in_its_first_week_belongs_to_the_month_before():
+    p = Period("quarter", 2026, 4, 0)
+    assert period_end(p, "0903", date(2026, 6, 24)) == (date(2026, 8, 31), 2026)
+
+
+def test_a_quarter_without_a_year_is_the_next_one_not_a_year_out():
+    assert period_end(Period("quarter", 0, 1, 0), "1231", date(2026, 4, 29)) is None
+    assert period_end(Period("quarter", 0, 3, 0), "1231", date(2026, 7, 29)) == \
+        (date(2026, 9, 30), 2026)
+
+
+def test_a_figure_the_wrong_size_for_its_period_is_refused():
+    assert plausible("revenue", "quarter", 10e9, last_quarter=1e9) is False
+    assert plausible("revenue", "year", 4.2e9, last_quarter=1e9) is True
+    assert plausible("revenue", "year", 1.1e9, last_quarter=1e9) is False
+
+
+def test_evidence_carries_the_printed_numbers():
+    r = one("For the third quarter of 2026, Rocket Lab expects: • Revenue between $250 million "
+            "and $265 million. • GAAP Gross Margins between 29% and 31%.", "2026-08-10")
+    assert "$250 million" in r["evidence"] and "$265 million" in r["evidence"]
+    assert parse_release("Revenue between $250 million and $265 million.") == []  # no outlook word
