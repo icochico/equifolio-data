@@ -146,6 +146,74 @@ def load(ch, grid: list[date]):
     return series, sic, syms, px, wk, ftd
 
 
+# ---------------------------------------------------------------- guidance
+
+def load_guidance(ch) -> dict:
+    """Every revenue outlook a company filed, by symbol, oldest filing first."""
+    df = ch.query_df(
+        "SELECT symbol, filed, metric, scope, fiscal_year, fiscal_quarter, period_end, unit, "
+        "low, high, prior_low, prior_high FROM company_guidance FINAL "
+        "WHERE metric IN ('revenue', 'revenue_growth') AND basis = ''")
+    df["filed"] = pd.to_datetime(df["filed"]).dt.date
+    df["period_end"] = pd.to_datetime(df["period_end"]).dt.date
+    out: dict = defaultdict(list)
+    for r in df.to_dict("records"):
+        out[r["symbol"]].append(r)
+    for rows in out.values():
+        rows.sort(key=lambda g: g["filed"])
+    print(f"guidance: {len(df):,} figures, {len(out):,} companies", file=sys.stderr)
+    return out
+
+
+def _year_ago(series, s, scope, end, known_by):
+    """Filed revenue a year before `end`, as it was known on `known_by`."""
+    pts = series.get((s, "quarterly" if scope == "quarter" else "annual", "revenue"), [])
+    target = end - timedelta(days=365)
+    near = [(abs((pe - target).days), v) for pe, v, k in pts
+            if k <= known_by and abs((pe - target).days) <= 24 and v and v > 0]
+    return min(near)[1] if near else None
+
+
+def _num(v):
+    return None if v is None or (isinstance(v, float) and math.isnan(v)) else float(v)
+
+
+def guidance_at(series, guidance, s, d):
+    """The outlook the live model would read at `d`: the newest statement per
+    guided period still open (ended no more than 45 days before), a fiscal
+    year before a quarter, the soonest first — with the growth it implies
+    over the year-ago revenue known when it was filed, and its revision."""
+    rows = [g for g in guidance.get(s, ())
+            if g["filed"] <= d and g["period_end"] >= d - timedelta(days=45)]
+    latest = {}
+    for g in rows:
+        latest[(g["metric"], g["period_end"])] = g
+    picks = []
+    for (metric, end), g in latest.items():
+        mid = (g["low"] + g["high"]) / 2
+        if metric == "revenue":
+            base = _year_ago(series, s, g["scope"], end, g["filed"])
+            if not base or mid <= 0:
+                continue
+            growth = (mid / base - 1) * 100
+        else:
+            growth = mid
+        prev = [p for p in rows if p["metric"] == metric and p["period_end"] == end
+                and p["filed"] < g["filed"]]
+        plo, phi = _num(g.get("prior_low")), _num(g.get("prior_high"))
+        ref = ((prev[-1]["low"] + prev[-1]["high"]) / 2 if prev
+               else (plo + phi) / 2 if plo is not None and phi is not None else None)
+        revision = None
+        if ref is not None:
+            revision = mid - ref if g["unit"] == "pct" else (mid / abs(ref) - 1 if ref > 0 else None)
+        picks.append(((g["scope"] != "year", end), {
+            "metric": metric, "scope": g["scope"], "fiscal_year": int(g["fiscal_year"]),
+            "fiscal_quarter": int(g["fiscal_quarter"]), "period_end": str(end), "unit": g["unit"],
+            "low": g["low"], "high": g["high"], "mid": mid, "revision": revision,
+            "implied_growth": growth, "filed": str(g["filed"])}))
+    return min(picks, key=lambda p: p[0])[1] if picks else None
+
+
 # ---------------------------------------------------------------- per-date pieces
 
 def split_factors(px: pd.DataFrame, ftd: pd.DataFrame, d: date) -> dict[str, float]:
@@ -344,7 +412,16 @@ def build(out_dir: str):
               file=sys.stderr)
 
     # Pass 2: model inputs, one JSON line per (date, symbol) in the universe.
-    n = 0
+    # With FV_BT_GUIDANCE=1 a second input set is written beside the first, in
+    # <out_dir>_guided: identical except that where a company had filed an
+    # outlook by the date, its guided growth replaces the trailing growth, as
+    # the live model does. The two runs then differ only in that.
+    guided_dir = out_dir.rstrip("/") + "_guided"
+    guidance = load_guidance(ch) if os.environ.get("FV_BT_GUIDANCE") == "1" else None
+    if guidance is not None:
+        os.makedirs(guided_dir, exist_ok=True)
+    gh = open(os.path.join(guided_dir, "inputs.jsonl"), "w") if guidance is not None else None
+    n = n_guided = 0
     with open(os.path.join(out_dir, "inputs.jsonl"), "w") as fh, \
          open(os.path.join(out_dir, "universe.jsonl"), "w") as uh:
         for gi, d in enumerate(grid):
@@ -363,11 +440,23 @@ def build(out_dir: str):
                     continue
                 key = f"{d}|{s}"
                 fh.write(json.dumps({"key": key, "inputs": inp}) + "\n")
+                guided = guidance_at(series, guidance, s, d) if guidance is not None else None
+                if gh is not None:
+                    if guided:
+                        n_guided += 1
+                        inp = dict(inp, guidance=guided, forward_revenue_growth=max(
+                            -0.5, min(1.0, guided["implied_growth"] / 100)))
+                    gh.write(json.dumps({"key": key, "inputs": inp}) + "\n")
                 uh.write(json.dumps({"key": key, "date": str(d), "symbol": s, "sic": sic[s],
+                                     "guided": bool(guided),
                                      "mcap": r["mcap"], "price": r["price"], "adj_px": r["adj_px"], "pe": r["pe"],
                                      "ps": r["ps"], "pfcf": r["pfcf"], "ev_ebitda": r["ev_ebitda"]}) + "\n")
                 n += 1
-    print(f"wrote {n:,} model inputs", file=sys.stderr)
+    if gh is not None:
+        gh.close()
+        import shutil
+        shutil.copy(os.path.join(out_dir, "universe.jsonl"), os.path.join(guided_dir, "universe.jsonl"))
+    print(f"wrote {n:,} model inputs, {n_guided:,} with guidance", file=sys.stderr)
 
 
 def _factor_near(factors: dict, when, sym: str):
