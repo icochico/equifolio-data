@@ -101,6 +101,12 @@ JOBS: dict[str, Schedule] = {
     # Daily, unlike the rest: an event feed a day stale is not an event feed.
     # The rolling window re-reads recent days, so a missed run self-heals.
     "ingest:8k": Schedule(hour=2, minute=0),
+    # Earnings releases off the live 8-K feed, every two minutes from 10:00 UTC
+    # (06:00 ET, the earliest pre-market releases) to midnight (8pm ET, past the
+    # after-close ones). Then a morning sweep of the 8-K events, after ingest:8k
+    # has read them, for anything filed while the scheduler was down.
+    "ingest:earnings-flash": Schedule(hour=10, every_minutes=2, until_hour=24, weekdays=WEEKDAYS),
+    "ingest:earnings-sweep": Schedule(hour=3, minute=30),
     # Earnings dates. The companies due to report are refreshed each weekday
     # evening (23:30 UTC, after the after-close releases), so a quarter moves
     # from projected to reported the night it comes out; the whole history is

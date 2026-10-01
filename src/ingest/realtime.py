@@ -27,6 +27,7 @@ _ATOM = "{http://www.w3.org/2005/Atom}"
 _ACCNO = re.compile(r"accession-number=(\S+)")
 _CIK = re.compile(r"\((\d{4,10})\)")
 _FILED = re.compile(r"Filed:</b>\s*(\d{4}-\d{2}-\d{2})", re.I)
+_ITEM = re.compile(r"Item\s+(\d+\.\d+)", re.I)
 
 # Fundamentals-bearing periodic reports; everything else routes to ownership.
 FUNDAMENTAL_FORMS = {"10-Q", "10-K", "10-Q/A", "10-K/A"}
@@ -53,6 +54,9 @@ def parse_current_feed(xml: str) -> list[dict]:
             "cik": (cik.group(1).zfill(10) if cik else ""),
             "accession": acc.group(1).strip(),
             "filed": filed.group(1) if filed else "",
+            # An 8-K's items, from the feed itself: "2.02" is an earnings
+            # release, known without opening the filing.
+            "items": _ITEM.findall(summary),
             "updated": (e.findtext(f"{_ATOM}updated") or "").strip(),
         })
     return out

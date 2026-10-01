@@ -18,8 +18,10 @@ def test_weekday_schedule_matches_only_on_weekdays():
 
 
 def test_due_selects_the_eod_ingest_on_a_weekday_evening():
-    # the 5-min real-time poller and the 15-min health check also fire at :30
-    assert set(due(TUE_2230)) == {"ingest:eod", "ingest:realtime", "ops:health"}
+    # the 5-min real-time poller, the 2-min earnings poll and the 15-min
+    # health check also fire at :30
+    assert set(due(TUE_2230)) == {"ingest:eod", "ingest:realtime", "ingest:earnings-flash",
+                                  "ops:health"}
     # eod/realtime skip weekends; the health check deliberately does not
     assert due(SAT_2230) == ["ops:health"]
     assert set(due(SUN_0600)) == {"ingest:symbols", "ops:health"}  # weekly refresh

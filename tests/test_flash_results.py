@@ -1,0 +1,114 @@
+"""Results read from the earnings release, checked against what is filed.
+
+The fixture is the tables of Micron's fiscal 2026 fourth-quarter release (8-K
+0000723125-26-000018, filed 2026-09-30): its GAAP/non-GAAP summary, income
+statement, balance sheet, cash flows and reconciliation. The history is what
+Micron had filed before it.
+"""
+
+import json
+from datetime import date
+from pathlib import Path
+
+from src.ingest import flash_results as fr
+
+TABLES = json.loads(
+    (Path(__file__).parent / "fixtures" / "mu_fq4_2026_release_tables.json").read_text()
+)
+END = date(2026, 9, 3)
+Q = [date(2025, 8, 28), date(2025, 11, 27), date(2026, 2, 26), date(2026, 5, 28)]
+
+
+def _hist() -> fr.History:
+    m = 1e6
+    quarterly = {
+        "revenue": [11315, 13643, 23860, 41456],
+        "gross_profit": [5054, 7646, 17755, 35056],
+        "net_income": [3201, 5240, 13785, 28243],
+        "eps_diluted": [2.83 / m, 4.6 / m, 12.07 / m, 24.67 / m],
+        "cash_and_equivalents": [9642, 0, 0, 24995],
+        "total_assets": [82798, 0, 0, 134112],
+        "operating_cash_flow": [5730, 8411, 11903, 25388],
+    }
+    h = fr.History(shares_diluted=1145e6)
+    for f, vals in quarterly.items():
+        h.quarterly[f] = {d: v * m for d, v in zip(Q, vals, strict=True) if v}
+    h.annual = {
+        "revenue": {Q[0]: 37378 * m},
+        "net_income": {Q[0]: 8539 * m},
+        "gross_profit": {Q[0]: 14873 * m},
+        "eps_diluted": {Q[0]: 7.59},
+        "operating_cash_flow": {Q[0]: 17525 * m},
+    }
+    return h
+
+
+def test_the_quarter_is_the_gaap_figure_the_filed_quarters_add_up_to():
+    r = fr.extract(TABLES, END, _hist())
+    assert r.fiscal_quarter == 4
+    assert r.quarter["revenue"] == 54_229e6 and r.annual["revenue"] == 133_188e6
+    # GAAP $37,701M, not the non-GAAP $38,398M printed beside it: only the GAAP
+    # figure completes the filed quarters to the year.
+    assert r.quarter["net_income"] == 37_701e6 and r.annual["net_income"] == 84_969e6
+    assert r.quarter["gross_profit"] == 47_047e6
+    # $32.87, not the non-GAAP $33.42 nor the year's $74.33.
+    assert r.quarter["eps_diluted"] == 32.87
+
+
+def test_balance_and_cash_flow_come_out_of_the_same_release():
+    r = fr.extract(TABLES, END, _hist())
+    assert r.quarter["cash_and_equivalents"] == 38_364e6
+    assert r.quarter["total_assets"] == 195_888e6
+    # Year to date $89,675M less the three filed quarters.
+    assert r.quarter["operating_cash_flow"] == 43_973e6
+    assert r.annual["operating_cash_flow"] == 89_675e6
+
+
+def test_nothing_is_taken_without_a_filed_figure_to_check_it_against():
+    h = _hist()
+    h.quarterly["revenue"].pop(Q[0])  # no year-ago quarter
+    r = fr.extract(TABLES, END, h)
+    assert "revenue" not in r.quarter and "revenue" in r.rejected
+
+
+def test_a_rerun_does_not_refuse_its_own_earlier_answer():
+    h = _hist()
+    h.quarterly["revenue"][END] = 54_229e6  # written by the first run
+    assert fr.extract(TABLES, END, h).quarter["revenue"] == 54_229e6
+
+
+def test_a_header_names_the_period_and_not_a_neighbour():
+    assert fr.names_period("4th Qtr. September 3,2026 May 28,2026", END)
+    assert not fr.names_period("September 30, 2026", END)
+    assert fr.names_period("Three Months Ended Sept. 30 2026 2025", date(2026, 9, 30))
+
+
+def test_the_feed_says_which_8ks_are_earnings_releases():
+    from src.ingest import earnings_flash, realtime
+
+    xml = (
+        '<feed xmlns="http://www.w3.org/2005/Atom"><entry>'
+        "<title>8-K - MICRON TECHNOLOGY INC (0000723125) (Filer)</title>"
+        '<summary type="html"> &lt;b&gt;Filed:&lt;/b&gt; 2026-09-30 &lt;b&gt;AccNo:&lt;/b&gt; '
+        "0000723125-26-000018 &lt;br&gt;Item 2.02: Results of Operations and Financial Condition"
+        "&lt;br&gt;Item 9.01: Financial Statements and Exhibits</summary>"
+        "<updated>2026-09-30T16:02:22-04:00</updated>"
+        "<id>urn:tag:sec.gov,2008:accession-number=0000723125-26-000018</id></entry>"
+        "<entry>"
+        "<title>8-K - SOME BANK (0001329842) (Filer)</title>"
+        '<summary type="html"> &lt;b&gt;Filed:&lt;/b&gt; 2026-09-30 '
+        "&lt;br&gt;Item 2.03: Creation of a "
+        "Direct Financial Obligation</summary><updated>2026-09-30T12:00:00-04:00</updated>"
+        "<id>urn:tag:sec.gov,2008:accession-number=0001654954-26-008746</id></entry></feed>"
+    )
+    found = earnings_flash.releases_in(realtime.parse_current_feed(xml))
+    assert [f["accession"] for f in found] == ["0000723125-26-000018"]
+    assert found[0]["cik"] == "0000723125" and found[0]["filed"] == "2026-09-30"
+
+
+def test_a_header_may_name_the_fiscal_quarter_instead_of_the_date():
+    """Everpure: "Second Quarter of Fiscal | First Two Quarters of Fiscal | 2027 2026"."""
+    h = "Second Quarter of Fiscal First Two Quarters of Fiscal 2027 2026 2027 2026"
+    assert fr.names_period(h, date(2026, 8, 2), fiscal_quarter=2, fiscal_year=2027)
+    assert not fr.names_period(h, date(2026, 8, 2), fiscal_quarter=3, fiscal_year=2027)
+    assert not fr.names_period(h, date(2026, 8, 2))

@@ -214,6 +214,14 @@ def _archive_bronze() -> list:
     return archive_bronze()
 
 
+def _earnings_flash(ch_client, pg_conn, as_of: str, *, sweep: bool = False) -> int:
+    from src.ingest import earnings_flash
+
+    if sweep:
+        return earnings_flash.sweep(ch_client, pg_conn, as_of)
+    return earnings_flash.poll(ch_client, pg_conn, as_of)
+
+
 def _ingest_eod(pg_conn, as_of: str) -> int:
     from src.db import pg
     from src.ingest.eod import EodScraper  # provider from EOD_PROVIDER env
@@ -917,6 +925,12 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:realtime"] = lambda: _ingest_realtime(pg_conn, as_of(), ch_client)
         runners["ops:health"] = lambda: _check_health(pg_conn)
         runners["ingest:13f"] = lambda: _ingest_13f(pg_conn, as_of())
+        if ch_client is not None:
+            # Earnings releases, minutes after they are filed; and a morning
+            # sweep for any the poll missed. See ingest/earnings_flash.py.
+            runners["ingest:earnings-flash"] = lambda: _earnings_flash(ch_client, pg_conn, as_of())
+            runners["ingest:earnings-sweep"] = lambda: _earnings_flash(
+                ch_client, pg_conn, as_of(), sweep=True)
         runners["ingest:13f-bulk"] = lambda: _ingest_13f_bulk(pg_conn, as_of())
         runners["ingest:nport"] = lambda: _ingest_nport(pg_conn, as_of())
         runners["ingest:activist"] = lambda: _ingest_activist(pg_conn, as_of())
