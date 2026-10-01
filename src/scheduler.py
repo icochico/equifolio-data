@@ -208,22 +208,53 @@ def catch_up(now: datetime, last_success: dict[str, datetime | None],
     return out
 
 
-def run_forever(runners: dict[str, Runner], record: Recorder,
-                last_success: dict[str, datetime | None] | None = None) -> None:  # pragma: no cover
-    now = datetime.now(UTC).replace(second=0, microsecond=0)
-    if last_success is not None:
-        missed = catch_up(now, last_success)
-        if missed:
-            print(f"[scheduler] catch-up for missed jobs: {sorted(missed)}")
-            run_jobs(missed, now, runners, record)
+#: Pollers whose whole point is minutes. They run in a lane of their own, with
+#: their own connections: in one sequential loop a long job — the catch-up
+#: after the machine slept, or the daily metrics recompute — blocked the
+#: two-minute earnings poll for over an hour, and every minute it was busy was
+#: simply skipped.
+FAST_LANE = frozenset({"ingest:earnings-flash", "ingest:realtime"})
+
+
+Lanes = tuple[dict[str, Schedule], dict[str, Schedule]]
+
+
+def split_lanes(jobs: dict[str, Schedule] = JOBS) -> Lanes:
+    """(slow lane, fast lane) of the schedule."""
+    return ({k: v for k, v in jobs.items() if k not in FAST_LANE},
+            {k: v for k, v in jobs.items() if k in FAST_LANE})
+
+
+def _loop(runners: dict[str, Runner], record: Recorder,
+          jobs: dict[str, Schedule]) -> None:  # pragma: no cover
     seen: str | None = None
     while True:
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         stamp = now.isoformat()
         if stamp != seen:  # one tick per wall-clock minute
-            tick(now, runners, record)
+            tick(now, runners, record, jobs)
             seen = stamp
         time.sleep(15)
+
+
+def start_fast_lane(runners: dict[str, Runner], record: Recorder) -> None:  # pragma: no cover
+    import threading
+
+    _, fast = split_lanes()
+    threading.Thread(target=_loop, args=(runners, record, fast),
+                     name="fast-lane", daemon=True).start()
+
+
+def run_forever(runners: dict[str, Runner], record: Recorder,
+                last_success: dict[str, datetime | None] | None = None,
+                jobs: dict[str, Schedule] = JOBS) -> None:  # pragma: no cover
+    now = datetime.now(UTC).replace(second=0, microsecond=0)
+    if last_success is not None:
+        missed = catch_up(now, last_success, jobs)
+        if missed:
+            print(f"[scheduler] catch-up for missed jobs: {sorted(missed)}")
+            run_jobs(missed, now, runners, record)
+    _loop(runners, record, jobs)
 
 
 if __name__ == "__main__":  # pragma: no cover
@@ -253,4 +284,10 @@ if __name__ == "__main__":  # pragma: no cover
         if unwired:
             print(f"[scheduler] scheduled but not yet wired (skipped): {unwired}")
         print(f"[scheduler] running; wired jobs: {sorted(runners)}")
-        run_forever(runners, pg_recorder(conn), last_success=pg.last_success_map(conn))
+        # The fast lane gets connections of its own: a psycopg connection and
+        # a ClickHouse session are not shared between threads.
+        fast_conn = pg.connect()
+        fast_runners = default_runners(pg_conn=fast_conn, ch_client=lazy_ch_client())
+        start_fast_lane(fast_runners, pg_recorder(fast_conn))
+        slow, _ = split_lanes()
+        run_forever(runners, pg_recorder(conn), last_success=pg.last_success_map(conn), jobs=slow)
