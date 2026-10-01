@@ -208,6 +208,12 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
     return len(ingested)
 
 
+def _archive_bronze() -> list:
+    from src.load.bronze_archive import archive_bronze
+
+    return archive_bronze()
+
+
 def _ingest_eod(pg_conn, as_of: str) -> int:
     from src.db import pg
     from src.ingest.eod import EodScraper  # provider from EOD_PROVIDER env
@@ -898,6 +904,8 @@ def default_runners(*, pg_conn=None, ch_client=None,
         "ingest:splits": lambda: _ingest_splits(as_of()),
         "ingest:guidance": lambda: _ingest_guidance(as_of()),
         "ingest:8k": lambda: _ingest_eightk(as_of()),
+        # Old bronze partitions packed into one .tar.zst each; see load/bronze_archive.
+        "ops:archive-bronze": lambda: len(_archive_bronze()),
     }
     if pg_conn is not None:
         runners["ingest:symbols"] = lambda: _ingest_symbols(pg_conn)

@@ -163,7 +163,8 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "ingest:form4", "ingest:ftd", "ingest:short-interest",
                             "derive:price-marks", "ingest:form4-bulk",
                             "ingest:narrative", "ingest:adr-ratios", "ingest:splits", "ingest:guidance", "ingest:8k", "ingest:13f",
-                            "ingest:13f-bulk", "ingest:nport", "ingest:activist", "ops:health"}
+                            "ingest:13f-bulk", "ingest:nport", "ingest:activist", "ops:health",
+                            "ops:archive-bronze"}
 
     with_ch = runtime.default_runners(pg_conn=object(), ch_client=object())
     assert set(with_ch) == {"ingest:symbols", "ingest:edgar", "ingest:eod", "ingest:eod-settle",
@@ -174,7 +175,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "ingest:earnings-due", "ingest:earnings-bulk", "derive:business-peers",
                             "ingest:company-guidance", "ingest:company-guidance-all", "ingest:deals",
                             "ingest:13f-bulk", "ingest:nport", "ingest:activist",
-                            "ops:health", "load:all", "compute:metrics", "compute:price-analytics",
+                            "ops:health", "ops:archive-bronze", "load:all", "compute:metrics", "compute:price-analytics",
                             "bootstrap:cusip", "backfill:ownership-symbols",
                             # Picks its universe from market_cap in ClickHouse,
                             # so it is gated on the client like load/compute.
@@ -187,7 +188,8 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                                               "ingest:short-interest",
                                               "derive:price-marks", "ingest:form4-bulk",
                                               "ingest:narrative", "ingest:adr-ratios",
-                                              "ingest:splits", "ingest:guidance", "ingest:8k"}
+                                              "ingest:splits", "ingest:guidance", "ingest:8k",
+                                              "ops:archive-bronze"}
 
 
 def test_unwired_reports_jobs_without_runners():
