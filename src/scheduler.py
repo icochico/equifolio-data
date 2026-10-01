@@ -124,6 +124,9 @@ JOBS: dict[str, Schedule] = {
     # N-PORT is published quarterly and needs the CUSIP map, so it follows the
     # bootstrap. ~440 MB a quarter, hence its own slot.
     "ingest:nport": Schedule(hour=10, minute=0, weekdays=frozenset({6})),
+    # Listed venture funds' N-PORTs straight from EDGAR, the bulk set being a
+    # quarter behind. A few funds, two requests each: daily costs nothing.
+    "ingest:private-funds": Schedule(hour=7, minute=40),
     # Reads both 13F and N-PORT holdings, so it follows both.
     "derive:price-marks": Schedule(hour=11, minute=0, weekdays=frozenset({6})),
     # Quarterly sets, ~14 MB each and no identifier resolution needed — the

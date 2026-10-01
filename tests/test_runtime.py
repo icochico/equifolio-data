@@ -176,7 +176,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "ingest:company-guidance", "ingest:company-guidance-all", "ingest:deals",
                             "ingest:13f-bulk", "ingest:nport", "ingest:activist",
                             "ops:health", "ops:archive-bronze", "load:all", "compute:metrics", "compute:price-analytics",
-                            "ingest:earnings-flash", "ingest:earnings-sweep",
+                            "ingest:earnings-flash", "ingest:earnings-sweep", "ingest:private-funds",
                             "bootstrap:cusip", "backfill:ownership-symbols",
                             # Picks its universe from market_cap in ClickHouse,
                             # so it is gated on the client like load/compute.

@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
 from src.api import auth, cache, catalog, licensing, models, queries, ratelimit
 from src.api.deps import get_client, require_plan
+from src.transform.private_companies import company_key, company_of, is_vehicle_name
 
 router = APIRouter()
 
@@ -940,6 +941,61 @@ def symbols(exchange: str | None = None, asset_type: str | None = None,
                         for s, n, e, a in rows]}
 
 
+def fund_nav_view(navs: list[tuple], latest: tuple | None) -> dict | None:
+    """The NAV per share to show for a fund. Pure.
+
+    `navs`: (as_of, nav, shares, source, net_assets_then), newest first.
+    `latest`: (period, net_assets) of the fund's newest N-PORT.
+
+    The newest reported figure, unless an N-PORT is newer: then net assets at
+    that period over the shares implied at the reported date — the report's own
+    share count, or its net assets over its NAV. A fund that issues shares
+    between the two dates makes this an estimate, and it says so.
+    """
+    if not navs:
+        return None
+    as_of, nav, shares, source, assets_then = navs[0]
+    reported = {"per_share": nav, "as_of": str(as_of), "method": "reported", "source": source}
+    if not latest or not latest[1] or str(latest[0]) <= str(as_of):
+        return reported
+    shares = shares or next((s for a, _n, s, _src, _na in navs if str(a) == str(as_of) and s), None)
+    if not shares and assets_then:
+        shares = assets_then / nav
+    if not shares:
+        return reported
+    return {"per_share": latest[1] / shares, "as_of": str(latest[0]), "method": "estimated",
+            "source": "nport", "reported_per_share": nav, "reported_as_of": str(as_of)}
+
+
+def _cusip(c) -> str:
+    """A FixedString(9) arrives as bytes, padded with NULs."""
+    return (c.decode() if isinstance(c, bytes) else str(c)).strip("\x00 ")
+
+
+def _previous_positions(rows) -> tuple[dict, dict, set]:
+    """The previous period's positions, by key and by company.
+
+    By company only where the company was one security in that period: a
+    private security's key comes from its title, and filers reword titles
+    between filings ("Revolut Group Holdings Ltd (United Kingdom) (Ordinary
+    Shares)" was "… Ltd (Ordinary Shares)" a quarter earlier).
+
+    The third element is every company held then, for telling a new position
+    from one held under a different security or vehicle.
+    """
+    by_key: dict[str, tuple] = {}
+    by_company: dict[str, list[tuple]] = {}
+    for c, issuer, title, value, shares, period, vehicle_co in rows:
+        entry = (value, shares, str(period))
+        by_key[_cusip(c)] = entry
+        by_company.setdefault(company_key(vehicle_co or company_of(issuer, title)), []).append(entry)
+    return by_key, {k: v[0] for k, v in by_company.items() if len(v) == 1}, set(by_company)
+
+
+#: A vehicle whose title names what it holds: "(economic exposure to SpaceX …)".
+_VIA_VEHICLE = re.compile(r"\((?:economic exposure to|invested in|exposure to)\s", re.I)
+
+
 @router.get("/etf-holdings/{symbol}", response_model=models.EtfHoldingsResponse)
 def etf_holdings(symbol: str, limit: int = Query(50, le=500),
                  plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
@@ -947,18 +1003,49 @@ def etf_holdings(symbol: str, limit: int = Query(50, le=500),
 
     Works for an ETF ticker or a mutual-fund one: both name a share class of a
     series, and a series is the portfolio. Equity positions only — a fund's bond
-    and derivative holdings are real but answer a different question.
+    and derivative holdings are real but answer a different question. A listed
+    venture fund's private positions are included, each with the company it is
+    in (`company`), so a company held as several securities or through several
+    vehicles can be added up; its cash is reported as `cash_pct`.
     """
     sym = symbol.strip().upper()
     sql, params = queries.etf_holdings(sym, limit=limit)
     rows = _rows(client, sql, params)
+    cash = _rows(client, *queries.fund_cash(sym)) if rows else []
+    assets = _rows(client, *queries.fund_net_assets(sym)) if rows else []
+    navs = _rows(client, *queries.fund_nav(sym)) if rows else []
+    prev = _previous_positions(_rows(client, *queries.fund_previous_holdings(sym))) if rows else ({}, {}, set())
+    companies = [r[13] or company_of(r[1], r[9]) for r in rows]
+    per_company: dict[str, int] = {}
+    for name in companies:
+        per_company[company_key(name)] = per_company.get(company_key(name), 0) + 1
+    holdings = []
+    for (t, i, c, sh, v, p, _pe, _fn, cat, title, level, restricted, country, vehicle_co), company in zip(
+            rows, companies, strict=True):
+        cusip = _cusip(c)
+        via = bool(vehicle_co) or bool(_VIA_VEHICLE.search(title or ""))
+        undisclosed = not via and cat == "OTHER" and is_vehicle_name(company)
+        key = company_key(company)
+        # By company only where it is one security now, as in `_previous_positions`.
+        before = prev[0].get(cusip) or (prev[1].get(key) if per_company[key] == 1 else None)
+        holdings.append({
+            "ticker": t, "issuer": i, "cusip": cusip, "shares": sh, "value": v, "pct": p,
+            "asset_cat": cat, "title": title, "company": company, "company_key": key,
+            "private": bool(restricted) or level == "3" or cusip.startswith("~"),
+            "via_vehicle": via or undisclosed, "undisclosed": undisclosed, "fair_value_level": level, "country": country,
+            **({"prev_value": before[0], "prev_shares": before[1], "prev_period": before[2]} if before else {}),
+            # Whether the fund held the company at all at its previous filing,
+            # by any security or vehicle; None when there is no previous filing.
+            "held_before": (key in prev[2]) if prev[2] else None,
+        })
     return {
         "symbol": sym,
         "fund_name": str(rows[0][7]) if rows else "",
         "period_end": str(rows[0][6]) if rows else "",
-        "holdings": [{"ticker": t, "issuer": i, "cusip": c, "shares": sh,
-                      "value": v, "pct": p}
-                     for t, i, c, sh, v, p, _pe, _fn in rows],
+        "holdings": holdings,
+        "cash_pct": float(cash[0][0]) if cash and cash[0][0] else None,
+        "net_assets": float(assets[0][1]) if assets else None,
+        "nav": fund_nav_view(navs, assets[0] if assets else None),
     }
 
 

@@ -26,9 +26,19 @@ CUSIP and leaves the ticker blank — while `ISSUER_CUSIP` is present on every
 single one. The CUSIP map built from SEC fails-to-deliver resolves them, and
 N-PORT's own ticker is kept as the fallback for anything the map has not seen.
 
-Holdings are filtered to `ASSET_CAT = 'EC'` (equity common). A fund's bond,
-repo and derivative positions are real, but they are not what "which stocks does
-this ETF hold" means, and mixing them would make the weights unreadable.
+Holdings are filtered to equity: `EC` (common), `EP` (preferred) and `OTHER`
+positions the filer describes as a portfolio company. A fund's bond, repo and
+derivative positions are real, but they are not what "what does this fund own"
+means, and mixing them would make the weights unreadable. Short-term investment
+vehicles (`STIV`, money-market funds) are kept as well, tagged, because a fund's
+cash is part of the answer for a new fund still deploying it; servers filter
+them out of holdings lists.
+
+Private holdings — the venture funds that list on an exchange, like Robinhood
+Ventures Fund I or the Fundrise Innovation Fund — have no CUSIP: the filing
+carries "N/A". Keyed on the CUSIP, every one of a fund's private positions would
+collapse into one row, so they are keyed on a synthetic id derived from the
+security's title instead (Databricks Series K and Series L stay two rows).
 
 CLI:  python -m src.ingest.nport 2026q2
 """
@@ -52,9 +62,32 @@ COMPANY_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 #: Equity-common holdings. The other categories (DBT, LON, ABS-*, DFE…) are real
 #: positions but answer a different question.
 EQUITY_CAT = "EC"
+#: Every category kept: equity, preferred equity, and cash-like vehicles.
+KEPT_CATS = (EQUITY_CAT, "EP", "STIV")
+#: An `OTHER` position is kept when the filer's free-text description says it is
+#: a private company the fund owns, directly or through a vehicle: Fundrise
+#: writes "Other-Portfolio Company", Destiny Tech100 "Special Purpose Vehicle".
+PRIVATE_OTHER = r"(?i)portfolio company|special purpose vehicle|\bspv\b|co-investment"
+#: A short-term investment vehicle: a money-market fund, i.e. the fund's cash.
+CASH_CAT = "STIV"
 
 COLUMNS = ("fund_series_id", "fund_name", "period_end",
-           "holding_ticker", "holding_cusip", "issuer", "shares", "value", "pct")
+           "holding_ticker", "holding_cusip", "issuer", "shares", "value", "pct",
+           "asset_cat", "title", "fair_value_level", "restricted", "country")
+
+
+def private_id(title: str) -> str:
+    """A stable 9-character key for a position with no CUSIP.
+
+    "~" cannot begin a real CUSIP, so the two never collide. Derived from the
+    security's title, which names the class ("Series L Preferred Stock") and so
+    keeps a company's separate securities apart.
+    """
+    import hashlib
+
+    return "~" + hashlib.sha1(title.strip().upper().encode()).hexdigest()[:8]
+
+
 
 #: Columns of the companion ticker table (`fund_tickers`).
 TICKER_COLUMNS = ("ticker", "series_id", "class_id", "cik")
@@ -127,18 +160,13 @@ def cik_series_id(cik: str) -> str:
     return f"CIK{str(cik).strip().lstrip('0').zfill(10)}"
 
 
-def holdings_frame(submission, fund_info, holdings, identifiers,
-                   cusip_map: dict[str, str] | None = None, registrant=None):
-    """Join the four N-PORT tables into `etf_holdings` rows. Pure.
-
-    Takes and returns polars frames; the holdings table is ~900 MB of TSV and is
-    never realised as Python objects.
-    """
+def _periods(submission):
+    """accession -> the date the holdings were valued."""
     import polars as pl
 
     from src.ingest.thirteenf_bulk import parse_sec_date
 
-    periods = submission.select(
+    return submission.select(
         pl.col("ACCESSION_NUMBER").alias("accession"),
         # REPORT_DATE, not REPORT_ENDING_PERIOD. The latter is the fund's fiscal
         # period end and is routinely *after* the filing date — a filing made in
@@ -150,10 +178,24 @@ def holdings_frame(submission, fund_info, holdings, identifiers,
         .map_elements(parse_sec_date, return_dtype=pl.Utf8).alias("period_end"),
     ).filter(pl.col("period_end") != "")
 
+
+def _funds(fund_info, registrant=None):
+    """accession -> which fund (series id, or CIK for a trust), its name, and
+    its net and total assets."""
+    import polars as pl
+
+    names = fund_info.collect_schema().names()
+
+    def money(name: str):
+        return (pl.col(name).cast(pl.Float64, strict=False) if name in names
+                else pl.lit(None, pl.Float64)).alias(name.lower())
+
     funds = fund_info.select(
         pl.col("ACCESSION_NUMBER").alias("accession"),
         pl.col("SERIES_ID").str.strip_chars().alias("series_id"),
         pl.col("SERIES_NAME").str.strip_chars().alias("series_name"),
+        money("NET_ASSETS"),
+        money("TOTAL_ASSETS"),
     )
     if registrant is not None:
         # A trust with no series is identified by its registrant CIK instead of
@@ -185,23 +227,82 @@ def holdings_frame(submission, fund_info, holdings, identifiers,
         .then(pl.col("series_name"))
         .otherwise(pl.col("registrant_name").fill_null(""))
         .alias("fund_name"),
-    ).select("accession", "fund_series_id", "fund_name").filter(
+    ).select("accession", "fund_series_id", "fund_name", "net_assets", "total_assets").filter(
         pl.col("fund_series_id") != ""
     )
+    return funds
 
+
+#: Columns of the fund-level table (`fund_filings`).
+FILING_COLUMNS = ("fund_series_id", "fund_name", "period_end", "net_assets", "total_assets")
+
+
+def filings_frame(submission, fund_info, registrant=None):
+    """One row per fund per period: its net and total assets as filed. Pure.
+
+    A closed-end fund's net asset value per share is its net assets over its
+    shares outstanding. The shares come from the fund's reports (`fund_nav`);
+    the net assets, as of every month end it files, from here.
+    """
+    return (
+        _funds(fund_info, registrant)
+        .join(_periods(submission), on="accession", how="inner")
+        .unique(subset=["fund_series_id", "period_end"], keep="last")
+        .select(list(FILING_COLUMNS))
+    )
+
+
+def holdings_frame(submission, fund_info, holdings, identifiers,
+                   cusip_map: dict[str, str] | None = None, registrant=None):
+    """Join the four N-PORT tables into `etf_holdings` rows. Pure.
+
+    Takes and returns polars frames; the holdings table is ~900 MB of TSV and is
+    never realised as Python objects.
+    """
+    import polars as pl
+
+    periods = _periods(submission)
+    funds = _funds(fund_info, registrant).select("accession", "fund_series_id", "fund_name")
+
+    def col(name: str):
+        # Older test frames and archives may lack the descriptive columns.
+        return pl.col(name) if name in holdings.collect_schema().names() else pl.lit("")
+
+    other_asset = col("OTHER_ASSET").fill_null("")
     positions = (
-        holdings.filter(pl.col("ASSET_CAT") == EQUITY_CAT)
+        holdings.filter(
+            pl.col("ASSET_CAT").is_in(KEPT_CATS)
+            | ((pl.col("ASSET_CAT") == "OTHER") & other_asset.str.contains(PRIVATE_OTHER))
+        )
         .select(
             pl.col("ACCESSION_NUMBER").alias("accession"),
             pl.col("HOLDING_ID").alias("holding_id"),
             pl.col("ISSUER_NAME").alias("issuer"),
-            pl.col("ISSUER_CUSIP").str.strip_chars().alias("holding_cusip"),
+            pl.col("ISSUER_CUSIP").fill_null("").str.strip_chars().alias("holding_cusip"),
             pl.col("BALANCE").cast(pl.Float64, strict=False).alias("shares"),
             pl.col("CURRENCY_VALUE").cast(pl.Float64, strict=False).alias("value"),
             pl.col("PERCENTAGE").cast(pl.Float64, strict=False).alias("pct"),
+            pl.col("ASSET_CAT").alias("asset_cat"),
+            col("ISSUER_TITLE").fill_null("").str.strip_chars().alias("title"),
+            col("FAIR_VALUE_LEVEL").fill_null("").str.strip_chars().alias("fair_value_level"),
+            (col("IS_RESTRICTED_SECURITY").fill_null("") == "Y").cast(pl.UInt8).alias("restricted"),
+            col("INVESTMENT_COUNTRY").fill_null("").str.strip_chars().alias("country"),
         )
         .filter(pl.col("shares") > 0)
     )
+    # A position with no CUSIP gets one derived from its title (or, failing
+    # that, its issuer), so private positions do not overwrite each other.
+    # Split rather than one when/then, so Python hashes only the few rows that
+    # need it and not all five million.
+    real = pl.col("holding_cusip").str.contains(r"^[A-Za-z0-9]{9}$") & (pl.col("holding_cusip") != "000000000")
+    positions = pl.concat([
+        positions.filter(real),
+        positions.filter(~real).with_columns(
+            pl.when(pl.col("title") != "").then(pl.col("title")).otherwise(pl.col("issuer"))
+            .map_elements(private_id, return_dtype=pl.Utf8)
+            .alias("holding_cusip")
+        ),
+    ])
 
     cusip_map = cusip_map or {}
     tickers = (
@@ -239,6 +340,11 @@ def holdings_frame(submission, fund_info, holdings, identifiers,
             pl.col("shares").sum(),
             pl.col("value").sum(),
             pl.col("pct").sum(),
+            pl.col("asset_cat").first(),
+            pl.col("title").first(),
+            pl.col("fair_value_level").first(),
+            pl.col("restricted").max(),
+            pl.col("country").first(),
         )
         .select(list(COLUMNS))
         .sort(["fund_series_id", "period_end", "value"], descending=[False, False, True])
@@ -291,6 +397,8 @@ class NportScraper(BaseScraper):
         import polars as pl
 
         frames = []
+        #: Fund-level rows, written by `ingest_nport` as `fund_filings`.
+        self.filings = []
         for zpath in sorted(bronze_dir.glob("*_nport.zip")):
             with zipfile.ZipFile(zpath) as z:
                 members = {Path(n).name.upper(): n for n in z.namelist()}
@@ -320,6 +428,9 @@ class NportScraper(BaseScraper):
                         scan("FUND_REPORTED_HOLDING.tsv"), scan("IDENTIFIERS.tsv"),
                         self.cusip_map, registrant=scan("REGISTRANT.tsv"),
                     ).collect())
+                    self.filings.append(filings_frame(
+                        scan("SUBMISSION.tsv"), scan("FUND_REPORTED_INFO.tsv"),
+                        registrant=scan("REGISTRANT.tsv")).collect())
         if not frames:
             return pl.DataFrame(schema={c: pl.Utf8 for c in COLUMNS})
         return pl.concat(frames)
@@ -410,6 +521,21 @@ def write_fund_tickers(bronze_dir: Path, data_dir: str, as_of: str) -> int:
     return len(rows)
 
 
+def write_filings(frames: list, data_dir: str, as_of: str, dataset: str = "fund_filings") -> int:
+    """Write fund-level rows (`filings_frame`) to their silver dataset."""
+    import polars as pl
+
+    if not frames:
+        return 0
+    df = pl.concat(frames)
+    out = Path(data_dir) / "silver" / dataset / f"dt={as_of}" / "data.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".parquet.tmp")
+    df.write_parquet(tmp)
+    os.replace(tmp, out)
+    return df.height
+
+
 def ingest_nport(quarters=None, cusip_map=None, as_of: str | None = None,
                  data_dir: str | None = None) -> int:  # pragma: no cover - GBs
     from datetime import UTC, datetime
@@ -422,6 +548,7 @@ def ingest_nport(quarters=None, cusip_map=None, as_of: str | None = None,
     write_fund_tickers(bronze, data_dir, as_of)
     df = scraper.parse(bronze)
     scraper.write_silver(df, as_of)
+    write_filings(scraper.filings, data_dir, as_of)
     return len(df)
 
 

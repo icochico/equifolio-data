@@ -211,6 +211,45 @@ class EtfHolding(BaseModel):
     value: float | None = None
     #: percent of the fund's net assets
     pct: float | None = None
+    #: N-PORT asset category: EC common, EP preferred, OTHER (a private
+    #: portfolio company or vehicle).
+    asset_cat: str = ""
+    #: The security itself: "Databricks, Inc. (Series L Preferred Stock)".
+    title: str = ""
+    #: The company the position is in: the issuer without its class wording,
+    #: or the company behind a holding vehicle.
+    company: str = ""
+    #: `company` normalised, for grouping a company's several securities.
+    company_key: str = ""
+    #: Privately held: restricted, valued at fair-value level 3, or with no CUSIP.
+    private: bool = False
+    #: Held through a vehicle (SPV, co-investment vehicle) rather than directly.
+    via_vehicle: bool = False
+    #: A vehicle no filing yet says the company of: `company` is its own name.
+    undisclosed: bool = False
+    fair_value_level: str = ""
+    country: str = ""
+    #: The same security at the fund's previous filing, when it held it then:
+    #: value over balance, against today's, is the fund's re-mark per share.
+    prev_value: float | None = None
+    prev_shares: float | None = None
+    prev_period: str | None = None
+    #: Whether the fund held this company at its previous filing, through any
+    #: security or vehicle. None when the fund has no earlier filing on record.
+    held_before: bool | None = None
+
+
+class FundNav(BaseModel):
+    """What one share of a closed-end fund holds."""
+    per_share: float
+    as_of: str
+    #: "reported" by the fund, or "estimated" from a later N-PORT's net assets
+    #: over the share count implied at the reported date.
+    method: str
+    source: str = ""
+    #: The figure the estimate starts from, when `method` is "estimated".
+    reported_per_share: float | None = None
+    reported_as_of: str | None = None
 
 
 class EtfHoldingsResponse(BaseModel):
@@ -218,6 +257,12 @@ class EtfHoldingsResponse(BaseModel):
     fund_name: str = ""
     period_end: str = ""
     holdings: list[EtfHolding]
+    #: Percent of net assets in money-market funds: the fund's cash.
+    cash_pct: float | None = None
+    #: Net assets at `period_end`, as filed.
+    net_assets: float | None = None
+    #: NAV per share, for a fund that reports one (closed-end funds).
+    nav: FundNav | None = None
 
 
 class EtfExposure(BaseModel):

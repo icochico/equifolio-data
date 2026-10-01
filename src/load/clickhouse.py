@@ -50,6 +50,12 @@ DATASET_TABLE = {
     "short_interest": "short_interest",
     "price_marks": "price_marks",
     "etf_holdings": "etf_holdings",
+    # The newest N-PORT of private-markets funds, read from EDGAR ahead of the bulk set.
+    "fund_holdings_edgar": "etf_holdings",
+    "fund_vehicles": "fund_vehicles",
+    "fund_filings": "fund_filings",
+    "fund_filings_edgar": "fund_filings",
+    "fund_nav": "fund_nav",
     "fund_tickers": "fund_tickers",
     "options_sentiment": "options_sentiment",
 }

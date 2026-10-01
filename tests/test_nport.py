@@ -94,9 +94,69 @@ def test_only_equity_positions_are_kept():
     """A fund's bonds and derivatives are real but answer a different question,
     and mixing them makes the weights unreadable."""
     rows = [_holding(), _holding(ASSET_CAT="DBT", ISSUER_CUSIP="111111111"),
-            _holding(ASSET_CAT="DFE", ISSUER_CUSIP="222222222")]
+            _holding(ASSET_CAT="DFE", ISSUER_CUSIP="222222222"),
+            _holding(ASSET_CAT="OTHER", OTHER_ASSET="Other-Promissory Note", ISSUER_CUSIP="333333333")]
     out = holdings_frame(*_tables(rows), {"037833100": "AAPL"})
     assert len(out) == 1
+
+
+def _private(name, title, value, cat="EP", **kw):
+    return _holding(ISSUER_NAME=name, ISSUER_TITLE=title, ISSUER_CUSIP="N/A", BALANCE="10",
+                    CURRENCY_VALUE=str(value), PERCENTAGE=str(value / 1e6), ASSET_CAT=cat,
+                    FAIR_VALUE_LEVEL="3", IS_RESTRICTED_SECURITY="Y", INVESTMENT_COUNTRY="US", **kw)
+
+
+def test_private_positions_without_a_cusip_stay_separate():
+    """Robinhood Ventures Fund I files every private holding with CUSIP "N/A".
+    Keyed on that, Databricks, Mercor and Revolut collapsed into one row."""
+    rows = [
+        _private("Databricks, Inc. (Series L Preferred Stock)", "Databricks, Inc. (Series L Preferred Stock)", 50_000),
+        _private("Databricks, Inc. (Series K Preferred Stock)", "Databricks, Inc. (Series K Preferred Stock)", 31_666),
+        _private("Revolut Group Holdings Ltd (Ordinary Shares)", "Revolut Group Holdings Ltd (Ordinary Shares)", 50_248, cat="EC"),
+    ]
+    out = holdings_frame(*_tables(rows), {})
+    assert out.height == 3
+    assert all(c.startswith("~") and len(c) == 9 for c in out["holding_cusip"].to_list())
+    assert set(out["fair_value_level"].to_list()) == {"3"}
+    assert set(out["restricted"].to_list()) == {1}
+    assert sorted(out["asset_cat"].to_list()) == ["EC", "EP", "EP"]
+
+
+def test_a_private_id_is_stable_across_runs():
+    """ReplacingMergeTree replaces a row by key, so the key must not change
+    between ingests, or every re-run would add a duplicate."""
+    assert nport.private_id("Oura Inc. (Series E Preferred Stock)") == nport.private_id(" oura inc. (series e preferred stock) ")
+    assert nport.private_id("A") != nport.private_id("B")
+
+
+def test_portfolio_companies_filed_as_other_are_kept():
+    """The Fundrise Innovation Fund files every private holding as OTHER /
+    "Other-Portfolio Company", including the vehicles it holds them through."""
+    rows = [_private("Epic Games, Inc.", "Epic Games, Inc.", 19_179, cat="OTHER", OTHER_ASSET="Other-Portfolio Company")]
+    out = holdings_frame(*_tables(rows), {})
+    assert out["issuer"].to_list() == ["Epic Games, Inc."]
+    assert out["asset_cat"].to_list() == ["OTHER"]
+
+
+def test_special_purpose_vehicles_are_kept_and_private_funds_are_not():
+    """Destiny Tech100 holds SpaceX through vehicles it files as "Special
+    Purpose Vehicle"; a fund-of-funds' "Private Fund" stakes are not companies."""
+    rows = [
+        _private("DXYZ SpaceX I LLC", "DXYZ SpaceX I LLC (economic exposure to Space Exploration Technologies Corp.)",
+                 71_499, cat="OTHER", OTHER_ASSET="Special Purpose Vehicle"),
+        _private("Some LP", "Some LP", 5_000, cat="OTHER", OTHER_ASSET="Private Fund"),
+    ]
+    out = holdings_frame(*_tables(rows), {})
+    assert out["issuer"].to_list() == ["DXYZ SpaceX I LLC"]
+
+
+def test_a_funds_cash_is_kept_and_tagged():
+    """A newly listed venture fund held half its assets in a money-market fund.
+    Servers leave it out of holdings lists but report it as cash."""
+    rows = [_holding(ISSUER_NAME="First American Government Obligations Fund", ISSUER_CUSIP="31846V336",
+                     ASSET_CAT="STIV")]
+    out = holdings_frame(*_tables(rows), {})
+    assert out["asset_cat"].to_list() == [nport.CASH_CAT]
 
 
 def test_repeated_lines_for_one_security_are_summed():
@@ -207,3 +267,17 @@ def test_trust_tickers_take_only_the_ciks_that_filed_as_trusts():
     })
     rows = nport.parse_trust_tickers(payload, {"0000884394"})
     assert rows == [{"ticker": "SPY", "series_id": "CIK0000884394", "class_id": "", "cik": 884394}]
+
+
+def test_net_assets_are_kept_per_fund_and_period():
+    """A closed-end fund's NAV per share is net assets over shares; N-PORT
+    carries the net assets of every period it files."""
+    submission = pl.DataFrame([{"ACCESSION_NUMBER": "A1", "REPORT_DATE": "30-JUN-2026"}])
+    fund_info = pl.DataFrame([{"ACCESSION_NUMBER": "A1", "SERIES_ID": "", "SERIES_NAME": "N/A",
+                               "NET_ASSETS": "681768890.13", "TOTAL_ASSETS": "686489558.83"}])
+    registrant = pl.DataFrame([{"ACCESSION_NUMBER": "A1", "CIK": "0002085091",
+                                "REGISTRANT_NAME": "Robinhood Ventures Fund I"}])
+    out = nport.filings_frame(submission, fund_info, registrant)
+    assert out.to_dicts() == [{"fund_series_id": "CIK0002085091", "fund_name": "Robinhood Ventures Fund I",
+                               "period_end": "2026-06-30", "net_assets": 681768890.13,
+                               "total_assets": 686489558.83}]

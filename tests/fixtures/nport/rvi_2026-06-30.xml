@@ -1,0 +1,466 @@
+<?xml version="1.0" encoding="UTF-8"?><edgarSubmission xmlns="http://www.sec.gov/edgar/nport" xmlns:com="http://www.sec.gov/edgar/common" xmlns:ncom="http://www.sec.gov/edgar/nportcommon" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <headerData>
+    <submissionType>NPORT-P</submissionType>
+    <isConfidential>false</isConfidential>
+    <filerInfo>
+
+      <filer>
+        <issuerCredentials>
+          <cik>0002085091</cik>
+          <ccc>XXXXXXXX</ccc>
+        </issuerCredentials>
+      </filer>
+
+
+
+
+    </filerInfo>
+  </headerData>
+  <formData>
+    <genInfo>
+      <regName>Robinhood Ventures Fund I</regName>
+      <regFileNumber>811-24119</regFileNumber>
+      <regCik>0002085091</regCik>
+      <regLei>984500CC699D4Q2C7E66</regLei>
+      <regStreet1>85 Willow Road</regStreet1>
+      <regCity>Menlo Park</regCity>
+      <regStateConditional regCountry="US" regState="US-CA"/>
+      <regZipOrPostalCode>94025</regZipOrPostalCode>
+      <regPhone>650-761-7789</regPhone>
+      <seriesName>Robinhood Ventures Fund I</seriesName>
+      <seriesLei>984500CC699D4Q2C7E66</seriesLei>
+      <repPdEnd>2027-03-31</repPdEnd>
+      <repPdDate>2026-06-30</repPdDate>
+      <isFinalFiling>N</isFinalFiling>
+    </genInfo>
+    <fundInfo>
+      <totAssets>686489558.830000000000</totAssets>
+      <totLiabs>4720668.700000000000</totLiabs>
+      <netAssets>681768890.130000000000</netAssets>
+      <assetsAttrMiscSec>0.000000000000</assetsAttrMiscSec>
+      <assetsInvested>0.000000000000</assetsInvested>
+      <amtPayOneYrBanksBorr>0.000000000000</amtPayOneYrBanksBorr>
+      <amtPayOneYrCtrldComp>0.000000000000</amtPayOneYrCtrldComp>
+      <amtPayOneYrOthAffil>0.000000000000</amtPayOneYrOthAffil>
+      <amtPayOneYrOther>0.000000000000</amtPayOneYrOther>
+      <amtPayAftOneYrBanksBorr>0.000000000000</amtPayAftOneYrBanksBorr>
+      <amtPayAftOneYrCtrldComp>0.000000000000</amtPayAftOneYrCtrldComp>
+      <amtPayAftOneYrOthAffil>0.000000000000</amtPayAftOneYrOthAffil>
+      <amtPayAftOneYrOther>0.000000000000</amtPayAftOneYrOther>
+      <delayDeliv>0.000000000000</delayDeliv>
+      <standByCommit>0.000000000000</standByCommit>
+      <liquidPref>0.000000000000</liquidPref>
+      <cshNotRptdInCorD>0.000000000000</cshNotRptdInCorD>
+      <isNonCashCollateral>N</isNonCashCollateral>
+      <returnInfo>
+        <monthlyTotReturns>
+          <monthlyTotReturn rtn1="20.95" rtn2="54.24" rtn3="-33.79"/>
+        </monthlyTotReturns>
+        <othMon1 netRealizedGain="0" netUnrealizedAppr="0"/>
+        <othMon2 netRealizedGain="0" netUnrealizedAppr="7077465.30"/>
+        <othMon3 netRealizedGain="0" netUnrealizedAppr="19834137.750000000000"/>
+      </returnInfo>
+      <mon1Flow redemption="0" reinvestment="0" sales="0"/>
+      <mon2Flow redemption="0" reinvestment="0" sales="0"/>
+      <mon3Flow redemption="0" reinvestment="0" sales="0"/>
+
+
+      <varInfo>
+
+        <fundsDesignatedInfo>
+          <nameDesignatedIndex>N/A</nameDesignatedIndex>
+          <indexIdentifier>N/A</indexIdentifier>
+
+        </fundsDesignatedInfo>
+
+      </varInfo>
+    </fundInfo>
+    <invstOrSecs>
+      <invstOrSec>
+        <name>Airwallex (Cayman) Limited (Series G Preferred Stock)</name>
+        <lei>N/A</lei>
+        <title>Airwallex (Cayman) Limited (Series G Preferred Stock)</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="USER DEFINED" value="RBH:Airwallex"/>
+        </identifiers>
+        <balance>1173709.000000000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>32077466.970000000000</valUSD>
+        <pctVal>4.7050353037</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EP</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>KY</invCountry>
+        <isRestrictedSec>Y</isRestrictedSec>
+        <fairValLevel>3</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>Boom Technology Inc (Series B-1 Preferred Stock)</name>
+        <lei>N/A</lei>
+        <title>Boom Technology Inc (Series B-1 Preferred Stock)</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="USER DEFINED" value="RBH:Boom"/>
+        </identifiers>
+        <balance>20901262.000000000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>26962627.980000000000</valUSD>
+        <pctVal>3.9548046809</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EP</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>Y</isRestrictedSec>
+        <fairValLevel>3</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>Canva, Inc. (Class A Common Stock)</name>
+        <lei>N/A</lei>
+        <title>Canva, Inc. (Class A Common Stock)</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="USER DEFINED" value="RBH:Canva"/>
+        </identifiers>
+        <balance>15187.000000000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>24999928.180000000000</valUSD>
+        <pctVal>3.6669212312</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EC</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>Y</isRestrictedSec>
+        <fairValLevel>3</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>Databricks, Inc. (Series K Preferred Stock)</name>
+        <lei>N/A</lei>
+        <title>Databricks, Inc. (Series K Preferred Stock)</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="USER DEFINED" value="RBH:Databricks, Inc."/>
+        </identifiers>
+        <balance>166666.000000000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>33589865.640000000000</valUSD>
+        <pctVal>4.9268698127</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EP</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>Y</isRestrictedSec>
+        <fairValLevel>3</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>Databricks, Inc. (Series L Preferred Stock)</name>
+        <lei>N/A</lei>
+        <title>Databricks, Inc. (Series L Preferred Stock)</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="USER DEFINED" value="RBH:Databricks, Inc. L"/>
+        </identifiers>
+        <balance>263157.000000000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>53036661.780000000000</valUSD>
+        <pctVal>7.7792727929</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EP</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>Y</isRestrictedSec>
+        <fairValLevel>3</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>Eleven Labs Inc. (Series D-1 Preferred Stock)</name>
+        <lei>N/A</lei>
+        <title>Eleven Labs Inc. (Series D-1 Preferred Stock)</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="USER DEFINED" value="RBH:Eleven Labs"/>
+        </identifiers>
+        <balance>369156.000000000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>20000872.080000000000</valUSD>
+        <pctVal>2.9336733268</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EP</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>Y</isRestrictedSec>
+        <fairValLevel>3</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>First American Government Obligations Fund Class X</name>
+        <lei>549300R5MYM6VZF1RM44</lei>
+        <title>First American Government Obligations Fund Class X</title>
+        <cusip>31846V336</cusip>
+        <identifiers>
+          <isin value="US31846V3362"/>
+          <ticker value="FGXXX"/>
+        </identifiers>
+        <balance>220087936.000000000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>220087936.480000000000</valUSD>
+        <pctVal>32.2818978200</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>STIV</assetCat>
+        <issuerCat>RF</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+        <fairValLevel>1</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>Mercor.io Corporation (Series C Preferred Stock)</name>
+        <lei>N/A</lei>
+        <title>Mercor.io Corporation (Series C Preferred Stock)</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="USER DEFINED" value="RBH:Mercor"/>
+        </identifiers>
+        <balance>70050.000000000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>53448150.000000000000</valUSD>
+        <pctVal>7.8396287619</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EP</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>Y</isRestrictedSec>
+        <fairValLevel>3</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>OpenAI Group PBC (Class A Common Stock)</name>
+        <lei>N/A</lei>
+        <title>OpenAI Group PBC (Class A Common Stock)</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="USER DEFINED" value="RBH:OpenAI"/>
+        </identifiers>
+        <balance>109059.000000000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>74998783.710000000000</valUSD>
+        <pctVal>11.0006168946</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EC</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>Y</isRestrictedSec>
+        <fairValLevel>3</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>Oura Inc. (Series E Preferred Stock)</name>
+        <lei>N/A</lei>
+        <title>Oura Inc. (Series E Preferred Stock)</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="USER DEFINED" value="RBH:Oura E"/>
+        </identifiers>
+        <balance>466679.000000000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>24813322.430000000000</valUSD>
+        <pctVal>3.6395504091</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EP</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>Y</isRestrictedSec>
+        <fairValLevel>3</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>Ramp Business Corporation (Class A Common Stock)</name>
+        <lei>N/A</lei>
+        <title>Ramp Business Corporation (Class A Common Stock)</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="USER DEFINED" value="RBH:Ramp Common"/>
+        </identifiers>
+        <balance>115402.000000000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>13848240.000000000000</valUSD>
+        <pctVal>2.0312220461</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EC</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>Y</isRestrictedSec>
+        <fairValLevel>3</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>Ramp Business Corporation (Series E-3 Preferred Stock)</name>
+        <lei>N/A</lei>
+        <title>Ramp Business Corporation (Series E-3 Preferred Stock)</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="USER DEFINED" value="RBH:Ramp Preferred"/>
+        </identifiers>
+        <balance>162375.000000000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>19485000.000000000000</valUSD>
+        <pctVal>2.8580066181</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EP</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>Y</isRestrictedSec>
+        <fairValLevel>3</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>Revolut Group Holdings Ltd (United Kingdom) (Ordinary Shares) </name>
+        <lei>N/A</lei>
+        <title>Revolut Group Holdings Ltd (United Kingdom) (Ordinary Shares) </title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="USER DEFINED" value="RBH:Revolut"/>
+        </identifiers>
+        <balance>35635.000000000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>49816304.600000000000</valUSD>
+        <pctVal>7.3069195913</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EC</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>GB</invCountry>
+        <isRestrictedSec>Y</isRestrictedSec>
+        <fairValLevel>3</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>Space Exploration Technologies Corp (Class A Common Stock)</name>
+        <lei>549300B9WLO96RQCXP87</lei>
+        <title>Space Exploration Technologies Corp (Class A Common Stock)</title>
+        <cusip>84615Q103</cusip>
+        <identifiers>
+          <isin value="US84615Q1031"/>
+          <ticker value="SPCX"/>
+        </identifiers>
+        <balance>50000.000000000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>8543000.000000000000</valUSD>
+        <pctVal>1.2530639229</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EC</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+        <fairValLevel>1</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>Stripe Global Holdings Inc. (Class B Common Stock)</name>
+        <lei>N/A</lei>
+        <title>Stripe Global Holdings Inc. (Class B Common Stock)</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="USER DEFINED" value="RBH:Stripe"/>
+        </identifiers>
+        <balance>468842.000000000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>29537046.000000000000</valUSD>
+        <pctVal>4.3324132895</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EC</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>Y</isRestrictedSec>
+        <fairValLevel>3</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+    </invstOrSecs>
+    <signature>
+      <ncom:dateSigned>2026-08-21</ncom:dateSigned>
+      <ncom:nameOfApplicant>Robinhood Ventures Fund I</ncom:nameOfApplicant>
+      <ncom:signature>/s/ Josh Hunter</ncom:signature>
+      <ncom:signerName>Josh Hunter</ncom:signerName>
+      <ncom:title>Principal Financial Officer</ncom:title>
+    </signature>
+  </formData>
+  <documents>XXXX</documents>
+</edgarSubmission>

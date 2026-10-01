@@ -782,6 +782,32 @@ def _ingest_nport(pg_conn, as_of: str, data_dir: str | None = None) -> int:
                         data_dir=data_dir)
 
 
+def _private_funds(pg_conn, ch_client, as_of: str) -> int:
+    """The newest holdings of listed venture funds, the companies behind their
+    holding vehicles, and the NAV per share they report.
+
+    The quarterly N-PORT set runs a quarter behind; these funds' portfolios
+    change faster than that, so their filings are read from EDGAR as soon as
+    they are filed. Loaded straight away, because the vehicle resolver reads
+    the positions it has just written.
+    """
+    from src.db import pg
+    from src.ingest import fund_nav, fund_vehicles, nport_edgar
+    from src.load.clickhouse import load
+
+    n = nport_edgar.ingest(ch_client, as_of, cusip_map=pg.cusip_map(pg_conn))
+    load(ch_client, nport_edgar.DATASET, as_of)
+    try:
+        load(ch_client, nport_edgar.FILINGS_DATASET, as_of)
+    except FileNotFoundError:
+        pass  # no newer filings today
+    n += fund_vehicles.ingest(ch_client, as_of)
+    load(ch_client, fund_vehicles.DATASET, as_of)
+    n += fund_nav.ingest(ch_client, as_of)
+    load(ch_client, fund_nav.DATASET, as_of)
+    return n
+
+
 def _build_price_marks(as_of: str, data_dir: str | None = None) -> int:
     """Derive quarter-end price marks from the 13F silver.
 
@@ -931,6 +957,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
             runners["ingest:earnings-flash"] = lambda: _earnings_flash(ch_client, pg_conn, as_of())
             runners["ingest:earnings-sweep"] = lambda: _earnings_flash(
                 ch_client, pg_conn, as_of(), sweep=True)
+            runners["ingest:private-funds"] = lambda: _private_funds(pg_conn, ch_client, as_of())
         runners["ingest:13f-bulk"] = lambda: _ingest_13f_bulk(pg_conn, as_of())
         runners["ingest:nport"] = lambda: _ingest_nport(pg_conn, as_of())
         runners["ingest:activist"] = lambda: _ingest_activist(pg_conn, as_of())
