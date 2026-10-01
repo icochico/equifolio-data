@@ -73,6 +73,10 @@ _EMPLOYEES = re.compile(
 #: A description longer than this is a table of contents or a whole filing that
 #: failed to segment, not a summary.
 MAX_DESCRIPTION = 1_400
+#: How much of the business section peer matching reads. Twice the description
+#: and more: an opening pitch fills the first 1,400 characters, the products
+#: come after it. Longer still dilutes every match (see transform/business_peers).
+BUSINESS_TEXT_CHARS = 3_000
 
 #: Below this a candidate section is a contents line, not Item 1.
 MIN_SECTION = 1_500
@@ -92,8 +96,8 @@ def strip_html(raw: str) -> str:
 _ITEM_HEADING = re.compile(r"\bItem\s*\d+[A-C]?\s*\.", re.I)
 
 
-def extract_business(text: str) -> str:
-    """The opening of Item 1, trimmed to a readable summary. "" when absent.
+def extract_business(text: str, limit: int = MAX_DESCRIPTION) -> str:
+    """The opening of Item 1, trimmed to `limit` characters. "" when absent.
 
     Takes the *last* "Item 1. Business" heading: the first is the table of
     contents entry, and starting there yields a list of page numbers.
@@ -132,7 +136,7 @@ def extract_business(text: str) -> str:
         return ""
     # Filings open the section with boilerplate before the business itself.
     body = re.sub(r"^\W+", "", body)
-    return _trim_at_sentence(skip_corporate_preamble(body), MAX_DESCRIPTION)
+    return _trim_at_sentence(skip_corporate_preamble(body), limit)
 
 
 #: The words of a corporate-structure paragraph: formation, listing, the
@@ -180,7 +184,7 @@ _SUMMARY_LEAD = re.compile(
 _SUMMARY_WINDOW = 4_000
 
 
-def extract_prospectus_business(text: str) -> str:
+def extract_prospectus_business(text: str, limit: int = MAX_DESCRIPTION) -> str:
     """The business, from an IPO prospectus's summary. "" when absent.
 
     For a company that has listed but not yet filed an annual report — SpaceX
@@ -197,8 +201,8 @@ def extract_prospectus_business(text: str) -> str:
     lead = _SUMMARY_LEAD.search(text, start, start + _SUMMARY_WINDOW)
     if not lead:
         return ""
-    body = text[lead.start():lead.start() + MAX_DESCRIPTION * 3]
-    return _trim_at_sentence(body, MAX_DESCRIPTION) if len(body) >= 300 else ""
+    body = text[lead.start():lead.start() + limit * 3]
+    return _trim_at_sentence(body, limit) if len(body) >= 300 else ""
 
 
 def _trim_at_sentence(text: str, limit: int) -> str:
@@ -290,17 +294,20 @@ class CompanyNarrativeScraper(BaseScraper):
                 continue
             cik, accession, filed = parts[:3]
             form = parts[3] if len(parts) == 4 else "10-K"
-            description = (extract_prospectus_business(body) if form == "424B4"
-                           else extract_business(body))
+            extract = extract_prospectus_business if form == "424B4" else extract_business
+            description = extract(body)
+            business_text = extract(body, BUSINESS_TEXT_CHARS)
             employees = extract_employees(body)
             if not description and employees is None:
                 continue  # nothing extracted is not a row
             rows.append({
                 "symbol": f.stem, "cik": int(cik), "description": description,
+                "business_text": business_text,
                 "employees": employees, "accession": accession, "filed": filed,
                 "fetched_at": ts,
             })
         schema = {"symbol": pl.Utf8, "cik": pl.Int64, "description": pl.Utf8,
+                  "business_text": pl.Utf8,
                   "employees": pl.Int64, "accession": pl.Utf8, "filed": pl.Utf8,
                   "fetched_at": pl.Utf8}
         return pl.DataFrame(rows, schema=schema) if rows else pl.DataFrame(schema=schema)

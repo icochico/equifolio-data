@@ -147,6 +147,10 @@ SIZE_RATIO = 50
 #: registered under 7370; one decisive match is enough to overrule these.
 CATCH_ALL = frozenset({"7370", "7372", "7374", "6770", "8742", "9995"})
 CATCH_ALL_DECISIVE = 0.15
+#: A description whose best match is below this says too little to match on,
+#: and is re-read further into the business section (see `build`). About one
+#: in thirteen; the median best match is 0.155.
+WEAK_BEST_MATCH = 0.10
 #: Below this many industry and business peers, the sector filler tops up.
 MIN_REAL_PEERS = 5
 
@@ -278,7 +282,7 @@ def build(ch, as_of: str,
     from src.load import clickhouse
 
     rows = ch.query(
-        "SELECT n.cik, n.symbol, n.description, coalesce(c.mcap, 0), n.filed "
+        "SELECT n.cik, n.symbol, n.description, coalesce(c.mcap, 0), n.filed, n.business_text "
         "FROM company_narrative AS n FINAL "
         "LEFT JOIN (SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
         "           WHERE metric = 'market_cap' GROUP BY symbol) AS c ON c.symbol = n.symbol "
@@ -289,7 +293,10 @@ def build(ch, as_of: str,
     by_cik: dict[int, tuple[str, str, float]] = {}
     desc_of: dict[int, tuple[str, str]] = {}
     tickers: dict[int, list[str]] = defaultdict(list)
-    for cik, sym, desc, cap, filed in rows:
+    longer: dict[str, str] = {}
+    for cik, sym, desc, cap, filed, business_text in rows:
+        if business_text:
+            longer[sym] = business_text
         tickers[cik].append(sym)
         if cik not in by_cik or cap > by_cik[cik][2]:
             by_cik[cik] = (sym, desc, cap)
@@ -299,6 +306,18 @@ def build(ch, as_of: str,
               if cik in desc_of}
     docs = {sym: desc for sym, desc, _ in by_cik.values()}
     sims = similar(vectors(docs), k=50, floor=0.03)
+    # A description that matches nothing well is re-read further in. Some
+    # openings are a pitch rather than a product list — Cerebras' first 1,400
+    # characters are "speed unlocks value", and its best matches were
+    # DigitalOcean and Joby — so the business section's first 3,000 characters
+    # stand in for those, and only those. Re-reading every company that way
+    # was tried and rejected: it lowers all scores and lets the generic later
+    # paragraphs match unrelated filers.
+    weak = {sym for sym in docs if sym in longer
+            and (not sims.get(sym) or sims[sym][0][1] < WEAK_BEST_MATCH)}
+    if weak:
+        docs = {sym: longer[sym] if sym in weak else d for sym, d in docs.items()}
+        sims = similar(vectors(docs), k=50, floor=0.03)
     rep_cik = {sym: cik for cik, (sym, _, _) in by_cik.items()}
     sic = dict(ch.query(
         "SELECT symbol, any(sic) FROM company_profiles FINAL GROUP BY symbol").result_rows)

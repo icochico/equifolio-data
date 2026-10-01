@@ -775,8 +775,19 @@ def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
         "    WHERE metric = 'market_cap' GROUP BY symbol"
         "), my_cap AS (SELECT mcap FROM caps WHERE symbol = {symbol:String}"
         "), gms AS ("
-        "    SELECT symbol, argMax(value, dt) AS gm FROM metric_values "
-        "    WHERE metric = 'gross_margin' GROUP BY symbol"
+        # The median of the last four quarters, not the latest one. A single
+        # quarter can be a one-off: Cerebras' June 2026 quarter carried its
+        # IPO's stock compensation in cost of revenue and printed 14% against
+        # 31-45% before it, and its peers became foundries and packagers. A
+        # filer with no quarterly margins (an annual-only foreign filer) keeps
+        # its latest annual one.
+        "    SELECT symbol, if(countIf(period_type = 'quarterly') > 0, "
+        "             quantileExactIf(0.5)(value, period_type = 'quarterly' AND rn <= 4), "
+        "             argMaxIf(value, dt, period_type = 'annual')) AS gm "
+        "    FROM (SELECT symbol, dt, period_type, value, "
+        "                 row_number() OVER (PARTITION BY symbol, period_type ORDER BY dt DESC) AS rn "
+        "          FROM metric_values WHERE metric = 'gross_margin') "
+        "    GROUP BY symbol"
         "), my_gm AS (SELECT gm FROM gms WHERE symbol = {symbol:String}) "
         # One row per ISSUER, not per ticker.
         #

@@ -48,8 +48,19 @@ def test_a_missing_quarter_does_not_shift_the_seasons():
 
 
 def test_a_53_week_calendar_still_matches_its_year_ago_quarter():
-    prior = [Quarter("2025-06-28", 1.57, filed="2025-07-31")]
+    prior = [Quarter("2025-06-28", 1.57, filed="2025-07-31"),
+             Quarter("2025-09-27", 1.6, filed="2025-10-30"),
+             Quarter("2025-12-27", 1.7, filed="2026-01-29"),
+             Quarter("2026-03-28", 1.8, filed="2026-04-30")]
     assert expected_for("2026-06-27", prior) == 1.57
+
+
+def test_a_recent_listing_gets_no_expectation_from_its_comparatives():
+    """Cerebras: its year-ago quarter ($1.91, a pre-IPO remeasurement gain) and
+    one quarter since are not a year of history."""
+    prior = [Quarter("2025-03-31", -0.46), Quarter("2025-06-30", 1.91),
+             Quarter("2026-03-31", -0.22)]
+    assert expected_for("2026-06-30", prior) is None
 
 
 def test_expectations_are_point_in_time():

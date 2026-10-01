@@ -37,7 +37,6 @@ import re
 import zipfile
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from statistics import median
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
@@ -241,7 +240,7 @@ def project(rels: list[dict], today: date, horizon_days: int = 200) -> list[dict
     Each is the same quarter a year earlier carried forward: its period end one
     fiscal year on, released the same number of days after, on the same
     weekday, in the same session. A company with less than a year of history
-    gets its next quarter at its median reporting lag instead.
+    gets its next quarter at its latest reporting lag instead.
     """
     if not rels:
         return []
@@ -262,15 +261,18 @@ def project(rels: list[dict], today: date, horizon_days: int = 200) -> list[dict
                     "basis_period_end": prev["period_end"],
                     "basis_released": prev["released_at"].date()})
     if not out and len(rels) < 4:
-        # Under a year of history: the next quarter at the median lag.
+        # Under a year of history: the next quarter at the latest quarterly
+        # lag. Not the median — a new listing's first release trails its IPO
+        # (Cerebras reported its March quarter 83 days out, its June quarter
+        # 43), and the median of the two put its September quarter in December.
         p = _next_period(history)
-        lags = [(r["released_at"].date() - r["period_end"]).days for r in rels if not r["annual"]] \
-            or [(r["released_at"].date() - r["period_end"]).days for r in rels]
-        exp = _on_weekday(p + timedelta(days=round(median(lags))), last["released_at"].weekday())
+        quarterly = [r for r in rels if not r["annual"]] or rels
+        lag = (quarterly[-1]["released_at"].date() - quarterly[-1]["period_end"]).days
+        exp = _on_weekday(p + timedelta(days=lag), last["released_at"].weekday())
         if (exp - today).days <= horizon_days:
             out.append({"period_end": p, "annual": False, "expected": exp,
                         "session": last["session"],
-                        "method": "median_lag", "basis_period_end": last["period_end"],
+                        "method": "latest_lag", "basis_period_end": last["period_end"],
                         "basis_released": last["released_at"].date()})
     return sorted(out, key=lambda r: r["expected"])
 

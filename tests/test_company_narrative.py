@@ -132,3 +132,20 @@ def test_an_opening_that_is_the_business_is_kept():
     spac = ("We are a blank check company incorporated as a Delaware corporation for the purpose "
             "of effecting a merger. We completed our initial public offering in 2021.")
     assert skip_corporate_preamble(spac) == spac
+
+
+def test_peer_matching_reads_past_the_opening_pitch(tmp_path):
+    """Cerebras' prospectus opens with 1,400 characters about speed; the words
+    that say what it sells come after, so matching reads further than display."""
+    from src.ingest import company_narrative as cn
+
+    pitch = "We are building the fastest infrastructure. Speed unlocks value. " * 30
+    products = "Our wafer-scale engine processors power AI systems and an inference cloud. " * 20
+    body = "PROSPECTUS SUMMARY This summary highlights information. Overview " + pitch + products
+    d = tmp_path / "dt=2026-05-14"
+    d.mkdir()
+    (d / "CBRS.txt").write_text("2021728\t0001628280-26-035214\t2026-05-14\t424B4\n" + body)
+    row = cn.CompanyNarrativeScraper({"CBRS": 2021728}, data_dir=tmp_path).parse(d).row(0, named=True)
+    assert len(row["description"]) <= cn.MAX_DESCRIPTION
+    assert "wafer-scale" not in row["description"]
+    assert "wafer-scale" in row["business_text"]

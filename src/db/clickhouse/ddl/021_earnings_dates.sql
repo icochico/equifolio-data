@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS earnings_projections (
     fiscal_period    LowCardinality(String),
     expected_date    Date,
     session          LowCardinality(String),
-    method           LowCardinality(String),  -- 'same_quarter' | 'median_lag'
+    method           LowCardinality(String),  -- 'same_quarter' | 'latest_lag' (was 'median_lag')
     basis_period_end Date,
     basis_released   Date,
     computed_at      DateTime,

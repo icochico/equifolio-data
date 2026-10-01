@@ -74,6 +74,14 @@ def expected_for(period_end: str, prior: list[Quarter]) -> float | None:
     for a company with less than a year of filings.
     """
     by_end = {q.period_end: q.eps for q in prior if q.eps is not None}
+    # A full year of quarters behind it, not only the one a year back. A
+    # recent listing files its year-ago quarter as a comparative, struck on its
+    # pre-IPO share count and often a one-off: Cerebras' June 2025 quarter is
+    # $1.91 from a remeasurement gain, and on it alone the model expected
+    # $2.15 of a quarter that came in at -$2.98.
+    target = _date(period_end)
+    if sum(1 for end in by_end if 0 < (target - _date(end)).days <= 365 + YEAR_TOLERANCE_DAYS) < 4:
+        return None
     base = _year_before(period_end, by_end)
     if base is None:
         return None

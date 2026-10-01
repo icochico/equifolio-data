@@ -141,3 +141,19 @@ def test_a_truncated_archive_is_not_taken_for_a_complete_one(tmp_path):
     assert ed._complete_zip(whole)
     assert not ed._complete_zip(cut)
     assert not ed._complete_zip(tmp_path / "missing.zip")
+
+
+def test_a_new_listing_is_projected_at_its_latest_lag():
+    """Cerebras: 83 days after its first quarter (the IPO), 43 after its second."""
+    from datetime import date, datetime
+
+    from src.ingest.earnings_dates import project
+    rels = [
+        {"period_end": date(2026, 3, 31), "annual": False, "released_at": datetime(2026, 6, 23, 16, 43),
+         "session": "amc", "accession": "a", "form": "8-K", "inferred_period": False},
+        {"period_end": date(2026, 6, 30), "annual": False, "released_at": datetime(2026, 8, 12, 16, 9),
+         "session": "amc", "accession": "b", "form": "8-K", "inferred_period": False},
+    ]
+    nxt = project(rels, today=date(2026, 10, 1))[0]
+    assert nxt["period_end"] == date(2026, 9, 30) and nxt["method"] == "latest_lag"
+    assert date(2026, 11, 8) <= nxt["expected"] <= date(2026, 11, 15)
