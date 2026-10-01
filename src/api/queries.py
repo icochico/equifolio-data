@@ -398,9 +398,10 @@ _LATEST_PERIOD = ("SELECT fund_series_id, max(period_end) AS pe "
                   "FROM etf_holdings GROUP BY fund_series_id")
 
 
-#: Rows written before private positions had keys of their own carry the
-#: literal CUSIP "N/A" and stand for several securities at once.
-_NOT_COLLAPSED = "NOT startsWith(h.holding_cusip, 'N/A')"
+#: Rows written before positions without a CUSIP had keys of their own carry
+#: the filer's placeholder ("N/A", "000000000") and stand for several
+#: securities at once.
+_NOT_COLLAPSED = "NOT startsWith(h.holding_cusip, 'N/A') AND h.holding_cusip != '000000000'"
 
 #: The fund's series, from any of its share-class tickers.
 _SERIES_OF = "SELECT series_id FROM fund_tickers WHERE ticker = {symbol:String}"
