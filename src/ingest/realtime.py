@@ -21,7 +21,12 @@ import xml.etree.ElementTree as ET
 from src.ingest import sec
 
 FEED_URL = ("https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent"
-            "&type={form}&company=&dateb=&owner=include&count={count}&output=atom")
+            "&type={form}&company=&dateb=&owner=include&count={count}&start={start}&output=atom")
+
+#: How far back one poll may page. Ten pages of a hundred entries is about five
+#: hundred Form 4s (each is listed twice, issuer and owner): more than arrive in
+#: any five minutes, even after the close.
+MAX_PAGES = 10
 
 _ATOM = "{http://www.w3.org/2005/Atom}"
 _ACCNO = re.compile(r"accession-number=(\S+)")
@@ -62,12 +67,32 @@ def parse_current_feed(xml: str) -> list[dict]:
     return out
 
 
-def fetch_current(form: str = "", count: int = 100) -> list[dict]:
+def fetch_current(form: str = "", count: int = 100, start: int = 0) -> list[dict]:
     """Live filings for a form type (blank = all forms). Empty on fetch failure."""
     try:
-        return parse_current_feed(sec.get_text(FEED_URL.format(form=form, count=count)))
+        return parse_current_feed(sec.get_text(FEED_URL.format(form=form, count=count, start=start)))
     except Exception:  # noqa: BLE001 - a transient feed error must not kill the poller
         return []
+
+
+def fetch_since_seen(form: str, seen: set[str], count: int = 100,
+                     max_pages: int = MAX_PAGES, fetch=None) -> list[dict]:
+    """Every listed filing back to the first one already seen.
+
+    One page was the whole poll, and after the close more than a page of Form
+    4s arrives between two polls: a Cerebras Form 4 accepted at 16:21 ET had
+    scrolled off before the next poll and waited a day for the daily index.
+    Pages are read until one holds a seen accession (everything older was read
+    by an earlier poll), a page comes back short, or `max_pages`.
+    """
+    fetch = fetch or fetch_current
+    out: list[dict] = []
+    for page in range(max_pages):
+        rows = fetch(form, count, page * count)
+        out += rows
+        if not rows or len(rows) < count or any(r["accession"] in seen for r in rows):
+            break
+    return out
 
 
 def new_filings(filings: list[dict], seen: set[str]) -> list[dict]:

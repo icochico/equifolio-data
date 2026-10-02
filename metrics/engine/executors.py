@@ -445,10 +445,17 @@ _MC = f"(p.close * {_SH} / {_R})"  # market cap
 _EV = f"({_MC} + f.net_debt)"                   # enterprise value
 
 
+#: A snapshot filed longer ago than this describes a company that has stopped
+#: filing. Advantest deregistered in 2015; priced on its fiscal 2015 statements
+#: its P/E read 349 and its P/S 123 against today's market cap.
+STALE_SNAPSHOT_DAYS = 548
+
+
 def _valuation(metric_id: str, expr: str) -> str:
+    fresh = f"if(dateDiff('day', f.filed, p.dt) <= {STALE_SNAPSHOT_DAYS}, {expr}, NULL)"
     return (
         f"-- {metric_id} (Tier 2)\n"
-        f"SELECT p.symbol AS symbol, p.dt AS dt,\n    {expr} AS {metric_id}\n"
+        f"SELECT p.symbol AS symbol, p.dt AS dt,\n    {fresh} AS {metric_id}\n"
         f"{_VAL_FROM}\n"
         f"ORDER BY p.symbol, p.dt"
     )

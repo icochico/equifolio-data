@@ -81,3 +81,36 @@ def test_fixed_schedule_unchanged():
     assert s.matches(datetime(2026, 7, 28, 3, 0))
     assert not s.matches(datetime(2026, 7, 28, 3, 1))
     assert s.previous_fire(datetime(2026, 7, 28, 4, 0)) == datetime(2026, 7, 28, 3, 0)
+
+
+
+def test_a_busy_feed_is_paged_back_to_the_last_filing_seen():
+    """After the close, more than a page of Form 4s arrives between polls."""
+    def page(n, start):
+        return [{"accession": f"A{start + i}", "form": "4"} for i in range(n)]
+
+    calls = []
+
+    def fetch(form, count, start):
+        calls.append(start)
+        return page(count, start)
+
+    # A120 was ingested by the last poll: paging stops on the page that holds it.
+    got = realtime.fetch_since_seen("4", {"A120"}, count=100, fetch=fetch)
+    assert calls == [0, 100]
+    assert len(got) == 200
+
+
+def test_paging_stops_at_a_short_page_and_at_the_cap():
+    calls = []
+
+    def short(form, count, start):
+        calls.append(start)
+        return [{"accession": f"B{start + i}", "form": "4"} for i in range(30)]
+
+    assert len(realtime.fetch_since_seen("4", set(), fetch=short)) == 30 and calls == [0]
+
+    def endless(form, count, start):
+        return [{"accession": f"C{start + i}", "form": "4"} for i in range(count)]
+
+    assert len(realtime.fetch_since_seen("4", set(), count=10, max_pages=3, fetch=endless)) == 30

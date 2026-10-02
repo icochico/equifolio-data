@@ -64,3 +64,13 @@ def test_ownership_sums_read_deduplicated_holdings() -> None:
     for mid in ("institutional_ownership_pct", "smart_money_score"):
         sql = E.render(mid)
         assert "institutional_holdings AS h FINAL" in sql or "institutional_holdings FINAL" in sql
+
+
+def test_a_long_stale_filing_prices_nothing() -> None:
+    """Advantest deregistered in 2015; priced on fiscal 2015 statements its
+    P/E read 349 against today's market cap."""
+    from metrics.engine import executors
+
+    for mid in ("pe_ratio", "price_to_sales", "ev_revenue", "market_cap"):
+        sql = executors.EXECUTORS[mid]()
+        assert f"dateDiff('day', f.filed, p.dt) <= {executors.STALE_SNAPSHOT_DAYS}" in sql, mid

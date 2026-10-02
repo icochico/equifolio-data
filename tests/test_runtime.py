@@ -73,7 +73,7 @@ def _realtime_env(monkeypatch, *, feed, changed=("AAPL",)):
     """Stub the realtime poller's collaborators; return the recorded calls."""
     rec = {"loaded": [], "materialize": []}
     monkeypatch.setenv("REALTIME_FORMS", "10-Q")
-    monkeypatch.setattr("src.ingest.realtime.fetch_current", lambda form, count: feed)
+    monkeypatch.setattr("src.ingest.realtime.fetch_current", lambda form, count, start=0: feed if start == 0 else [])
     monkeypatch.setattr("src.db.pg.seen_accessions", lambda conn, limit=5000: set())
     monkeypatch.setattr("src.db.pg.mark_seen", lambda conn, filings: len(filings))
     monkeypatch.setattr("src.db.pg.cusip_map", lambda conn: {})
@@ -110,7 +110,7 @@ def test_realtime_ownership_refreshes_only_ownership_metrics(monkeypatch):
              "accession": "b-2", "filed": "2026-07-31", "updated": ""}]
     rec = {"loaded": [], "kwargs": []}
     monkeypatch.setenv("REALTIME_FORMS", "4")
-    monkeypatch.setattr("src.ingest.realtime.fetch_current", lambda form, count: feed)
+    monkeypatch.setattr("src.ingest.realtime.fetch_current", lambda form, count, start=0: feed if start == 0 else [])
     monkeypatch.setattr("src.db.pg.seen_accessions", lambda conn, limit=5000: set())
     monkeypatch.setattr("src.db.pg.mark_seen", lambda conn, filings: len(filings))
     monkeypatch.setattr("src.db.pg.cusip_map", lambda conn: {})

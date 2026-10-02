@@ -86,3 +86,33 @@ def test_the_minute_pollers_have_a_lane_of_their_own():
     slow, fast = split_lanes()
     assert set(fast) == {"ingest:earnings-flash", "ingest:realtime"} == set(FAST_LANE)
     assert not set(slow) & set(fast) and set(slow) | set(fast) == set(JOBS)
+
+
+def test_a_sleep_runs_the_jobs_its_minutes_held_once_each():
+    """2 Oct: the machine slept 05:31-10:00 UTC and the settle, load and
+    metrics jobs inside that gap never ran."""
+    from src.scheduler import missed_between
+
+    jobs = {
+        "settle": Schedule(hour=5, minute=45),
+        "load": Schedule(hour=7, minute=0),
+        "poll": Schedule(hour=0, every_minutes=5, until_hour=24),
+        "later": Schedule(hour=11, minute=0),
+        "at_wake": Schedule(hour=10, minute=0),
+    }
+    prev = datetime(2026, 10, 2, 5, 31, tzinfo=UTC)
+    now = datetime(2026, 10, 2, 10, 0, tzinfo=UTC)
+    got = missed_between(prev, now, jobs)
+    assert set(got) == {"settle", "load", "poll"}
+    assert got.count("poll") == 1  # an interval poller runs once, not 53 times
+    # The minute it wakes in is the ordinary tick's, not the gap's.
+    assert "at_wake" not in got
+
+
+def test_a_gap_is_filled_no_further_back_than_a_day():
+    from src.scheduler import missed_between
+
+    jobs = {"old": Schedule(hour=1, minute=0)}
+    prev = datetime(2026, 9, 28, 0, 0, tzinfo=UTC)
+    now = datetime(2026, 10, 2, 0, 30, tzinfo=UTC)
+    assert missed_between(prev, now, jobs) == ["old"]  # once, for the last day

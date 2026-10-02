@@ -228,15 +228,46 @@ def split_lanes(jobs: dict[str, Schedule] = JOBS) -> Lanes:
             {k: v for k, v in jobs.items() if k in FAST_LANE})
 
 
+#: A gap between ticks longer than this means minutes went unchecked.
+GAP = timedelta(minutes=2)
+#: How far back a gap is filled; beyond it the startup catch-up's rule applies.
+GAP_LOOKBACK = timedelta(hours=24)
+
+
+def missed_between(prev: datetime, now: datetime,
+                   jobs: dict[str, Schedule] = JOBS) -> list[str]:
+    """Jobs scheduled in a minute strictly between `prev` and `now`, each once.
+
+    The loop checks the schedule once a minute. When the machine sleeps, or a
+    long job holds the loop, minutes pass unchecked and their jobs were simply
+    lost: on 2 Oct the Mac slept from 05:31 to 10:00 UTC, and the price settle,
+    the ClickHouse load and the metrics run all waited for the next day. A
+    restart caught such jobs up; a sleep did not.
+    """
+    start = max(prev, now - GAP_LOOKBACK) + timedelta(minutes=1)
+    out: list[str] = []
+    t = start
+    while t < now:
+        for name in due(t, jobs):
+            if name not in out:
+                out.append(name)
+        t += timedelta(minutes=1)
+    return out
+
+
 def _loop(runners: dict[str, Runner], record: Recorder,
           jobs: dict[str, Schedule]) -> None:  # pragma: no cover
-    seen: str | None = None
+    last: datetime | None = None
     while True:
         now = datetime.now(UTC).replace(second=0, microsecond=0)
-        stamp = now.isoformat()
-        if stamp != seen:  # one tick per wall-clock minute
-            tick(now, runners, record, jobs)
-            seen = stamp
+        if now != last:  # one tick per wall-clock minute
+            missed = missed_between(last, now, jobs) if last is not None and now - last > GAP else []
+            if missed:
+                print(f"[scheduler] {int((now - last).total_seconds() // 60)} unchecked minutes; "
+                      f"running what they held: {missed}", flush=True)
+            due_now = [n for n in due(now, jobs) if n not in missed]
+            run_jobs(missed + due_now, now, runners, record)
+            last = now
         time.sleep(15)
 
 

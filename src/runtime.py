@@ -137,10 +137,11 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
         "REALTIME_FORMS", "10-Q,10-K,4,13F-HR,SC 13D").split(",") if f.strip()]
     count = int(os.environ.get("REALTIME_COUNT", "100"))
 
+    seen = pg.seen_accessions(pg_conn)
     filings: list[dict] = []
     for form in forms:
-        filings += realtime.fetch_current(form, count)
-    fresh = realtime.new_filings(filings, pg.seen_accessions(pg_conn))
+        filings += realtime.fetch_since_seen(form, seen, count)
+    fresh = realtime.new_filings(filings, seen)
     if not fresh:
         return 0
 
