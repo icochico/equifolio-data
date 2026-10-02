@@ -570,8 +570,16 @@ def _release_memory(client) -> None:
 
 #: One materialisation at a time, across every process that runs one.
 _LOCK_KEY = "findata:compute"
-#: Longer than any run takes, so a crashed holder's lock expires on its own.
-_LOCK_TTL_S = 4 * 3600
+#: The lock is a lease: held for this long and renewed while the run lives.
+#: A fixed four-hour lock outlived its holder: on 2 Oct a run in a scheduler
+#: container that was then replaced held it for hours, and the real-time
+#: poller, which takes it for a few symbols, waited behind a process that no
+#: longer existed. A dead holder's lease now lapses within minutes.
+_LOCK_TTL_S = 300
+#: How often a live holder renews its lease.
+_LOCK_RENEW_S = 60
+#: How long a run waits for the lock before giving up: longer than any run.
+_LOCK_WAIT_S = 4 * 3600
 
 
 @contextlib.contextmanager
@@ -597,7 +605,10 @@ def _exclusive(what: str):
 
             client = redis.from_url(url, socket_timeout=10, socket_connect_timeout=2)
             client.ping()
-            lock = client.lock(_LOCK_KEY, timeout=_LOCK_TTL_S, blocking_timeout=_LOCK_TTL_S)
+            # Not thread-local: the lease is renewed from a second thread, which
+            # must see the token the run's thread acquired it with.
+            lock = client.lock(_LOCK_KEY, timeout=_LOCK_TTL_S, blocking_timeout=_LOCK_WAIT_S,
+                               thread_local=False)
         except Exception:  # noqa: BLE001 - no Redis: nothing shared to guard
             lock = None
     if lock is None:
@@ -607,11 +618,24 @@ def _exclusive(what: str):
     if not lock.acquire(blocking=False):
         print(f"[compute] {what}: waiting for another run to finish", flush=True)
         if not lock.acquire():
-            raise RuntimeError(f"{what}: compute lock still held after {_LOCK_TTL_S}s")
+            raise RuntimeError(f"{what}: compute lock still held after {_LOCK_WAIT_S}s")
         print(f"[compute] {what}: lock acquired after {time.monotonic() - t0:.0f}s", flush=True)
+    import threading
+
+    done = threading.Event()
+
+    def renew() -> None:
+        while not done.wait(_LOCK_RENEW_S):
+            try:
+                lock.reacquire()  # back to a full lease
+            except Exception:  # noqa: BLE001 - lost lease: the run finishes, unguarded
+                return
+
+    threading.Thread(target=renew, name="compute-lock-lease", daemon=True).start()
     try:
         yield
     finally:
+        done.set()
         try:
             lock.release()
         except Exception:  # noqa: BLE001 - expired locks release themselves

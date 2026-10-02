@@ -46,3 +46,25 @@ def test_without_redis_the_lock_is_a_no_op(monkeypatch):
     with compute._exclusive("solo"):
         with compute._exclusive("nested"):
             pass
+
+
+def test_a_long_run_keeps_its_lease_and_a_dead_one_loses_it(monkeypatch):
+    """A fixed four-hour lock outlived a replaced container's run and blocked
+    the real-time poller for hours. The lock is now a short lease, renewed
+    while the run lives."""
+    url = _redis_url()
+    import redis
+
+    monkeypatch.setenv("REDIS_URL", url)
+    monkeypatch.setattr(compute, "_LOCK_KEY", "findata:compute:lease-test")
+    monkeypatch.setattr(compute, "_LOCK_TTL_S", 2)
+    monkeypatch.setattr(compute, "_LOCK_RENEW_S", 0.5)
+    r = redis.from_url(url)
+    with compute._exclusive("long"):
+        time.sleep(3)  # longer than one lease
+        assert r.exists("findata:compute:lease-test"), "the live run lost its lease"
+    assert not r.exists("findata:compute:lease-test")
+    # A holder that dies without releasing: its lease lapses on its own.
+    r.lock("findata:compute:lease-test", timeout=1).acquire(blocking=False)
+    time.sleep(1.5)
+    assert not r.exists("findata:compute:lease-test")
