@@ -18,7 +18,7 @@ class _FakeClient:
         seen.append(dict(parameters or {}))
 
         class R:
-            result_rows = [("2026-06-30", "operating_cash_flow", 1.0)]
+            result_rows = [("2026-06-30", "operating_cash_flow", 1.0, "2026-08-05")]
         return R()
 
 

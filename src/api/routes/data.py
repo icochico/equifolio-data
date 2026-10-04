@@ -210,7 +210,8 @@ def statements(symbol: str, statement: str = "income", period: str = "quarterly"
     sql, params = queries.statements(symbol, statement, period, since=auth.history_floor(plan))
     rows = _rows(client, sql, params)
     return {"symbol": symbol.upper(), "statement": statement, "period": period,
-            "rows": [{"period_end": str(pe), "field": f, "value": v} for pe, f, v in rows]}
+            "rows": [{"period_end": str(pe), "field": f, "value": v, "filed": str(fl) if fl else None}
+                     for pe, f, v, fl in rows]}
 
 
 @router.get("/ratios/{symbol}", response_model=models.RatiosResponse)
@@ -227,7 +228,7 @@ def ratios(symbol: str, period: str = "quarterly",
     since = auth.history_floor(plan)
     periods: dict[str, dict] = {}
     for stmt in ("income", "balance", "cashflow", "dei"):
-        for pe, field, value in _rows(client, *queries.statements(sym, stmt, period, since=since)):
+        for pe, field, value, _filed in _rows(client, *queries.statements(sym, stmt, period, since=since)):
             periods.setdefault(str(pe), {})[field] = value
     if period == "quarterly":
         # A fiscal year's last quarter has no quarterly balance sheet: the
@@ -235,7 +236,7 @@ def ratios(symbol: str, period: str = "quarterly",
         # back with no equity, cash or debt, and no return, liquidity or
         # leverage ratio at all. The year-end instants are that quarter's.
         for stmt in ("balance", "dei"):
-            for pe, field, value in _rows(client, *queries.statements(sym, stmt, "annual",
+            for pe, field, value, _filed in _rows(client, *queries.statements(sym, stmt, "annual",
                                                                       since=since)):
                 q = periods.get(str(pe))
                 if q is not None and field not in q:

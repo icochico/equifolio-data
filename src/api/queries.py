@@ -73,12 +73,17 @@ def statements(symbol: str, statement: str, period_type: str,
            "      WHERE symbol = {symbol:String} AND kind = 'split' AND amount > 0) AS splits "
            "SELECT period_end, field, multiIf("
            "  field IN ('eps_diluted', 'eps_basic'), v / factor, "
-           "  field IN ('shares_diluted', 'shares_outstanding'), v * factor, v) AS value "
-           "FROM (SELECT period_end, field, v, "
+           "  field IN ('shares_diluted', 'shares_outstanding'), v * factor, v) AS value, "
+           "  first_filed "
+           "FROM (SELECT period_end, field, v, first_filed, "
            "        if(empty(arrayFilter(x -> x.1 > last_filed, splits)), 1, "
            "           arrayProduct(arrayMap(x -> x.2, arrayFilter(x -> x.1 > last_filed, splits))))"
            "        AS factor "
-           "      FROM (SELECT period_end, field, argMax(value, filed) AS v, max(filed) AS last_filed "
+           # first_filed: when the figure became public, from the filing that
+           # first reported it. A chart of what was known when must step there,
+           # not at the period end, which is weeks before anyone could see it.
+           "      FROM (SELECT period_end, field, argMax(value, filed) AS v, max(filed) AS last_filed, "
+           "                   min(filed) AS first_filed "
            "            FROM financials_std FINAL "
            "            WHERE symbol = {symbol:String} AND statement = {statement:String} "
            "            AND period_type = {ptype:String}"

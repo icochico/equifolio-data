@@ -71,6 +71,8 @@ class StatementRow(BaseModel):
     period_end: str
     field: str
     value: float | None = None
+    #: The date the figure was first filed: when it became public.
+    filed: str | None = None
 
 
 class StatementsResponse(BaseModel):
