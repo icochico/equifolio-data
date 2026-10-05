@@ -118,17 +118,65 @@ def map_rows(rows: list[dict]) -> list[dict]:
     ]
 
 
+INDEX_URL = "https://www.sec.gov/data-research/sec-markets-data/fails-deliver-data"
+
+
+def archive_period(stem: str) -> str | None:
+    """The first month an archive covers, as `YYYY-MM`, or `None` if unrecognised.
+
+    Two naming schemes. Since July 2009 the SEC publishes half-months,
+    `cnsfails200907a` (an occasional re-issue gains a `_2` suffix). Before
+    that, the FOIA releases are quarterly, `cnsp_sec_fails_2004q3`, one zip
+    holding a text file per month.
+    """
+    import re
+
+    m = re.fullmatch(r"cnsfails(\d{4})(\d{2})[ab](?:_\d+)?", stem)
+    if m:
+        return f"{m.group(1)}-{m.group(2)}"
+    m = re.fullmatch(r"cnsp_sec_fails_(\d{4})q([1-4])", stem)
+    if m:
+        return f"{m.group(1)}-{(int(m.group(2)) - 1) * 3 + 1:02d}"
+    return None
+
+
+def archive_paths(index_html: str, before: str | None = None) -> list[str]:
+    """Every archive the SEC lists, oldest first, optionally only those before a month.
+
+    Read from the index page rather than generated from the calendar: the
+    pre-2009 archives live under a different directory and naming scheme,
+    and the occasional re-issued half-month exists only under its new name.
+    """
+    import re
+
+    out = []
+    for path in dict.fromkeys(re.findall(r'href="(/files/data/[^"]+\.zip)"', index_html)):
+        period = archive_period(path.rsplit("/", 1)[1][:-4])
+        if period and (before is None or period < before):
+            out.append((period, path))
+    return [p for _, p in sorted(out)]
+
+
 class FtdScraper(BaseScraper):
     source = "sec"
     dataset = "ftd"
 
-    def __init__(self, months: list[str], data_dir=None) -> None:
+    def __init__(self, months: list[str], data_dir=None, paths: list[str] | None = None) -> None:
         super().__init__(data_dir)
         self.months = months
+        #: Archive paths on sec.gov, for a backfill; overrides `months`.
+        self.paths = paths or []
 
     def fetch(self, date: str) -> Path:
         bdir = self.bronze_dir(date)
         bdir.mkdir(parents=True, exist_ok=True)
+        for path in self.paths:
+            target = bdir / f"{path.rsplit('/', 1)[1][:-4]}.txt"
+            if target.exists():
+                continue
+            payload = _download(f"https://www.sec.gov{path}")
+            if payload is not None:
+                target.write_text(payload, encoding="utf-8")
         for month in self.months:
             for stem in file_names(month):
                 target = bdir / f"{stem}.txt"
@@ -166,9 +214,11 @@ def _download(url: str) -> str | None:
             return None
         raise
     with zipfile.ZipFile(io.BytesIO(blob)) as z:
-        # One member per archive; latin-1 because issuer names carry stray bytes
+        # One member per half-month archive, one per month in the quarterly
+        # pre-2009 ones — joined, since the parser reads line by line and skips
+        # each member's header. latin-1 because issuer names carry stray bytes
         # that are not valid UTF-8 and must not fail the whole file.
-        return z.read(z.namelist()[0]).decode("latin-1")
+        return "\n".join(z.read(n).decode("latin-1") for n in sorted(z.namelist()))
 
 
 def recent_months(count: int, today=None) -> list[str]:
@@ -198,9 +248,41 @@ def ingest_ftd(months: list[str] | None = None, as_of: str | None = None,
     return len(df)
 
 
+def backfill_ftd(before: str | None = None, data_dir: str | None = None,
+                 batch: int = 12) -> int:  # pragma: no cover - network
+    """Ingest every archive the SEC lists before `before` (YYYY-MM).
+
+    The fails files go back to 2004, and every year of them is another year of
+    public-domain closes. Written in batches so a failure halfway costs one
+    batch, and bronze is immutable so a re-run skips what it already has.
+    Older tickers cannot displace current ones in the CUSIP map: the map keeps
+    the newest settlement date per CUSIP.
+    """
+    from datetime import UTC, datetime
+
+    ua = os.environ.get("SEC_USER_AGENT", "findata/0.1 (contact: dev@example.com)")
+    with urllib.request.urlopen(urllib.request.Request(INDEX_URL, headers={"User-Agent": ua}),
+                                timeout=60) as resp:
+        paths = archive_paths(resp.read().decode("utf-8", "replace"), before)
+    total = 0
+    for i in range(0, len(paths), batch):
+        chunk = paths[i:i + batch]
+        as_of = f"{datetime.now(UTC).date().isoformat()}-backfill-{i // batch:03d}"
+        scraper = FtdScraper([], data_dir=data_dir, paths=chunk)
+        df = scraper.parse(scraper.fetch(as_of))
+        scraper.write_silver(df, as_of)
+        total += len(df)
+        print(f"  {chunk[0].rsplit('/', 1)[1]} … {chunk[-1].rsplit('/', 1)[1]}: {len(df):,} rows")
+    return total
+
+
 if __name__ == "__main__":  # pragma: no cover - operator entry point
     import sys
 
+    if sys.argv[1:2] == ["backfill"]:
+        # python -m src.ingest.ftd backfill 2017-09  — every archive before that month
+        print(f"rows -> silver: {backfill_ftd(sys.argv[2] if len(sys.argv) > 2 else None)}")
+        raise SystemExit
     months = sys.argv[1:] or recent_months(2)
     print(f"ingesting FTD months: {months}")
     print(f"rows -> silver: {ingest_ftd(months)}")

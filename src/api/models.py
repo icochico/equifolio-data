@@ -358,6 +358,21 @@ class FailPoint(BaseModel):
     price: float | None = None
 
 
+class PublicClose(BaseModel):
+    dt: str
+    close: float
+
+
+class PublicClosesResponse(BaseModel):
+    symbol: str
+    interval: str
+    closes: list[PublicClose]
+    #: As traded; the SEC does not adjust for later splits.
+    adjusted: bool = False
+    source: str = "SEC fails-to-deliver data (public domain)"
+    redistributable: bool = True
+
+
 class FailsToDeliverResponse(BaseModel):
     symbol: str
     points: list[FailPoint]

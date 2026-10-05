@@ -63,9 +63,9 @@ def test_recent_months_walks_back_across_a_year_boundary():
 
 # --- licensing --------------------------------------------------------------
 
-def test_short_interest_is_not_resellable():
-    """FINRA permits redistribution for non-commercial use only and forbids
-    charging an end user a fee. Free to obtain is not free to resell."""
+def test_short_interest_is_not_resellable_as_data():
+    """FINRA forbids charging for the data and forbids end users passing it on,
+    so API plans — which hand customers the rows — never receive it."""
     assert licensing.dataset_is_redistributable("short_interest") is False
     assert licensing.servable_dataset(auth.plan_for("pro"), "short_interest") is False
     assert licensing.servable_dataset(auth.plan_for("free"), "short_interest") is False
@@ -84,7 +84,15 @@ def test_filings_derived_datasets_stay_redistributable():
 
 def test_a_refusal_names_the_terms_rather_than_just_saying_no():
     msg = licensing.dataset_refusal("short_interest")
-    assert "FINRA" in msg and "non-commercial" in msg
+    assert "FINRA" in msg and "incremental fee" in msg
+
+
+def test_short_interest_may_be_displayed_inside_a_subscription():
+    """FINRA's bundling clause: allowed alongside fee-liable data at no
+    incremental fee, attributed. Recorded, so a product can act on it."""
+    terms = licensing.bundle_terms("short_interest")
+    assert terms and "no incremental fee" in terms
+    assert licensing.bundle_terms("eod") is None
 
 
 def test_attribution_is_carried_with_the_data():
@@ -101,3 +109,10 @@ def test_the_query_is_newest_settlement_first():
     sql, params = queries.short_interest("AAPL", since="2025-01-01")
     assert "settlement_date >= {since:Date}" in sql
     assert params["since"] == "2025-01-01"
+
+
+def test_crypto_exchange_data_is_not_resellable():
+    """Coinbase licenses its public market data for personal or research use."""
+    from src.ingest.crypto import PROVIDERS
+    assert not any(p.redistributable for p in PROVIDERS.values())
+    assert licensing.dataset_is_redistributable("crypto_ohlcv") is False

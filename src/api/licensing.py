@@ -26,11 +26,26 @@ from __future__ import annotations
 #: Free is not the same as redistributable, and this is where that distinction
 #: is recorded rather than remembered.
 NON_REDISTRIBUTABLE: dict[str, dict[str, str]] = {
+    # Withheld from API plans, but not unsellable: FINRA's terms allow it "in
+    # conjunction with other fee-liable data … provided that there is no
+    # additional or incremental fee charged for the Equity Data", with FINRA
+    # named as the source and no onward redistribution by the end user. A
+    # subscription that displays it qualifies; an API that hands customers the
+    # rows to redistribute does not. `bundle` records the difference.
     "short_interest": {
         "license": "FINRA Equity Data terms",
-        "reason": "FINRA permits redistribution for non-commercial use only and "
-                  "forbids charging an end user any fee for it",
+        "reason": "FINRA forbids charging for the data itself and forbids end "
+                  "users from redistributing it; it may only be displayed inside "
+                  "a product, at no incremental fee, with FINRA named as source",
         "attribution": "Source: FINRA",
+        "bundle": "Display inside a paid subscription at no incremental fee, "
+                  "attributed to FINRA; never exported or resold as data",
+    },
+    "crypto_ohlcv": {
+        "license": "Coinbase Market Data Terms",
+        "reason": "Exchange market data licensed for personal or research use; "
+                  "end-user applications need an authorised redistribution partner",
+        "attribution": "Source: Coinbase",
     },
     # Derived data inherits its source's licence. These are computed from
     # `eod_bars` because 24 quarterly price marks cannot produce a 14-day RSI or
@@ -56,6 +71,16 @@ NON_REDISTRIBUTABLE: dict[str, dict[str, str]] = {
 def dataset_is_redistributable(dataset: str) -> bool:
     """Whether a dataset may be served to a paying customer."""
     return dataset not in NON_REDISTRIBUTABLE
+
+
+def bundle_terms(dataset: str) -> str | None:
+    """How a withheld dataset may still reach a paying customer, if at all.
+
+    `None` means not at all. A string means the source permits it inside a
+    product under those conditions — which is a decision for the product that
+    displays it, not for this API, whose customers receive raw rows.
+    """
+    return NON_REDISTRIBUTABLE.get(dataset, {}).get("bundle")
 
 
 def servable_dataset(plan, dataset: str) -> bool:

@@ -56,3 +56,35 @@ def test_the_one_day_price_shift_is_documented_and_not_tied_to_settlement():
     doc = queries.fails_to_deliver.__doc__
     assert "close of the day BEFORE" in doc
     assert "does not track the settlement cycle" in doc
+
+
+def test_public_closes_are_dated_by_the_trading_day_not_settlement():
+    sql, params = queries.public_closes("aapl")
+    assert params["symbol"] == "AAPL"
+    # Monday settlements carry Friday's close; other days the day before.
+    assert "settlement_date - 3" in sql and "settlement_date - 1" in sql
+    assert "price > 0" in sql and "median(price)" in sql
+
+
+def test_weekly_public_closes_keep_the_day_each_close_was_struck():
+    sql, _ = queries.public_closes("AAPL", interval="week")
+    assert "argMax(close, dt)" in sql and "max(dt)" in sql
+    assert "toStartOfWeek(dt, 1)" in sql
+
+
+def test_archive_names_from_both_eras_resolve_to_their_first_month():
+    from src.ingest.ftd import archive_period
+    assert archive_period("cnsfails202608b") == "2026-08"
+    assert archive_period("cnsfails201006a_2") == "2010-06"
+    assert archive_period("cnsp_sec_fails_2004q3") == "2004-07"
+    assert archive_period("readme") is None
+
+
+def test_backfill_lists_only_archives_before_the_cut_oldest_first():
+    from src.ingest.ftd import archive_paths
+    page = ('<a href="/files/data/fails-deliver-data/cnsfails201709a.zip">'
+            '<a href="/files/data/fails-deliver-data/cnsfails200907b.zip">'
+            '<a href="/files/data/frequently-requested-foia-document-fails-deliver-data/cnsp_sec_fails_2004q2.zip">'
+            '<a href="/files/data/fails-deliver-data/cnsfails200907b.zip">')
+    assert [p.rsplit("/", 1)[1] for p in archive_paths(page, before="2017-09")] == [
+        "cnsp_sec_fails_2004q2.zip", "cnsfails200907b.zip"]

@@ -918,6 +918,25 @@ def fails_to_deliver(symbol: str, limit: int = Query(500, ge=1, le=5000),
                        for d, q, p in rows]}
 
 
+@router.get("/public-closes/{symbol}", response_model=models.PublicClosesResponse)
+def public_closes(symbol: str, interval: str = Query("day", pattern="^(day|week)$"),
+                  plan: auth.Plan = Depends(require_plan),
+                  client=Depends(get_client)):
+    """Daily or weekly closes from the SEC's fails-to-deliver files.
+
+    The resellable price line: public domain, served on every plan, unlike
+    the vendor bars behind `/v1/eod`. Dense for liquid names, sparse for the
+    rest, about a fortnight behind (the SEC publishes twice a month), and as
+    traded rather than split-adjusted.
+    """
+    sym = symbol.strip().upper()
+    sql, params = queries.public_closes(sym, interval=interval,
+                                        since=auth.history_floor(plan))
+    rows = _rows(client, sql, params)
+    return {"symbol": sym, "interval": interval,
+            "closes": [{"dt": str(d), "close": float(c)} for d, c in rows if c]}
+
+
 @router.get("/symbols", response_model=models.SymbolsResponse)
 def symbols(exchange: str | None = None, asset_type: str | None = None,
             limit: int = Query(50000, le=100000),
@@ -1090,10 +1109,11 @@ def short_interest(symbol: str, plan: auth.Plan = Depends(require_plan),
                    client=Depends(get_client)):
     """Semi-monthly short interest, newest settlement first.
 
-    FINRA data. Their terms permit redistribution for non-commercial use only
-    and forbid charging an end user for it, so this backs our own products and
-    is refused on customer plans rather than silently returned. Wherever it is
-    shown, FINRA must be named as the source.
+    FINRA data. Their terms forbid charging for it and forbid end users
+    passing it on, so API plans — which hand customers the rows — are refused
+    rather than silently served. A product may still display it inside a
+    subscription at no incremental fee (`licensing.bundle_terms`). Wherever it
+    is shown, FINRA must be named as the source.
     """
     if not licensing.servable_dataset(plan, "short_interest"):
         raise HTTPException(403, licensing.dataset_refusal("short_interest"))

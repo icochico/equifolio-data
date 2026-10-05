@@ -5,9 +5,12 @@ pure parse) plus licensing metadata; `CryptoScraper` drives any of them into the
 `crypto_ohlcv` silver. Pick the exchange with `CRYPTO_PROVIDER` (default coinbase;
 Binance has deeper coverage but 451-blocks some jurisdictions incl. the US).
 
-Unlike equity EOD, crypto exchange market data is redistributable (not
-SIP-licensed) — this is genuinely ours to serve. Direct public REST (no ccxt, no
-key) keeps deps light and parsers unit-testable.
+Crypto exchange data is not SIP-licensed, but that does not make it ours to
+resell: each exchange attaches its own terms. Coinbase's Market Data Terms grant
+use "exclusively for you or your entity's personal or research purposes" and
+route redistribution through authorised partners, so both adapters here are
+internal-only until a redistribution agreement is signed. Direct public REST
+(no ccxt, no key) keeps deps light and parsers unit-testable.
 """
 from __future__ import annotations
 
@@ -102,9 +105,10 @@ class CryptoProvider:
 
 
 PROVIDERS: dict[str, CryptoProvider] = {
-    "binance": CryptoProvider("binance", True, "Binance public market data",
+    "binance": CryptoProvider("binance", False, "Binance API terms: no redistribution",
                               _binance_raw, parse_binance),
-    "coinbase": CryptoProvider("coinbase", True, "Coinbase Exchange public market data",
+    "coinbase": CryptoProvider("coinbase", False,
+                               "Coinbase Market Data Terms: personal or research use only",
                                _coinbase_raw, parse_coinbase),
 }
 

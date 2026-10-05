@@ -91,6 +91,13 @@ def test_filings_derived_prices_are_redistributable():
     assert licensing.dataset_is_redistributable("price_marks")
 
 
+def test_fails_to_deliver_closes_are_redistributable():
+    """The SEC publishes the FTD files itself; a close read from them is as
+    public-domain as a 13F mark, and withholding it contradicted the metrics."""
+    assert "sec_ftd" in DERIVED_SOURCES
+    assert "sec_ftd" in redistributable_providers()
+
+
 def test_the_metric_engine_reads_marks_by_default():
     sql = _prices_sql()
     assert "FROM price_marks" in sql

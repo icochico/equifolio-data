@@ -1257,3 +1257,39 @@ def business_peers(symbol: str, limit: int = 30) -> tuple[str, dict]:
         ") WHERE rn = 1 ORDER BY sim DESC LIMIT {lim:UInt32}"
     )
     return sql, {"symbol": symbol.upper(), "lim": limit, "floor": float(BUSINESS_MIN_CAP)}
+
+
+def public_closes(symbol: str, interval: str = "day",
+                  since: str | None = None) -> tuple[str, dict]:
+    """Closing prices from the SEC's fails-to-deliver files, dated by trading day.
+
+    The only daily US equity price on the platform that may be resold: the SEC
+    publishes it, so it is public domain. Each row's PRICE is the close of the
+    weekday BEFORE its settlement date (see `fails_to_deliver`), so that is the
+    date returned here. Several CUSIPs can carry one symbol on one day; their
+    median is taken, and non-positive prices — placeholders — are dropped.
+
+    `interval="week"` keeps the last close of each week, dated by the day it
+    was struck rather than the week's start, so a point is never a price
+    claimed for a day it did not trade. Weekly is the honest granularity for
+    most names: across the last year this covers three quarters of weeks for
+    liquid stocks, against a third of days.
+
+    As traded, never split-adjusted, and gaps stay gaps.
+    """
+    params: dict = {"symbol": symbol.upper()}
+    floor = ""
+    if since:
+        floor = " AND settlement_date >= {since:Date}"
+        params["since"] = since
+    daily = ("SELECT if(toDayOfWeek(settlement_date) = 1, settlement_date - 3, "
+             "settlement_date - 1) AS dt, median(price) AS close "
+             "FROM fails_to_deliver "
+             "WHERE symbol = {symbol:String} AND price > 0" + floor + " "
+             "GROUP BY dt")
+    if interval == "week":
+        sql = ("SELECT max(dt) AS d, argMax(close, dt) AS c FROM (" + daily + ") "
+               "GROUP BY toStartOfWeek(dt, 1) ORDER BY d")
+    else:
+        sql = "SELECT dt, close FROM (" + daily + ") ORDER BY dt"
+    return sql, params

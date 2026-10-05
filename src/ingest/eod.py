@@ -133,6 +133,11 @@ def register_provider(provider: EodProvider) -> EodProvider:
 DERIVED_SOURCES: dict[str, str] = {
     "sec_13f": "SEC 13F filings (public domain); see transform/price_marks.py",
     "sec_nport": "SEC Form N-PORT filings (public domain); month-end marks",
+    # The fails-to-deliver files are published by the SEC itself and listed on
+    # data.gov as public domain; their PRICE column is the prior day's close.
+    # Missing from here, the inventory withheld 328k marks while serving the
+    # metrics computed from them as sellable.
+    "sec_ftd": "SEC fails-to-deliver data (public domain); prior-day closes",
 }
 
 

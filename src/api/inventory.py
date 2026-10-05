@@ -132,6 +132,9 @@ def table_inventory(client) -> list[dict]:
             "redistributable": lic is None,
             "license": (lic or {}).get("license"),
             "license_reason": (lic or {}).get("reason"),
+            #: Conditions under which a withheld dataset may still be shown
+            #: inside a paid product (FINRA's bundling clause), else None.
+            "bundle": (lic or {}).get("bundle"),
             "sources": None,
         }
 

@@ -25,7 +25,7 @@ def test_free_adapters_are_not_redistributable():
     assert PROVIDERS["stooq"].redistributable is False
     # No *fetched* feed is redistributable; the only price data we may resell is
     # derived from filings, which is why it appears here without an adapter.
-    assert redistributable_providers() == ["sec_13f", "sec_nport"]
+    assert redistributable_providers() == ["sec_13f", "sec_ftd", "sec_nport"]
 
 
 def test_env_selects_provider(monkeypatch):
