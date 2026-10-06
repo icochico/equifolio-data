@@ -21,7 +21,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["ruff>=0.5", "pytest>=8", "pytest-httpx>=0.30", "mypy>=1.10", "chdb>=2"]
+dev = ["ruff>=0.16.10", "pytest>=8", "pytest-httpx>=0.30", "mypy>=1.10", "chdb>=2"]
 
 [project.scripts]
 findata = "src.cli:app"
