@@ -30,9 +30,16 @@ _TAGS = [
     {"name": "meta", "description": "Health check and the ops dashboard."},
 ]
 
+from src.observability import (  # noqa: E402
+    RequestIdMiddleware,
+    configure_logging,
+    init_sentry,
+)
 from src.prod_guard import enforce as _enforce_prod_config  # noqa: E402
 
+configure_logging()
 _enforce_prod_config("api")
+init_sentry("api")
 
 app = FastAPI(
     title="findata API",
@@ -43,6 +50,9 @@ app = FastAPI(
     contact={"name": "findata", "email": "support@findata.example"},
     license_info={"name": "Proprietary"},
 )
+
+
+app.add_middleware(RequestIdMiddleware)
 
 
 @app.get("/health", tags=["meta"])

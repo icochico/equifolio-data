@@ -303,7 +303,11 @@ if __name__ == "__main__":  # pragma: no cover
         from src.runtime import (default_runners, lazy_ch_client, pg_recorder,
                                  unwired_jobs)
 
+        from src.observability import configure_logging, init_sentry
+
+        configure_logging()
         enforce("scheduler")
+        init_sentry("scheduler")
 
         conn = pg.connect()
         # Connect to ClickHouse LAZILY so load/compute always exist as jobs.
