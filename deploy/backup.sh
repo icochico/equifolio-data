@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# Back up / restore the Parquet data lake (the source of truth) to Cloudflare R2
-# via rclone. ClickHouse is NOT backed up — rebuild it with `findata
+# Back up / restore the data lake (the filing archive and the Parquet silver
+# layer — the source of truth) to object storage via rclone: S3, R2 or any
+# rclone remote. ClickHouse is NOT backed up — rebuild it with `findata
 # rebuild-clickhouse` after a restore.
+#
+# Name the destination with BACKUP_REMOTE (e.g. s3:fiscal-backups/prod/lake),
+# or with R2_BUCKET as before.
 #
 # One-time setup on the VPS:
 #   apt-get install -y rclone
@@ -14,9 +18,13 @@
 # Usage: backup.sh backup | restore
 set -euo pipefail
 
-: "${R2_BUCKET:?set R2_BUCKET (the rclone R2 bucket name)}"
 : "${DATA_DIR:=./data}"
-REMOTE="${R2_REMOTE:-r2}:${R2_BUCKET}/data"
+if [ -n "${BACKUP_REMOTE:-}" ]; then
+  REMOTE="$BACKUP_REMOTE"
+else
+  : "${R2_BUCKET:?set BACKUP_REMOTE (any rclone remote) or R2_BUCKET}"
+  REMOTE="${R2_REMOTE:-r2}:${R2_BUCKET}/data"
+fi
 
 case "${1:-}" in
   backup)
