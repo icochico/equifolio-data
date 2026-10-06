@@ -1,18 +1,25 @@
 version: 2
+# Python packages are installed from requirements.lock (hashed, generated with
+# uv), which Dependabot cannot regenerate; its pip PRs only raised lower bounds
+# in pyproject.toml. Instead, CI runs pip-audit against the lock on every push,
+# Dependabot security alerts still cover it, and the lock is regenerated with
+# `uv pip compile` (see README) as a deliberate change.
 updates:
-  - package-ecosystem: pip
-    directory: /
-    schedule: { interval: weekly }
-    open-pull-requests-limit: 10
-    groups:
-      minor-and-patch:
-        update-types: [minor, patch]
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }
   - package-ecosystem: docker-compose
     directory: /
     schedule: { interval: weekly }
+    ignore:
+      # A Postgres major needs pg_upgrade; Redis 8 changes licence.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+      - dependency-name: redis
+        update-types: ["version-update:semver-major"]
+      # ClickHouse: patches on the 26.8 LTS line only.
+      - dependency-name: clickhouse/clickhouse-server
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
