@@ -1,0 +1,58 @@
+name: deploy
+
+# DRAFT — inert until the repository variable DEPLOY_ENABLED is "true".
+#   dev:  after the 'docker' workflow pushes a green image from main
+#   prod: on a version tag (v1.2.3), through the GitHub environment "prod",
+#         which can require an approval before the job starts.
+# The image is the one CI built and scanned, deployed by commit SHA; nothing
+# is rebuilt here. Needs: environment secrets SSH_PRIVATE_KEY and
+# AWS_DEPLOY_ROLE_ARN (OIDC role with read access to the Secrets Manager
+# entries named in .kamal/secrets.<destination>), and a GHCR token.
+on:
+  workflow_run:
+    workflows: [docker]
+    types: [completed]
+    branches: [main]
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write   # OIDC to AWS
+
+concurrency:
+  group: deploy-${{ github.event_name == 'push' && 'prod' || 'dev' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      vars.DEPLOY_ENABLED == 'true' &&
+      (github.event_name == 'push' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    environment: ${{ github.event_name == 'push' && 'prod' || 'dev' }}
+    env:
+      DESTINATION: ${{ github.event_name == 'push' && 'prod' || 'dev' }}
+      VERSION: ${{ github.event_name == 'push' && github.sha || github.event.workflow_run.head_sha }}
+      GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.VERSION }}
+      - uses: ruby/setup-ruby@14594264cd68ce8a2345dd349bc3d138a4ef85c8 # v1.327.0
+        with:
+          ruby-version: "3.4"
+      - run: gem install kamal -v 2.12.0
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: SSH key
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+      - name: Deploy
+        run: kamal deploy -d "$DESTINATION" --version="$VERSION" --skip-push

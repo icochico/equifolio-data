@@ -1,0 +1,112 @@
+# Kamal 2 — findata. DRAFT: hosts, domain and sizes are placeholders until the
+# hosting decision; see config/deploy.<destination>.yml.
+#
+# Two roles from one image: `web` serves the API (data.<domain>, and to the
+# dashboard's API as http://findata-api:8000), `scheduler` runs the jobs. The
+# databases are accessories on the kamal network only — no published ports.
+# Migrations run in .kamal/hooks/pre-deploy, before the new version starts.
+#
+#   kamal setup -d dev
+#   kamal deploy -d dev --version=<git sha> --skip-push
+service: findata
+image: icochico/financial-data
+
+registry:
+  server: ghcr.io
+  username: icochico
+  password:
+    - KAMAL_REGISTRY_PASSWORD
+
+servers:
+  web:
+    hosts:
+      - DEPLOY_HOST
+    cmd: uvicorn src.api.main:app --host 0.0.0.0 --port 8000
+    options:
+      network-alias: findata-api
+  scheduler:
+    hosts:
+      - DEPLOY_HOST
+    cmd: python -m src.scheduler
+    proxy: false
+
+proxy:
+  host: data.example.com
+  app_port: 8000
+  ssl: true
+  healthcheck:
+    path: /health
+    interval: 5
+    timeout: 5
+
+env:
+  clear:
+    APP_ENV: production
+    LOG_FORMAT: json
+    DATA_DIR: /app/data
+    CLICKHOUSE_HOST: findata-clickhouse
+    CLICKHOUSE_PORT: "8123"
+    CLICKHOUSE_USER: findata
+    CLICKHOUSE_DB: findata
+    POSTGRES_USER: findata
+    POSTGRES_DB: findata
+  secret:
+    - CLICKHOUSE_PASSWORD
+    - POSTGRES_PASSWORD
+    - REDIS_PASSWORD
+    - DATABASE_URL          # postgresql://findata:<POSTGRES_PASSWORD>@findata-postgres:5432/findata
+    - REDIS_URL             # redis://:<REDIS_PASSWORD>@findata-redis:6379/0
+    - ADMIN_TOKEN
+    - SEC_USER_AGENT
+    - SENTRY_DSN
+
+# The lake (filing archive + Parquet silver). A host directory, owned by the
+# image's `app` user (uid 1000), so it survives every redeploy and is what
+# deploy/backup.sh syncs to S3.
+volumes:
+  - /var/lib/findata/data:/app/data
+
+accessories:
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8.19.9
+    host: DEPLOY_HOST
+    env:
+      clear:
+        CLICKHOUSE_DB: findata
+        CLICKHOUSE_USER: findata
+        CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      secret:
+        - CLICKHOUSE_PASSWORD
+    files:
+      - deploy/clickhouse/memory.xml:/etc/clickhouse-server/config.d/memory.xml
+      - deploy/clickhouse/users-memory.xml:/etc/clickhouse-server/users.d/memory.xml
+      - deploy/clickhouse/logs.xml:/etc/clickhouse-server/config.d/logs.xml
+    volumes:
+      - findata_clickhouse:/var/lib/clickhouse
+    options:
+      ulimit: nofile=262144:262144
+      memory: 14g          # above max_server_memory_usage in memory.xml; see docs/deploy.md
+  postgres:
+    image: postgres:16.15
+    host: DEPLOY_HOST
+    env:
+      clear:
+        POSTGRES_USER: findata
+        POSTGRES_DB: findata
+      secret:
+        - POSTGRES_PASSWORD
+    volumes:
+      - findata_postgres:/var/lib/postgresql/data
+  redis:
+    image: redis:7.4.11
+    host: DEPLOY_HOST
+    cmd: sh -c 'exec redis-server --requirepass "$REDIS_PASSWORD"'
+    env:
+      secret:
+        - REDIS_PASSWORD
+
+ssh:
+  user: deploy
+
+builder:
+  arch: amd64

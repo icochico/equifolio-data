@@ -1,0 +1,20 @@
+# Destination: dev. Replace the placeholders once the server and domain exist.
+servers:
+  web:
+    hosts:
+      - dev-server.example.com     # TODO: the dev server's address
+  scheduler:
+    hosts:
+      - dev-server.example.com     # TODO
+proxy:
+  host: data.dev.example.com     # TODO: real hostname
+accessories:
+  clickhouse:
+    host: dev-server.example.com   # TODO
+    options:
+      ulimit: nofile=262144:262144
+      memory: 6g          # 16 GB dev server: lower memory.xml to 4.5/3 GiB too (docs/deploy.md)
+  postgres:
+    host: dev-server.example.com   # TODO
+  redis:
+    host: dev-server.example.com   # TODO

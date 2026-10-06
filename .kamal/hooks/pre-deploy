@@ -1,0 +1,7 @@
+#!/bin/sh
+# Apply Postgres and ClickHouse migrations with the version about to go live,
+# before any of its containers start. Both migrators are idempotent.
+set -e
+echo "[pre-deploy] migrating for ${KAMAL_VERSION} (${KAMAL_DESTINATION:-default})"
+kamal app exec ${KAMAL_DESTINATION:+-d "$KAMAL_DESTINATION"} --roles=web --primary --version="$KAMAL_VERSION" \
+  "sh -c 'python -m src.db.migrate_pg && python -m src.load.migrate'"

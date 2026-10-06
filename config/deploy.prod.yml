@@ -1,0 +1,20 @@
+# Destination: prod. Replace the placeholders once the server and domain exist.
+servers:
+  web:
+    hosts:
+      - prod-server.example.com     # TODO: the prod server's address
+  scheduler:
+    hosts:
+      - prod-server.example.com     # TODO
+proxy:
+  host: data.example.com     # TODO: real hostname
+accessories:
+  clickhouse:
+    host: prod-server.example.com   # TODO
+    options:
+      ulimit: nofile=262144:262144
+      memory: 14g
+  postgres:
+    host: prod-server.example.com   # TODO
+  redis:
+    host: prod-server.example.com   # TODO
