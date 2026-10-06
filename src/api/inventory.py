@@ -259,7 +259,8 @@ def postgres_inventory(conn) -> list[dict]:
     for table in _PG_TABLES:
         try:
             with conn.cursor() as cur:
-                cur.execute(f"SELECT count(*) FROM {table}")
+                # Identifiers come from the fixed _PG_TABLES list, never from input.
+                cur.execute(f"SELECT count(*) FROM {table}")  # nosemgrep
                 rows = int(cur.fetchone()[0])
                 cur.execute(
                     "SELECT column_name FROM information_schema.columns "
@@ -269,7 +270,8 @@ def postgres_inventory(conn) -> list[dict]:
                 max_dt = None
                 date_col = _first(_DATE_COLUMNS + ("updated_at", "created_at"), cols)
                 if date_col:
-                    cur.execute(f"SELECT max({date_col})::text FROM {table}")
+                    # date_col is one of the fixed _DATE_COLUMNS names present on the table.
+                    cur.execute(f"SELECT max({date_col})::text FROM {table}")  # nosemgrep
                     max_dt = cur.fetchone()[0]
                 size = None
                 cur.execute("SELECT pg_total_relation_size(%s)", (table,))

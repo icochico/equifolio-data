@@ -299,8 +299,11 @@ if __name__ == "__main__":  # pragma: no cover
         print(f"due at {at.isoformat()}: {due(at) or '(none)'}")
     else:
         from src.db import pg
+        from src.prod_guard import enforce
         from src.runtime import (default_runners, lazy_ch_client, pg_recorder,
                                  unwired_jobs)
+
+        enforce("scheduler")
 
         conn = pg.connect()
         # Connect to ClickHouse LAZILY so load/compute always exist as jobs.

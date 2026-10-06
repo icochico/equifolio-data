@@ -30,6 +30,10 @@ _TAGS = [
     {"name": "meta", "description": "Health check and the ops dashboard."},
 ]
 
+from src.prod_guard import enforce as _enforce_prod_config  # noqa: E402
+
+_enforce_prod_config("api")
+
 app = FastAPI(
     title="findata API",
     version="1.0.0",

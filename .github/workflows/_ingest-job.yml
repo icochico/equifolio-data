@@ -7,6 +7,16 @@ name: ingest-job
 
 on:
   workflow_call:
+    # Each caller passes only these, by name — never `secrets: inherit`, which
+    # would hand every repository secret to this job.
+    secrets:
+      SEC_USER_AGENT: { required: true }
+      TIINGO_API_KEY: { required: false }
+      DATABASE_URL: { required: false }
+      R2_ACCESS_KEY_ID: { required: true }
+      R2_SECRET_ACCESS_KEY: { required: true }
+      R2_ENDPOINT: { required: true }
+      R2_BUCKET: { required: true }
     inputs:
       job:
         required: true
@@ -16,16 +26,19 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 jobs:
   run:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
-      - run: pip install .
+      - run: pip install --require-hashes -r requirements.lock && pip install --no-deps .
       - name: Run ${{ inputs.job }}
         env:
           DATA_DIR: ${{ github.workspace }}/data
@@ -34,7 +47,10 @@ jobs:
           EOD_PROVIDER: ${{ vars.EOD_PROVIDER }}
           CRYPTO_PROVIDER: ${{ vars.CRYPTO_PROVIDER }}
           DATABASE_URL: ${{ inputs.needs_db && secrets.DATABASE_URL || '' }}
-        run: python -m src.run_job "${{ inputs.job }}"
+          # Through the environment, not interpolated into the script, so a job
+          # name can never become shell.
+          JOB: ${{ inputs.job }}
+        run: python -m src.run_job "$JOB"
       - name: Push lake to R2
         env:
           RCLONE_CONFIG_R2_TYPE: s3

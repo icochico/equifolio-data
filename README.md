@@ -49,7 +49,7 @@ Seed a few companies and mint a key from a local virtualenv:
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+pip install --require-hashes -r requirements-dev.lock && pip install --no-deps -e .
 export CLICKHOUSE_HOST=localhost CLICKHOUSE_DB=findata
 export DATABASE_URL=postgresql://findata:change_me@localhost:5432/findata
 
@@ -59,7 +59,9 @@ findata create-api-key --plan pro --email you@example.com # prints the key once
 curl -H "X-API-Key: $KEY" "localhost:8000/v1/metrics/AAPL?metric=roe"
 ```
 
-Change every `change_me` and `ci-admin-token` value in `.env` before deploying anywhere. Production
+ClickHouse, Postgres and Redis are published on `127.0.0.1` only, and Redis requires `REDIS_PASSWORD`.
+With `APP_ENV=production` the API and scheduler refuse to start while any password is a repository placeholder
+(`change_me`, `ci-admin-token`) or too short. Production
 deployment (Caddy, TLS, backups) is covered in [docs/deploy.md](docs/deploy.md).
 
 ## What it holds
@@ -150,6 +152,9 @@ make lint      # ruff check
 make fmt       # ruff format
 make logs      # follow the containers
 make rebuild   # rebuild ClickHouse from silver
+# Dependencies are locked with hashes. After changing pyproject.toml:
+uv pip compile pyproject.toml --universal --generate-hashes -o requirements.lock
+uv pip compile pyproject.toml --extra dev --universal --generate-hashes -o requirements-dev.lock
 findata --help # ingest, load, compute-metrics, backfill-ownership, create-api-key …
 ```
 

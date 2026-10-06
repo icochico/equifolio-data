@@ -6,10 +6,19 @@ on:
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   edgar:
     uses: ./.github/workflows/_ingest-job.yml
     with:
       job: "ingest:edgar"
       needs_db: true
-    secrets: inherit
+    secrets:
+      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      TIINGO_API_KEY: ${{ secrets.TIINGO_API_KEY }}

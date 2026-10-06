@@ -10,12 +10,14 @@ x-app-env: &app-env
   CLICKHOUSE_USER: ${CLICKHOUSE_USER:-findata}
   CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-change_me}
   CLICKHOUSE_DB: ${CLICKHOUSE_DB:-findata}
-  REDIS_URL: redis://redis:6379/0
+  REDIS_URL: redis://:${REDIS_PASSWORD:-change_me}@redis:6379/0
   DATA_DIR: /app/data
 
 services:
   clickhouse:
-    image: clickhouse/clickhouse-server:24.8
+    # Current LTS. 24.8 left support in 2025; the jump was tested on a copy of
+    # the data volume (all tables, views and FINAL reads) before switching.
+    image: clickhouse/clickhouse-server:26.8.19.9
     restart: unless-stopped
     environment:
       # Creating an explicit user makes it reachable across the compose network
@@ -24,7 +26,7 @@ services:
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-findata}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-change_me}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
-    ports: ["8123:8123", "9000:9000"]
+    ports: ["127.0.0.1:8123:8123", "127.0.0.1:9000:9000"]
     volumes:
       - clickhouse_data:/var/lib/clickhouse
       - ./deploy/clickhouse/memory.xml:/etc/clickhouse-server/config.d/memory.xml:ro
@@ -43,13 +45,15 @@ services:
       retries: 5
 
   postgres:
-    image: postgres:16
+    image: postgres:16.15
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-findata}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
       POSTGRES_DB: ${POSTGRES_DB:-findata}
-    ports: ["5432:5432"]
+    # Published on this machine only. On a server nothing outside the Compose
+    # network may reach a database; the defaults here are public.
+    ports: ["127.0.0.1:5432:5432"]
     volumes: ["postgres_data:/var/lib/postgresql/data"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-findata}"]
@@ -58,11 +62,14 @@ services:
       retries: 5
 
   redis:
-    image: redis:7
+    image: redis:7.4.11
     restart: unless-stopped
-    ports: ["6379:6379"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-change_me}
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    ports: ["127.0.0.1:6379:6379"]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5

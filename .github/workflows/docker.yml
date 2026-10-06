@@ -8,11 +8,17 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   compose-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Write .env
         run: |
@@ -26,7 +32,8 @@ jobs:
           POSTGRES_PASSWORD=change_me
           POSTGRES_DB=findata
           DATABASE_URL=postgresql://findata:change_me@postgres:5432/findata
-          REDIS_URL=redis://redis:6379/0
+          REDIS_URL=redis://:change_me@redis:6379/0
+          REDIS_PASSWORD=change_me
           DATA_DIR=/app/data
           SEC_USER_AGENT=findata-ci ci@example.com
           ADMIN_TOKEN=ci-admin-token
@@ -56,6 +63,26 @@ jobs:
         env:
           ADMIN_TOKEN: ci-admin-token
         run: bash scripts/smoke.sh
+
+      - name: Build the release image
+        run: docker build -t ghcr.io/${{ github.repository }}:${{ github.sha }} .
+
+      - name: Scan the image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/${{ github.repository }}:${{ github.sha }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Push to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag ghcr.io/${{ github.repository }}:${{ github.sha }} ghcr.io/${{ github.repository }}:main
+          docker push --all-tags ghcr.io/${{ github.repository }}
 
       - name: Dump logs on failure
         if: failure()
