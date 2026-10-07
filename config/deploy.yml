@@ -9,7 +9,7 @@
 #   kamal setup -d dev
 #   kamal deploy -d dev --version=<git sha> --skip-push
 service: findata
-image: icochico/financial-data
+image: icochico/equifolio-data
 
 registry:
   server: ghcr.io

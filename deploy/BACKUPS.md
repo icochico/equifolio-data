@@ -8,12 +8,12 @@
 | Redis | Yes (locks, rate counters, cache) | none | — |
 
 Both scripts copy off the server with rclone, so the destination is any remote:
-`BACKUP_REMOTE=s3:fiscal-backups/prod/postgres` and `…/prod/lake` on AWS. Give
+`BACKUP_REMOTE=s3:equifolio-backups/prod/postgres` and `…/prod/lake` on AWS. Give
 the bucket versioning and a lifecycle rule (30 days for Postgres dumps).
 
 ```cron
-0  8 * * *  cd /opt/findata && BACKUP_REMOTE=s3:fiscal-backups/prod/lake     deploy/backup.sh backup
-15 8 * * *  cd /opt/findata && BACKUP_REMOTE=s3:fiscal-backups/prod/postgres deploy/pg_backup.sh backup
+0  8 * * *  cd /opt/findata && BACKUP_REMOTE=s3:equifolio-backups/prod/lake     deploy/backup.sh backup
+15 8 * * *  cd /opt/findata && BACKUP_REMOTE=s3:equifolio-backups/prod/postgres deploy/pg_backup.sh backup
 ```
 
 `pg_backup.sh` dumps in pg_dump's custom format and lists the archive before

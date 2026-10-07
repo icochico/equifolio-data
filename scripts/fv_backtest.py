@@ -1,7 +1,7 @@
 """Backtest the dashboard's fair value model against what the market did next.
 
 Builds the model's inputs as they could have been known at each quarter end,
-runs them through the model itself (`stock-comparison-api fv-batch`, the same
+runs them through the model itself (`equifolio-api fv-batch`, the same
 code the page runs), and scores the result on the following twelve months'
 return in excess of SPY.
 
@@ -12,7 +12,7 @@ return in excess of SPY.
 
 `track-record` prints what each verdict went on to deliver over three years,
 relative to the average stock on the same date — the constants
-`fair_value::track_record` in stock-comparison-api carries. Re-run it after any
+`fair_value::track_record` in equifolio-api carries. Re-run it after any
 model change.
 
 What "as could have been known" means here, and where it falls short:

@@ -4,7 +4,7 @@
 # rclone remote. ClickHouse is NOT backed up — rebuild it with `findata
 # rebuild-clickhouse` after a restore.
 #
-# Name the destination with BACKUP_REMOTE (e.g. s3:fiscal-backups/prod/lake),
+# Name the destination with BACKUP_REMOTE (e.g. s3:equifolio-backups/prod/lake),
 # or with R2_BUCKET as before.
 #
 # One-time setup on the VPS:

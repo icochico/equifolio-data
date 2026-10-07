@@ -27,9 +27,9 @@ if ! docker info >/dev/null 2>&1; then
   exit 0
 fi
 
-before=$(docker image inspect finacial-data-scheduler --format '{{.Id}}' 2>/dev/null || echo none)
+before=$(docker image inspect equifolio-data-scheduler --format '{{.Id}}' 2>/dev/null || echo none)
 docker compose build scheduler
-after=$(docker image inspect finacial-data-scheduler --format '{{.Id}}' 2>/dev/null || echo none)
+after=$(docker image inspect equifolio-data-scheduler --format '{{.Id}}' 2>/dev/null || echo none)
 
 if [ "$before" = "$after" ]; then
   echo "image unchanged ($after); ensuring the container is up"

@@ -6,7 +6,7 @@ GOOD = {
     "CLICKHOUSE_PASSWORD": "y" * 24,
     "REDIS_PASSWORD": "z" * 24,
     "ADMIN_TOKEN": "t" * 40,
-    "SEC_USER_AGENT": "Fiscal ops ops@fiscal.ai",
+    "SEC_USER_AGENT": "Equifolio ops ops@equifolio.ai",
 }
 
 

@@ -3,13 +3,13 @@
 # rebuilt — API keys, plans, the symbol master and the CUSIP map — so it is
 # dumped in full every night and copied off the server.
 #
-#   BACKUP_REMOTE   any rclone remote and path, e.g. s3:fiscal-backups/prod/postgres
+#   BACKUP_REMOTE   any rclone remote and path, e.g. s3:equifolio-backups/prod/postgres
 #   BACKUP_DIR      local staging directory (default ./backups/postgres)
 #   KEEP_DAYS       local dumps to keep (default 7); the remote keeps what its
 #                   bucket lifecycle rule says
 #
 # Host cron, after the 07:00 load:
-#   15 8 * * *  cd /opt/findata && BACKUP_REMOTE=s3:fiscal-backups/prod/postgres deploy/pg_backup.sh backup
+#   15 8 * * *  cd /opt/findata && BACKUP_REMOTE=s3:equifolio-backups/prod/postgres deploy/pg_backup.sh backup
 #
 # Usage: pg_backup.sh backup | restore <dump-file> | verify <dump-file>
 set -euo pipefail

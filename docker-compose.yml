@@ -1,3 +1,5 @@
+name: equifolio-data
+
 # Full stack for a single small VPS. `docker compose up -d` brings up the serving
 # DBs, applies migrations once, then starts the API + scheduler (which runs jobs
 # on their UTC schedule). Host-specific connection settings are overridden here so

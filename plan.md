@@ -57,7 +57,7 @@ EDGAR `companyfacts` is **raw XBRL**: thousands of us-gaap tags, the same econom
 concept expressed under different tags across companies and years, plus custom
 extension tags and dimensional (segment) facts. Storing the raw facts (the
 `fundamentals` table) is correct as the point-in-time source of truth — but
-**almost no consumer can use it directly.** The stock-comparison-api (our first
+**almost no consumer can use it directly.** The equifolio-api (our first
 customer) reads *standardized statements* and *derived metrics*, not raw tags. So
 add a **gold tier** (silver → gold, materialised into ClickHouse):
 
@@ -87,7 +87,7 @@ forbids redistributing.* So v1 **cannot serve forward data**; the dashboard keep
 sourcing it externally until a licensed estimates feed is purchased. Leave a
 `forward_estimates` dataset shape reserved so it can drop in later.
 
-**First customer / consumption map.** The stock-comparison-api will migrate these
+**First customer / consumption map.** The equifolio-api will migrate these
 off Yahoo/FMP onto this platform: EOD prices, standardized statements, derived
 ratios/metrics, shares outstanding, dividends/splits, 13F, short interest. It will
 **keep sourcing externally**: forward estimates, analyst price targets, peers
