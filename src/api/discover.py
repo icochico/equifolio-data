@@ -211,15 +211,6 @@ def deals(days: int, min_cap: float, limit: int) -> tuple[str, dict]:
     return sql, {"days": days, "min_cap": min_cap, "lim": limit}
 
 
-#: Metrics where an exact zero means "not reported", not zero. Debt / equity
-#: is 0 for a period whose filing tagged one debt line and not the other:
-#: Baxter's latest 10-Q carries short-term borrowings of 0 and no long-term
-#: line, so $9.5B of debt reads as none. (IFRS filers such as BCE read 0 for
-#: the same reason until their borrowings were mapped.) Treated as unknown,
-#: such a company cannot pass a low-leverage screen; a genuinely debt-free
-#: company shows no value instead.
-ZERO_IS_MISSING = {"debt_to_equity"}
-
 #: A company whose market cap has not been recomputed for this long has
 #: stopped filing (delisted, acquired); its last metrics are history, not a
 #: screen result.
@@ -251,9 +242,7 @@ def screen(filters: list[tuple[str, str, float]], columns: list[str], order_by: 
     pivot = []
     for i, m in enumerate(metrics):
         params[f"m{i}"] = m
-        latest = f"argMaxIf(value, dt, metric = {{m{i}:String}})"
-        pivot.append(f"nullIf({latest}, 0) AS c{i}" if m in ZERO_IS_MISSING
-                     else f"{latest} AS c{i}")
+        pivot.append(f"argMaxIf(value, dt, metric = {{m{i}:String}}) AS c{i}")
     conds = [f"{col['market_cap']} >= {{min_cap:Float64}}"]
     for j, (m, op, val) in enumerate(filters):
         params[f"v{j}"] = val

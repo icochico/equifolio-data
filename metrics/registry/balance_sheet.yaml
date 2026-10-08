@@ -35,7 +35,11 @@
   period_types: [quarterly, annual]
   ttm_default: false
   definition: "Total debt minus cash and short-term investments."
-  formula: "total_debt - cash_and_equivalents - short_term_investments"
+  # A filer with no short-term investments line has none to subtract. As a
+  # bare term it made the whole figure NULL, so 5,751 of 7,106 companies had
+  # no net debt for over a year and readers served an old one as current:
+  # Baxter's "latest" net debt was from March 2016.
+  formula: "total_debt - cash_and_equivalents - coalesce(short_term_investments, 0)"
   inputs: [{metric: total_debt}, {fact: cash_and_equivalents}, {fact: short_term_investments}]
   pit: "Period-end, as-of filing."
   edge_cases: "Can be negative (net cash) — that is valid, not an error."

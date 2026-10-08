@@ -44,6 +44,52 @@ def _in_clause(symbols) -> str:
     return " WHERE symbol IN (" + ", ".join(f"'{s}'" for s in symbols) + ")"
 
 
+#: How old a long-term debt figure may be and still stand in for a period
+#: that did not report one: two quarters, or one year for annual rows.
+CARRY_DEBT_DAYS = {"quarterly": 200, "annual": 400}
+
+
+def _carried_debt_sql(symbols=None, period_type: str | None = None) -> str:
+    """Long-term debt rows for periods that reported current debt but no
+    long-term line, carried from the most recent earlier (or same-day) figure.
+
+    Some filers tag long-term debt only in the 10-K. Baxter's 10-Qs carry
+    short-term borrowings of 0 and no long-term line at all, so its $9.5B of
+    debt read as none for every quarter: debt / equity 0, net debt negative.
+    A balance-sheet figure is an instant, so the year-end one still describes
+    the company a quarter later far better than nothing does.
+
+    Deliberately narrow:
+      - only the long-term side is carried. Current maturities do get repaid
+        and drop off a balance sheet; carrying them would invent debt.
+      - only for a period whose filing reported a current-debt line: one that
+        reported no debt lines at all stays unknown rather than inferred.
+      - only from a figure at most CARRY_DEBT_DAYS old.
+    Rows come out shaped like financials_std (symbol, period_end, period_type,
+    field, value, filed, first_filed), stamped with the period's own filing
+    dates so point-in-time reads see them exactly when the period appeared.
+    """
+    syms = ("AND symbol IN (" + ", ".join(f"'{s}'" for s in symbols) + ")") if symbols else ""
+    ptype = f"AND period_type = '{period_type}'" if period_type else ""
+    return (
+        "SELECT c.symbol AS symbol, c.period_end AS period_end, c.period_type AS period_type, "
+        "'debt_noncurrent' AS field, n.v AS value, c.filed AS filed, c.first_filed AS first_filed\n"
+        "FROM (SELECT symbol, period_end, period_type, max(filed) AS filed, "
+        "             min(first_filed) AS first_filed FROM financials_std\n"
+        f"      WHERE field = 'debt_current' {syms} {ptype}\n"
+        "      GROUP BY symbol, period_end, period_type) AS c\n"
+        "LEFT ANTI JOIN (SELECT DISTINCT symbol, period_end, period_type FROM financials_std\n"
+        f"      WHERE field = 'debt_noncurrent' {syms}) AS have\n"
+        "  ON have.symbol = c.symbol AND have.period_end = c.period_end "
+        "AND have.period_type = c.period_type\n"
+        "ASOF JOIN (SELECT symbol, period_end, argMax(value, filed) AS v FROM financials_std\n"
+        f"      WHERE field = 'debt_noncurrent' {syms} GROUP BY symbol, period_end) AS n\n"
+        "  ON n.symbol = c.symbol AND c.period_end >= n.period_end\n"
+        "WHERE dateDiff('day', n.period_end, c.period_end) <= "
+        f"if(c.period_type = 'annual', {CARRY_DEBT_DAYS['annual']}, {CARRY_DEBT_DAYS['quarterly']})"
+    )
+
+
 def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
     facts = list(reg.facts)
     # anyIfOrNull, NOT anyIf: with no matching row anyIf returns the type default
@@ -55,7 +101,12 @@ def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
         "SELECT symbol, period_end, period_type,\n" + cols + "\n"
         "FROM (\n"
         "    SELECT symbol, period_end, period_type, field, argMax(value, filed) AS v\n"
-        f"    FROM financials_std{_in_clause(symbols)}\n"
+        # Filed facts plus long-term debt carried into periods that left it
+        # out (see _carried_debt_sql).
+        "    FROM (SELECT symbol, period_end, period_type, field, value, filed\n"
+        f"          FROM financials_std{_in_clause(symbols)}\n"
+        "          UNION ALL SELECT symbol, period_end, period_type, field, value, filed\n"
+        f"          FROM ({_carried_debt_sql(symbols)}))\n"
         "    GROUP BY symbol, period_end, period_type, field\n"
         ")\n"
         "GROUP BY symbol, period_end, period_type\n"
@@ -286,7 +337,10 @@ def _quarterly_snapshot_sql() -> str:
         # the same fact in current units and must match the price's basis.
         "        SELECT symbol, period_end, field, argMax(value, filed) AS v, "
         "min(first_filed) AS field_filed\n"
-        "        FROM financials_std WHERE period_type = 'quarterly'\n"
+        "        FROM (SELECT symbol, period_end, field, value, filed, first_filed\n"
+        "              FROM financials_std WHERE period_type = 'quarterly'\n"
+        "              UNION ALL SELECT symbol, period_end, field, value, filed, first_filed\n"
+        f"              FROM ({_carried_debt_sql(period_type='quarterly')}))\n"
         "        GROUP BY symbol, period_end, field\n"
         "    )\n"
         "    GROUP BY symbol, period_end\n"

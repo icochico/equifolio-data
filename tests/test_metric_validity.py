@@ -41,3 +41,27 @@ def test_returns_need_a_positive_base():
     for mid in ("roe", "roa", "roce", "roic"):
         sql = E.EXECUTORS[mid]()
         assert ") > 0, (" in sql and "* 100, nan)" in sql
+
+
+def test_long_term_debt_is_carried_only_into_periods_that_reported_current_debt():
+    """Baxter's 10-Qs tag short-term borrowings and no long-term line; its
+    year-end long-term debt stands in, never older than two quarters."""
+    sql = compute._carried_debt_sql(["BAX"])
+    assert "WHERE field = 'debt_current'" in sql          # the period reported debt
+    assert "LEFT ANTI JOIN" in sql                         # ...and no long-term line
+    assert "'debt_noncurrent' AS field" in sql             # only long-term is carried
+    assert "c.period_end >= n.period_end" in sql           # from an earlier or same-day figure
+    assert "if(c.period_type = 'annual', 400, 200)" in sql
+    assert "symbol IN ('BAX')" in sql
+
+
+def test_both_pivots_read_the_carried_debt():
+    reg = R.load()
+    assert "debt_noncurrent' AS field" in compute._facts_wide_sql(reg, ["BAX"])
+    assert "debt_noncurrent' AS field" in compute._quarterly_snapshot_sql()
+
+
+def test_net_debt_survives_a_missing_short_term_investments_line():
+    import compile_sql as CS
+    sql = CS.inline("net_debt", R.load())
+    assert "coalesce(f.short_term_investments, 0)" in sql

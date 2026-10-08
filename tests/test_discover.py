@@ -82,8 +82,8 @@ def test_screen_keeps_one_current_listing_and_binds_every_value():
     assert params["v0"] == 15.0 and params["sector"] == "Technology"
     # No metric id or threshold is spliced into the SQL text.
     assert "'roe'" not in sql and "15.0" not in sql
-    # Zero debt / equity means unreported.
-    assert "nullIf(argMaxIf(value, dt, metric = {m1:String}), 0) AS c1" in sql
+    # A zero debt / equity is a real zero now that debt gaps are filled at source.
+    assert "argMaxIf(value, dt, metric = {m1:String}) AS c1" in sql and "nullIf" not in sql
     assert "ORDER BY v.c0 DESC NULLS LAST" in sql
 
 
