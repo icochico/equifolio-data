@@ -1,6 +1,14 @@
-# findata
+# equifolio-data
 
-A financial data platform built mostly from public SEC filings. It fetches EDGAR data on a
+The data platform behind **Equifolio.ai**. The code, CLI and services call it `findata`.
+
+| Repository | What it is |
+|---|---|
+| [equifolio-dashboard](https://github.com/icochico/equifolio-dashboard) | The web app, on port 3000 |
+| [equifolio-api](https://github.com/icochico/equifolio-api) | The API the app calls, which reads this platform first, on port 3001 |
+| **equifolio-data** (this one) | This platform: its HTTP API (port `API_HOST_PORT`, 8010 in local development) and the scheduler |
+
+It is a financial data platform built mostly from public SEC filings. It fetches EDGAR data on a
 schedule, keeps every document as received, standardises it, and serves statements, ratios,
 ownership, insider trading, fund holdings, events and prices through a keyed HTTP API.
 
