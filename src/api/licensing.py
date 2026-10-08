@@ -128,6 +128,24 @@ def servable_eod_sources(plan) -> list[str] | None:
     return None if getattr(plan, "internal", False) else redistributable_sources()
 
 
+#: Metric categories computed from vendor end-of-day bars rather than filings:
+#: returns, moving averages, 52-week range, volatility, RSI and volume
+#: (`metrics/engine/price_executors.py`). A derived value carries its input's
+#: licence, so these are withheld from customer keys whatever price feed the
+#: valuation metrics use.
+VENDOR_METRIC_CATEGORIES = {"market"}
+
+
+def metric_is_servable(plan, metric: str) -> bool:
+    """Whether `plan` may read `metric`."""
+    from src.api import catalog
+
+    if getattr(plan, "internal", False):
+        return True
+    meta = catalog.catalog().get(metric)
+    return not (meta and meta["category"] in VENDOR_METRIC_CATEGORIES)
+
+
 def price_data_is_redistributable() -> bool:
     """Whether price-derived metrics may be served to a customer.
 

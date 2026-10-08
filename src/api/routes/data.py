@@ -37,9 +37,13 @@ def _cached(parts: list, producer):
     return result
 
 
-def _require_metric(metric: str) -> None:
+def _require_metric(metric: str, plan: auth.Plan | None = None) -> None:
     if metric not in catalog.metric_ids():
         raise HTTPException(400, f"unknown metric '{metric}'")
+    if plan is not None and not licensing.metric_is_servable(plan, metric):
+        raise HTTPException(
+            403, f"'{metric}' is computed from vendor prices licensed for internal use "
+                 "only and is not available on this plan")
 
 
 def _parse_filters(exprs: list[str]) -> list[tuple[str, str, float]]:
@@ -68,7 +72,7 @@ def catalog_route(category: str | None = None, plan: auth.Plan = Depends(require
 def rank(metric: str, desc: bool = True, limit: int = Query(50, le=500),
          offset: int = Query(0, ge=0),
          plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
-    _require_metric(metric)
+    _require_metric(metric, plan)
 
     def producer():
         sql, params = queries.rank(metric, limit, offset, desc)
@@ -89,9 +93,9 @@ def screen(filter: list[str] = Query(default=[]), order_by: str | None = None,
     if not filters:
         raise HTTPException(400, "at least one filter is required, e.g. filter=roe:gte:15")
     for m, _, _ in filters:
-        _require_metric(m)
+        _require_metric(m, plan)
     if order_by:
-        _require_metric(order_by)
+        _require_metric(order_by, plan)
 
     def producer():
         sql, params, metrics = queries.screen(filters, order_by, desc, limit, offset)
@@ -113,7 +117,7 @@ def compare(symbols: str, metrics: str, plan: auth.Plan = Depends(require_plan),
     if len(syms) > 50 or len(mets) > 50:
         raise HTTPException(400, "max 50 symbols and 50 metrics per request")
     for m in mets:
-        _require_metric(m)
+        _require_metric(m, plan)
 
     def producer():
         sql, params = queries.compare(syms, mets)
@@ -133,7 +137,7 @@ def explain(symbol: str, metric: str, plan: auth.Plan = Depends(require_plan),
     """Trace a metric value back to the filing it came from: the formula, the
     standardized facts that fed it, each fact's source us-gaap tag, the period it
     covers, and when it was filed with the SEC."""
-    _require_metric(metric)
+    _require_metric(metric, plan)
     from src.api import lineage
 
     sql, params = queries.latest_metric_value(symbol, metric)
@@ -165,6 +169,10 @@ def metric_series(symbol: str, metric: str, period: str | None = None,
     """
     if period is not None and period not in _PERIOD_TYPES:
         raise HTTPException(400, f"unknown period '{period}'")
+    if not licensing.metric_is_servable(plan, metric):
+        raise HTTPException(
+            403, f"'{metric}' is computed from vendor prices licensed for internal use "
+                 "only and is not available on this plan")
     # The daily grid is price-derived (P/E, market cap, EV/EBITDA). A derived
     # value does not launder its input's licence, so it is withheld from
     # customer keys while the configured price feed forbids redistribution.

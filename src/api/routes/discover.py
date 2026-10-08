@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from src.api import auth
+from src.api import auth, licensing
 from src.api import discover as dq
 from src.api.deps import get_client, require_plan
 from src.api.routes.data import _cached, _rows
@@ -359,3 +359,100 @@ def recent_releases(days: int = Query(7, ge=1, le=90), min_cap: float = Query(0,
         return {"days": days, "source": SOURCE + " Form 8-K / 10-Q / 10-K", "releases": out}
 
     return _cached(["discover-releases", days, min_cap, limit], producer)
+
+
+# ------------------------------------------------------------------ screener
+
+#: Discovery is resellable for every plan, so a screen never uses the metrics
+#: computed from vendor prices (`licensing.VENDOR_METRIC_CATEGORIES`), not
+#: even for the internal key.
+VENDOR_CATEGORIES = licensing.VENDOR_METRIC_CATEGORIES
+
+
+def _screenable() -> dict[str, dict]:
+    from src.api import catalog
+
+    return {k: m for k, m in catalog.catalog().items()
+            if m["category"] not in VENDOR_CATEGORIES}
+
+class ScreenMetric(BaseModel):
+    id: str
+    name: str
+    unit: str
+    category: str
+
+
+class ScreenRow(BaseModel):
+    symbol: str
+    name: str
+    sector: str = ""
+    #: Latest value per metric id; null where the company reports none.
+    values: dict[str, float | None]
+
+
+class ScreenResponse(BaseModel):
+    filters: list[str]
+    order_by: str
+    desc: bool
+    #: Companies passing, before `limit`.
+    total: int
+    metrics: list[ScreenMetric]
+    source: str
+    results: list[ScreenRow]
+
+
+@router.get("/screen", response_model=ScreenResponse)
+def screen(filter: list[str] = Query(default=[]), order_by: str | None = None,
+           desc: bool = True, columns: str = "", min_cap: float = Query(0, ge=0),
+           sector: str | None = None, limit: int = Query(50, ge=1, le=500),
+           offset: int = Query(0, ge=0),
+           plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Companies passing every `metric:op:value` filter, one row per company,
+    current filers only. Every metric is computed from SEC filings."""
+    from src.api.routes.data import _parse_filters
+
+    filters = _parse_filters(filter)
+    if not filters:
+        raise HTTPException(400, "at least one filter is required, e.g. filter=roe:gte:15")
+    cols = [c.strip() for c in columns.split(",") if c.strip()]
+    order = order_by or filters[0][0]
+    known = _screenable()
+    for m in [f[0] for f in filters] + cols + [order]:
+        if m not in known:
+            raise HTTPException(400, f"unknown or non-screenable metric '{m}'")
+    if len(cols) > 12:
+        raise HTTPException(400, "at most 12 columns")
+
+    def producer():
+        sql, params, metrics = dq.screen(filters, cols, order, desc, min_cap, sector or None,
+                                         limit, offset)
+        rows = _rows(client, sql, params)
+        results = [{"symbol": r[0], "name": r[1], "sector": r[2],
+                    "values": dict(zip(metrics, r[4:], strict=True))} for r in rows]
+        meta = [{"id": m, "name": known[m]["name"], "unit": known[m]["unit"],
+                 "category": known[m]["category"]} for m in metrics]
+        return {"filters": filter, "order_by": order, "desc": desc,
+                "total": rows[0][3] if rows else 0, "metrics": meta,
+                "source": SOURCE + " 10-K / 10-Q", "results": results}
+
+    return _cached(["discover-screen", tuple(filter), order, desc, tuple(cols), min_cap,
+                    sector or "", limit, offset], producer)
+
+
+class ScreenOptions(BaseModel):
+    metrics: list[ScreenMetric]
+    #: Sector names with the number of companies in each.
+    sectors: list[tuple[str, int]]
+
+
+@router.get("/screen-options", response_model=ScreenOptions)
+def screen_options(plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """What a screen can filter on: every filing-based metric, and the sectors."""
+    def producer():
+        metrics = sorted(({"id": m["id"], "name": m["name"], "unit": m["unit"],
+                           "category": m["category"]} for m in _screenable().values()),
+                         key=lambda m: (m["category"], m["name"]))
+        secs = [(s, n) for s, n in _rows(client, *dq.sectors()) if s != "Unknown"]
+        return {"metrics": metrics, "sectors": secs}
+
+    return _cached(["discover-screen-options"], producer)

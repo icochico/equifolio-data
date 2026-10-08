@@ -72,3 +72,28 @@ def test_filing_url():
     assert dq.filing_url(1841666, "0001841666-26-000058") == (
         "https://www.sec.gov/Archives/edgar/data/1841666/000184166626000058/"
         "0001841666-26-000058-index.htm")
+
+
+def test_screen_keeps_one_current_listing_and_binds_every_value():
+    sql, params, metrics = dq.screen([("roe", "gte", 15.0), ("debt_to_equity", "lte", 1.0)],
+                                     ["fcf_yield"], "roe", True, 1e10, "Technology", 20, 0)
+    assert metrics == ["roe", "debt_to_equity", "fcf_yield", "market_cap"]
+    assert "SELECT symbol FROM listing" in sql and "SELECT symbol FROM fresh" in sql
+    assert params["v0"] == 15.0 and params["sector"] == "Technology"
+    # No metric id or threshold is spliced into the SQL text.
+    assert "'roe'" not in sql and "15.0" not in sql
+    # Zero debt / equity means unreported.
+    assert "nullIf(argMaxIf(value, dt, metric = {m1:String}), 0) AS c1" in sql
+    assert "ORDER BY v.c0 DESC NULLS LAST" in sql
+
+
+def test_screens_never_use_metrics_computed_from_vendor_prices():
+    """Every metric the price executors compute (from vendor EOD bars) is in a
+    category the screener refuses, and nothing else is."""
+    from metrics.engine.price_executors import PRICE_EXECUTORS
+    from src.api import catalog
+    from src.api.routes.discover import VENDOR_CATEGORIES, _screenable
+
+    vendor = {k for k, m in catalog.catalog().items() if m["category"] in VENDOR_CATEGORIES}
+    assert vendor == set(PRICE_EXECUTORS)
+    assert not vendor & set(_screenable())

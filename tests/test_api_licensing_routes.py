@@ -119,3 +119,20 @@ def test_short_interest_is_served_to_an_internal_key_with_attribution(ch):
     assert r.status_code == 200
     assert r.json()["attribution"] == "Source: FINRA", (
         "FINRA's terms require they be named wherever the data appears")
+
+
+def test_vendor_price_metrics_are_refused_to_customer_plans():
+    """return_1y is computed from vendor EOD bars; a customer key may not rank,
+    screen, compare or read it, while a filing-based metric stays open."""
+    from src.api import licensing
+
+    class Customer:
+        internal = False
+
+    class Internal:
+        internal = True
+
+    assert not licensing.metric_is_servable(Customer(), "return_1y")
+    assert not licensing.metric_is_servable(Customer(), "rsi_14")
+    assert licensing.metric_is_servable(Customer(), "roe")
+    assert licensing.metric_is_servable(Internal(), "return_1y")

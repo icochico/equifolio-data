@@ -211,6 +211,78 @@ def deals(days: int, min_cap: float, limit: int) -> tuple[str, dict]:
     return sql, {"days": days, "min_cap": min_cap, "lim": limit}
 
 
+#: Metrics where an exact zero means "not reported", not zero. Debt / equity
+#: is 0 when no debt line was mapped from the filing: BCE, a heavily indebted
+#: 40-F filer, reads 0.0. Treated as unknown, such a company cannot pass a
+#: low-leverage screen; a genuinely debt-free company shows no value instead.
+ZERO_IS_MISSING = {"debt_to_equity"}
+
+#: A company whose market cap has not been recomputed for this long has
+#: stopped filing (delisted, acquired); its last metrics are history, not a
+#: screen result.
+STALE_DAYS = 120
+
+
+def screen(filters: list[tuple[str, str, float]], columns: list[str], order_by: str,
+           desc: bool, min_cap: float, sector: str | None, limit: int,
+           offset: int) -> tuple[str, dict, list[str]]:
+    """Companies whose latest metric values pass every filter, one row per
+    company under its primary listing.
+
+    `queries.screen` answers per ticker: a bank's preferreds pass a screen
+    beside its common stock, and a company that stopped filing in 2019 still
+    passes on its last numbers. This version restricts to primary listings
+    whose market cap is current. Metric ids are bound as parameters and
+    pivoted to positional columns, so no caller string becomes SQL; the
+    comparison operators come from `queries.SCREEN_OPS`.
+
+    Returns (sql, params, metric order); rows are (symbol, name, sector,
+    total, <one value per metric in that order>).
+    """
+    from src.api.queries import SCREEN_OPS
+
+    metrics = list(dict.fromkeys([m for m, _, _ in filters] + [order_by] + columns
+                                 + ["market_cap"]))
+    col = {m: f"c{i}" for i, m in enumerate(metrics)}
+    params: dict = {"min_cap": min_cap, "stale": STALE_DAYS, "lim": limit, "off": offset}
+    pivot = []
+    for i, m in enumerate(metrics):
+        params[f"m{i}"] = m
+        latest = f"argMaxIf(value, dt, metric = {{m{i}:String}})"
+        pivot.append(f"nullIf({latest}, 0) AS c{i}" if m in ZERO_IS_MISSING
+                     else f"{latest} AS c{i}")
+    conds = [f"{col['market_cap']} >= {{min_cap:Float64}}"]
+    for j, (m, op, val) in enumerate(filters):
+        params[f"v{j}"] = val
+        conds.append(f"{col[m]} {SCREEN_OPS[op]} {{v{j}:Float64}}")
+    if sector:
+        params["sector"] = sector
+        conds.append("l.sector = {sector:String}")
+    in_list = ", ".join(f"{{m{i}:String}}" for i in range(len(metrics)))
+    out_cols = ", ".join(f"v.{col[m]}" for m in metrics)
+    sql = _WITH + (
+        ", fresh AS (SELECT symbol FROM metric_values WHERE metric = 'market_cap' "
+        "      GROUP BY symbol HAVING max(dt) >= today() - {stale:UInt16}) "
+        f"SELECT l.symbol, l.name, l.sector, count() OVER () AS total, {out_cols} "
+        f"FROM (SELECT symbol, {', '.join(pivot)} FROM metric_values "
+        f"      WHERE metric IN ({in_list}) "
+        "        AND symbol IN (SELECT symbol FROM listing) "
+        "        AND symbol IN (SELECT symbol FROM fresh) "
+        "      GROUP BY symbol) AS v "
+        "INNER JOIN listing AS l ON l.symbol = v.symbol "
+        f"WHERE {' AND '.join(conds)} "
+        f"ORDER BY v.{col[order_by]} {'DESC' if desc else 'ASC'} NULLS LAST "
+        "LIMIT {lim:UInt32} OFFSET {off:UInt32}"
+    )
+    return sql, params, metrics
+
+
+def sectors() -> tuple[str, dict]:
+    """The sectors a screen can be limited to, with how many companies each holds."""
+    return (_WITH + "SELECT sector, count() FROM listing WHERE sector != '' "
+            "GROUP BY sector ORDER BY count() DESC"), {}
+
+
 def guidance_changes(days: int, limit: int) -> tuple[str, dict]:
     """Company guidance that states a prior range, newest first."""
     sql = _WITH + (
