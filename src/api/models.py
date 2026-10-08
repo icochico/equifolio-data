@@ -431,6 +431,8 @@ class EarningsDate(BaseModel):
     fiscal_period: str = ""
     #: For a projection: the release a year earlier it is carried forward from.
     basis_released: str = ""
+    #: Filing-based market cap (shares outstanding × SEC-derived price).
+    market_cap: float | None = None
 
 
 class EarningsCalendarResponse(BaseModel):

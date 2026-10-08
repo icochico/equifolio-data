@@ -1173,18 +1173,39 @@ def earnings_calendar(start: str, end: str, symbols: list[str] | None = None) ->
     A projection is served only from its filer's newest run, and only while its
     period is still unreported — once results for that quarter are filed, the
     release row replaces it.
+
+    Without a symbol list each company appears once, under its primary listing
+    (`discover` module): JPMorgan's release otherwise came back under JPM, its
+    preferreds and two ETNs. Asked for particular symbols, the calendar answers
+    under those symbols, so a holder of GOOG finds GOOG. Market cap is the
+    filing-based one.
     """
+    from src.api.discover import _WITH
+
     sym = "AND symbol IN {syms:Array(String)}" if symbols else ""
     psym = "AND p.symbol IN {syms:Array(String)}" if symbols else ""
-    sql = f"""
-SELECT e.symbol, e.d, e.session, e.status, e.period_end, e.fiscal_period, e.basis, c.name
+    if symbols:
+        head = ("SELECT e.symbol, e.d, e.session, e.status, e.period_end, e.fiscal_period, "
+                "e.basis, c.name, m.mc")
+        joins = ("LEFT JOIN (SELECT symbol, any(name) AS name FROM company_profiles FINAL "
+                 "GROUP BY symbol) AS c ON c.symbol = e.symbol "
+                 "LEFT JOIN mcap AS m ON m.symbol = e.symbol "
+                 "ORDER BY e.d, e.symbol")
+    else:
+        head = ("SELECT l.symbol, e.d, e.session, e.status, e.period_end, e.fiscal_period, "
+                "e.basis, l.name, m.mc")
+        joins = ("INNER JOIN listing AS l ON l.cik = e.cik "
+                 "LEFT JOIN mcap AS m ON m.symbol = l.symbol "
+                 "ORDER BY e.d, l.symbol LIMIT 1 BY l.symbol, e.period_end")
+    sql = f"""{_WITH}
+{head}
 FROM (
-    SELECT symbol, release_date AS d, session, 'reported' AS status, period_end,
+    SELECT symbol, cik, release_date AS d, session, 'reported' AS status, period_end,
            fiscal_period, toNullable(toDate('1970-01-01')) AS basis
     FROM earnings_releases FINAL
     WHERE release_date BETWEEN {{start:Date}} AND {{end:Date}} {sym}
     UNION ALL
-    SELECT p.symbol, p.expected_date, p.session, 'projected', p.period_end,
+    SELECT p.symbol, p.cik, p.expected_date, p.session, 'projected', p.period_end,
            p.fiscal_period, toNullable(p.basis_released)
     FROM earnings_projections AS p FINAL
     INNER JOIN (SELECT symbol, max(computed_at) AS run
@@ -1196,9 +1217,7 @@ FROM (
     WHERE p.expected_date BETWEEN {{start:Date}} AND {{end:Date}} {psym}
       AND p.period_end > r.last_p + 20
 ) AS e
-LEFT JOIN (SELECT symbol, any(name) AS name FROM company_profiles FINAL GROUP BY symbol) AS c
-    ON c.symbol = e.symbol
-ORDER BY e.d, e.symbol
+{joins}
 """
     params: dict = {"start": start, "end": end}
     if symbols:

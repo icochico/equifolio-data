@@ -1,0 +1,74 @@
+"""Discovery feeds: 8-K classification, guidance direction and query shapes."""
+from __future__ import annotations
+
+from src.api import discover as dq
+
+
+def test_items_are_split_and_classified():
+    items = ("Entry into a Material Definitive Agreement · Creation of a Direct Financial "
+             "Obligation or an Obligation under an Off-Balance Sheet Arrangement of a "
+             "Registrant · Financial Statements and Exhibits")
+    assert dq.split_items(items)[0] == "Entry into a Material Definitive Agreement"
+    assert dq.classify_items(items) == ["deal", "financing"]
+
+
+def test_a_leadership_item_with_semicolons_stays_one_item():
+    items = ("Departure of Directors or Certain Officers; Election of Directors; Appointment "
+             "of Certain Officers: Compensatory Arrangements of Certain Officers")
+    assert len(dq.split_items(items)) == 1
+    assert dq.classify_items(items) == ["leadership"]
+
+
+def test_boilerplate_alone_is_other_and_results_are_earnings():
+    assert dq.classify_items("Other Events · Financial Statements and Exhibits") == ["other"]
+    assert dq.classify_items("Regulation FD Disclosure") == ["other"]
+    assert dq.classify_items(
+        "Results of Operations and Financial Condition · Financial Statements and Exhibits"
+    ) == ["earnings"]
+
+
+def test_warning_signs_are_their_own_category():
+    assert "warning" in dq.classify_items(
+        "Notice of Delisting or Failure to Satisfy a Continued Listing Rule or Standard")
+    assert "warning" in dq.classify_items("Changes in Registrant's Certifying Accountant")
+
+
+def test_guidance_direction_compares_midpoints():
+    # Apogee FY27 revenue: $1.46–1.50B from $1.38–1.43B.
+    assert dq.guidance_direction(1.46e9, 1.50e9, 1.38e9, 1.43e9) == "raised"
+    assert dq.guidance_direction(90.0, 100.0, 95.0, 105.0) == "lowered"
+    assert dq.guidance_direction(100.0, 110.0, 100.0, 110.0) == "maintained"
+    # A point estimate against a range.
+    assert dq.guidance_direction(192e9, 192e9, 167e9, None) == "raised"
+    assert dq.guidance_direction(1.0, 2.0, None, None) == "maintained"
+
+
+def test_every_feed_maps_tickers_to_one_primary_listing():
+    for sql, _ in (dq.insider_buys(30, "officers", 1e9, 1, 0, "value", 10),
+                   dq.holder_flows("up", 0, 100, 10),
+                   dq.activist_stakes(30, "13D", 0, 10),
+                   dq.events(7, 0, 10), dq.deals(30, 0, 10),
+                   dq.guidance_changes(30, 10), dq.recent_releases(7, 0, 10)):
+        assert "listing AS (" in sql and "listing AS l" in sql
+
+
+def test_insider_filters_by_role():
+    officers, _ = dq.insider_buys(30, "officers", 0, 1, 0, "value", 10)
+    holders, _ = dq.insider_buys(30, "holders", 0, 1, 0, "value", 10)
+    everyone, _ = dq.insider_buys(30, "all", 0, 1, 0, "buyers", 10)
+    assert "NOT match(lower(i.insider_role)" in officers
+    assert "AND match(lower(i.insider_role)" in holders
+    assert "insider_role)" not in everyone.split("AS d")[0].split("i.price > 0")[1]
+    assert "ORDER BY buyers DESC" in everyone
+
+
+def test_holder_flows_exclude_new_listings_and_remaps():
+    sql, params = dq.holder_flows("down", 0, 150, 10)
+    assert "prev.n >= {min_holders:UInt32}" in sql and params["min_holders"] == 150
+    assert "cur.n >= 0.6 * prev.n" in sql and "ORDER BY d ASC" in sql
+
+
+def test_filing_url():
+    assert dq.filing_url(1841666, "0001841666-26-000058") == (
+        "https://www.sec.gov/Archives/edgar/data/1841666/000184166626000058/"
+        "0001841666-26-000058-index.htm")

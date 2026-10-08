@@ -613,8 +613,9 @@ def earnings_calendar(start: str = Query(..., alias="from"), end: str = Query(..
     return {"start": lo.isoformat(), "end": hi.isoformat(), "source": _EARNINGS_SOURCE,
             "dates": [{"symbol": s, "name": n or "", "date": str(d), "session": ses,
                        "status": st, "period_end": str(p), "fiscal_period": fp,
-                       "basis_released": "" if not b or str(b) == "1970-01-01" else str(b)}
-                      for s, d, ses, st, p, fp, b, n in rows]}
+                       "basis_released": "" if not b or str(b) == "1970-01-01" else str(b),
+                       "market_cap": mc or None}
+                      for s, d, ses, st, p, fp, b, n, mc in rows]}
 
 
 @router.get("/earnings-dates/{symbol}", response_model=models.EarningsDatesResponse)
