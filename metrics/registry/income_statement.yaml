@@ -25,6 +25,7 @@
   ttm_default: true
   definition: "Gross profit as a share of revenue."
   formula: "(gross_profit_calc / revenue) * 100"
+  valid_range: [-100, 100]
   inputs: [{metric: gross_profit_calc}, {fact: revenue}]
   pit: "As-of filing."
   edge_cases: "Null when revenue <= 0 or gross profit unavailable."
@@ -40,6 +41,7 @@
   ttm_default: true
   definition: "Operating income as a share of revenue."
   formula: "(operating_income / revenue) * 100"
+  valid_range: [-1000, 100]
   inputs: [{fact: operating_income}, {fact: revenue}]
   pit: "As-of filing."
   edge_cases: "Null when revenue <= 0."
@@ -70,6 +72,7 @@
   ttm_default: true
   definition: "EBIT as a share of revenue."
   formula: "(ebit / revenue) * 100"
+  valid_range: [-1000, 100]
   inputs: [{metric: ebit}, {fact: revenue}]
   pit: "As-of filing."
   edge_cases: "Null when revenue <= 0."
@@ -100,6 +103,7 @@
   ttm_default: true
   definition: "EBITDA as a share of revenue."
   formula: "(ebitda / revenue) * 100"
+  valid_range: [-1000, 100]
   inputs: [{metric: ebitda}, {fact: revenue}]
   pit: "As-of filing."
   edge_cases: "Null when revenue <= 0 or EBITDA unavailable."
@@ -115,6 +119,7 @@
   ttm_default: true
   definition: "Net income as a share of revenue."
   formula: "(net_income / revenue) * 100"
+  valid_range: [-1000, 1000]
   inputs: [{fact: net_income}, {fact: revenue}]
   pit: "As-of filing."
   edge_cases: "Null when revenue <= 0."

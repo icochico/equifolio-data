@@ -25,6 +25,7 @@
   ttm_default: true
   definition: "Free cash flow as a share of revenue."
   formula: "(free_cash_flow / revenue) * 100"
+  valid_range: [-1000, 100]
   inputs: [{metric: free_cash_flow}, {fact: revenue}]
   pit: "As-of filing."
   edge_cases: "Null when revenue <= 0."

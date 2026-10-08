@@ -269,6 +269,56 @@ def _component_sum(source: dict, comps: list[str], unit_key: str,
     return list(per_key.values())
 
 
+_IFRS_ST = "ShorttermBorrowings"
+_IFRS_CPLT = "CurrentPortionOfLongtermBorrowings"
+_IFRS_CURRENT = {"CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings", _IFRS_ST, _IFRS_CPLT}
+_IFRS_NONCURRENT = {"NoncurrentPortionOfNoncurrentBorrowings", "LongtermBorrowings"}
+
+
+def _same_figure(a: float, b: float) -> bool:
+    return abs(a - b) <= 0.005 * max(abs(a), abs(b))
+
+
+def _reconcile_ifrs_debt(best: dict[tuple, dict], raw: list[dict]) -> None:
+    """Make IFRS current + non-current debt add up to what the filer owes.
+
+    IFRS filers tag borrowings less uniformly than US filers, and two shapes
+    would otherwise miscount:
+
+    - Current debt split in two. Without the combined balance-sheet line, a
+      filer reports short-term borrowings and the current portion of long-term
+      debt separately (Eni: 4.93B + 3.43B; Telus: 0.92B + 3.10B), and the tag
+      ranking would keep only one. They are added, from the same filing,
+      unless they are the same figure filed twice (Novo Nordisk: 12.02B under
+      both, which is its whole current debt).
+    - One total filed as both current and non-current. Cenovus tags 11.03B as
+      current borrowings AND as long-term borrowings, reports zero short-term
+      debt and zero current portion, and states 11.0B of total borrowings;
+      summing doubled its debt. Where the two lines carry the same figure, the
+      current one is dropped.
+
+    US-GAAP rows are never touched: only rows whose winning tag is an IFRS
+    borrowings concept.
+    """
+    split: dict[tuple, dict] = {}
+    for r in raw:
+        if r["field"] == "debt_current" and r["tag"] in (_IFRS_ST, _IFRS_CPLT):
+            split[(r["period_end"], r["period_type"], r["filed"], r["tag"])] = r
+    for key in [k for k in best if k[0] == "debt_current"]:
+        _, end, ptype = key
+        cur = best[key]
+        if cur["tag"] in (_IFRS_ST, _IFRS_CPLT):
+            st = split.get((end, ptype, cur["filed"], _IFRS_ST))
+            cp = split.get((end, ptype, cur["filed"], _IFRS_CPLT))
+            if st and cp and not _same_figure(st["value"], cp["value"]):
+                best[key] = cur = {**cur, "value": st["value"] + cp["value"],
+                                   "tag": f"{_IFRS_ST}+{_IFRS_CPLT}"}
+        nc = best.get(("debt_noncurrent", end, ptype))
+        if (nc and cur["value"] and cur["tag"].split("+")[0] in _IFRS_CURRENT
+                and nc["tag"] in _IFRS_NONCURRENT and _same_figure(cur["value"], nc["value"])):
+            del best[key]
+
+
 def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> list[dict]:
     gmap = gmap or load_map()
     cik = cf.get("cik", 0)
@@ -441,6 +491,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     best: dict[tuple, dict] = {}
     for r in sorted(raw, key=lambda x: (x["filed"], _rank(x))):
         best[(r["field"], r["period_end"], r["period_type"])] = r
+    _reconcile_ifrs_debt(best, raw)
 
     # Derived values go in last and only where nothing was reported, so a real
     # tag always wins regardless of which was filed later — and only for fields

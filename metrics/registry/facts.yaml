@@ -7,9 +7,9 @@
 # private issuers. Only elements verified to occur in our own 669 IFRS filers are
 # listed. Where IFRS offers a group total and a parent-attributable figure (net
 # income, equity), the parent figure leads, because that is what the US tag
-# means. Debt is deliberately NOT mapped: IFRS `LongtermBorrowings` can include
-# the current portion that `CurrentBorrowingsAndCurrentPortion...` also counts,
-# and a double-counted debt line flows straight into net debt and EV.
+# means. Debt is mapped with a reconciliation in normalize.py
+# (`_reconcile_ifrs_debt`): one figure is sometimes filed under two debt
+# concepts, and a double-counted debt line flows straight into net debt and EV.
 - id: revenue
   name: Revenue
   statement: income
@@ -353,6 +353,12 @@
   unit: currency
   xbrl: [DebtCurrent, LongTermDebtCurrent, ShortTermBorrowings, LoansPayableCurrent,
          NotesPayableCurrent, OtherShortTermBorrowings, ShortTermBankLoansAndNotesPayable]
+  # IFRS: the balance-sheet line first. A filer that splits it into short-term
+  # borrowings and the current portion of long-term debt (Eni, Telus) has the
+  # two added by `_reconcile_ifrs_debt`, unless they are the same figure filed
+  # twice (Novo Nordisk: 12.02B under both).
+  ifrs: [CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings, ShorttermBorrowings,
+         CurrentPortionOfLongtermBorrowings]
   sign: as_reported
 
 - id: debt_noncurrent
@@ -374,7 +380,12 @@
   # and total debt (current + non-current) counted the current portion twice:
   # NVIDIA $34.4B against a filed $33.4B. When the filer tags the non-current
   # figure itself, that wins; the value rule decides among the rest.
-  prefer: [LongTermDebtNoncurrent]
+  prefer: [LongTermDebtNoncurrent, NoncurrentPortionOfNoncurrentBorrowings]
+  # IFRS: `LongtermBorrowings` is the non-current line on 21 of the 22 large
+  # IFRS filers checked (BP, Shell, Toyota, SAP, Vodafone...): it plus the
+  # current line equals the filer's own `Borrowings` total. BCE, which files no
+  # total, carried no debt at all without it.
+  ifrs: [NoncurrentPortionOfNoncurrentBorrowings, LongtermBorrowings]
   sign: as_reported
 
 - id: debt_total
@@ -389,6 +400,8 @@
   xbrl: [DebtInstrumentCarryingAmount, DebtAndCapitalLeaseObligations,
          DebtLongtermAndShorttermCombinedAmount]
   select: max
+  # The IFRS total of all borrowings, current and non-current.
+  ifrs: [Borrowings]
   sign: as_reported
 
 - id: ppe_net

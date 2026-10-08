@@ -202,7 +202,7 @@ def rank(metric: str, limit: int = 50, offset: int = 0, desc: bool = True) -> tu
     order = "DESC" if desc else "ASC"
     sql = (
         "SELECT symbol, argMax(value, dt) AS v FROM metric_values "
-        "WHERE metric = {metric:String} GROUP BY symbol HAVING v IS NOT NULL "
+        "WHERE metric = {metric:String} GROUP BY symbol HAVING isFinite(v) "
         f"ORDER BY v {order} LIMIT {{lim:UInt32}} OFFSET {{off:UInt32}}"
     )
     return sql, {"metric": metric, "lim": limit, "off": offset}
@@ -866,7 +866,7 @@ def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
         "             argMaxIf(value, dt, period_type = 'annual')) AS gm "
         "    FROM (SELECT symbol, dt, period_type, value, "
         "                 row_number() OVER (PARTITION BY symbol, period_type ORDER BY dt DESC) AS rn "
-        "          FROM metric_values WHERE metric = 'gross_margin') "
+        "          FROM metric_values WHERE metric = 'gross_margin' AND isFinite(value)) "
         "    GROUP BY symbol"
         "), my_gm AS (SELECT gm FROM gms WHERE symbol = {symbol:String}) "
         # One row per ISSUER, not per ticker.

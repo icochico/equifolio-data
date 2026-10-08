@@ -389,12 +389,13 @@ def test_ifrs_balance_sheet_and_cash_flow_are_read():
     assert got["operating_cash_flow"] == 42_863_000_000
 
 
-def test_ifrs_debt_is_not_mapped_to_avoid_double_counting():
-    """`LongtermBorrowings` can include the current portion that the current
-    borrowings line also counts; unmapped is honest, double-counted is wrong."""
+def test_ifrs_long_term_borrowings_alone_is_long_term_debt():
+    """IFRS debt is mapped now; the double-count it was once left out for is
+    handled by `_reconcile_ifrs_debt` (tests at the end of this file)."""
     cf = {"cik": 1, "facts": {"ifrs-full": {"LongtermBorrowings": {"units": {"USD": [
         {"end": "2025-12-31", "fp": "FY", "form": "20-F", "filed": "2026-03-12", "val": 1}]}}}}}
-    assert [r for r in norm.standardize_company(cf) if r["field"].startswith("debt_")] == []
+    rows = [r for r in norm.standardize_company(cf) if r["field"].startswith("debt_")]
+    assert [(r["field"], r["value"]) for r in rows] == [("debt_noncurrent", 1)]
 
 
 # --- cumulative cash-flow series -> discrete quarters ------------------------
@@ -819,3 +820,52 @@ def test_the_fourth_quarter_eps_is_the_year_less_three_when_net_income_agrees():
     assert got["value"] == 2.02 and got["arithmetic"] and got["first_filed"] == "2026-06-05"
     # A year's EPS the quarter's own earnings cannot produce is refused.
     assert q4(7.35) is None
+
+
+# ---- IFRS debt -----------------------------------------------------------
+
+def _ifrs_cf(tags: dict[str, float], end: str = "2025-12-31") -> dict:
+    """A one-period 40-F companyfacts with the given ifrs-full balance values."""
+    def pt(v):
+        return {"end": end, "val": v, "fy": 2025, "fp": "FY", "form": "40-F",
+                "filed": "2026-03-01"}
+    return {"cik": 1, "facts": {"ifrs-full": {
+        t: {"units": {"USD": [pt(v)]}} for t, v in tags.items()}}}
+
+
+def _debt(rows: list[dict]) -> dict[str, tuple[float, str]]:
+    return {r["field"]: (r["value"], r["tag"]) for r in rows
+            if r["field"] in ("debt_current", "debt_noncurrent", "debt_total")}
+
+
+def test_ifrs_current_and_long_term_borrowings_map_to_debt():
+    """BCE files no total: its current and long-term lines are its debt."""
+    from src.transform import normalize
+    rows = normalize.standardize_company(_ifrs_cf({
+        "CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings": 6.155e9,
+        "LongtermBorrowings": 34.904e9}))
+    d = _debt(rows)
+    assert d["debt_current"][0] == 6.155e9 and d["debt_noncurrent"][0] == 34.904e9
+
+
+def test_ifrs_split_current_debt_is_added_unless_filed_twice():
+    from src.transform import normalize
+    eni = _debt(normalize.standardize_company(_ifrs_cf({
+        "ShorttermBorrowings": 4.93e9, "CurrentPortionOfLongtermBorrowings": 3.43e9,
+        "LongtermBorrowings": 20.14e9, "Borrowings": 28.5e9})))
+    assert eni["debt_current"] == (8.36e9, "ShorttermBorrowings+CurrentPortionOfLongtermBorrowings")
+    novo = _debt(normalize.standardize_company(_ifrs_cf({
+        "ShorttermBorrowings": 12.02e9, "CurrentPortionOfLongtermBorrowings": 12.02e9,
+        "LongtermBorrowings": 118.94e9, "Borrowings": 130.96e9})))
+    assert novo["debt_current"][0] == 12.02e9
+
+
+def test_one_total_filed_as_current_and_long_term_counts_once():
+    """Cenovus: 11.03B under both lines, 11.0B of total borrowings."""
+    from src.transform import normalize
+    cve = _debt(normalize.standardize_company(_ifrs_cf({
+        "CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings": 11.03e9,
+        "ShorttermBorrowings": 0.0, "CurrentPortionOfLongtermBorrowings": 0.0,
+        "LongtermBorrowings": 11.03e9, "Borrowings": 11.0e9})))
+    assert "debt_current" not in cve
+    assert cve["debt_noncurrent"][0] == 11.03e9 and cve["debt_total"][0] == 11.0e9

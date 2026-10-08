@@ -212,9 +212,12 @@ def deals(days: int, min_cap: float, limit: int) -> tuple[str, dict]:
 
 
 #: Metrics where an exact zero means "not reported", not zero. Debt / equity
-#: is 0 when no debt line was mapped from the filing: BCE, a heavily indebted
-#: 40-F filer, reads 0.0. Treated as unknown, such a company cannot pass a
-#: low-leverage screen; a genuinely debt-free company shows no value instead.
+#: is 0 for a period whose filing tagged one debt line and not the other:
+#: Baxter's latest 10-Q carries short-term borrowings of 0 and no long-term
+#: line, so $9.5B of debt reads as none. (IFRS filers such as BCE read 0 for
+#: the same reason until their borrowings were mapped.) Treated as unknown,
+#: such a company cannot pass a low-leverage screen; a genuinely debt-free
+#: company shows no value instead.
 ZERO_IS_MISSING = {"debt_to_equity"}
 
 #: A company whose market cap has not been recomputed for this long has

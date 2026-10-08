@@ -65,7 +65,9 @@ def _percentile_score(score_id: str, weights: dict[str, float]) -> str:
         f"        (rank() OVER (PARTITION BY metric, bucket ORDER BY value ASC) - 1)\n"
         f"          / nullIf(count() OVER (PARTITION BY metric, bucket) - 1, 0) AS pctile\n"
         f"    FROM metric_values\n"
-        f"    WHERE value IS NOT NULL AND metric IN ({_quote_list(metrics)})\n"
+        # isFinite, not IS NOT NULL: a not-meaningful period is stored as NaN
+        # (compute._insert_metric) and must not take a rank.
+        f"    WHERE isFinite(value) AND metric IN ({_quote_list(metrics)})\n"
         f")\n"
         f"SELECT symbol, dt,\n"
         f"    round(100 * sum(w * p) / nullIf(sum(w), 0), 1) AS {score_id}\n"

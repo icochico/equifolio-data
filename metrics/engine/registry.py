@@ -45,6 +45,14 @@ class Metric:
     def needs_price(self) -> bool:
         return bool(self.raw.get("needs_price"))
 
+    @property
+    def valid_range(self) -> tuple[float, float] | None:
+        """Values a meaningful result can take. Outside it the ratio is an
+        artefact of a near-zero base (a $5M-revenue biotech's -18,788% FCF
+        margin) and is stored as not meaningful rather than ranked."""
+        r = self.raw.get("valid_range")
+        return (float(r[0]), float(r[1])) if r else None
+
     def metric_deps(self) -> list[str]:
         return [i["metric"] for i in self.inputs if "metric" in i]
 

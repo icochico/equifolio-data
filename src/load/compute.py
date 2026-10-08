@@ -461,11 +461,22 @@ def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str) -> str 
         date, ptype = "period_end", "period_type"
     else:
         return None
+    # A metric with a declared plausible range (Metric.valid_range) stores a
+    # value outside it, or a non-finite one, as NaN: "not meaningful for this
+    # period". Leaving the row out was not enough: every reader takes the
+    # latest stored value, so McKesson, whose equity turned negative in 2021,
+    # was served its 2021 ROE as current. Readers turn NaN into null.
+    rng = reg.metrics[mid].valid_range
+    if rng:
+        value = f"if(isFinite({mid}) AND {mid} BETWEEN {rng[0]} AND {rng[1]}, {mid}, nan)"
+        keep = f"{mid} IS NOT NULL"
+    else:
+        value, keep = mid, f"{mid} IS NOT NULL AND isFinite({mid})"
     return (
         "INSERT INTO metric_values (symbol, metric, dt, period_type, value)\n"
         f"SELECT symbol, '{mid}' AS metric, {date} AS dt, {ptype} AS period_type, "
-        f"{mid} AS value\nFROM (\n{sql}\n)\n"
-        f"WHERE {mid} IS NOT NULL AND isFinite({mid}){_INSERT_SETTINGS}"
+        f"{value} AS value\nFROM (\n{sql}\n)\n"
+        f"WHERE {keep}{_INSERT_SETTINGS}"
     )
 
 

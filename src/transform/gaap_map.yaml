@@ -359,6 +359,10 @@
   - NotesPayableCurrent
   - OtherShortTermBorrowings
   - ShortTermBankLoansAndNotesPayable
+  ifrs_tags:
+  - CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings
+  - ShorttermBorrowings
+  - CurrentPortionOfLongtermBorrowings
 - field: debt_noncurrent
   statement: balance
   unit: currency
@@ -380,6 +384,10 @@
   select: max
   prefer:
   - LongTermDebtNoncurrent
+  - NoncurrentPortionOfNoncurrentBorrowings
+  ifrs_tags:
+  - NoncurrentPortionOfNoncurrentBorrowings
+  - LongtermBorrowings
 - field: debt_total
   statement: balance
   unit: currency
@@ -390,6 +398,8 @@
   - DebtAndCapitalLeaseObligations
   - DebtLongtermAndShorttermCombinedAmount
   select: max
+  ifrs_tags:
+  - Borrowings
 - field: ppe_net
   statement: balance
   unit: currency
