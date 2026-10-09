@@ -1,4 +1,12 @@
 # syntax=docker/dockerfile:1.7
+
+# iex-hist-bars: streams IEX's daily TOPS file (~10 GB) into daily bars.
+# Rust because the file is over a billion messages; see tools/iex-hist.
+FROM rust:1.98-slim AS iex-hist
+WORKDIR /build
+COPY tools/iex-hist ./
+RUN cargo build --release --locked && strip target/release/iex-hist-bars
+
 FROM python:3.12-slim
 
 WORKDIR /app
@@ -21,6 +29,7 @@ COPY pyproject.toml ./
 COPY src ./src
 COPY metrics ./metrics
 RUN pip install --no-deps .
+COPY --from=iex-hist /build/target/release/iex-hist-bars /usr/local/bin/iex-hist-bars
 
 # Run as non-root; the data lake lives at /app/data (bind-mounted in compose).
 RUN useradd -m app && mkdir -p /app/data && chown -R app /app

@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
 from src.api import auth, cache, catalog, licensing, models, queries, ratelimit
 from src.api.deps import get_client, require_plan
+from src.ingest import iex_hist
 from src.transform.private_companies import company_key, company_of, is_vehicle_name
 
 router = APIRouter()
@@ -503,6 +504,7 @@ def holders(symbol: str, limit: int = Query(25, le=100),
 
 @router.get("/eod/{symbol}", response_model=models.EodResponse)
 def eod(symbol: str, frm: str = Query(..., alias="from"), to: str = Query(...),
+        sources: list[str] | None = Query(None),
         plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     """End-of-day bars.
 
@@ -510,24 +512,32 @@ def eod(symbol: str, frm: str = Query(..., alias="from"), to: str = Query(...),
     under an internal-use-only licence back our own products and are withheld
     from customer keys — when that happens the response carries a `license`
     block saying so, so an empty series is never mistaken for missing coverage.
+
+    `sources` (repeatable) narrows the feeds further, e.g. `sources=iex` for
+    the redistributable IEX bars only. It can narrow a licence, never widen it.
     """
-    sources = licensing.servable_eod_sources(plan)
+    allowed = licensing.servable_eod_sources(plan)
+    if sources:
+        sources = [x for x in sources if allowed is None or x in allowed]
+    else:
+        sources = allowed
     since = auth.history_floor(plan)
     sql, params = queries.eod(symbol, frm, to, since=since, sources=sources)
     rows = _rows(client, sql, params)
 
     notice = None
-    if sources is not None:
+    if allowed is not None:
         wsql, wparams = queries.eod_withheld_count(symbol, frm, to, since=since,
-                                                   sources=sources)
+                                                   sources=allowed)
         withheld = _rows(client, wsql, wparams)
         notice = licensing.withheld_notice(plan, withheld[0][0] if withheld else 0)
 
-    return {"symbol": symbol.upper(),
-            "bars": [{"dt": str(dt), "open": o, "high": h, "low": lo,
-                      "close": c, "volume": vol, "adj_close": ac}
-                     for dt, o, h, lo, c, vol, ac in rows],
-            "license": notice}
+    bars = [{"dt": str(dt), "open": o, "high": h, "low": lo, "close": c, "volume": vol,
+             "adj_close": ac, "source": src} for dt, o, h, lo, c, vol, ac, src in rows]
+    credit = {}
+    if any(b["source"] == iex_hist.SOURCE for b in bars):
+        credit = {"attribution": iex_hist.ATTRIBUTION, "attribution_url": iex_hist.ATTRIBUTION_URL}
+    return {"symbol": symbol.upper(), "bars": bars, "license": notice, **credit}
 
 
 def _own_cap(client, symbol: str) -> float | None:

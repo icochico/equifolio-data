@@ -76,6 +76,10 @@ JOBS: dict[str, Schedule] = {
     # stale. A morning re-run, Tuesday to Saturday, completes the previous day
     # before load:all at 07:00. Same rolling-window ingest, so it only fills.
     "ingest:eod-settle": Schedule(hour=5, minute=0, weekdays=frozenset({1, 2, 3, 4, 5})),
+    # IEX publishes the previous session's files overnight (the 7 October
+    # TOPS file was stamped 06:45 UTC on the 8th); Tuesday-Saturday picks up
+    # Monday-Friday. Streaming a day takes minutes on a server link.
+    "ingest:iex-hist": Schedule(hour=12, minute=0, weekdays=frozenset({1, 2, 3, 4, 5})),
     "ingest:crypto": Schedule(hour=2, minute=0),  # 24/7 market -> daily
     # Health check every 15 min, all day: catches a stalled poller or a failing job
     # within one SLA window instead of at the next nightly run.

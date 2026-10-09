@@ -24,3 +24,6 @@ build/
 .idea/
 .vscode/
 /backups/
+
+# Rust build output for tools/iex-hist
+tools/iex-hist/target/

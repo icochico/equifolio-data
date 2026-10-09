@@ -158,6 +158,8 @@ class EodBar(BaseModel):
     close: float | None = None
     volume: float | None = None
     adj_close: float | None = None
+    #: The feed the bar came from ('yahoo', 'iex', ...).
+    source: str | None = None
 
 
 class LicenseNotice(BaseModel):
@@ -174,6 +176,9 @@ class EodResponse(BaseModel):
     bars: list[EodBar]
     #: Set when the caller's licence excluded rows we hold. Absent otherwise.
     license: LicenseNotice | None = None
+    #: Credit a source's terms require wherever its bars are shown (IEX's).
+    attribution: str | None = None
+    attribution_url: str | None = None
 
 
 class ShortInterestPoint(BaseModel):

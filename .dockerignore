@@ -11,3 +11,4 @@ docs/
 .github/
 .ruff_cache/
 .pytest_cache/
+tools/iex-hist/target/

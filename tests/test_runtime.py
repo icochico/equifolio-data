@@ -164,7 +164,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "derive:price-marks", "ingest:form4-bulk",
                             "ingest:narrative", "ingest:adr-ratios", "ingest:splits", "ingest:guidance", "ingest:8k", "ingest:13f",
                             "ingest:13f-bulk", "ingest:nport", "ingest:activist", "ops:health",
-                            "ops:archive-bronze"}
+                            "ops:archive-bronze", "ingest:iex-hist"}
 
     with_ch = runtime.default_runners(pg_conn=object(), ch_client=object())
     assert set(with_ch) == {"ingest:symbols", "ingest:edgar", "ingest:eod", "ingest:eod-settle",
@@ -180,7 +180,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "bootstrap:cusip", "backfill:ownership-symbols",
                             # Picks its universe from market_cap in ClickHouse,
                             # so it is gated on the client like load/compute.
-                            "ingest:options-sentiment"}
+                            "ingest:options-sentiment", "ingest:iex-hist"}
     assert set(with_ch) <= set(JOBS)  # never schedule what we can't run
 
     # No database (CI / serverless): only the self-contained jobs are available.
@@ -190,7 +190,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                                               "derive:price-marks", "ingest:form4-bulk",
                                               "ingest:narrative", "ingest:adr-ratios",
                                               "ingest:splits", "ingest:guidance", "ingest:8k",
-                                              "ops:archive-bronze"}
+                                              "ops:archive-bronze", "ingest:iex-hist"}
 
 
 def test_unwired_reports_jobs_without_runners():

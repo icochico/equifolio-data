@@ -16,6 +16,10 @@ from pathlib import Path
 # silver dataset -> ClickHouse table
 DATASET_TABLE = {
     "eod": "eod_bars",
+    # IEX's free historical feed, rolled up to daily bars (ingest/iex_hist.py).
+    # Its own table: in eod_bars an IEX bar would replace the vendor bar for the
+    # same day (see ddl/029_eod_bars_iex.sql).
+    "eod_iex": "eod_bars_iex",
     "financials_std": "financials_std",
     # The fails file carries a public-domain closing price and a settlement
     # failure balance. Parsed since the CUSIP map was built; never loaded,

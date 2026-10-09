@@ -100,6 +100,37 @@ _STATEMENT_ANCHORS = {
 }
 
 
+#: Bar tables and the sources each holds. `eod_bars` carries vendor feeds;
+#: IEX's redistributable bars have a table of their own because sharing the
+#: (symbol, dt) key would let one replace the other (ddl/029_eod_bars_iex.sql).
+_BAR_TABLES = (("eod_bars", None), ("eod_bars_iex", "iex"))
+_BAR_COLS = "dt, open, high, low, close, volume, adj_close, source"
+
+
+def _bars(where: str, sources: list[str] | None) -> str:
+    """The bar relation a caller may read, filtered by `where` in every branch.
+
+    `None` (internal, unrestricted) reads the vendor bars only: they are the
+    consolidated close, and IEX's single-venue close beside them would put two
+    prices on one day. A source list reads each table holding any of them,
+    licence-filtered in SQL.
+    """
+    if sources is None:
+        return f"(SELECT {_BAR_COLS} FROM eod_bars FINAL WHERE {where})"
+    branches = []
+    for table, only in _BAR_TABLES:
+        if only is not None and only not in sources:
+            continue
+        if only is None and not [s for s in sources if s != "iex"]:
+            continue
+        branches.append(f"SELECT {_BAR_COLS} FROM {table} FINAL WHERE {where} "
+                        "AND source IN {sources:Array(String)}")
+    if not branches:  # [] or nothing held: an empty but well-formed relation
+        branches.append(f"SELECT {_BAR_COLS} FROM eod_bars FINAL WHERE {where} "
+                        "AND source IN {sources:Array(String)}")
+    return "(" + " UNION ALL ".join(branches) + ")"
+
+
 def eod(symbol: str, frm: str, to: str, since: str | None = None,
         sources: list[str] | None = None) -> tuple[str, dict]:
     """EOD bars in a date range.
@@ -115,27 +146,21 @@ def eod(symbol: str, frm: str, to: str, since: str | None = None,
     if since and since > frm:
         frm = since
     params = {"symbol": symbol.upper(), "frm": frm, "to": to}
-    licence = ""
     if sources is not None:
-        licence = " AND source IN {sources:Array(String)}"
         params["sources"] = sources
-    sql = (
-        "SELECT dt, open, high, low, close, volume, adj_close FROM eod_bars FINAL "
-        "WHERE symbol = {symbol:String} AND dt >= {frm:Date} AND dt <= {to:Date}"
-        f"{licence} ORDER BY dt"
-    )
+    where = "symbol = {symbol:String} AND dt >= {frm:Date} AND dt <= {to:Date}"
+    sql = f"SELECT {_BAR_COLS} FROM {_bars(where, sources)} ORDER BY dt"
     return sql, params
 
 
 def latest_close(symbol: str, sources: list[str] | None = None) -> tuple[str, dict]:
     """The latest close the caller may receive, and where it came from."""
     params: dict = {"symbol": symbol.upper()}
-    licence = ""
     if sources is not None:
-        licence = " AND source IN {sources:Array(String)}"
         params["sources"] = sources
-    return ("SELECT dt, close, source FROM eod_bars FINAL WHERE symbol = {symbol:String} "
-            f"AND close > 0{licence} ORDER BY dt DESC LIMIT 1"), params
+    where = "symbol = {symbol:String} AND close > 0"
+    return (f"SELECT dt, close, source FROM {_bars(where, sources)} "
+            "ORDER BY dt DESC LIMIT 1"), params
 
 
 def latest_mark(symbol: str) -> tuple[str, dict]:

@@ -28,7 +28,7 @@ class _FakeCH:
         if "count()" in sql:
             return _Res([(412,)])
         if "FROM eod_bars" in sql:
-            return _Res([("2026-01-02", 210.0, 212.5, 209.1, 211.8, 45e6, 211.3)])
+            return _Res([("2026-01-02", 210.0, 212.5, 209.1, 211.8, 45e6, 211.3, "yahoo")])
         if "FROM short_interest" in sql:
             return _Res([("2026-08-14", 5170553, 1369994, 3.77)])
         return _Res([("2026-01-02", 26.6, "daily")])
@@ -136,3 +136,20 @@ def test_vendor_price_metrics_are_refused_to_customer_plans():
     assert not licensing.metric_is_servable(Customer(), "rsi_14")
     assert licensing.metric_is_servable(Customer(), "roe")
     assert licensing.metric_is_servable(Internal(), "return_1y")
+
+
+def test_sources_narrows_a_licence_but_never_widens_it(ch):
+    TestClient(app).get("/v1/eod/AAPL", params={"from": "2026-01-01", "to": "2026-03-01",
+                                                "sources": ["iex", "yahoo"]},
+                        headers=_key("pro"))
+    bar_query = next(p for sql, p in ch.calls if "count()" not in sql)
+    assert bar_query["sources"] == ["iex"]
+
+
+def test_an_internal_key_may_ask_for_iex_bars_alone(ch):
+    TestClient(app).get("/v1/eod/AAPL", params={"from": "2026-01-01", "to": "2026-03-01",
+                                                "sources": "iex"},
+                        headers=_key("internal"))
+    sql, p = ch.calls[0]
+    assert "eod_bars_iex" in sql and p["sources"] == ["iex"]
+    assert len(ch.calls) == 1, "nothing is withheld from ourselves"

@@ -103,6 +103,21 @@ PROVIDERS: dict[str, EodProvider] = {
 }
 
 
+def _bulk_only(*_args):
+    raise NotImplementedError("IEX bars are built a whole session at a time: "
+                              "see src/ingest/iex_hist.py")
+
+
+#: IEX historical data. Not fetched per symbol (one file holds the whole market,
+#: so `ingest/iex_hist.py` builds it), but registered here because this registry
+#: is what the serving-side gate reads to decide what customers may see.
+PROVIDERS["iex"] = EodProvider(
+    "iex", True,
+    "IEX Historical Data Terms of Use: free, redistribution permitted with attribution "
+    "(https://www.iex.io/legal/hist-data-terms)",
+    _bulk_only, _bulk_only, ext="csv")
+
+
 def register_provider(provider: EodProvider) -> EodProvider:
     """Add a feed to the registry. Returns it, so a module can register at import.
 

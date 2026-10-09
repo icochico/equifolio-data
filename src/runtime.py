@@ -223,6 +223,15 @@ def _earnings_flash(ch_client, pg_conn, as_of: str, *, sweep: bool = False) -> i
     return earnings_flash.poll(ch_client, pg_conn, as_of)
 
 
+def _ingest_iex_hist(as_of: str) -> int:
+    """The previous session's IEX bars, built and loaded (ingest/iex_hist.py)."""
+    from datetime import date
+
+    from src.ingest import iex_hist
+
+    return iex_hist.ingest_and_load(iex_hist.previous_session(date.fromisoformat(as_of)))
+
+
 def _ingest_eod(pg_conn, as_of: str) -> int:
     from src.db import pg
     from src.ingest.eod import EodScraper  # provider from EOD_PROVIDER env
@@ -941,6 +950,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         "ingest:8k": lambda: _ingest_eightk(as_of()),
         # Old bronze partitions packed into one .tar.zst each; see load/bronze_archive.
         "ops:archive-bronze": lambda: len(_archive_bronze()),
+        "ingest:iex-hist": lambda: _ingest_iex_hist(as_of()),
     }
     if pg_conn is not None:
         runners["ingest:symbols"] = lambda: _ingest_symbols(pg_conn)

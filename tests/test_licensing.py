@@ -106,3 +106,17 @@ def test_an_unset_provider_is_not_assumed_licensed(monkeypatch):
     monkeypatch.setenv("METRIC_PRICE_SOURCE", "eod_bars")
     monkeypatch.delenv("EOD_PROVIDER", raising=False)
     assert licensing.price_data_is_redistributable() is False
+
+
+def test_iex_bars_are_read_from_their_own_table():
+    """IEX and vendor bars share (symbol, dt); one table would let one replace
+    the other, so a customer's licensed bars come from both tables."""
+    sql, params = queries.eod("AAPL", "2026-01-01", "2026-03-01", sources=["iex", "sec_13f"])
+    assert "FROM eod_bars_iex FINAL" in sql and "FROM eod_bars FINAL" in sql
+    assert params["sources"] == ["iex", "sec_13f"]
+
+    sql, _ = queries.eod("AAPL", "2026-01-01", "2026-03-01", sources=["iex"])
+    assert "FROM eod_bars_iex FINAL" in sql and "FROM eod_bars FINAL" not in sql
+
+    sql, _ = queries.eod("AAPL", "2026-01-01", "2026-03-01", sources=None)
+    assert "eod_bars_iex" not in sql, "internal reads keep the consolidated vendor close"
