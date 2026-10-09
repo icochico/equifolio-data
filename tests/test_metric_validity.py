@@ -53,6 +53,10 @@ def test_long_term_debt_is_carried_only_into_periods_that_reported_current_debt(
     assert "c.period_end >= n.period_end" in sql           # from an earlier or same-day figure
     assert "if(c.period_type = 'annual', 400, 200)" in sql
     assert "symbol IN ('BAX')" in sql
+    # Rolled forward by long-term debt issued and repaid since, never copied.
+    assert "n.v + (fc.cum - fn.cum) AS value" in sql
+    assert "field IN ('debt_issued', 'debt_repaid')" in sql
+    assert sql.rstrip().endswith("WHERE value > 0")
 
 
 def test_both_pivots_read_the_carried_debt():

@@ -50,18 +50,26 @@ CARRY_DEBT_DAYS = {"quarterly": 200, "annual": 400}
 
 
 def _carried_debt_sql(symbols=None, period_type: str | None = None) -> str:
-    """Long-term debt rows for periods that reported current debt but no
-    long-term line, carried from the most recent earlier (or same-day) figure.
+    """Long-term debt for periods that reported current debt but no long-term
+    line, rolled forward from the most recent earlier (or same-day) figure.
 
     Some filers tag long-term debt only in the 10-K. Baxter's 10-Qs carry
     short-term borrowings of 0 and no long-term line at all, so its $9.5B of
     debt read as none for every quarter: debt / equity 0, net debt negative.
-    A balance-sheet figure is an instant, so the year-end one still describes
-    the company a quarter later far better than nothing does.
+    A balance-sheet figure is an instant, so the year-end one, adjusted for
+    what happened since, describes the company a quarter later far better
+    than nothing does.
+
+    The figure is ROLLED forward, not copied: long-term debt issued since the
+    source date is added and long-term debt repaid is subtracted, both from
+    the quarters' own cash-flow statements (`debt_issued`, `debt_repaid`).
+    Tyler repaid its $600M of convertible notes in March 2026; copied, they
+    would have stayed on its Q1 balance sheet. A roll-forward that comes to
+    nothing or less is not carried at all.
 
     Deliberately narrow:
-      - only the long-term side is carried. Current maturities do get repaid
-        and drop off a balance sheet; carrying them would invent debt.
+      - only the long-term side. Current maturities do get repaid and drop
+        off a balance sheet; carrying them would invent debt.
       - only for a period whose filing reported a current-debt line: one that
         reported no debt lines at all stays unknown rather than inferred.
       - only from a figure at most CARRY_DEBT_DAYS old.
@@ -71,9 +79,24 @@ def _carried_debt_sql(symbols=None, period_type: str | None = None) -> str:
     """
     syms = ("AND symbol IN (" + ", ".join(f"'{s}'" for s in symbols) + ")") if symbols else ""
     ptype = f"AND period_type = '{period_type}'" if period_type else ""
+    # Cumulative net long-term borrowing (issued - repaid) per company, by
+    # quarter: the change between two dates is the difference of two reads.
+    flow = (
+        "SELECT symbol, period_end, sum(net) OVER (PARTITION BY symbol ORDER BY period_end "
+        "ROWS UNBOUNDED PRECEDING) AS cum FROM (\n"
+        "  SELECT symbol, period_end, sumIf(v, field = 'debt_issued') - "
+        "sumIf(v, field = 'debt_repaid') AS net FROM (\n"
+        "    SELECT symbol, period_end, field, argMax(value, filed) AS v FROM financials_std\n"
+        f"    WHERE period_type = 'quarterly' AND field IN ('debt_issued', 'debt_repaid') {syms}\n"
+        "    GROUP BY symbol, period_end, field)\n"
+        "  GROUP BY symbol, period_end)"
+    )
     return (
+        "SELECT symbol, period_end, period_type, 'debt_noncurrent' AS field, value, "
+        "filed, first_filed FROM (\n"
         "SELECT c.symbol AS symbol, c.period_end AS period_end, c.period_type AS period_type, "
-        "'debt_noncurrent' AS field, n.v AS value, c.filed AS filed, c.first_filed AS first_filed\n"
+        "c.filed AS filed, c.first_filed AS first_filed,\n"
+        "       n.v + (fc.cum - fn.cum) AS value\n"
         "FROM (SELECT symbol, period_end, period_type, max(filed) AS filed, "
         "             min(first_filed) AS first_filed FROM financials_std\n"
         f"      WHERE field = 'debt_current' {syms} {ptype}\n"
@@ -85,8 +108,12 @@ def _carried_debt_sql(symbols=None, period_type: str | None = None) -> str:
         "ASOF JOIN (SELECT symbol, period_end, argMax(value, filed) AS v FROM financials_std\n"
         f"      WHERE field = 'debt_noncurrent' {syms} GROUP BY symbol, period_end) AS n\n"
         "  ON n.symbol = c.symbol AND c.period_end >= n.period_end\n"
+        # Unmatched ASOF LEFT JOINs read 0: no flows reported, no adjustment.
+        f"ASOF LEFT JOIN ({flow}) AS fc ON fc.symbol = c.symbol AND c.period_end >= fc.period_end\n"
+        f"ASOF LEFT JOIN ({flow}) AS fn ON fn.symbol = c.symbol AND n.period_end >= fn.period_end\n"
         "WHERE dateDiff('day', n.period_end, c.period_end) <= "
-        f"if(c.period_type = 'annual', {CARRY_DEBT_DAYS['annual']}, {CARRY_DEBT_DAYS['quarterly']})"
+        f"if(c.period_type = 'annual', {CARRY_DEBT_DAYS['annual']}, {CARRY_DEBT_DAYS['quarterly']})\n"
+        ") WHERE value > 0"
     )
 
 

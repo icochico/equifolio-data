@@ -869,3 +869,35 @@ def test_one_total_filed_as_current_and_long_term_counts_once():
         "LongtermBorrowings": 11.03e9, "Borrowings": 11.0e9})))
     assert "debt_current" not in cve
     assert cve["debt_noncurrent"][0] == 11.03e9 and cve["debt_total"][0] == 11.0e9
+
+
+# ---- debt and cash under instrument-specific tags --------------------------
+
+def _usgaap_cf(tags: dict[str, float], end: str = "2026-06-30", form: str = "10-Q") -> dict:
+    def pt(v):
+        return {"end": end, "val": v, "fy": 2026, "fp": "Q2", "form": form,
+                "filed": "2026-08-01"}
+    return {"cik": 1, "facts": {"us-gaap": {
+        t: {"units": {"USD": [pt(v)]}} for t, v in tags.items()}}}
+
+
+def _fields(rows, *names):
+    return {r["field"]: r["value"] for r in rows if r["field"] in names}
+
+
+def test_unsecured_notes_are_long_term_debt_and_unsecured_total_is_a_total():
+    """CME files its notes only as UnsecuredLongTermDebt; Freedom Holding only
+    an UnsecuredDebt total, which must not be added to a current line."""
+    cme = _fields(norm.standardize_company(_usgaap_cf({
+        "UnsecuredLongTermDebt": 3.4242e9, "ShortTermBorrowings": 0.0})),
+        "debt_current", "debt_noncurrent")
+    assert cme == {"debt_current": 0.0, "debt_noncurrent": 3.4242e9}
+    frhc = _fields(norm.standardize_company(_usgaap_cf({"UnsecuredDebt": 1.47e9})),
+                   "debt_noncurrent", "debt_total")
+    assert frhc == {"debt_total": 1.47e9}
+
+
+def test_a_line_tagged_cash_is_cash():
+    """Schlumberger tags its balance-sheet cash `Cash` and had none without it."""
+    slb = _fields(norm.standardize_company(_usgaap_cf({"Cash": 2.74e9})), "cash_and_equivalents")
+    assert slb == {"cash_and_equivalents": 2.74e9}

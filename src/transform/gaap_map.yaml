@@ -246,6 +246,37 @@
   - AllocatedShareBasedCompensationExpense
   ifrs_tags:
   - AdjustmentsForSharebasedPayments
+- field: debt_repaid
+  statement: cashflow
+  unit: currency
+  sign: abs
+  taxonomy: us-gaap
+  tags:
+  - RepaymentsOfLongTermDebt
+  - RepaymentsOfConvertibleDebt
+  - RepaymentsOfSeniorDebt
+  - RepaymentsOfUnsecuredDebt
+  - RepaymentsOfSecuredDebt
+  - RepaymentsOfNotesPayable
+  - RepaymentsOfLongTermDebtAndCapitalSecurities
+  select: max
+  ifrs_tags:
+  - RepaymentsOfNoncurrentBorrowings
+- field: debt_issued
+  statement: cashflow
+  unit: currency
+  sign: abs
+  taxonomy: us-gaap
+  tags:
+  - ProceedsFromIssuanceOfLongTermDebt
+  - ProceedsFromConvertibleDebt
+  - ProceedsFromIssuanceOfSeniorLongTermDebt
+  - ProceedsFromIssuanceOfUnsecuredDebt
+  - ProceedsFromIssuanceOfSecuredDebt
+  - ProceedsFromNotesPayable
+  select: max
+  ifrs_tags:
+  - ProceedsFromNoncurrentBorrowings
 - field: dividends_paid
   statement: cashflow
   unit: currency
@@ -330,8 +361,11 @@
   tags:
   - CashAndCashEquivalentsAtCarryingValue
   - CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents
+  - Cash
+  - CashAndDueFromBanks
   ifrs_tags:
   - CashAndCashEquivalents
+  - Cash
 - field: short_term_investments
   statement: balance
   unit: currency
@@ -359,6 +393,13 @@
   - NotesPayableCurrent
   - OtherShortTermBorrowings
   - ShortTermBankLoansAndNotesPayable
+  - UnsecuredDebtCurrent
+  - CommercialPaper
+  - ConvertibleDebtCurrent
+  - ConvertibleNotesPayableCurrent
+  - SeniorNotesCurrent
+  - SecuredDebtCurrent
+  - LinesOfCreditCurrent
   ifrs_tags:
   - CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings
   - ShorttermBorrowings
@@ -381,6 +422,11 @@
   - OtherLongTermDebtNoncurrent
   - LongTermDebtAndCapitalLeaseObligations
   - NotesPayable
+  - UnsecuredLongTermDebt
+  - SeniorLongTermNotes
+  - SecuredLongTermDebt
+  - LongTermLineOfCredit
+  - LongTermLineOfCreditNoncurrent
   select: max
   prefer:
   - LongTermDebtNoncurrent
@@ -397,6 +443,8 @@
   - DebtInstrumentCarryingAmount
   - DebtAndCapitalLeaseObligations
   - DebtLongtermAndShorttermCombinedAmount
+  - UnsecuredDebt
+  - LoansPayable
   select: max
   ifrs_tags:
   - Borrowings

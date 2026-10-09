@@ -255,6 +255,34 @@
     dilution. `ShareBasedCompensation` is the cash-flow line; the allocated
     expense is the income-statement disclosure some filers tag instead."
 
+- id: debt_repaid
+  name: Long-term Debt Repaid
+  statement: cashflow
+  unit: currency
+  # Principal repaid on long-term debt in the period, from the cash-flow
+  # statement. Revolver and line-of-credit repayments are deliberately absent:
+  # they churn without changing what is owed. Used to roll long-term debt
+  # forward into a period that did not tag it (compute._carried_debt_sql).
+  xbrl: [RepaymentsOfLongTermDebt, RepaymentsOfConvertibleDebt, RepaymentsOfSeniorDebt,
+         RepaymentsOfUnsecuredDebt, RepaymentsOfSecuredDebt, RepaymentsOfNotesPayable,
+         RepaymentsOfLongTermDebtAndCapitalSecurities]
+  ifrs: [RepaymentsOfNoncurrentBorrowings]
+  select: max
+  sign: abs
+
+- id: debt_issued
+  name: Long-term Debt Issued
+  statement: cashflow
+  unit: currency
+  # Proceeds from new long-term debt in the period; the other half of the
+  # roll-forward above. Revolver draws are absent for the same reason.
+  xbrl: [ProceedsFromIssuanceOfLongTermDebt, ProceedsFromConvertibleDebt,
+         ProceedsFromIssuanceOfSeniorLongTermDebt, ProceedsFromIssuanceOfUnsecuredDebt,
+         ProceedsFromIssuanceOfSecuredDebt, ProceedsFromNotesPayable]
+  ifrs: [ProceedsFromNoncurrentBorrowings]
+  select: max
+  sign: abs
+
 - id: dividends_paid
   name: Dividends Paid
   statement: cashflow
@@ -325,8 +353,14 @@
   name: Cash & Equivalents
   statement: balance
   unit: currency
-  xbrl: [CashAndCashEquivalentsAtCarryingValue, CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents]
-  ifrs: [CashAndCashEquivalents]
+  # `Cash` last: Schlumberger and Performance Food Group present cash without
+  # equivalents and tag the line `Cash`; with only the first two tags they had
+  # no cash at all, so no net debt (SLB's last was 2015). Banks file
+  # `CashAndDueFromBanks`. IFRS filers that split the line (BCE: `Cash` and
+  # `CashEquivalents`) keep the larger `Cash` part.
+  xbrl: [CashAndCashEquivalentsAtCarryingValue, CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents,
+         Cash, CashAndDueFromBanks]
+  ifrs: [CashAndCashEquivalents, Cash]
   sign: as_reported
 
 - id: short_term_investments
@@ -351,8 +385,13 @@
   name: Current Debt
   statement: balance
   unit: currency
+  # The instrument-specific current lines last, for filers that use nothing
+  # above (CME tags its maturing notes `UnsecuredDebtCurrent`).
   xbrl: [DebtCurrent, LongTermDebtCurrent, ShortTermBorrowings, LoansPayableCurrent,
-         NotesPayableCurrent, OtherShortTermBorrowings, ShortTermBankLoansAndNotesPayable]
+         NotesPayableCurrent, OtherShortTermBorrowings, ShortTermBankLoansAndNotesPayable,
+         UnsecuredDebtCurrent, CommercialPaper, ConvertibleDebtCurrent,
+         ConvertibleNotesPayableCurrent, SeniorNotesCurrent, SecuredDebtCurrent,
+         LinesOfCreditCurrent]
   # IFRS: the balance-sheet line first. A filer that splits it into short-term
   # borrowings and the current portion of long-term debt (Eni, Telus) has the
   # two added by `_reconcile_ifrs_debt`, unless they are the same figure filed
@@ -373,7 +412,11 @@
   xbrl: [LongTermDebtNoncurrent, LongTermDebt, ConvertibleDebtNoncurrent,
          ConvertibleNotesPayable, ConvertibleDebt, SeniorNotes, SecuredDebt,
          LongTermNotesPayable, LongTermLoansPayable, OtherLongTermDebtNoncurrent,
-         LongTermDebtAndCapitalLeaseObligations, NotesPayable]
+         LongTermDebtAndCapitalLeaseObligations, NotesPayable,
+         # CME files its $3.4B of notes only as `UnsecuredLongTermDebt`, and
+         # read as debt-free without it.
+         UnsecuredLongTermDebt, SeniorLongTermNotes, SecuredLongTermDebt,
+         LongTermLineOfCredit, LongTermLineOfCreditNoncurrent]
   select: max
   # ...except the exact concept. LongTermDebt includes the current portion, so
   # by value it beat LongTermDebtNoncurrent in every filing that reports both,
@@ -397,8 +440,11 @@
   # debt with its own extension elements, and DebtInstrumentCarryingAmount
   # ($35.6B) is the only standard figure it files. total_debt takes the larger
   # of this and debt_current + debt_noncurrent.
+  # `UnsecuredDebt` and `LoansPayable` are totals that may include a current
+  # portion, so they count here (compared against the lines) and never as a
+  # long-term line added to a current one. Freedom Holding files only these.
   xbrl: [DebtInstrumentCarryingAmount, DebtAndCapitalLeaseObligations,
-         DebtLongtermAndShorttermCombinedAmount]
+         DebtLongtermAndShorttermCombinedAmount, UnsecuredDebt, LoansPayable]
   select: max
   # The IFRS total of all borrowings, current and non-current.
   ifrs: [Borrowings]
