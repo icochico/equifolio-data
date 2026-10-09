@@ -143,12 +143,31 @@ def parse_yahoo_json(doc: dict, symbol: str, now: datetime | None = None) -> lis
     def at(seq, i):
         return seq[i] if i < len(seq) else None
 
+    # When the payload was taken decides whether its last bar is final, not
+    # when it is parsed. A response fetched at 10:01 New York carries that
+    # morning's bar; parsed the next day (a reload, a reparse), the old test
+    # judged the session over and stored the 10:01 price as the close. CRDO's
+    # 7 October close was stored as 211.34 that way, against an actual 220.01.
+    snap = (r.get("meta") or {}).get("regularMarketTime")
+    snapshot_closed = None
+    if isinstance(snap, (int, float)):
+        from zoneinfo import ZoneInfo
+
+        ny = datetime.fromtimestamp(snap, UTC).astimezone(ZoneInfo("America/New_York"))
+        snap_day, after_close = ny.date().isoformat(), (ny.hour, ny.minute) >= (16, 0)
+
+        def snapshot_closed(day: str) -> bool:
+            return day < snap_day or (day == snap_day and after_close)
+
     rows: list[dict] = []
     for i, ts in enumerate(stamps):
         close = at(closes, i)
         if close is None:
             continue
-        if not session_closed(datetime.fromtimestamp(ts, UTC).date().isoformat(), now):
+        day = datetime.fromtimestamp(ts, UTC).date().isoformat()
+        if snapshot_closed is not None and not snapshot_closed(day):
+            continue
+        if not session_closed(day, now):
             continue
         adj = at(adjs, i)
         volume = at(vols, i)

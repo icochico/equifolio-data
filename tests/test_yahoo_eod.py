@@ -80,3 +80,27 @@ def test_yahoo_is_registered_but_never_redistributable():
     assert "yahoo" in PROVIDERS
     assert get_provider("yahoo").redistributable is False
     assert "yahoo" not in redistributable_providers()
+
+
+def test_a_bar_taken_before_the_close_is_never_stored_whenever_it_is_parsed():
+    """CRDO, fetched 10:01 New York on 7 October and reparsed on the 8th: the
+    morning bar (211.34) was stored as the day's close. The payload's own
+    snapshot time decides, not the parse time."""
+    from datetime import UTC, datetime
+
+    def doc(snapshot_ny_hour):
+        # 7 Oct 2026 is EDT (UTC-4).
+        snap = int(datetime(2026, 10, 7, snapshot_ny_hour + 4, 1, tzinfo=UTC).timestamp())
+        return {"chart": {"result": [{
+            "meta": {"regularMarketTime": snap},
+            "timestamp": [1791293400, 1791379800],          # 6 and 7 Oct, 09:30 NY
+            "indicators": {"quote": [{"open": [213.0, 214.04], "high": [226.6, 217.13],
+                                      "low": [209.61, 208.1], "close": [220.83, 211.34],
+                                      "volume": [1, 1]}],
+                           "adjclose": [{"adjclose": [220.83, 211.34]}]}}]}}
+
+    later = datetime(2026, 10, 8, 23, 0, tzinfo=UTC)
+    morning = parse_yahoo_json(doc(10), "CRDO", now=later)
+    assert [r["dt"] for r in morning] == ["2026-10-06"]
+    evening = parse_yahoo_json(doc(16), "CRDO", now=later)
+    assert [r["dt"] for r in evening] == ["2026-10-06", "2026-10-07"]
