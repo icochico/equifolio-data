@@ -698,6 +698,32 @@ def fiscal_year_offsets(ch, symbols: list[str] | None = None
 def ingest(symbols: dict[str, int] | None = None, *, ch=None, as_of: str | None = None,
            data_dir: str | None = None,
            limit: int = _RELEASES) -> int:  # pragma: no cover - network
+    """Guidance from each company's recent earnings releases (Item 2.02)."""
+    if symbols is None:
+        from src.ingest.symbols import fetch_symbols
+
+        symbols = {r["ticker"].upper(): int(r["cik"])
+                   for r in fetch_symbols() if r.get("ticker") and r.get("cik")}
+    filings: list[dict] = []
+    for ticker, cik in sorted(symbols.items()):
+        try:
+            found, fye = releases(cik, limit)
+        except Exception:  # noqa: BLE001 - one company must not stop the run
+            continue
+        filings += [{"symbol": ticker, "cik": cik, "fye": fye, **f} for f in found]
+    return ingest_filings(filings, ch=ch, as_of=as_of, data_dir=data_dir,
+                          companies=len(symbols))
+
+
+def ingest_filings(filings: list[dict], *, ch=None, as_of: str | None = None,
+                   data_dir: str | None = None, dataset: str = "company_guidance",
+                   companies: int | None = None) -> int:  # pragma: no cover - network
+    """Guidance from specific 8-Ks: dicts of symbol, cik, accession, filed and,
+    when known, fye. `ingest` passes a company's earnings releases; the Jev
+    8-K classifier (transform/eightk_classify.py) passes catch-all filings it
+    judged to carry guidance — investor days and mid-quarter updates, which
+    the earnings-release scan never reads. Each caller writes its own silver
+    dataset so neither run overwrites the other's partition."""
     import os
     from datetime import UTC, datetime
     from pathlib import Path
@@ -709,48 +735,48 @@ def ingest(symbols: dict[str, int] | None = None, *, ch=None, as_of: str | None 
     as_of = as_of or datetime.now(UTC).date().isoformat()
     ts = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds")
     root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
-    if symbols is None:
-        from src.ingest.symbols import fetch_symbols
-
-        symbols = {r["ticker"].upper(): int(r["cik"])
-                   for r in fetch_symbols() if r.get("ticker") and r.get("cik")}
-    sizes = quarterly_revenue(ch, sorted(symbols)) if ch is not None else {}
-    offsets = fiscal_year_offsets(ch, sorted(symbols)) if ch is not None else {}
+    tickers = sorted({f["symbol"] for f in filings})
+    sizes = quarterly_revenue(ch, tickers) if ch is not None and tickers else {}
+    offsets = fiscal_year_offsets(ch, tickers) if ch is not None and tickers else {}
 
     rows: list[dict] = []
     refused = {"no_period": 0, "implausible": 0, "not_verbatim": 0}
-    guided = 0
-    for ticker, cik in sorted(symbols.items()):
-        try:
-            filings, fye = releases(cik, limit)
-        except Exception:  # noqa: BLE001 - one company must not stop the run
-            continue
-        any_row = False
-        for f in filings:
-            text = release_text(cik, f["accession"], root / "bronze" / "release_text")
-            if not text:
-                continue
-            filed = date.fromisoformat(f["filed"])
-            got, why = extract(text, filed=filed, fye=fye, fy_offset=offsets.get(ticker, 0),
-                               last_quarter_revenue=quarter_before(sizes.get(ticker, []), filed))
-            for k, v in why.items():
-                refused[k] += v
-            for g in got:
-                any_row = True
-                rows.append({"symbol": ticker, "cik": cik, "accession": f["accession"],
-                             "filed": f["filed"], **g,
-                             "url": filing_url(str(cik), f["accession"]), "ingested_at": ts})
-        guided += any_row
+    guided: set[str] = set()
+    fyes: dict[int, str] = {}
+    for f in filings:
+        ticker, cik = f["symbol"], int(f["cik"])
+        fye = f.get("fye") or fyes.get(cik)
+        if not fye:
+            try:
+                from src.ingest import sec
 
-    out = root / "silver" / "company_guidance" / f"dt={as_of}"
+                fye = fyes[cik] = sec.submissions(str(cik)).get("fiscalYearEnd") or "1231"
+            except Exception:  # noqa: BLE001 - one company must not stop the run
+                continue
+        text = release_text(cik, f["accession"], root / "bronze" / "release_text")
+        if not text:
+            continue
+        filed = date.fromisoformat(str(f["filed"]))
+        got, why = extract(text, filed=filed, fye=fye, fy_offset=offsets.get(ticker, 0),
+                           last_quarter_revenue=quarter_before(sizes.get(ticker, []), filed))
+        for k, v in why.items():
+            refused[k] += v
+        for g in got:
+            guided.add(ticker)
+            rows.append({"symbol": ticker, "cik": cik, "accession": f["accession"],
+                         "filed": str(f["filed"]), **g,
+                         "url": filing_url(str(cik), f["accession"]), "ingested_at": ts})
+
+    out = root / "silver" / dataset / f"dt={as_of}"
     out.mkdir(parents=True, exist_ok=True)
     schema = {c: pl.Utf8 for c in SILVER_COLUMNS}
     schema.update({"cik": pl.Int64, "fiscal_year": pl.Int64, "fiscal_quarter": pl.Int64,
                    "low": pl.Float64, "high": pl.Float64, "prior_low": pl.Float64,
                    "prior_high": pl.Float64})
     pl.DataFrame(rows, schema=schema).write_parquet(out / "data.parquet")
-    print(f"[company-guidance] {len(rows)} figure(s) from {guided} of {len(symbols)} companies; "
-          f"refused: {refused}", flush=True)
+    of = companies if companies is not None else len(tickers)
+    print(f"[{dataset.replace('_', '-')}] {len(rows)} figure(s) from {len(guided)} of {of} "
+          f"companies; refused: {refused}", flush=True)
     return len(rows)
 
 

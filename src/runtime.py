@@ -728,6 +728,14 @@ def _company_guidance(ch_client, as_of: str, *, recent_days: int | None) -> int:
     return n
 
 
+def _classify_eightk(ch_client, as_of: str) -> int:
+    """What each catch-all 8-K is about, judged by Jev, and the guidance in
+    those that carry it (transform/eightk_classify.py)."""
+    from src.transform import eightk_classify
+
+    return eightk_classify.nightly(ch_client, as_of)
+
+
 def _deals(ch_client, as_of: str) -> int:
     """Acquisitions and disposals from the last ten days of deal 8-Ks.
 
@@ -976,6 +984,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:options-sentiment"] = lambda: _ingest_options_sentiment(as_of())
         runners["derive:business-peers"] = lambda: _business_peers(ch_client, as_of())
         runners["ingest:deals"] = lambda: _deals(ch_client, as_of())
+        runners["classify:8k"] = lambda: _classify_eightk(ch_client, as_of())
         runners["ingest:company-guidance"] = lambda: _company_guidance(ch_client, as_of(), recent_days=4)
         runners["ingest:company-guidance-all"] = lambda: _company_guidance(ch_client, as_of(), recent_days=None)
         runners["ingest:earnings-due"] = lambda: _ingest_earnings(ch_client, as_of(), bulk=False)

@@ -174,6 +174,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "ingest:narrative", "ingest:adr-ratios", "ingest:splits", "ingest:guidance", "ingest:8k", "ingest:13f",
                             "ingest:earnings-due", "ingest:earnings-bulk", "derive:business-peers",
                             "ingest:company-guidance", "ingest:company-guidance-all", "ingest:deals",
+                            "classify:8k",
                             "ingest:13f-bulk", "ingest:nport", "ingest:activist",
                             "ops:health", "ops:archive-bronze", "load:all", "compute:metrics", "compute:price-analytics",
                             "ingest:earnings-flash", "ingest:earnings-sweep", "ingest:private-funds",

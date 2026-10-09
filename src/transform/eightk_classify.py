@@ -11,9 +11,13 @@ What it returns is a routing decision: which event this is, whether it carries
 guidance or issues securities, and how much it matters. Figures stay with the
 parsers, which read them from the document.
 
-PILOT: results go to data/pilot/jev_8k, not to ClickHouse, until accuracy and
-calibration are measured on our filings.
+`nightly` (scheduled as classify:8k) stores the answers in
+`eightk_classifications` and sends filings carrying guidance to the guidance
+parser. `pilot` writes JSONL for evaluation instead; on 298 hand-labelled
+filings the event type was acceptable 92% of the time, 98% at confidence
+>= 0.95.
 
+    python -m src.transform.eightk_classify nightly
     python -m src.transform.eightk_classify pilot --days 30
 """
 from __future__ import annotations
@@ -111,8 +115,8 @@ EVENT_TYPES: dict[str, dict] = {
     "capital_return": "A share buyback authorization or program, or a dividend declared, changed, "
                       "suspended or special.",
     "deal": {
-        "what": "A merger, acquisition, divestiture, spin-off, tender offer for a company's shares, "
-                "strategic review, or a vote, approval or closing related to one.",
+        "what": "A merger, acquisition, divestiture, spin-off, tender offer for a company's "
+                "shares, strategic review, or a vote, approval or closing related to one.",
         "not_for": "Tender or exchange offers for the company's own notes (debt_management).",
     },
     "spac": "A blank-check company's trust deposits, deadline extensions, redemptions, or business "
@@ -200,7 +204,8 @@ def flatten(answers: dict) -> dict:
     return {
         "event_type": ev["choice"],
         "event_confidence": round(ev["confidence"], 3),
-        "event_probabilities": {k: round(v, 3) for k, v in ev["probabilities"].items() if v >= 0.01},
+        "event_probabilities": {k: round(v, 3) for k, v in ev["probabilities"].items()
+                                if v >= 0.01},
         "has_guidance": round(answers["has_guidance"]["noul"], 3),
         "issues_securities": round(answers["issues_securities"]["noul"], 3),
         "price_relevance": round(pr["score"], 2),
@@ -235,25 +240,9 @@ def filing_docs(cik: int, accession: str, cache: Path) -> list[tuple[str, str]]:
     return docs
 
 
-def pilot(days: int = 30, workers: int = 8, data_dir: str | None = None) -> Path:  # pragma: no cover
-    """Classify every catch-all 8-K of the last `days` days into a JSONL file.
-    Resumable: accessions already in the file are skipped."""
+def classifier(key: str, cache: Path):  # pragma: no cover - network
+    """One function per run: candidate row -> result dict (or an `error`)."""
     import httpx
-
-    from src.cli import _ch_client
-
-    key = os.environ.get("TYPESAFE_API_KEY")
-    if not key:
-        raise SystemExit("TYPESAFE_API_KEY is not set")
-    root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
-    cache = root / "bronze" / "sec" / "eightk_text"
-    out = root / "pilot" / "jev_8k" / os.environ.get("JEV_PILOT_OUT", "results.jsonl")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    done = set()
-    if out.exists():
-        done = {json.loads(line)["accession"] for line in out.read_text().splitlines() if line}
-    rows = [r for r in candidates(_ch_client(), days) if r[3] not in done]
-    print(f"[jev-8k] {len(rows)} filings to classify ({len(done)} already done)", flush=True)
 
     client = httpx.Client(headers={"Authorization": f"Bearer {key}"},
                           timeout=httpx.Timeout(60, connect=15))
@@ -265,14 +254,135 @@ def pilot(days: int = 30, workers: int = 8, data_dir: str | None = None) -> Path
             state = build_state(company, symbol, items, docs)
             t0 = time.monotonic()
             resp = ask(client, state)
-            return {"accession": accession, "symbol": symbol, "company": company, "filed": filed,
-                    "items": items, "text_chars": sum(len(t) for _, t in docs),
+            return {"accession": accession, "symbol": symbol, "cik": int(cik), "company": company,
+                    "filed": str(filed), "items": items,
+                    "text_chars": sum(len(t) for _, t in docs),
                     "latency_ms": round((time.monotonic() - t0) * 1000),
                     "usage": resp.get("usage"), "model": resp.get("model"),
                     **flatten(resp["answers"])}
-        except Exception as e:  # noqa: BLE001 - one filing must not stop the pilot
-            return {"accession": accession, "symbol": symbol, "error": f"{type(e).__name__}: {e}"[:300]}
+        except Exception as e:  # noqa: BLE001 - one filing must not stop the run
+            return {"accession": accession, "symbol": symbol,
+                    "error": f"{type(e).__name__}: {e}"[:300]}
 
+    return one
+
+
+#: The version of `questions()`. Change it whenever the taxonomy or wording
+#: changes: stored rows say which questions produced them.
+QUESTIONS_VERSION = "2026-10-09"
+#: P(has guidance) at which a filing is sent to the guidance parser. The
+#: parser keeps only figures it reads verbatim, so a false flag costs one
+#: parse and nothing more; on the pilot sample this caught every guidance
+#: filing (22 of 22) at 82% precision.
+GUIDANCE_THRESHOLD = 0.5
+
+SILVER_COLUMNS = ("accession", "symbol", "cik", "filed", "event_type", "event_confidence",
+                  "event_probabilities", "has_guidance", "issues_securities", "price_relevance",
+                  "price_relevance_confidence", "model", "questions")
+
+
+def silver_row(result: dict) -> dict:
+    """A classifier result -> an `eightk_classifications` row. Pure."""
+    return {"accession": result["accession"], "symbol": result["symbol"],
+            "cik": int(result["cik"]), "filed": result["filed"],
+            "event_type": result["event_type"], "event_confidence": result["event_confidence"],
+            "event_probabilities": json.dumps(result["event_probabilities"], sort_keys=True),
+            "has_guidance": result["has_guidance"],
+            "issues_securities": result["issues_securities"],
+            "price_relevance": result["price_relevance"],
+            "price_relevance_confidence": result["price_relevance_confidence"],
+            "model": result.get("model") or "", "questions": QUESTIONS_VERSION}
+
+
+def nightly(ch, as_of: str, *, days: int = 10, data_dir: str | None = None,
+            workers: int = 8) -> int:  # pragma: no cover - network + db
+    """Classify the catch-all 8-Ks of the last `days` days not yet classified,
+    load them, and send those carrying guidance to the guidance parser.
+
+    The window matches ingest:8k's ten days, so a night the scheduler or the
+    API was down is caught up by the next run rather than lost. Returns the
+    number of filings classified. Without TYPESAFE_API_KEY it does nothing.
+    """
+    import polars as pl
+
+    from src.load.clickhouse import load
+
+    key = os.environ.get("TYPESAFE_API_KEY")
+    if not key:
+        print("[classify-8k] TYPESAFE_API_KEY is not set; skipped", flush=True)
+        return 0
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+    done = {a for (a,) in ch.query(
+        "SELECT DISTINCT accession FROM eightk_classifications "
+        "WHERE filed >= today() - {d:UInt32} - 1", parameters={"d": days}).result_rows}
+    rows = [r for r in candidates(ch, days) if r[3] not in done]
+
+    results = []
+    if rows:
+        one = classifier(key, root / "bronze" / "sec" / "eightk_text")
+        with ThreadPoolExecutor(workers) as pool:
+            results = list(pool.map(one, rows))
+        # Bronze keeps every answer as returned, errors included.
+        bronze = root / "bronze" / "typesafe" / "eightk" / f"dt={as_of}"
+        bronze.mkdir(parents=True, exist_ok=True)
+        with (bronze / "responses.jsonl").open("a") as f:
+            for r in results:
+                f.write(json.dumps(r) + "\n")
+
+    ok = [silver_row(r) for r in results if "error" not in r]
+    errors = len(results) - len(ok)
+    if ok:
+        out = root / "silver" / "eightk_classifications" / f"dt={as_of}" / "data.parquet"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        schema = {c: pl.Utf8 for c in SILVER_COLUMNS}
+        schema.update({c: pl.Float64 for c in ("event_confidence", "has_guidance",
+                                               "issues_securities", "price_relevance",
+                                               "price_relevance_confidence")})
+        schema["cik"] = pl.Int64
+        frame = pl.DataFrame(ok, schema=schema)
+        if out.exists():  # a second run on the same day adds to the partition
+            frame = pl.concat([pl.read_parquet(out), frame]).unique("accession", keep="last")
+        frame.write_parquet(out)
+        load(ch, "eightk_classifications", as_of)
+    print(f"[classify-8k] {len(ok)} classified, {errors} failed, {len(done)} already done",
+          flush=True)
+
+    # Guidance from every flagged filing in the window, not only tonight's: the
+    # filings' text is cached in bronze, so this is cheap, and it makes the
+    # partition whole whichever run wrote it.
+    flagged = ch.query(
+        "SELECT symbol, cik, accession, filed FROM eightk_classifications FINAL "
+        "WHERE filed >= today() - {d:UInt32} AND has_guidance >= {t:Float32}",
+        parameters={"d": days, "t": GUIDANCE_THRESHOLD}).result_rows
+    if flagged:
+        from src.ingest import company_guidance
+
+        company_guidance.ingest_filings(
+            [{"symbol": s, "cik": c, "accession": a, "filed": str(f)} for s, c, a, f in flagged],
+            ch=ch, as_of=as_of, data_dir=data_dir, dataset="company_guidance_8k")
+        load(ch, "company_guidance_8k", as_of)
+    return len(ok)
+
+
+def pilot(days: int = 30, workers: int = 8,
+          data_dir: str | None = None) -> Path:  # pragma: no cover - network + db
+    """Classify every catch-all 8-K of the last `days` days into a JSONL file.
+    Resumable: accessions already in the file are skipped."""
+    from src.cli import _ch_client
+
+    key = os.environ.get("TYPESAFE_API_KEY")
+    if not key:
+        raise SystemExit("TYPESAFE_API_KEY is not set")
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+    out = root / "pilot" / "jev_8k" / os.environ.get("JEV_PILOT_OUT", "results.jsonl")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    done = set()
+    if out.exists():
+        done = {json.loads(line)["accession"] for line in out.read_text().splitlines() if line}
+    rows = [r for r in candidates(_ch_client(), days) if r[3] not in done]
+    print(f"[jev-8k] {len(rows)} filings to classify ({len(done)} already done)", flush=True)
+
+    one = classifier(key, root / "bronze" / "sec" / "eightk_text")
     n = 0
     with out.open("a") as f, ThreadPoolExecutor(workers) as pool:
         for res in pool.map(one, rows):
@@ -288,3 +398,8 @@ if __name__ == "__main__":  # pragma: no cover
     if len(sys.argv) >= 2 and sys.argv[1] == "pilot":
         d = int(sys.argv[sys.argv.index("--days") + 1]) if "--days" in sys.argv else 30
         print(pilot(d))
+    elif len(sys.argv) >= 2 and sys.argv[1] == "nightly":
+        from datetime import date
+
+        from src.cli import _ch_client
+        print(nightly(_ch_client(), date.today().isoformat()))

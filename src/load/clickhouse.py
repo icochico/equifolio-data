@@ -46,6 +46,10 @@ DATASET_TABLE = {
     "eps_guidance": "eps_guidance",
     "eps_reported": "eps_reported",
     "company_guidance": "company_guidance",
+    # Guidance read from catch-all 8-Ks that Jev flagged (transform/eightk_classify):
+    # its own lineage, so the daily earnings-release run cannot overwrite it.
+    "company_guidance_8k": "company_guidance",
+    "eightk_classifications": "eightk_classifications",
     "corporate_deals": "corporate_deals",
     "eightk_events": "eightk_events",
     "earnings_releases": "earnings_releases",
