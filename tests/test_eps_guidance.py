@@ -174,3 +174,14 @@ def test_a_diluted_row_supersedes_the_basic_one_beside_it():
         "Non-GAAP net income per share - diluted (2)(3) $ 0.90 $ 0.81"
     )
     assert [(r["basis"], r["eps"]) for r in rows] == [("non-gaap", 0.90)]
+
+
+def test_a_reconciliation_table_is_not_read_as_guidance():
+    """SmartStop, 2026-09-29: a GAAP-to-FFO table heading flattened into its cells."""
+    assert parse_guidance(
+        "Reconciliation of the Range of Estimated GAAP Fully Diluted Net Income Per Share and OP "
+        "Unit to Estimated Fully Diluted FFO, As Adjusted Per Share and OP Unit The following "
+        "table presents a reconciliation of the range of estimated GAAP net income (loss) per "
+        "share to estimated fully diluted FFO, as adjusted per share, as provided in SmartStop's "
+        "Outlook for Full Year 2026: Ranges for 2026 Annual Assumptions Low End High End Net "
+        "income per share $0.49 $0.55 FFO, as adjusted per share $2.53 $2.59") == []

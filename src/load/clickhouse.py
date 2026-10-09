@@ -44,6 +44,8 @@ DATASET_TABLE = {
     "adr_ratios": "adr_ratios",
     "corporate_actions": "corporate_actions",
     "eps_guidance": "eps_guidance",
+    # EPS guidance from catch-all 8-Ks Jev flagged; see company_guidance_8k.
+    "eps_guidance_8k": "eps_guidance",
     "eps_reported": "eps_reported",
     "company_guidance": "company_guidance",
     # Guidance read from catch-all 8-Ks that Jev flagged (transform/eightk_classify):

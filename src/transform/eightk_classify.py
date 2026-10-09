@@ -12,10 +12,10 @@ guidance or issues securities, and how much it matters. Figures stay with the
 parsers, which read them from the document.
 
 `nightly` (scheduled as classify:8k) stores the answers in
-`eightk_classifications` and sends filings carrying guidance to the guidance
-parser. `pilot` writes JSONL for evaluation instead; on 298 hand-labelled
-filings the event type was acceptable 92% of the time, 98% at confidence
->= 0.95.
+`eightk_classifications` and sends filings carrying guidance to both guidance
+parsers (revenue/EBITDA/FCF, and EPS). `pilot` writes JSONL for evaluation
+instead; on 298 hand-labelled filings the event type was acceptable 92% of the
+time, 98% at confidence >= 0.95.
 
     python -m src.transform.eightk_classify nightly
     python -m src.transform.eightk_classify pilot --days 30
@@ -355,12 +355,19 @@ def nightly(ch, as_of: str, *, days: int = 10, data_dir: str | None = None,
         "WHERE filed >= today() - {d:UInt32} AND has_guidance >= {t:Float32}",
         parameters={"d": days, "t": GUIDANCE_THRESHOLD}).result_rows
     if flagged:
-        from src.ingest import company_guidance
+        from src.ingest import company_guidance, eps_guidance
 
-        company_guidance.ingest_filings(
-            [{"symbol": s, "cik": c, "accession": a, "filed": str(f)} for s, c, a, f in flagged],
-            ch=ch, as_of=as_of, data_dir=data_dir, dataset="company_guidance_8k")
+        filings = [{"symbol": s, "cik": c, "accession": a, "filed": str(f)}
+                   for s, c, a, f in flagged]
+        # Revenue, EBITDA and cash flow first: it caches each filing's exhibit
+        # text, which the EPS parser then reads without fetching it again.
+        company_guidance.ingest_filings(filings, ch=ch, as_of=as_of, data_dir=data_dir,
+                                        dataset="company_guidance_8k")
         load(ch, "company_guidance_8k", as_of)
+        eps_guidance.ingest_filings(
+            filings, as_of=as_of, data_dir=data_dir, dataset="eps_guidance_8k",
+            reported=False, cache_dir=root / "bronze" / "release_text")
+        load(ch, "eps_guidance_8k", as_of)
     return len(ok)
 
 

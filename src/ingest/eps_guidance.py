@@ -89,6 +89,14 @@ _MIN_EPS, _MAX_EPS = -100.0, 100.0
 #: the figure the company has just withdrawn.
 _UPDATE = re.compile(r"\bfrom\s+\$", re.I)
 
+#: A reconciliation table's heading, run together with its cells once the
+#: table is flattened to text: SmartStop's "Reconciliation of the Range of
+#: Estimated GAAP ... Net Income Per Share ... to ... FFO, As Adjusted Per
+#: Share" yielded $0.49 labelled non-GAAP EPS — a cell that may be either
+#: measure. A table that sets two per-share measures side by side cannot say
+#: which column a figure belongs to.
+_RECONCILIATION = re.compile(r"^\s*reconciliation\b|\breconciliation of\b.{0,200}\bto\b", re.I)
+
 #: The figure is a component of the guidance, not the guidance: "includes an
 #: unfavorable impact of $0.58 per share related to acquired IPR&D". Matched
 #: against the words immediately before the amount.
@@ -131,6 +139,8 @@ def parse_guidance(text: str) -> list[dict]:
     seen: set[tuple] = set()
     for sentence in sentences(text):
         if not _EPS_PHRASE.search(sentence) or not _FORWARD.search(sentence):
+            continue
+        if _RECONCILIATION.search(sentence):
             continue
         is_quarter = bool(_QUARTER.search(sentence))
         is_full_year = bool(_FULL_YEAR.search(sentence))
@@ -340,6 +350,35 @@ def ingest_guidance(symbols: dict[str, int] | None = None, as_of: str | None = N
                     data_dir: str | None = None,
                     releases: int = _MAX_RELEASES) -> int:  # pragma: no cover - network
     """EPS guidance from each company's recent earnings releases."""
+    if symbols is None:
+        from src.ingest.symbols import fetch_symbols
+
+        symbols = {r["ticker"].upper(): int(r["cik"])
+                   for r in fetch_symbols() if r.get("ticker") and r.get("cik")}
+    filings: list[dict] = []
+    for ticker, cik in sorted(symbols.items()):
+        try:
+            found = earnings_releases(cik, releases)
+        except Exception:  # noqa: BLE001 - one company must not stop the run
+            continue
+        filings += [{"symbol": ticker, "cik": cik, **f} for f in found]
+    return ingest_filings(filings, as_of=as_of, data_dir=data_dir, companies=len(symbols))
+
+
+def ingest_filings(filings: list[dict], *, as_of: str | None = None,
+                   data_dir: str | None = None, dataset: str = "eps_guidance",
+                   reported: bool = True, cache_dir=None,
+                   companies: int | None = None) -> int:  # pragma: no cover - network
+    """EPS guidance (and, with `reported`, the EPS reported) from specific 8-Ks:
+    dicts of symbol, cik, accession and filed.
+
+    `ingest_guidance` passes earnings releases. The Jev 8-K classifier passes
+    catch-all filings it judged to carry guidance, with `reported=False`: an
+    investor deck quoting past quarters is not where a quarter's result is
+    reported, and eps_reported keys on the filing date. With `cache_dir` the
+    exhibits are read through the bronze text cache the revenue-guidance
+    parser keeps, so a filing both parsers read is fetched once.
+    """
     import os
     from datetime import UTC, datetime
     from pathlib import Path
@@ -350,52 +389,49 @@ def ingest_guidance(symbols: dict[str, int] | None = None, as_of: str | None = N
     ts = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds")
     root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
 
-    if symbols is None:
-        from src.ingest.symbols import fetch_symbols
-
-        symbols = {r["ticker"].upper(): int(r["cik"])
-                   for r in fetch_symbols() if r.get("ticker") and r.get("cik")}
-
     rows: list[dict] = []
-    reported: list[dict] = []
-    guided_companies = 0
-    for ticker, cik in sorted(symbols.items()):
-        try:
-            filings = earnings_releases(cik, releases)
-        except Exception:  # noqa: BLE001 - one company must not stop the run
-            continue
-        found_any = False
-        for f in filings:
-            text = release_text(cik, f["accession"])
-            if not text:
-                continue
-            # One fetch, both datasets: the outlook and what the quarter
-            # actually earned are in the same exhibit.
-            for g in parse_guidance(text):
-                found_any = True
-                rows.append({"symbol": ticker, "filed": f["filed"], "accession": f["accession"],
-                             **g, "ingested_at": ts})
-            for r in parse_reported(text):
-                reported.append({"symbol": ticker, "filed": f["filed"],
-                                 "accession": f["accession"], **r, "ingested_at": ts})
-        guided_companies += found_any
+    reported_rows: list[dict] = []
+    guided: set[str] = set()
+    for f in filings:
+        ticker, cik = f["symbol"], int(f["cik"])
+        if cache_dir is not None:
+            from src.ingest.company_guidance import release_text as cached_text
 
-    out = root / "silver" / "eps_guidance" / f"dt={as_of}"
+            text = cached_text(cik, f["accession"], cache_dir)
+        else:
+            text = release_text(cik, f["accession"])
+        if not text:
+            continue
+        # One fetch, both datasets: the outlook and what the quarter
+        # actually earned are in the same exhibit.
+        for g in parse_guidance(text):
+            guided.add(ticker)
+            rows.append({"symbol": ticker, "filed": str(f["filed"]), "accession": f["accession"],
+                         **g, "ingested_at": ts})
+        if reported:
+            for r in parse_reported(text):
+                reported_rows.append({"symbol": ticker, "filed": str(f["filed"]),
+                                      "accession": f["accession"], **r, "ingested_at": ts})
+
+    out = root / "silver" / dataset / f"dt={as_of}"
     out.mkdir(parents=True, exist_ok=True)
     schema = {"symbol": pl.Utf8, "filed": pl.Utf8, "accession": pl.Utf8, "scope": pl.Utf8,
               "basis": pl.Utf8, "eps_low": pl.Float64, "eps_high": pl.Float64,
               "evidence": pl.Utf8, "ingested_at": pl.Utf8}
     pl.DataFrame(rows, schema=schema).write_parquet(out / "data.parquet")
+    of = companies if companies is not None else len({f["symbol"] for f in filings})
+    print(f"[{dataset.replace('_', '-')}] {len(rows)} figure(s) from {len(guided)} of {of} "
+          f"companies; the rest guide revenue and margins, or nothing", flush=True)
 
-    out_r = root / "silver" / "eps_reported" / f"dt={as_of}"
-    out_r.mkdir(parents=True, exist_ok=True)
-    schema_r = {"symbol": pl.Utf8, "filed": pl.Utf8, "accession": pl.Utf8, "basis": pl.Utf8,
-                "eps": pl.Float64, "evidence": pl.Utf8, "ingested_at": pl.Utf8}
-    pl.DataFrame(reported, schema=schema_r).write_parquet(out_r / "data.parquet")
-
-    print(f"[guidance] {len(rows)} figure(s) from {guided_companies} of {len(symbols)} companies; "
-          f"the rest guide revenue and margins, or nothing", flush=True)
-    print(f"[reported] {len(reported)} figure(s) as the companies reported them", flush=True)
+    if reported:
+        out_r = root / "silver" / "eps_reported" / f"dt={as_of}"
+        out_r.mkdir(parents=True, exist_ok=True)
+        schema_r = {"symbol": pl.Utf8, "filed": pl.Utf8, "accession": pl.Utf8,
+                    "basis": pl.Utf8, "eps": pl.Float64, "evidence": pl.Utf8,
+                    "ingested_at": pl.Utf8}
+        pl.DataFrame(reported_rows, schema=schema_r).write_parquet(out_r / "data.parquet")
+        print(f"[reported] {len(reported_rows)} figure(s) as the companies reported them",
+              flush=True)
     return len(rows)
 
 
