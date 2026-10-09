@@ -85,3 +85,53 @@ def test_debt_housekeeping_has_its_own_type():
     """The pilot's commonest error: note redemptions and tenders forced into `deal`."""
     assert "debt_management" in ec.EVENT_TYPES
     assert "debt_management" in ec.EVENT_TYPES["deal"]["not_for"]
+
+
+def test_the_headline_is_the_item_sentence_in_the_filers_words():
+    docs = [("8-K", "FORM 8-K ... Item 8.01 Other Events. On September 15, 2026, Laser Photonics "
+             "Corp. closed its public offering of 10,500,000 shares of common stock at $0.75 per "
+             "share. The net proceeds will fund working capital. Item 9.01 Financial Statements")]
+    assert ec.headline(docs) == ("On September 15, 2026, Laser Photonics Corp. closed its public "
+                                 "offering of 10,500,000 shares of common stock at $0.75 per share")
+
+
+def test_a_pointer_sentence_gives_way_to_what_it_announces():
+    docs = [("8-K", "Item 7.01 Regulation FD Disclosure. On October 7, 2026, the Company issued a "
+             "press release announcing that its Board declared a monthly distribution of $0.08 "
+             "per share. A copy is attached.")]
+    assert ec.headline(docs).startswith("Its Board declared a monthly distribution of $0.08")
+
+
+def test_with_no_item_sentence_the_press_release_title_is_used():
+    docs = [("8-K", "Item 7.01 Regulation FD Disclosure. The information in Exhibit 99.1 is "
+             "furnished."),
+            ("EX-99.1", "Exhibit 99.1 Acme Announces Closing of $7.9 Million Public Offering "
+             "ORLANDO, FL / ACCESS Newswire / September 15, 2026 / Acme Corp. today announced")]
+    assert ec.headline(docs) == "Acme Announces Closing of $7.9 Million Public Offering"
+
+
+def test_dilution_is_named_by_security_and_every_answer_can_be_none():
+    q = ec.questions()["securities_kind"]
+    assert q["type"] == "choice" and "none" in q["criteria"]
+    assert set(ec.DILUTIVE) <= set(ec.SECURITIES) and "debt" not in ec.DILUTIVE
+
+
+def test_a_cross_reference_is_skipped_for_the_item_it_points_to():
+    docs = [("8-K", "Item 1.01 Entry into a Material Definitive Agreement. On September 23, 2026, "
+             "Celularity Inc. entered into a Securities Purchase Agreement to sell 2,000,000 "
+             "shares. Item 3.02 Unregistered Sales of Equity Securities. The disclosure set "
+             "forth in Item 1.01 above is incorporated herein by reference.")]
+    assert ec.headline(docs).startswith("On September 23, 2026, Celularity Inc. entered into")
+    docs = [("8-K", "Item 3.02 Unregistered Sales of Equity Securities. The disclosure set "
+             "forth in Item 8.01 below is incorporated by reference into this Item 3.02. "
+             "Item 8.01 Other Events. On September 23, 2026, Beyond Meat, Inc. exchanged $15.0 "
+             "million of its convertible notes for shares.")]
+    assert ec.headline(docs).startswith("On September 23, 2026, Beyond Meat, Inc. exchanged")
+
+
+def test_item_headings_are_read_however_the_filer_words_them():
+    for heading in ("Item 1.01 Entry into Material Definitive Agreement.",
+                    "Item 1.01- Entry into a Definitive Material Agreement"):
+        docs = [("8-K", f"{heading} Effective as of September 18, 2026, Bravo Multinational "
+                 "Incorporated issued 1,621,026 shares of Preferred Stock to MWP.")]
+        assert ec.headline(docs).startswith("Effective as of September 18, 2026, Bravo")

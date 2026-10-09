@@ -18,6 +18,7 @@ instead; on 298 hand-labelled filings the event type was acceptable 92% of the
 time, 98% at confidence >= 0.95.
 
     python -m src.transform.eightk_classify nightly
+    python -m src.transform.eightk_classify headlines   # recut stored headlines
     python -m src.transform.eightk_classify pilot --days 30
 """
 from __future__ import annotations
@@ -35,6 +36,11 @@ MODEL = "jev-latest"
 
 #: Item titles that say nothing about the content.
 CATCH_ALL = ("Other Events", "Regulation FD")
+#: Items a capital raise is filed under: the underwriting or purchase
+#: agreement (1.01), the new debt (2.03), shares sold privately (3.02). Their
+#: titles say an agreement was signed or securities sold, not whether existing
+#: holders are diluted, so these filings are classified too.
+RAISE_ITEMS = ("Definitive Agreement", "Direct Financial Obligation", "Unregistered Sales")
 #: Items whose titles already say what happened; a filing citing one is routed by it.
 SELF_DESCRIBING = ("Results of Operations", "Definitive Agreement",
                    "Completion of Acquisition", "Departure")
@@ -73,6 +79,92 @@ def documents(submission: str) -> list[tuple[str, str]]:
         if text:
             out.append((kind, text))
     return out
+
+
+#: The item headings whose body states the event in the filer's own words.
+_ITEM_BODY = re.compile(
+    r"Item\s*(?:8\.01|7\.01|1\.01|2\.03|3\.02)\.?\s*[-–—:]?\s*(?:Other Events|"
+    r"Regulation FD Disclosure|Entry into (?:an? )?(?:Material Definitive|Definitive Material) "
+    r"Agreement|Creation of a Direct Financial Obligation[^.]{0,120}?Registrant|"
+    r"Unregistered Sales? of Equity Securities)\.?\s*", re.I)
+#: A sentence that only points at an exhibit ("the Company issued a press
+#: release, a copy of which is attached") says nothing by itself.
+_POINTER = re.compile(
+    r"(?:issued|furnished|posted|published|released|made available|is furnishing|will (?:host|"
+    r"present|use))[^.]{0,60}?(?:press release|news release|presentation|letter|materials?|"
+    r"slides)|\bExhibit\s*99", re.I)
+#: A sentence that sends the reader to another item.
+_CROSS_REFERENCE = re.compile(r"incorporated\s+(?:herein\s+)?by\s+reference|"
+                              r"^To the extent required by this Item", re.I)
+#: What follows "announcing" in a pointer sentence is the event.
+_ANNOUNCING = re.compile(r"\b(?:announcing|regarding|relating to|related to|announced|titled|"
+                         r"entitled)\s+(?P<what>.{20,})", re.I | re.S)
+_EXHIBIT_LEAD = re.compile(
+    r"^(?:\s*(?:EX-99\.?\d*|Exhibit\s*99(?:\.\d+)?|Document|Press Release|News Release|"
+    r"For Immediate Release|EdgarFiling|\S+\.htm\S*)\s*[:\-–]?)+", re.I)
+_MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?"
+_DATE = re.compile(rf"\(?\b{_MONTH}\s+\d{{1,2}},?\s+\d{{4}}", re.I)
+#: The place before a press release's date: "ORLANDO, FL / ACCESS Newswire /",
+#: "SAN DIEGO, CA,", "NEW YORK--(BUSINESS WIRE)--", "Boise, Idaho –". Case
+#: matters: an all-capitals city, or a capitalised city and state.
+_PLACE = re.compile(
+    r"(?:(?:\s[A-Z][A-Z.'’&-]+)+,?(?:\s*[A-Z]{2}\b|\s[A-Z][a-z]+\.?)?"
+    r"|\s[A-Z][a-z]+(?:\s[A-Z][a-z]+)?,\s*[A-Z][a-z]+\.?)"
+    r"[\s,/–—-]*(?:\(?[A-Za-z ]*(?:WIRE|Wire|Newswire|NEWSWIRE)\)?[\s,/–—-]*)?$")
+#: Words a period follows without ending the sentence.
+_ABBREVIATIONS = {"inc", "corp", "co", "ltd", "llc", "lp", "l.p", "plc", "n.a", "u.s", "no",
+                  "mr", "ms", "dr", "jr", "sr", "st", "s.a", "n.v", "b.v", "bros", "e.g", "i.e",
+                  "vs", "approx"}
+_STOP = re.compile(r"\.\s+(?=[A-Z(“\"])")
+HEADLINE_CHARS = 240
+
+
+def first_sentence(text: str) -> str:
+    """Up to the first full stop that ends a sentence. Pure."""
+    for m in _STOP.finditer(text):
+        word = re.search(r"([\w.]+)$", text[:m.start()])
+        if word and (word.group(1).lower().rstrip(".") in _ABBREVIATIONS
+                     or len(word.group(1)) == 1):
+            continue
+        return text[:m.start()]
+    return text
+
+
+def _clip(text: str, limit: int = HEADLINE_CHARS) -> str:
+    text = re.sub(r"\s+", " ", text.replace("\u200b", " ")).strip(" .;:-–—")
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
+
+
+def headline(docs: list[tuple[str, str]]) -> str:
+    """One line saying what the filing announces, in the filing's own words. Pure.
+
+    The 8-K's item text first: it is written as a plain sentence ("On
+    September 15, 2026, the registrant issued a press release regarding the
+    closing of its public offering of 10,500,000 shares..."). When that
+    sentence only points at an exhibit, the press release's title, cut at its
+    dateline. Never generated: a reader can find every word in the filing.
+    """
+    body = next((t for k, t in docs if k.startswith("8-K")), "")
+    # Every item in turn: Item 3.02 often only says "the disclosure in Item
+    # 1.01 above is incorporated herein by reference", and 1.01 says it all.
+    for m in _ITEM_BODY.finditer(body):
+        first = first_sentence(body[m.end():m.end() + 1500].lstrip("\u200b "))
+        if _CROSS_REFERENCE.search(first) or re.match(r"(?i)item\s*9\.01|signature", first):
+            continue
+        if len(first) > 40 and not _POINTER.search(first):
+            return _clip(first)
+        said = _ANNOUNCING.search(first)
+        if said:
+            what = re.sub(r"^that\s+", "", said.group("what").strip())
+            return _clip(what[:1].upper() + what[1:])
+    for kind, text in docs:
+        if kind.startswith("EX-99"):
+            lead = _EXHIBIT_LEAD.sub("", text[:1200]).strip()
+            d = _DATE.search(lead)
+            title = _PLACE.sub("", lead[:d.start()]).strip(" ,/–—-(") if d else ""
+            if len(title) >= 15:
+                return _clip(title, 200)
+    return ""
 
 
 def build_state(company: str, symbol: str, items: str, docs: list[tuple[str, str]]) -> dict:
@@ -139,6 +231,22 @@ EVENT_TYPES: dict[str, dict] = {
     "other": "None of the types above fits.",
 }
 
+#: What a filing sells or sets up to sell. The first four dilute existing
+#: holders, now or on conversion or exercise; DILUTIVE names them.
+SECURITIES = {
+    "common_stock": "Common shares or units sold: a public or registered direct offering, "
+                    "private placement (PIPE), rights offering, or shares issued to settle "
+                    "debt, preferred or an acquisition.",
+    "at_the_market": "An at-the-market (ATM) program set up or enlarged, or sales under one "
+                     "reported.",
+    "convertible": "Notes or preferred stock that convert into common shares.",
+    "warrants": "Warrants issued, or their exercise induced with a lower price or new warrants.",
+    "preferred": "Preferred stock that does not convert into common shares.",
+    "debt": "Notes, loans or a credit facility that do not convert into shares.",
+    "none": "The filing sells or registers no new securities of the company.",
+}
+DILUTIVE = ("common_stock", "at_the_market", "convertible", "warrants")
+
 PRICE_RELEVANCE = [
     "Administrative or procedural; says nothing new about the business.",
     "Repeats known information or routine news, such as an unchanged regular dividend or a "
@@ -175,6 +283,14 @@ def questions() -> dict:
             "instructions": "Does `company` sell, agree to sell, or set up a program to sell new "
                             "shares, warrants, convertible securities or debt in this filing?",
         },
+        "securities_kind": {
+            "type": "choice",
+            "instructions": "What new securities of `company` does this filing sell, agree to "
+                            "sell, or set up a program to sell? If several, pick the one that "
+                            "most dilutes existing shareholders. Securities sold by existing "
+                            "holders, a SPAC's trust deposits, and buybacks are `none`.",
+            "criteria": SECURITIES,
+        },
         "price_relevance": {
             "type": "score",
             "instructions": "How much does this filing matter to an investor in `company` stock?",
@@ -201,7 +317,10 @@ def flatten(answers: dict) -> dict:
     """The fields a reviewer or a router reads. Pure."""
     ev = answers["event_type"]
     pr = answers["price_relevance"]
+    sk = answers.get("securities_kind") or {}
     return {
+        "securities_kind": sk.get("choice", ""),
+        "securities_confidence": round(sk.get("confidence", 0.0), 3),
         "event_type": ev["choice"],
         "event_confidence": round(ev["confidence"], 3),
         "event_probabilities": {k: round(v, 3) for k, v in ev["probabilities"].items()
@@ -214,16 +333,20 @@ def flatten(answers: dict) -> dict:
 
 
 def candidates(ch, days: int) -> list[tuple]:  # pragma: no cover - db
-    """Catch-all-only 8-Ks filed in the last `days` days by a listed company."""
+    """8-Ks filed in the last `days` days by a listed company that cite only
+    the catch-all items, or any of the items a capital raise is filed under."""
     any_catch = " OR ".join(f"items LIKE '%{i}%'" for i in CATCH_ALL)
     none_self = " AND ".join(f"items NOT LIKE '%{i}%'" for i in SELF_DESCRIBING)
+    any_raise = " OR ".join(f"items LIKE '%{i}%'" for i in RAISE_ITEMS)
     # One row per filing: a company with preferred shares or warrants files once
     # but is listed under each ticker, and the pilot's first run classified the
     # same filing up to six times. The shortest ticker is the common stock.
     return ch.query(
         "SELECT argMin(symbol, length(symbol)), any(cik), any(company), accession, "
         "toString(any(filed)), any(items) FROM eightk_events FINAL "
-        f"WHERE filed >= today() - {{d:UInt32}} AND symbol != '' AND ({any_catch}) AND {none_self} "
+        f"WHERE filed >= today() - {{d:UInt32}} AND symbol != '' "
+        f"AND ((({any_catch}) AND {none_self}) "
+        f"OR (({any_raise}) AND items NOT LIKE '%Results of Operations%')) "
         "GROUP BY accession ORDER BY 5, accession", parameters={"d": days}).result_rows
 
 
@@ -255,7 +378,7 @@ def classifier(key: str, cache: Path):  # pragma: no cover - network
             t0 = time.monotonic()
             resp = ask(client, state)
             return {"accession": accession, "symbol": symbol, "cik": int(cik), "company": company,
-                    "filed": str(filed), "items": items,
+                    "filed": str(filed), "items": items, "headline": headline(docs),
                     "text_chars": sum(len(t) for _, t in docs),
                     "latency_ms": round((time.monotonic() - t0) * 1000),
                     "usage": resp.get("usage"), "model": resp.get("model"),
@@ -269,7 +392,7 @@ def classifier(key: str, cache: Path):  # pragma: no cover - network
 
 #: The version of `questions()`. Change it whenever the taxonomy or wording
 #: changes: stored rows say which questions produced them.
-QUESTIONS_VERSION = "2026-10-09"
+QUESTIONS_VERSION = "2026-10-09b"
 #: P(has guidance) at which a filing is sent to the guidance parser. The
 #: parser keeps only figures it reads verbatim, so a false flag costs one
 #: parse and nothing more; on the pilot sample this caught every guidance
@@ -278,7 +401,8 @@ GUIDANCE_THRESHOLD = 0.5
 
 SILVER_COLUMNS = ("accession", "symbol", "cik", "filed", "event_type", "event_confidence",
                   "event_probabilities", "has_guidance", "issues_securities", "price_relevance",
-                  "price_relevance_confidence", "model", "questions")
+                  "price_relevance_confidence", "securities_kind", "securities_confidence",
+                  "headline", "model", "questions")
 
 
 def silver_row(result: dict) -> dict:
@@ -291,6 +415,9 @@ def silver_row(result: dict) -> dict:
             "issues_securities": result["issues_securities"],
             "price_relevance": result["price_relevance"],
             "price_relevance_confidence": result["price_relevance_confidence"],
+            "securities_kind": result.get("securities_kind", ""),
+            "securities_confidence": result.get("securities_confidence", 0.0),
+            "headline": result.get("headline", ""),
             "model": result.get("model") or "", "questions": QUESTIONS_VERSION}
 
 
@@ -312,9 +439,12 @@ def nightly(ch, as_of: str, *, days: int = 10, data_dir: str | None = None,
         print("[classify-8k] TYPESAFE_API_KEY is not set; skipped", flush=True)
         return 0
     root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+    # Done means classified with the current questions: a new version
+    # reclassifies the window, which costs cents.
     done = {a for (a,) in ch.query(
-        "SELECT DISTINCT accession FROM eightk_classifications "
-        "WHERE filed >= today() - {d:UInt32} - 1", parameters={"d": days}).result_rows}
+        "SELECT DISTINCT accession FROM eightk_classifications FINAL "
+        "WHERE filed >= today() - {d:UInt32} - 1 AND questions = {q:String}",
+        parameters={"d": days, "q": QUESTIONS_VERSION}).result_rows}
     rows = [r for r in candidates(ch, days) if r[3] not in done]
 
     results = []
@@ -337,11 +467,15 @@ def nightly(ch, as_of: str, *, days: int = 10, data_dir: str | None = None,
         schema = {c: pl.Utf8 for c in SILVER_COLUMNS}
         schema.update({c: pl.Float64 for c in ("event_confidence", "has_guidance",
                                                "issues_securities", "price_relevance",
-                                               "price_relevance_confidence")})
+                                               "price_relevance_confidence",
+                                               "securities_confidence")})
         schema["cik"] = pl.Int64
         frame = pl.DataFrame(ok, schema=schema)
         if out.exists():  # a second run on the same day adds to the partition
-            frame = pl.concat([pl.read_parquet(out), frame]).unique("accession", keep="last")
+            # By column name: a partition written before a column was added
+            # gets it empty rather than refusing the merge.
+            frame = pl.concat([pl.read_parquet(out), frame], how="diagonal_relaxed") \
+                .unique("accession", keep="last")
         frame.write_parquet(out)
         load(ch, "eightk_classifications", as_of)
     print(f"[classify-8k] {len(ok)} classified, {errors} failed, {len(done)} already done",
@@ -369,6 +503,29 @@ def nightly(ch, as_of: str, *, days: int = 10, data_dir: str | None = None,
             reported=False, cache_dir=root / "bronze" / "release_text")
         load(ch, "eps_guidance_8k", as_of)
     return len(ok)
+
+
+def refresh_headlines(ch, data_dir: str | None = None) -> int:  # pragma: no cover - db
+    """Recut every stored headline from the cached filing text, after the
+    extraction rules change. No model call: headlines are cut, not judged.
+    Rows are re-inserted whole, and ReplacingMergeTree keeps the newer."""
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+    cache = root / "bronze" / "sec" / "eightk_text"
+    cols = list(SILVER_COLUMNS)
+    rows = ch.query(f"SELECT {', '.join(cols)} FROM eightk_classifications FINAL").result_rows
+    changed = []
+    for r in rows:
+        row = dict(zip(cols, r, strict=True))
+        path = cache / f"{row['accession']}.json"
+        if not path.exists():
+            continue
+        new = headline([tuple(d) for d in json.loads(path.read_text())])
+        if new != row["headline"]:
+            row["headline"] = new
+            changed.append([row[c] for c in cols])
+    if changed:
+        ch.insert("eightk_classifications", changed, column_names=cols)
+    return len(changed)
 
 
 def pilot(days: int = 30, workers: int = 8,
@@ -405,6 +562,9 @@ if __name__ == "__main__":  # pragma: no cover
     if len(sys.argv) >= 2 and sys.argv[1] == "pilot":
         d = int(sys.argv[sys.argv.index("--days") + 1]) if "--days" in sys.argv else 30
         print(pilot(d))
+    elif len(sys.argv) >= 2 and sys.argv[1] == "headlines":
+        from src.cli import _ch_client
+        print(refresh_headlines(_ch_client()))
     elif len(sys.argv) >= 2 and sys.argv[1] == "nightly":
         from datetime import date
 
