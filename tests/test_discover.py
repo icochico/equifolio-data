@@ -48,7 +48,8 @@ def test_every_feed_maps_tickers_to_one_primary_listing():
                    dq.holder_flows("up", 0, 100, 10),
                    dq.activist_stakes(30, "13D", 0, 10),
                    dq.events(7, 0, 10), dq.deals(30, 0, 10),
-                   dq.guidance_changes(30, 10), dq.recent_releases(7, 0, 10)):
+                   dq.guidance_changes(30, 10), dq.recent_releases(7, 0, 10),
+                   dq.dilution(30, 0, list(dq.DILUTIVE), 0.5, 10)):
         assert "listing AS (" in sql and "listing AS l" in sql
 
 
@@ -97,3 +98,15 @@ def test_screens_never_use_metrics_computed_from_vendor_prices():
     vendor = {k for k, m in catalog.catalog().items() if m["category"] in VENDOR_CATEGORIES}
     assert vendor == set(PRICE_EXECUTORS)
     assert not vendor & set(_screenable())
+
+
+def test_dilution_needs_two_answers_to_agree_and_leaves_out_spacs():
+    sql, p = dq.dilution(30, 1e8, ["convertible"], 0.6, 25)
+    assert "securities_kind IN {kinds:Array(String)}" in sql
+    assert "issues_securities >= 0.5" in sql and "event_type != 'spac'" in sql
+    assert p["kinds"] == ["convertible"] and p["conf"] == 0.6 and p["min_cap"] == 1e8
+
+
+def test_the_dilutive_kinds_match_the_classifiers():
+    from src.transform.eightk_classify import DILUTIVE
+    assert dq.DILUTIVE == DILUTIVE

@@ -279,6 +279,63 @@ def deals(days: int = Query(30, ge=1, le=365), min_cap: float = Query(0, ge=0),
     return _cached(["discover-deals", days, min_cap, limit], producer)
 
 
+class Dilution(BaseModel):
+    symbol: str
+    name: str
+    sector: str = ""
+    filed: str
+    #: common_stock, at_the_market, convertible or warrants.
+    kind: str
+    #: Jev's confidence in `kind`, 0-1.
+    confidence: float
+    #: What the filing announces, in its own words (never generated).
+    headline: str = ""
+    #: 0 administrative .. 4 major event, as Jev judged it.
+    relevance: float
+    url: str
+    accession: str
+    market_cap: float | None = None
+
+
+class DilutionResponse(BaseModel):
+    days: int
+    source: str
+    #: How the filings were picked: the rows are a model's reading of them.
+    method: str
+    filings: list[Dilution]
+
+
+@router.get("/dilution", response_model=DilutionResponse)
+def dilution(days: int = Query(30, ge=1, le=90), kinds: str | None = None,
+             min_cap: float = Query(0, ge=0),
+             min_confidence: float = Query(0.5, ge=0, le=1),
+             limit: int = Query(50, ge=1, le=500),
+             plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """New shares, ATM programs, convertibles and warrants, from Form 8-K.
+
+    `kinds` is a comma-separated subset of common_stock, at_the_market,
+    convertible, warrants; all of them by default.
+    """
+    wanted = [k.strip() for k in kinds.split(",") if k.strip()] if kinds else list(dq.DILUTIVE)
+    if not set(wanted) <= set(dq.DILUTIVE):
+        raise HTTPException(422, f"unknown kind; use any of {list(dq.DILUTIVE)}")
+
+    def producer():
+        rows = _rows(client, *dq.dilution(days, min_cap, wanted, min_confidence, limit))
+        out = [{"symbol": s, "name": n, "sector": sec or "", "filed": _d(filed), "kind": kind,
+                "confidence": round(float(conf), 3), "headline": head or "",
+                "relevance": round(float(rel), 2), "url": dq.filing_url(cik, acc),
+                "accession": acc, "market_cap": _f(mc) or None}
+               for s, n, sec, filed, kind, conf, head, rel, cik, acc, mc in rows]
+        return {"days": days, "source": SOURCE + " Form 8-K",
+                "method": "Filings classified by TypeSafe Jev; headlines are the filings' "
+                          "own words",
+                "filings": out}
+
+    return _cached(["discover-dilution", days, ",".join(wanted), min_cap, min_confidence,
+                    limit], producer)
+
+
 # ----------------------------------------------------------------- earnings
 
 class GuidanceChange(BaseModel):

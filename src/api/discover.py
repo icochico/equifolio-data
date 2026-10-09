@@ -211,6 +211,38 @@ def deals(days: int, min_cap: float, limit: int) -> tuple[str, dict]:
     return sql, {"days": days, "min_cap": min_cap, "lim": limit}
 
 
+#: Securities whose sale dilutes existing holders, now or on conversion or
+#: exercise (transform/eightk_classify.DILUTIVE, repeated here so the serving
+#: layer does not import the classifier).
+DILUTIVE = ("common_stock", "at_the_market", "convertible", "warrants")
+
+
+def dilution(days: int, min_cap: float, kinds: list[str], min_confidence: float,
+             limit: int) -> tuple[str, dict]:
+    """8-Ks that sell, or set up the sale of, new dilutive securities, newest
+    first, as Jev classified them (eightk_classifications).
+
+    Two of its answers must agree: the kind of security is dilutive, and the
+    filing does sell or set up a sale (issues_securities). A SPAC's filings
+    are left out: its trust deposits and IPO units dilute no shareholder base.
+    """
+    sql = _WITH + (
+        "SELECT l.symbol, l.name, l.sector, c.filed, c.securities_kind, "
+        "       c.securities_confidence, c.headline, c.price_relevance, c.cik, c.accession, "
+        "       m.mc "
+        "FROM eightk_classifications AS c FINAL "
+        "INNER JOIN listing AS l ON l.cik = c.cik "
+        "LEFT JOIN mcap AS m ON m.symbol = l.symbol "
+        "WHERE c.filed >= today() - {days:UInt16} "
+        "  AND c.securities_kind IN {kinds:Array(String)} "
+        "  AND c.securities_confidence >= {conf:Float32} AND c.issues_securities >= 0.5 "
+        "  AND c.event_type != 'spac' AND m.mc >= {min_cap:Float64} "
+        "ORDER BY c.filed DESC, c.price_relevance DESC LIMIT {lim:UInt32}"
+    )
+    return sql, {"days": days, "kinds": kinds, "conf": min_confidence, "min_cap": min_cap,
+                 "lim": limit}
+
+
 #: A company whose market cap has not been recomputed for this long has
 #: stopped filing (delisted, acquired); its last metrics are history, not a
 #: screen result.

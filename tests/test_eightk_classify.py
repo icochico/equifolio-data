@@ -135,3 +135,12 @@ def test_item_headings_are_read_however_the_filer_words_them():
         docs = [("8-K", f"{heading} Effective as of September 18, 2026, Bravo Multinational "
                  "Incorporated issued 1,621,026 shares of Preferred Stock to MWP.")]
         assert ec.headline(docs).startswith("Effective as of September 18, 2026, Bravo")
+
+
+def test_information_provided_in_another_item_is_a_cross_reference():
+    docs = [("8-K", "Item 1.01 Entry into a Material Definitive Agreement. On October 6, 2026, "
+             "Paramount Skydance Corp. issued $2.0 billion of senior notes. Item 2.03 Creation "
+             "of a Direct Financial Obligation or an Obligation under an Off-Balance Sheet "
+             "Arrangement of a Registrant. The information provided in Item 1.01 with respect to "
+             "the Notes applies here.")]
+    assert ec.headline(docs).startswith("On October 6, 2026, Paramount Skydance Corp. issued")

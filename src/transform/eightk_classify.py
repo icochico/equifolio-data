@@ -95,10 +95,12 @@ _POINTER = re.compile(
     r"slides)|\bExhibit\s*99", re.I)
 #: A sentence that sends the reader to another item.
 _CROSS_REFERENCE = re.compile(r"incorporated\s+(?:herein\s+)?by\s+reference|"
-                              r"^To the extent required by this Item", re.I)
+                              r"^To the extent required by this Item|"
+                              r"^The (?:information|disclosure)s? (?:set forth|provided|contained|"
+                              r"included|described) (?:in|under|above in) Item", re.I)
 #: What follows "announcing" in a pointer sentence is the event.
 _ANNOUNCING = re.compile(r"\b(?:announcing|regarding|relating to|related to|announced|titled|"
-                         r"entitled)\s+(?P<what>.{20,})", re.I | re.S)
+                         r"entitled)\s+(?P<what>.{30,})", re.I | re.S)
 _EXHIBIT_LEAD = re.compile(
     r"^(?:\s*(?:EX-99\.?\d*|Exhibit\s*99(?:\.\d+)?|Document|Press Release|News Release|"
     r"For Immediate Release|EdgarFiling|\S+\.htm\S*)\s*[:\-–]?)+", re.I)
