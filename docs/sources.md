@@ -17,7 +17,8 @@ sources whose ToS forbid it (e.g. Yahoo Finance) in the paid product.
 | Stooq | EOD OHLCV (US equities/ETFs) | ⚠️ verify terms | polite | Symbol universe from a static list first |
 | ECB | FX reference rates | Free | daily | Daily fix |
 | Crypto exchanges (CCXT) | OHLCV | per-exchange | per-exchange | Binance/Coinbase/Kraken |
-
+| IEX (HIST) | Daily bars built from IEX's TOPS feed (`eod_bars_iex`) | ✅ with attribution | one ~10 GB file per session | IEX-only trades, last 12 months. Credit: "Data provided for free by IEX. By accessing or using IEX Historical Data, you agree to the IEX Historical Data Terms of Use." |
+| TypeSafe Jev (model, not data) | 8-K classifications (`eightk_classifications`), dilution feed | ✅ **on condition** | 80 req/s | Master Customer Agreement (23 Sep 2026): output assigned to us (§4.2); no distillation, imitation or competing models (§2.3(b)); we answer for customers' use. So customers get the rows with a no-model-training condition (`licensing.USE_RESTRICTED`, docs/api.md). Open: whether stored output may be kept after the agreement ends is not stated; get it in writing before this is a paid line. |
 | Yahoo Finance | EOD OHLCV (current `eod_bars` source) | ❌ **internal use only** | polite | Gated at the API — see below |
 
 ## Not usable for the paid product (redistribution prohibited)

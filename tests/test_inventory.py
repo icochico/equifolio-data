@@ -103,3 +103,18 @@ def test_dt_still_wins_where_a_table_has_several():
     from src.api.inventory import _DATE_COLUMNS
     assert _DATE_COLUMNS.index("dt") < _DATE_COLUMNS.index("settlement_date")
     assert _DATE_COLUMNS.index("dt") < _DATE_COLUMNS.index("ts")
+
+
+def test_jev_classifications_are_resellable_on_the_no_training_condition():
+    """Sold, but not unconditionally: the panel must show what the buyer accepts."""
+    client = FakeClient({
+        "system.parts": [("eightk_classifications", 1_000_000, 2_309, 3)],
+        "system.columns": [("symbol",), ("filed",)],
+        "SELECT uniqExact": [(1_500, "2026-09-09", "2026-10-09", 0)],
+    })
+    entry = next(t for t in table_inventory(client) if t["table"] == "eightk_classifications")
+    assert entry["redistributable"] is True
+    assert "train" in entry["use_restriction"] and "distil" in entry["use_restriction"]
+    eod = next(t for t in table_inventory(FakeClient({
+        "system.parts": [("eod_bars", 10, 150, 1)]})) if t["table"] == "eod_bars")
+    assert eod["use_restriction"] is None

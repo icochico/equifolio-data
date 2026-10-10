@@ -68,6 +68,41 @@ NON_REDISTRIBUTABLE: dict[str, dict[str, str]] = {
 }
 
 
+#: The condition every customer accepts for model-derived data. TypeSafe's
+#: Master Customer Agreement assigns us its output (§4.2) but forbids using it
+#: "to perform model distillation, train a model to imitate the output of the
+#: Services, or develop ... a similar or competing product" (§2.3(b)), and makes
+#: us answer for our end users' acts as our own. So the condition travels with
+#: the rows: stated in the response, in the inventory and in docs/api.md.
+NO_MODEL_TRAINING = (
+    "May not be used to train, fine-tune or distil a machine-learning model, or to build "
+    "a product that classifies documents in competition with the classifier that "
+    "produced it. Display, analysis, screening and redistribution inside your own "
+    "product are permitted."
+)
+
+#: Datasets that may be resold, on a condition the customer accepts. Distinct
+#: from NON_REDISTRIBUTABLE: these ARE sold. Keyed by table, which is also the
+#: dataset name for each entry here.
+USE_RESTRICTED: dict[str, dict[str, str]] = {
+    # Jev's judgments about 8-K filings: event type, guidance and securities
+    # flags, kind of security, price relevance. The headline in the same row
+    # is the filing's own text, and the guidance figures the flags route to
+    # are read from the filing by our parsers; neither is model output, but
+    # they leave in the same rows, so the rows carry the condition.
+    "eightk_classifications": {
+        "license": "TypeSafe Master Customer Agreement (23 Sep 2026): output assigned to "
+                   "Equifolio (§4.2), no distillation or competing models (§2.3(b))",
+        "restriction": NO_MODEL_TRAINING,
+    },
+}
+
+
+def use_restriction(dataset: str) -> str | None:
+    """The condition on reselling `dataset`, or None if it has none."""
+    return USE_RESTRICTED.get(dataset, {}).get("restriction")
+
+
 def dataset_is_redistributable(dataset: str) -> bool:
     """Whether a dataset may be served to a paying customer."""
     return dataset not in NON_REDISTRIBUTABLE

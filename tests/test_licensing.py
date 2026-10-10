@@ -120,3 +120,12 @@ def test_iex_bars_are_read_from_their_own_table():
 
     sql, _ = queries.eod("AAPL", "2026-01-01", "2026-03-01", sources=None)
     assert "eod_bars_iex" not in sql, "internal reads keep the consolidated vendor close"
+
+
+def test_model_derived_data_is_sold_on_a_condition_not_withheld():
+    from src.api import licensing as lic
+    assert lic.dataset_is_redistributable("eightk_classifications")
+    assert lic.use_restriction("eightk_classifications") == lic.NO_MODEL_TRAINING
+    assert lic.use_restriction("financials_std") is None
+    # A withheld dataset is never also "sold on a condition".
+    assert not set(lic.USE_RESTRICTED) & set(lic.NON_REDISTRIBUTABLE)

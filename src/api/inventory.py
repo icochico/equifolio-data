@@ -19,7 +19,7 @@ Two deliberate choices about counting:
 """
 from __future__ import annotations
 
-from src.api.licensing import NON_REDISTRIBUTABLE
+from src.api.licensing import NON_REDISTRIBUTABLE, use_restriction
 
 #: Columns worth reporting when a table happens to have them. Tables here are
 #: not uniform — `company_profiles` has no date, `fx_rates` has no symbol — so
@@ -135,6 +135,9 @@ def table_inventory(client) -> list[dict]:
             #: Conditions under which a withheld dataset may still be shown
             #: inside a paid product (FINRA's bundling clause), else None.
             "bundle": (lic or {}).get("bundle"),
+            #: The condition a customer accepts when the dataset is sold
+            #: (licensing.USE_RESTRICTED), else None.
+            "use_restriction": use_restriction(table),
             "sources": None,
         }
 

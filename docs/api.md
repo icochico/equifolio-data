@@ -59,6 +59,31 @@ curl https://api.findata.example/v1/usage -H "X-API-Key: $KEY"
 
 ---
 
+## Licence and permitted use
+
+You may display, analyse, screen, store and redistribute the data inside your
+own product. Three things travel with particular rows, and the API states them
+in the response so they cannot be missed:
+
+- **Attribution.** Some sources must be credited wherever their data is shown;
+  the response names the credit (for example IEX's, on `/eod` bars from IEX).
+- **Withheld sources.** Data held under internal-use terms never reaches a
+  customer key; a `license` block says what was withheld and why.
+- **No model training on model-derived data.** Rows produced by our document
+  classifier (TypeSafe Jev), which today are the 8-K classifications and the
+  dilution feed (`/discover/dilution`), carry a `use_restriction`:
+
+  > May not be used to train, fine-tune or distil a machine-learning model, or
+  > to build a product that classifies documents in competition with the
+  > classifier that produced it. Display, analysis, screening and
+  > redistribution inside your own product are permitted.
+
+  The condition comes from the classifier's own licence, which assigns its
+  output to us but forbids distillation and competing models, and holds us
+  answerable for our customers' use. Accepting this API's terms means
+  accepting it. Figures our parsers read from the filings themselves, such as
+  guidance, are not model output and carry no such condition.
+
 ## Errors
 
 Errors use the standard envelope `{"detail": "..."}` with an HTTP status:

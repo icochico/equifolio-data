@@ -302,6 +302,8 @@ class DilutionResponse(BaseModel):
     source: str
     #: How the filings were picked: the rows are a model's reading of them.
     method: str
+    #: The condition attached to reselling these rows (licensing.USE_RESTRICTED).
+    use_restriction: str | None = None
     filings: list[Dilution]
 
 
@@ -330,6 +332,7 @@ def dilution(days: int = Query(30, ge=1, le=90), kinds: str | None = None,
         return {"days": days, "source": SOURCE + " Form 8-K",
                 "method": "Filings classified by TypeSafe Jev; headlines are the filings' "
                           "own words",
+                "use_restriction": licensing.use_restriction("eightk_classifications"),
                 "filings": out}
 
     return _cached(["discover-dilution", days, ",".join(wanted), min_cap, min_confidence,

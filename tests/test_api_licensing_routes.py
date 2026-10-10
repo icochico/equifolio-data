@@ -29,6 +29,8 @@ class _FakeCH:
             return _Res([(412,)])
         if "FROM eod_bars" in sql:
             return _Res([("2026-01-02", 210.0, 212.5, 209.1, 211.8, 45e6, 211.3, "yahoo")])
+        if "FROM eightk_classifications" in sql:
+            return _Res([])
         if "FROM short_interest" in sql:
             return _Res([("2026-08-14", 5170553, 1369994, 3.77)])
         return _Res([("2026-01-02", 26.6, "daily")])
@@ -153,3 +155,9 @@ def test_an_internal_key_may_ask_for_iex_bars_alone(ch):
     sql, p = ch.calls[0]
     assert "eod_bars_iex" in sql and p["sources"] == ["iex"]
     assert len(ch.calls) == 1, "nothing is withheld from ourselves"
+
+
+def test_the_dilution_feed_carries_its_resale_condition(ch):
+    r = TestClient(app).get("/v1/discover/dilution", headers=_key("pro"))
+    assert r.status_code == 200
+    assert "train" in r.json()["use_restriction"]
