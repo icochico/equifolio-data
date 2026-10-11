@@ -6,6 +6,8 @@ handlers pass these to the client.
 """
 from __future__ import annotations
 
+import re
+
 
 def metric_series(symbol: str, metric: str, since: str | None = None,
                   period_type: str | None = None) -> tuple[str, dict]:
@@ -540,21 +542,56 @@ def fund_cash(symbol: str) -> tuple[str, dict]:
 
 
 def etf_exposure(symbol: str, limit: int = 50) -> tuple[str, dict]:
-    """Which funds hold a stock, largest position first."""
+    """Which funds hold a stock, largest position first.
+
+    Each fund comes with where the stock ranks in it and what the fund is
+    worth, because "4% of the fund" reads differently as its largest position
+    than as its fortieth. The rank is counted the way `etf_holdings` lists a
+    portfolio — cash and placeholder lines left out — so a fund page and this
+    answer agree on it. Ties share a rank.
+    """
     sql = (
-        f"WITH latest AS ({_LATEST_PERIOD}) "
-        f"SELECT argMin(f.ticker, {_ETF_CLASS_RANK}) AS fund_ticker, "
-        "       any(h.fund_name) AS fund_name, any(h.shares) AS shares, "
-        "       any(h.value) AS value, any(h.pct) AS pct, any(h.period_end) AS period_end "
-        "FROM etf_holdings AS h "
-        "INNER JOIN latest AS l "
-        "  ON l.fund_series_id = h.fund_series_id AND l.pe = h.period_end "
-        "INNER JOIN fund_tickers AS f ON f.series_id = h.fund_series_id "
-        "WHERE h.holding_ticker = {symbol:String} "
-        "GROUP BY h.fund_series_id "
-        "ORDER BY value DESC LIMIT {lim:UInt32}"
+        f"WITH latest AS ({_LATEST_PERIOD}), "
+        "target AS ("
+        "    SELECT h.fund_series_id AS sid, h.period_end AS pe, any(h.fund_name) AS fund_name, "
+        # Unmerged parts can hold the same line twice; max() reads it once.
+        "           max(h.shares) AS shares, max(h.value) AS value, max(h.pct) AS pct "
+        "    FROM etf_holdings AS h "
+        "    INNER JOIN latest AS l "
+        "      ON l.fund_series_id = h.fund_series_id AND l.pe = h.period_end "
+        "    WHERE h.holding_ticker = {symbol:String} "
+        "    GROUP BY sid, pe "
+        "    ORDER BY value DESC LIMIT {lim:UInt32}) "
+        "SELECT c.fund_ticker, t.fund_name, t.shares, t.value, t.pct, t.pe, "
+        "       r.rank, r.holdings, a.net_assets "
+        "FROM target AS t "
+        "INNER JOIN ("
+        f"    SELECT series_id, argMin(ticker, {_ETF_CLASS_RANK}) AS fund_ticker "
+        "    FROM fund_tickers WHERE series_id IN (SELECT sid FROM target) "
+        "    GROUP BY series_id) AS c ON c.series_id = t.sid "
+        "LEFT JOIN ("
+        "    SELECT h.fund_series_id AS sid, "
+        "           uniqExactIf(h.holding_cusip, h.pct > p.pct) + 1 AS rank, "
+        "           uniqExact(h.holding_cusip) AS holdings "
+        "    FROM etf_holdings AS h "
+        "    INNER JOIN target AS p ON p.sid = h.fund_series_id AND p.pe = h.period_end "
+        f"    WHERE h.asset_cat != 'STIV' AND {_NOT_COLLAPSED} "
+        "    GROUP BY sid) AS r ON r.sid = t.sid "
+        "LEFT JOIN ("
+        "    SELECT fund_series_id, period_end, any(net_assets) AS net_assets "
+        "    FROM fund_filings FINAL WHERE fund_series_id IN (SELECT sid FROM target) "
+        "    GROUP BY fund_series_id, period_end) AS a "
+        "  ON a.fund_series_id = t.sid AND a.period_end = t.pe "
+        "ORDER BY t.value DESC"
     )
     return sql, {"symbol": symbol.upper(), "lim": limit}
+
+
+def fund_type(ticker: str) -> str:
+    """`ETF` or `Fund` (a mutual-fund class), by the ticker-shape rule `symbols`
+    uses: a US mutual-fund class is five characters ending in X. Six-letter
+    variable-annuity accounts (TIAA's QCGRFX) are not exchange-traded either."""
+    return "Fund" if re.fullmatch(r"[A-Z]{4,5}X", ticker or "") else "ETF"
 
 
 def symbols(exchange: str | None = None, asset_types: list[str] | None = None,

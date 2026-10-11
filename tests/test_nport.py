@@ -201,7 +201,30 @@ def test_exposure_names_a_fund_by_its_exchange_traded_class():
     """VTI and VITSX are the same portfolio; VTI is the useful label."""
     sql, _ = queries.etf_exposure("AAPL")
     assert "NOT endsWith(ticker, 'X')" in sql
-    assert "argMin(f.ticker" in sql
+    assert "argMin(ticker" in sql
+
+
+def test_exposure_ranks_the_stock_the_way_the_fund_page_lists_it():
+    """"#1 holding" must agree with the fund's own holdings list, so the rank is
+    counted over the same lines: no cash, no placeholder CUSIPs."""
+    sql, _ = queries.etf_exposure("NVDA")
+    assert "uniqExactIf(h.holding_cusip, h.pct > p.pct) + 1 AS rank" in sql
+    assert "h.asset_cat != 'STIV'" in sql
+    assert "NOT startsWith(h.holding_cusip, 'N/A')" in sql
+
+
+def test_exposure_carries_the_funds_size_at_the_same_period():
+    sql, _ = queries.etf_exposure("NVDA")
+    assert "fund_filings FINAL" in sql
+    assert "a.period_end = t.pe" in sql
+
+
+def test_fund_type_follows_the_symbol_master_rule():
+    assert queries.fund_type("FXAIX") == "Fund"
+    assert queries.fund_type("VTI") == "ETF"
+    # Four letters ending in X is an ETF (SOXX), not a mutual-fund class.
+    assert queries.fund_type("SOXX") == "ETF"
+    assert queries.fund_type("QCGRFX") == "Fund"
 
 
 def test_holdings_are_dated_by_when_they_were_valued():

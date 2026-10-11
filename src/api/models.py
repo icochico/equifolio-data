@@ -279,6 +279,13 @@ class EtfExposure(BaseModel):
     value: float | None = None
     pct: float | None = None
     period_end: str = ""
+    #: ETF | Fund (a mutual-fund share class)
+    fund_type: str = ""
+    #: The stock's place in the fund's portfolio, 1 = its largest position.
+    rank: int | None = None
+    holdings_count: int | None = None
+    #: The fund's net assets at the same period, from its N-PORT.
+    net_assets: float | None = None
 
 
 class EtfExposureResponse(BaseModel):
