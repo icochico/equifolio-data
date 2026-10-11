@@ -705,12 +705,19 @@ def ingest(symbols: dict[str, int] | None = None, *, ch=None, as_of: str | None 
         symbols = {r["ticker"].upper(): int(r["cik"])
                    for r in fetch_symbols() if r.get("ticker") and r.get("cik")}
     filings: list[dict] = []
+    skipped: list[str] = []
     for ticker, cik in sorted(symbols.items()):
         try:
             found, fye = releases(cik, limit)
         except Exception:  # noqa: BLE001 - one company must not stop the run
+            skipped.append(ticker)
             continue
         filings += [{"symbol": ticker, "cik": cik, "fye": fye, **f} for f in found]
+    # Said out loud: a company skipped here has no guidance until next week's
+    # run, and an empty answer for it looks exactly like "gives no guidance".
+    if skipped:
+        print(f"[company-guidance] {len(skipped)} of {len(symbols)} companies skipped "
+              f"(submissions unreadable): {', '.join(skipped[:20])}", flush=True)
     return ingest_filings(filings, ch=ch, as_of=as_of, data_dir=data_dir,
                           companies=len(symbols))
 

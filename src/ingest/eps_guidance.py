@@ -404,12 +404,17 @@ def ingest_guidance(symbols: dict[str, int] | None = None, as_of: str | None = N
         symbols = {r["ticker"].upper(): int(r["cik"])
                    for r in fetch_symbols() if r.get("ticker") and r.get("cik")}
     filings: list[dict] = []
+    skipped: list[str] = []
     for ticker, cik in sorted(symbols.items()):
         try:
             found = earnings_releases(cik, releases)
         except Exception:  # noqa: BLE001 - one company must not stop the run
+            skipped.append(ticker)
             continue
         filings += [{"symbol": ticker, "cik": cik, **f} for f in found]
+    if skipped:
+        print(f"[eps-guidance] {len(skipped)} of {len(symbols)} companies skipped "
+              f"(submissions unreadable): {', '.join(skipped[:20])}", flush=True)
     return ingest_filings(filings, as_of=as_of, data_dir=data_dir, companies=len(symbols))
 
 
