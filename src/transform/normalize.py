@@ -226,6 +226,24 @@ def _first_quarter_from_half(points: list[dict]) -> list[dict]:
     return out
 
 
+def _span_key(p: dict) -> tuple:
+    """(end, length in months) — how component figures are matched.
+
+    Not (start, end, fp): a quarter differenced out of year-to-date figures
+    starts on the prior period's END (2025-09-27) where the filed quarter
+    starts the day after (2025-09-28), and its fp is positional. The length
+    still separates a quarter from the year-to-date figure on the same end.
+    """
+    start, end = p.get("start"), p.get("end")
+    if not start or not end:
+        return (end, None, p.get("fp"))
+    try:
+        months = round((date.fromisoformat(end) - date.fromisoformat(start)).days / 30.44)
+    except ValueError:
+        return (end, None, p.get("fp"))
+    return (end, months)
+
+
 def _component_sum(source: dict, comps: list[str], unit_key: str,
                    mode: str = "all") -> list[dict]:
     """Sum component tags aligned on (start, end, fp).
@@ -244,24 +262,31 @@ def _component_sum(source: dict, comps: list[str], unit_key: str,
     Carrying `start` is also what lets `_duration_ok` drop the YTD rows
     downstream; without it every derived flow silently bypassed that guard.
     """
-    per_key: dict[tuple[str, str, str], dict] = {}
+    per_key: dict[tuple, dict] = {}
     for i, tag in enumerate(comps):
         pts = _points(source, tag, unit_key)
-        latest: dict[tuple[str, str, str], dict] = {}
+        latest: dict[tuple, dict] = {}
         for p in pts:
-            k = (p.get("start"), p.get("end"), p.get("fp"))
+            k = _span_key(p)
             if k not in latest or p.get("filed", "") > latest[k].get("filed", ""):
                 latest[k] = p
+        # A component tagged only year-to-date still has quarters inside it.
+        # Viavi's depreciation is cumulative while its amortization is per
+        # quarter; summed on discrete points, its Q2 and Q3 D&A was
+        # amortization alone and the remainder landed in Q4. A filed quarter
+        # still beats a differenced one.
+        for d in _ytd_to_quarters(pts):
+            latest.setdefault(_span_key(d), d)
         for k, p in latest.items():
             if i == 0:
-                per_key[k] = {"start": k[0], "end": k[1], "fp": p.get("fp"),
+                per_key[k] = {"start": p.get("start"), "end": p.get("end"), "fp": p.get("fp"),
                               "fy": p.get("fy"), "filed": p.get("filed", ""),
                               "val": p["val"]}
             elif k in per_key:  # require the key in every component (intersection)
                 per_key[k]["val"] += p["val"]
                 per_key[k]["filed"] = max(per_key[k]["filed"], p.get("filed", ""))
             elif mode == "any":  # a line this period lacks is a line it did not have
-                per_key[k] = {"start": k[0], "end": k[1], "fp": p.get("fp"),
+                per_key[k] = {"start": p.get("start"), "end": p.get("end"), "fp": p.get("fp"),
                               "fy": p.get("fy"), "filed": p.get("filed", ""),
                               "val": p["val"]}
         if i > 0 and mode != "any":  # drop keys missing from this component
@@ -498,8 +523,16 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     # Derived values go in last and only where nothing was reported, so a real
     # tag always wins regardless of which was filed later — and only for fields
     # where this filer's own filings prove the identity holds.
+    # A quarter differenced from a real tag fills first: it is the filer's own
+    # figure, where a component sum is a reconstruction. Once components could
+    # reach every quarter, filing order alone let Sonic Foundry's $14K of
+    # amortization replace its $271K of tagged D&A.
     for r in sorted(_validated_derived(best, derived_rows, verify_fields),
-                    key=lambda x: x["filed"]):
+                    key=lambda x: (not x.get("arithmetic"), x["filed"])):
+        # A negative quarter of a field that cannot be negative is a cumulative
+        # series that does not difference (Sentinel: -$143K of D&A), not a quarter.
+        if r.get("arithmetic") and r["field"] in _NON_NEGATIVE and r["value"] < 0:
+            continue
         best.setdefault((r["field"], r["period_end"], r["period_type"]), r)
 
     # When each period's figure first became public. Every 10-Q and 10-K

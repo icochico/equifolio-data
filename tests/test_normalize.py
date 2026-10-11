@@ -945,3 +945,34 @@ def test_a_reported_quarter_of_the_same_tag_still_beats_its_derived_one():
     }}}
     got = _index(norm.standardize_company(cf))
     assert got[("sbc", "2025-06-30", "quarterly")]["value"] == 30e6
+
+
+def test_a_component_filed_only_year_to_date_still_reaches_each_quarter():
+    """Viavi files no D&A total, so it is Depreciation + AmortizationOfIntangible
+    Assets. Depreciation is tagged only year-to-date, amortization per quarter;
+    the sum used discrete points only, so Q2 and Q3 read amortization alone
+    ($6.3M, $7.4M) and the year-less-three-quarters step put $37.9M in Q4."""
+    def p(start, end, val, fp, form="10-Q"):
+        return {"start": start, "end": end, "val": val, "fy": 2026, "fp": fp,
+                "form": form, "filed": "2026-08-13"}
+    cf = {"cik": 912093, "facts": {"us-gaap": {
+        "Depreciation": {"units": {"USD": [
+            p("2025-06-29", "2025-09-27", 9.8e6, "Q1"),
+            p("2025-06-29", "2025-12-27", 19.8e6, "Q2"),
+            p("2025-06-29", "2026-03-28", 30.1e6, "Q3"),
+            p("2025-06-29", "2026-06-27", 40.4e6, "FY", "10-K"),
+        ]}},
+        "AmortizationOfIntangibleAssets": {"units": {"USD": [
+            p("2025-06-29", "2025-09-27", 1.5e6, "Q1"),
+            p("2025-09-28", "2025-12-27", 6.3e6, "Q2"),
+            p("2025-06-29", "2025-12-27", 7.8e6, "Q2"),
+            p("2025-12-28", "2026-03-28", 7.4e6, "Q3"),
+            p("2025-06-29", "2026-03-28", 15.2e6, "Q3"),
+            p("2025-06-29", "2026-06-27", 22.5e6, "FY", "10-K"),
+        ]}},
+    }}}
+    got = _index(norm.standardize_company(cf))
+    q = {end: round(got[("depreciation_amortization", end, "quarterly")]["value"] / 1e5) / 10
+         for end in ("2025-09-27", "2025-12-27", "2026-03-28", "2026-06-27")}
+    assert q == {"2025-09-27": 11.3, "2025-12-27": 16.3, "2026-03-28": 17.7, "2026-06-27": 17.6}
+    assert got[("depreciation_amortization", "2026-06-27", "annual")]["value"] == 62.9e6
