@@ -133,23 +133,41 @@ def compare(symbols: str, metrics: str, plan: auth.Plan = Depends(require_plan),
 
 
 @router.get("/explain/{symbol}", response_model=models.ExplainResponse)
-def explain(symbol: str, metric: str, plan: auth.Plan = Depends(require_plan),
-            client=Depends(get_client)):
+def explain(symbol: str, metric: str, dt: str | None = None, period: str | None = None,
+            plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     """Trace a metric value back to the filing it came from: the formula, the
     standardized facts that fed it, each fact's source us-gaap tag, the period it
-    covers, and when it was filed with the SEC."""
+    covers, and when it was filed with the SEC.
+
+    `dt` (with `period`) explains the value on that date — a point a chart drew —
+    instead of the latest. A quarterly or annual value is traced to exactly that
+    period's facts; a TTM or daily one to the quarters filed by then.
+    """
     _require_metric(metric, plan)
     from src.api import lineage
 
-    sql, params = queries.latest_metric_value(symbol, metric)
+    if period is not None and period not in _PERIOD_TYPES:
+        raise HTTPException(400, f"unknown period '{period}'")
+    if dt is not None:
+        try:
+            date.fromisoformat(dt)
+        except ValueError:
+            raise HTTPException(400, "dt must be YYYY-MM-DD") from None
+        sql, params = queries.metric_value_at(symbol, metric, dt, period)
+    else:
+        sql, params = queries.latest_metric_value(symbol, metric)
     rows = _rows(client, sql, params)
     value_row = rows[0] if rows else None
 
     facts = lineage.fact_inputs(metric)
     fact_rows: list[tuple] = []
-    if facts:
-        as_of = str(value_row[0]) if value_row else None
-        fsql, fparams = queries.fact_provenance(symbol, facts, as_of)
+    if facts and value_row:
+        at, grid = str(value_row[0]), value_row[2]
+        if dt is not None and grid in ("quarterly", "annual"):
+            fsql, fparams = queries.fact_provenance(symbol, facts, period_end=at,
+                                                    period_type=grid)
+        else:
+            fsql, fparams = queries.fact_provenance(symbol, facts, as_of=at)
         fact_rows = _rows(client, fsql, fparams)
     return lineage.build_explanation(symbol, metric, value_row, fact_rows)
 
@@ -665,6 +683,75 @@ def _year_ago(actuals: dict[str, list[tuple[date, float]]], scope: str, end: dat
     target = date(end.year - 1, end.month, min(end.day, 28))
     best = min(series, key=lambda pv: abs((pv[0] - target).days), default=None)
     return best[1] if best and abs((best[0] - target).days) <= 24 else None
+
+
+_DILUTION_KIND = {"common_stock": "New shares", "at_the_market": "At-the-market program",
+                  "convertible": "Convertible", "warrants": "Warrants"}
+
+
+def chart_events_from(sym: str, since: str, earnings_rows, guidance_rows,
+                      dilution_rows) -> list[dict]:
+    """Earnings releases (with the outlook each stated), guidance from other
+    filings, and dilutive share sales, oldest first. Pure: the route feeds it
+    rows."""
+    from src.api.discover import filing_url
+
+    by_acc: dict[str, list[dict]] = {}
+    filed_of: dict[str, tuple[str, str]] = {}
+    for (metric, _basis, scope, _fy, _fq, pend, unit, low, high, plow, phigh,
+         filed, acc, url, _ev) in guidance_rows:
+        by_acc.setdefault(acc, []).append(
+            {"metric": metric, "scope": scope, "period_end": str(pend), "unit": unit,
+             "low": low, "high": high, "prior_low": plow, "prior_high": phigh})
+        filed_of[acc] = (str(filed), url)
+
+    events: list[dict] = []
+    for pend, fperiod, released, _ses, form, acc, _inf in earnings_rows:
+        day = str(released)[:10]
+        if day < since:
+            continue
+        # fiscal_period is the filer's "Q" or "FY", which says nothing alone.
+        span = "Year" if fperiod == "FY" else "Quarter"
+        events.append({"date": day, "kind": "earnings", "title": "Earnings release",
+                       "detail": f"{span} ended {pend}" + (f" · Form {form}" if form else ""),
+                       "accession": acc,
+                       "url": filed_of.get(acc, ("", ""))[1],
+                       "guidance": by_acc.pop(acc, [])})
+    for acc, figures in by_acc.items():
+        day, url = filed_of[acc]
+        if day >= since:
+            events.append({"date": day, "kind": "guidance", "title": "Guidance update",
+                           "detail": "Outside an earnings release", "accession": acc,
+                           "url": url, "guidance": figures})
+    for filed, kind, _conf, headline, cik, acc in dilution_rows:
+        events.append({"date": str(filed), "kind": "dilution",
+                       "title": _DILUTION_KIND.get(kind, kind), "detail": headline or "",
+                       "accession": acc, "url": filing_url(cik, acc), "guidance": []})
+    events.sort(key=lambda e: e["date"])
+    return events
+
+
+@router.get("/chart-events/{symbol}", response_model=models.ChartEventsResponse)
+def chart_events(symbol: str, since: str | None = None,
+                 plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """What a chart marks on its timeline: earnings releases with the outlook
+    each gave, guidance from other filings, and new share issues. All from SEC
+    filings; the share-issue rows are a classifier's reading of them and carry
+    its resale condition."""
+    sym = symbol.strip().upper()
+    since = since or (date.today() - timedelta(days=365 * 10)).isoformat()
+    try:
+        date.fromisoformat(since)
+    except ValueError:
+        raise HTTPException(400, "since must be YYYY-MM-DD") from None
+    earnings = _rows(client, *queries.earnings_dates(sym, limit=80))
+    guidance = _rows(client, *queries.company_guidance(sym))
+    dilution = _rows(client, *queries.dilution_filings(sym, since))
+    events = chart_events_from(sym, since, earnings, guidance, dilution)
+    restricted = any(e["kind"] == "dilution" for e in events)
+    return {"symbol": sym, "since": since, "events": events,
+            "use_restriction": (licensing.use_restriction("eightk_classifications")
+                                if restricted else None)}
 
 
 @router.get("/guidance/{symbol}", response_model=models.GuidanceResponse)

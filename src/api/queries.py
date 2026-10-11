@@ -198,12 +198,32 @@ def latest_metric_value(symbol: str, metric: str) -> tuple[str, dict]:
     return sql, {"symbol": symbol.upper(), "metric": metric}
 
 
-def fact_provenance(symbol: str, fields: list[str], as_of: str | None = None) -> tuple[str, dict]:
+def metric_value_at(symbol: str, metric: str, dt: str,
+                    period_type: str | None = None) -> tuple[str, dict]:
+    """A metric's value on one date (for /explain on a chart point): the point
+    a chart drew, not the latest one."""
+    params = {"symbol": symbol.upper(), "metric": metric, "dt": dt}
+    grid = ""
+    if period_type:
+        grid = " AND period_type = {pt:String}"
+        params["pt"] = period_type
+    return ("SELECT dt, argMax(value, ingested_at), period_type FROM metric_values "
+            "WHERE symbol = {symbol:String} AND metric = {metric:String} AND dt = {dt:Date}"
+            f"{grid} GROUP BY dt, period_type ORDER BY period_type LIMIT 1"), params
+
+
+def fact_provenance(symbol: str, fields: list[str], as_of: str | None = None,
+                    period_end: str | None = None,
+                    period_type: str = "quarterly") -> tuple[str, dict]:
     """Latest-filed value of each standardized fact behind a metric, with the source
-    us-gaap tag and filing date. `as_of` restricts to periods at/before a date."""
-    params: dict = {"symbol": symbol.upper(), "fields": fields}
+    us-gaap tag and filing date. `as_of` restricts to periods at/before a date;
+    `period_end` to exactly one period, on the `period_type` grid."""
+    params: dict = {"symbol": symbol.upper(), "fields": fields, "ptype": period_type}
     cutoff = ""
-    if as_of:
+    if period_end:
+        cutoff = " AND period_end = {period_end:Date}"
+        params["period_end"] = period_end
+    elif as_of:
         cutoff = " AND period_end <= {as_of:Date}"
         params["as_of"] = as_of
     # NB: alias the max() as `filed_at`, not `filed` — an alias shadowing the column
@@ -213,7 +233,7 @@ def fact_provenance(symbol: str, fields: list[str], as_of: str | None = None) ->
         "max(filed) AS filed_at, argMax(tag, filed) AS tag "
         "FROM financials_std "
         "WHERE symbol = {symbol:String} AND field IN {fields:Array(String)} "
-        f"AND period_type = 'quarterly'{cutoff} "
+        f"AND period_type = {{ptype:String}}{cutoff} "
         "GROUP BY field, period_end "
         "ORDER BY period_end DESC, field "
         "LIMIT {lim:UInt32}"
@@ -1139,6 +1159,19 @@ def company_guidance(symbol: str, limit: int = 400) -> tuple[str, dict]:
         "FROM company_guidance FINAL WHERE symbol = {symbol:String} "
         "ORDER BY filed DESC, metric, period_end LIMIT {lim:UInt32}"
     ), {"symbol": symbol.upper(), "lim": limit}
+
+
+def dilution_filings(symbol: str, since: str) -> tuple[str, dict]:
+    """A company's 8-Ks that sell, or set up the sale of, dilutive securities,
+    as classified (eightk_classifications); matched by CIK so a filing listed
+    under a preferred or warrant ticker still reaches the common stock."""
+    return ("SELECT filed, securities_kind, securities_confidence, headline, cik, accession "
+            "FROM eightk_classifications FINAL "
+            "WHERE cik IN (SELECT DISTINCT cik FROM eightk_events WHERE symbol = {symbol:String}) "
+            "AND filed >= {since:Date} AND securities_kind IN {kinds:Array(String)} "
+            "AND issues_securities >= 0.5 AND event_type != 'spac' ORDER BY filed"), \
+        {"symbol": symbol.upper(), "since": since,
+         "kinds": ["common_stock", "at_the_market", "convertible", "warrants"]}
 
 
 def corporate_deals(symbol: str, limit: int = 100) -> tuple[str, dict]:

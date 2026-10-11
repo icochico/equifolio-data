@@ -654,6 +654,39 @@ class ExplainResponse(BaseModel):
     as_reported_filed: str | None = None
 
 
+class ChartGuidance(BaseModel):
+    metric: str
+    scope: str
+    period_end: str
+    unit: str
+    low: float
+    high: float
+    prior_low: float | None = None
+    prior_high: float | None = None
+
+
+class ChartEvent(BaseModel):
+    #: The day it was filed (earnings: the release's acceptance date).
+    date: str
+    #: earnings | guidance | dilution
+    kind: str
+    title: str
+    detail: str = ""
+    url: str = ""
+    accession: str = ""
+    #: The outlook stated in this filing, when it stated one.
+    guidance: list[ChartGuidance] = []
+
+
+class ChartEventsResponse(BaseModel):
+    symbol: str
+    since: str
+    events: list[ChartEvent]
+    #: Set when the rows include model-derived ones (dilution), as on
+    #: /discover/dilution.
+    use_restriction: str | None = None
+
+
 class UsageResponse(BaseModel):
     plan: str
     daily_requests: int
