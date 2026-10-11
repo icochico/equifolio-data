@@ -493,6 +493,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         best[(r["field"], r["period_end"], r["period_type"])] = r
     _reconcile_ifrs_debt(best, raw)
 
+    _prefer_primary_tag_quarters(best, raw, derived_rows, max_select)
+
     # Derived values go in last and only where nothing was reported, so a real
     # tag always wins regardless of which was filed later — and only for fields
     # where this filer's own filings prove the identity holds.
@@ -917,6 +919,63 @@ def _drop_cover_page_periods(rows: list[dict], dei_fields: set[str]) -> list[dic
 #: confirming the identity. Half a percent absorbs rounding in filings that
 #: report to the thousand; anything larger is a different quantity.
 _IDENTITY_TOLERANCE = 0.005
+
+
+#: How far apart two tags must be, on every period both report, before they
+#: count as different concepts rather than two names for one figure.
+_CONCEPT_TOLERANCE = 0.10
+
+
+def _prefer_primary_tag_quarters(best: dict, raw: list[dict], derived_rows: list[dict],
+                                 max_select: set[str]) -> None:
+    """Let the map's first-ranked tag win a quarter it only reports year-to-date.
+
+    Derived quarters otherwise only fill gaps, so a lower-ranked tag's reported
+    quarter beats the primary tag's differenced one. Usually harmless — the
+    fallback means the same thing. Not for Teradata: it tags
+    `ShareBasedCompensation` (the cash-flow line) only cumulatively, and
+    `AllocatedShareBasedCompensationExpense` per quarter — a footnote slice of
+    $17M against a $112M year. The slice won every Q2 and Q3, and TTM SBC read
+    $67M against a filed $121M.
+
+    The override must be earned per filer, as `_validated_derived` makes an
+    identity earn its use: the two tags must disagree by more than
+    `_CONCEPT_TOLERANCE` on EVERY period both report (Q1, the year), and there
+    must be at least one. Where they agree, the fallback is the same figure and
+    the filer's own discrete number stays — a differenced quarter carries
+    rounding, and old filings difference into nonsense (a negative quarter of
+    depreciation). `select: max` fields rank by value and are left to that rule.
+    """
+    reported: dict[tuple, float] = {}
+    for r in sorted(raw, key=lambda x: x["filed"]):
+        reported[(r["field"], r["tag"], r["period_end"], r["period_type"])] = r["value"]
+
+    def different_concepts(field: str, a: str, b: str) -> bool:
+        checks = 0
+        for (f, tag, end, pt), va in reported.items():
+            if f != field or tag != a:
+                continue
+            vb = reported.get((field, b, end, pt))
+            if vb is None:
+                continue
+            checks += 1
+            if abs(va - vb) <= _CONCEPT_TOLERANCE * max(abs(va), abs(vb), 1.0):
+                return False
+        return checks > 0
+
+    verdicts: dict[tuple, bool] = {}
+    for r in sorted((d for d in derived_rows if d.get("arithmetic")), key=lambda x: x["filed"]):
+        if r["field"] in max_select or (r["field"] in _NON_NEGATIVE and r["value"] < 0):
+            continue
+        key = (r["field"], r["period_end"], r["period_type"])
+        cur = best.get(key)
+        if cur is None or cur.get("arithmetic") or r["tag_rank"] >= cur["tag_rank"]:
+            continue
+        pair = (r["field"], r["tag"], cur["tag"])
+        if pair not in verdicts:
+            verdicts[pair] = different_concepts(*pair)
+        if verdicts[pair]:
+            best[key] = r
 
 
 def _validated_derived(best: dict, derived_rows: list[dict],

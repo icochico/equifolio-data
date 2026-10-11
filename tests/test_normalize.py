@@ -901,3 +901,47 @@ def test_a_line_tagged_cash_is_cash():
     """Schlumberger tags its balance-sheet cash `Cash` and had none without it."""
     slb = _fields(norm.standardize_company(_usgaap_cf({"Cash": 2.74e9})), "cash_and_equivalents")
     assert slb == {"cash_and_equivalents": 2.74e9}
+
+
+def test_a_derived_quarter_of_the_primary_tag_beats_a_fallback_tags_reported_one():
+    """Teradata tags `ShareBasedCompensation` (the cash-flow line, first in the
+    map) only year-to-date, and `AllocatedShareBasedCompensationExpense` (a
+    partial footnote figure, $17M of a $112M year) per quarter. Derived quarters
+    only filled gaps, so the footnote's $5M won the second quarter over the
+    $31M the cash-flow statement differences to, and TTM SBC read $67M
+    against a filed $121M. Differencing a tag's own cumulative figures is
+    arithmetic on what the filer reported; tag priority still applies."""
+    def q(start, end, val, fp, filed):
+        return {"start": start, "end": end, "val": val, "fy": 2025, "fp": fp,
+                "form": "10-Q", "filed": filed}
+    cf = {"cik": 816761, "facts": {"us-gaap": {
+        "ShareBasedCompensation": {"units": {"USD": [
+            q("2025-01-01", "2025-03-31", 22e6, "Q1", "2025-05-07"),
+            q("2025-01-01", "2025-06-30", 53e6, "Q2", "2025-08-06"),
+        ]}},
+        "AllocatedShareBasedCompensationExpense": {"units": {"USD": [
+            q("2025-01-01", "2025-03-31", 4e6, "Q1", "2025-05-07"),
+            q("2025-04-01", "2025-06-30", 5e6, "Q2", "2025-08-06"),
+        ]}},
+    }}}
+    got = _index(norm.standardize_company(cf))
+    q1 = got[("sbc", "2025-03-31", "quarterly")]
+    q2 = got[("sbc", "2025-06-30", "quarterly")]
+    assert (q1["value"], q1["tag"]) == (22e6, "ShareBasedCompensation")
+    assert (q2["value"], q2["tag"]) == (31e6, "ShareBasedCompensation")
+
+
+def test_a_reported_quarter_of_the_same_tag_still_beats_its_derived_one():
+    """The filer's own discrete figure wins over arithmetic on the same tag."""
+    def q(start, end, val, fp):
+        return {"start": start, "end": end, "val": val, "fy": 2025, "fp": fp,
+                "form": "10-Q", "filed": "2025-08-06"}
+    cf = {"cik": 1, "facts": {"us-gaap": {
+        "ShareBasedCompensation": {"units": {"USD": [
+            q("2025-01-01", "2025-03-31", 22e6, "Q1"),
+            q("2025-01-01", "2025-06-30", 53e6, "Q2"),
+            q("2025-04-01", "2025-06-30", 30e6, "Q2"),
+        ]}},
+    }}}
+    got = _index(norm.standardize_company(cf))
+    assert got[("sbc", "2025-06-30", "quarterly")]["value"] == 30e6

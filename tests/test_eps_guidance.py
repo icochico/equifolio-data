@@ -185,3 +185,37 @@ def test_a_reconciliation_table_is_not_read_as_guidance():
         "share to estimated fully diluted FFO, as adjusted per share, as provided in SmartStop's "
         "Outlook for Full Year 2026: Ranges for 2026 Annual Assumptions Low End High End Net "
         "income per share $0.49 $0.55 FFO, as adjusted per share $2.53 $2.59") == []
+
+
+TERADATA_Q2_2026 = (
+    "Free cash flow was $105 million compared to $39 million (3) Outlook For the third quarter "
+    "of 2026: • Total revenue in the range of -6% to -4% year-over-year • GAAP diluted EPS is "
+    "expected to be in the range of $0.27 to $0.31 per share • Non-GAAP diluted EPS is expected "
+    "to be in the range of $0.55 to $0.59 per share (2) For the full year 2026, Teradata "
+    "increases the following ranges: • GAAP diluted EPS is now expected to be in the range of "
+    "$4.43 to $4.51 • Non-GAAP diluted EPS in the range of $2.65 to $2.73 per share (2) • Cash "
+    "flow from operations of $665 million to $685 million Earnings Conference Call The "
+    "conference call will begin at 1:30 p.m. PT on August 4, 2026."
+)
+
+
+def test_bullets_take_their_period_from_the_heading_above_them():
+    """Teradata states the period once, in a lead-in, and lists the ranges as
+    bullets that name none. Read sentence by sentence, the quarter's GAAP and
+    the year's two ranges were skipped for want of a period, and the quarter's
+    non-GAAP range was labelled full-year because the footnote marker after it
+    ran it into the next heading."""
+    got = {(r["scope"], r["basis"]): (r["eps_low"], r["eps_high"])
+           for r in parse_guidance(TERADATA_Q2_2026)}
+    assert got == {
+        ("quarter", "gaap"): (0.27, 0.31),
+        ("quarter", "non-gaap"): (0.55, 0.59),
+        ("year", "gaap"): (4.43, 4.51),
+        ("year", "non-gaap"): (2.65, 2.73),
+    }
+
+
+def test_a_heading_does_not_reach_past_the_list_it_introduces():
+    text = ("For the third quarter of 2026: • Revenue of $400 million to $420 million. "
+            "The board noted that GAAP diluted EPS is expected to be in the range of $0.27 to $0.31.")
+    assert parse_guidance(text) == []

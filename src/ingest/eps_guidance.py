@@ -126,7 +126,41 @@ def sentences(text: str) -> list[str]:
     clean = re.sub(r"\s+", " ", text)
     # A period followed by a space and a capital, or a semicolon, ends a
     # sentence; "$1.20" and "Inc." do not.
-    return [s.strip() for s in re.split(r"(?<=[.;])\s+(?=[A-Z(])|\s*[\u2022\u25cf]\s*", clean) if s.strip()]
+    return [s for s, _ in segments(clean)]
+
+
+#: Where one sentence or list item ends: a sentence end, a bullet, or a
+#: footnote marker before a capital ("...per share (2) For the full year...").
+_BREAK = re.compile(r"(?<=[.;])\s+(?=[A-Z(])|(?<=\(\d\))\s+(?=[A-Z])|\s*([\u2022\u25cf])\s*")
+
+
+def segments(text: str) -> list[tuple[str, bool]]:
+    """Sentences and list items, each flagged True when it is a bullet."""
+    clean = re.sub(r"\s+", " ", text)
+    out: list[tuple[str, bool]] = []
+    pos, bullet = 0, False
+    for m in _BREAK.finditer(clean):
+        piece = clean[pos:m.start()].strip()
+        if piece:
+            out.append((piece, bullet))
+        pos, bullet = m.end(), m.group(1) is not None
+    piece = clean[pos:].strip()
+    if piece:
+        out.append((piece, bullet))
+    return out
+
+
+def _scope_of(text: str) -> str | None:
+    """'quarter' or 'year' when the text names exactly one kind of period."""
+    is_quarter = bool(_QUARTER.search(text))
+    is_full_year = bool(_FULL_YEAR.search(text))
+    if is_quarter and not is_full_year:
+        return "quarter"
+    if is_full_year and not is_quarter:
+        return "year"
+    if not is_quarter and _YEAR_LOOSE.search(text):
+        return "year"
+    return None
 
 
 def parse_guidance(text: str) -> list[dict]:
@@ -137,22 +171,36 @@ def parse_guidance(text: str) -> list[dict]:
     """
     out: list[dict] = []
     seen: set[tuple] = set()
-    for sentence in sentences(text):
-        if not _EPS_PHRASE.search(sentence) or not _FORWARD.search(sentence):
+    # The period a list's lead-in names ("For the third quarter of 2026:"),
+    # which its bullets inherit when they name none themselves. Teradata states
+    # every range that way. It lasts only as long as the list: the first
+    # sentence that is not a bullet ends it.
+    # Whether the block of headings and bullets is an outlook: "Outlook For
+    # the third quarter of 2026:" says so, and the "For the full year 2026,
+    # Teradata increases the following ranges:" list after it is still part of
+    # it. A bullet in it need not repeat "expected".
+    heading: str | None = None
+    outlook = False
+    for sentence, bullet in segments(text):
+        if sentence.endswith(":"):
+            heading = _scope_of(sentence)
+            outlook = outlook or bool(_FORWARD.search(sentence))
+            continue
+        if not bullet:
+            heading, outlook = None, False
+        forward = _FORWARD.search(sentence) or (bullet and heading and outlook)
+        if not _EPS_PHRASE.search(sentence) or not forward:
             continue
         if _RECONCILIATION.search(sentence):
             continue
-        is_quarter = bool(_QUARTER.search(sentence))
-        is_full_year = bool(_FULL_YEAR.search(sentence))
         # A sentence naming a quarter AND a whole year, or naming neither, does
-        # not say which period its number belongs to.
-        if is_quarter and not is_full_year:
-            scope = "quarter"
-        elif is_full_year and not is_quarter:
-            scope = "year"
-        elif not is_quarter and _YEAR_LOOSE.search(sentence):
-            scope = "year"
-        else:
+        # not say which period its number belongs to — unless it is a bullet
+        # under a heading that does, and names nothing of its own.
+        scope = _scope_of(sentence)
+        if scope is None and bullet and heading and not (
+                _QUARTER.search(sentence) or _FULL_YEAR.search(sentence)):
+            scope = heading
+        if scope is None:
             continue
         basis = "non-gaap" if _NON_GAAP.search(sentence) else "gaap" if _GAAP.search(sentence) else None
         if basis is None:
