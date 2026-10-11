@@ -331,6 +331,40 @@ def effective_tax(t, p):
     return 0.21
 
 
+#: Mirrors `fair_value::detect_one_off` in equifolio-api. FV_ONE_OFF=0 builds
+#: the inputs without it, for an A/B.
+ONE_OFF = os.environ.get("FV_ONE_OFF", "1") != "0"
+ONE_OFF_VS_OPERATING, ONE_OFF_VS_REVENUE, ONE_OFF_CASH_COVER = 0.5, 0.05, 0.8
+
+
+def one_off(series, s, d, rev, tax):
+    """The trailing year's change in non-operating income, if material.
+
+    (after_tax, cash): what comes off net income and off free cash flow.
+    """
+    now = {f: ttm(series, s, f, d) for f in
+           ("pretax_income", "operating_income", "interest_expense", "operating_cash_flow",
+            "depreciation_amortization")}
+    pri = {f: ttm_prior(series, s, f, d) for f in now}
+    if None in (now["pretax_income"], now["operating_income"], pri["pretax_income"],
+                pri["operating_income"]) or not rev or rev <= 0:
+        return None
+    non_op = now["pretax_income"] - now["operating_income"] + abs(now["interest_expense"] or 0)
+    prior = pri["pretax_income"] - pri["operating_income"] + abs(pri["interest_expense"] or 0)
+    delta = non_op - prior
+    floor = max(ONE_OFF_VS_OPERATING * abs(now["operating_income"]), ONE_OFF_VS_REVENUE * abs(rev))
+    if not math.isfinite(delta) or abs(delta) <= floor:
+        return None
+    after_tax = delta * (1 - min(max(tax, 0.0), 0.35))
+    move = 0.0
+    if now["operating_cash_flow"] is not None and pri["operating_cash_flow"] is not None:
+        ebitda = now["operating_income"] + (now["depreciation_amortization"] or 0)
+        ebitda_p = pri["operating_income"] + (pri["depreciation_amortization"] or 0)
+        move = now["operating_cash_flow"] - pri["operating_cash_flow"] - (ebitda - ebitda_p)
+    cash = after_tax if after_tax > 0 and move >= ONE_OFF_CASH_COVER * after_tax else 0.0
+    return after_tax, cash
+
+
 # ---------------------------------------------------------------- build
 
 def fundamentals_at(series, s, d):
@@ -518,16 +552,27 @@ def inputs_for(series, s, d, r, rows, by_sic, sic, beta, panel, prior_grid):
         interest = a[0][1] if a else None
     tax = effective_tax(ttm(series, s, "income_tax_expense", d), ttm(series, s, "pretax_income", d))
 
+    ttm_eps = r["ni"] / shares if r["ni"] is not None else None
+    ttm_ocf = r["ocf"]
+    if ONE_OFF:
+        o = one_off(series, s, d, r["rev"], tax)
+        if o:
+            after_tax, cash = o
+            if r["ni"] is not None:
+                ttm_eps = (r["ni"] - after_tax) / shares
+            ttm_fcf = ttm_fcf - cash if ttm_fcf is not None else None
+            ttm_ocf = ttm_ocf - cash if ttm_ocf is not None else None
+
     b = r["bal"]
     return {
         "current_price": r["price"],
         "shares_diluted": shares,
         "ttm_fcf": ttm_fcf,
-        "ttm_operating_cf": r["ocf"],
+        "ttm_operating_cf": ttm_ocf,
         "ttm_capex": r["capex"],
         "ttm_revenue": r["rev"],
         "ttm_ebitda": r["ebitda"],
-        "ttm_eps": r["ni"] / shares if r["ni"] is not None else None,
+        "ttm_eps": ttm_eps,
         "fcf_history": fcf_hist,
         "revenue_history": rev_hist,
         "capex_history": capex_hist,
