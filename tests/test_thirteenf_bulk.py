@@ -185,3 +185,71 @@ def test_the_discretion_split_collapses_within_one_side():
     assert len(opts) == 1
     assert opts["shares"].to_list() == [1000.0]
     assert opts["value"].to_list() == [100.0]
+
+
+def test_a_filing_with_shares_and_value_transposed_is_put_back():
+    """CalSTRS's 13F for June 2026 swapped the two columns in every row: 6.4
+    billion Apple shares worth $22M. Every symbol it holds gained phantom
+    shares (Viavi: 12.8M against a true 0.27M). Measured against what the
+    other filers' rows imply for the same security, the filing's prices are
+    off by orders of magnitude and the swapped reading is the market's."""
+    submission = pl.DataFrame([
+        {"ACCESSION_NUMBER": a, "FILING_DATE": "14-AUG-2026", "SUBMISSIONTYPE": "13F-HR",
+         "CIK": c, "PERIODOFREPORT": "30-JUN-2026"}
+        for a, c in (("OK1", "1"), ("OK2", "2"), ("BAD", "3"))])
+    coverpage = pl.DataFrame([{"ACCESSION_NUMBER": a, "FILINGMANAGER_NAME": a}
+                              for a in ("OK1", "OK2", "BAD")])
+    def row(acc, cusip, shares, value):
+        return _info(ACCESSION_NUMBER=acc, CUSIP=cusip, SSHPRNAMT=shares, VALUE=value)
+    info = pl.DataFrame([
+        row("OK1", "037833100", 1000, 289_000), row("OK2", "037833100", 4000, 1_156_000),
+        row("OK1", "925550105", 500, 23_000), row("OK2", "925550105", 800, 37_000),
+        # As filed: the share column holds the dollar value and vice versa.
+        row("BAD", "037833100", 6_446_426_607, 22_278_223),
+        row("BAD", "925550105", 12_773_316, 267_504),
+    ])
+    out = {(r["holder_cik"], r["cusip"]): (r["shares"], r["value"])
+           for r in holdings_frame(submission, coverpage, info, {}).to_dicts()}
+    assert out[(3, "037833100")] == (22_278_223, 6_446_426_607)
+    assert out[(3, "925550105")] == (267_504, 12_773_316)
+    assert out[(1, "037833100")] == (1000, 289_000), "ordinary filings are untouched"
+
+
+def test_one_odd_price_does_not_swap_a_filing():
+    submission = pl.DataFrame([
+        {"ACCESSION_NUMBER": a, "FILING_DATE": "14-AUG-2026", "SUBMISSIONTYPE": "13F-HR",
+         "CIK": c, "PERIODOFREPORT": "30-JUN-2026"} for a, c in (("OK1", "1"), ("F", "3"))])
+    coverpage = pl.DataFrame([{"ACCESSION_NUMBER": a, "FILINGMANAGER_NAME": a} for a in ("OK1", "F")])
+    def row(acc, cusip, shares, value):
+        return _info(ACCESSION_NUMBER=acc, CUSIP=cusip, SSHPRNAMT=shares, VALUE=value)
+    info = pl.DataFrame([
+        row("OK1", "037833100", 1000, 250_000), row("OK1", "925550105", 500, 23_000),
+        row("OK1", "594918104", 100, 50_000),
+        row("F", "037833100", 2000, 500_000), row("F", "925550105", 1000, 46_000),
+        row("F", "594918104", 1_000_000, 500),   # one bad row, the rest fine
+    ])
+    out = {(r["holder_cik"], r["cusip"]): r["shares"]
+           for r in holdings_frame(submission, coverpage, info, {}).to_dicts()}
+    assert out[(3, "037833100")] == 2000
+
+
+def test_a_filing_in_thousands_of_dollars_is_scaled_to_dollars():
+    """T. Rowe Price still files value in thousands; the SEC has required
+    dollars since 2023."""
+    submission = pl.DataFrame([
+        {"ACCESSION_NUMBER": a, "FILING_DATE": "14-AUG-2026", "SUBMISSIONTYPE": "13F-HR",
+         "CIK": c, "PERIODOFREPORT": "30-JUN-2026"}
+        for a, c in (("OK1", "1"), ("OK2", "2"), ("K", "3"))])
+    coverpage = pl.DataFrame([{"ACCESSION_NUMBER": a, "FILINGMANAGER_NAME": a}
+                              for a in ("OK1", "OK2", "K")])
+    def row(acc, cusip, shares, value):
+        return _info(ACCESSION_NUMBER=acc, CUSIP=cusip, SSHPRNAMT=shares, VALUE=value)
+    info = pl.DataFrame([
+        row("OK1", "037833100", 1000, 289_000), row("OK2", "037833100", 4000, 1_156_000),
+        row("OK1", "925550105", 500, 23_000), row("OK2", "925550105", 800, 37_000),
+        row("K", "037833100", 10_000, 2_890), row("K", "925550105", 2_000, 92),
+    ])
+    out = {(r["holder_cik"], r["cusip"]): (r["shares"], r["value"])
+           for r in holdings_frame(submission, coverpage, info, {}).to_dicts()}
+    assert out[(3, "037833100")] == (10_000, 2_890_000)
+    assert out[(3, "925550105")] == (2_000, 92_000)

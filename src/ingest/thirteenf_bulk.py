@@ -174,7 +174,67 @@ def holdings_frame(submission, coverpage, infotable, cusip_map: dict[str, str]):
         )
         .filter((pl.col("cusip").str.len_chars() == 9) & (pl.col("shares") > 0))
     )
-    return _aggregate(holdings, subs, names, cusip_map, [])
+    return _aggregate(_normalise_units(holdings), subs, names, cusip_map, [])
+
+
+#: A correction is applied to a filing when it prices at least this share of
+#: the filing's rows within `_FIT_TOLERANCE` of what the other filers' rows
+#: imply for the same securities — and the filing as filed does not.
+_FIT_SHARE = 0.6
+_FIT_TOLERANCE = 0.1
+
+
+def _normalise_units(holdings):
+    """Put right the two ways a 13F's value column arrives wrong, per filing.
+
+    * **Transposed:** CalSTRS's 13F for June 2026 swapped shares and value on
+      every row — 6.4 billion Apple shares worth $22M. Summed into holder
+      totals, the swapped counts gave each of the ~3,000 securities it holds
+      phantom shares: Viavi 12.8M against a true 0.27M, Apple ownership
+      inflated by 43 points. Four filings since 2023.
+    * **Thousands:** the SEC has required whole dollars since 2023, and 1,828
+      filings since still report value in thousands — T. Rowe Price's $1T book
+      read as $1.0B.
+
+    Each correction must price most of the filing's rows at the market, and
+    the filing as filed must not, so a filing is never corrected on one odd
+    row. A median is not enough: a transposed filing's median price can sit
+    near 1/1000 of the market too, and would read as a thousands filer.
+    """
+    import polars as pl
+
+    priced = holdings.filter((pl.col("value") > 0) & (pl.col("shares") > 0))
+    market = priced.group_by("cusip").agg(
+        (pl.col("value") / pl.col("shares")).median().alias("px"))
+
+    def fits(ratio):
+        return ((ratio - 1).abs() < _FIT_TOLERANCE).mean()
+
+    per_filing = (
+        priced.join(market, on="cusip")
+        .group_by("accession")
+        .agg(
+            fits(pl.col("value") / pl.col("shares") / pl.col("px")).alias("dollars"),
+            fits(pl.col("shares") / pl.col("value") / pl.col("px")).alias("swapped"),
+            fits(pl.col("value") * 1000 / pl.col("shares") / pl.col("px")).alias("thousands"),
+            pl.len().alias("n"),
+        )
+        .filter((pl.col("n") >= 2) & (pl.col("dollars") < _FIT_SHARE))
+    )
+    swap = per_filing.filter(pl.col("swapped") >= _FIT_SHARE)["accession"].to_list()
+    scale = per_filing.filter(
+        (pl.col("thousands") >= _FIT_SHARE) & (pl.col("swapped") < _FIT_SHARE)
+    )["accession"].to_list()
+    if not swap and not scale:
+        return holdings
+    flip = pl.col("accession").is_in(swap)
+    grow = pl.col("accession").is_in(scale)
+    return holdings.with_columns(
+        pl.when(flip).then(pl.col("shares"))
+          .when(grow).then(pl.col("value") * 1000)
+          .otherwise(pl.col("value")).alias("value"),
+        pl.when(flip).then(pl.col("value")).otherwise(pl.col("shares")).alias("shares"),
+    )
 
 
 def options_frame(submission, coverpage, infotable, cusip_map: dict[str, str]):
