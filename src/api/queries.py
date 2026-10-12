@@ -671,9 +671,10 @@ def symbols(exchange: str | None = None, asset_types: list[str] | None = None,
         # test used to be "four or fewer and not ending in X", which buried 331
         # genuine ETFs whose tickers happen to end in one — SPRX, ACWX, SOXX —
         # under the mutual-fund label, and a picker showing Stock and ETF never
-        # saw them. This is the same rule the EOD universe already uses
-        # (`^[A-Z]{4}X$`).
-        "           if(match(f.ticker, '^[A-Z]{4}X$'), 'Fund', 'ETF') AS asset_type, "
+        # saw them. Six letters ending in X are TIAA-CREF annuity accounts
+        # (QCGRFX), not exchange-traded either. The same rule as the EOD
+        # universe and `fund_type` (`^[A-Z]{4,5}X$`).
+        "           if(match(f.ticker, '^[A-Z]{4,5}X$'), 'Fund', 'ETF') AS asset_type, "
         "           0 AS has_operating_sic "
         "    FROM fund_tickers AS f "
         "    LEFT JOIN etf_holdings AS h ON h.fund_series_id = f.series_id "

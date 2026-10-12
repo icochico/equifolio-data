@@ -38,7 +38,7 @@ def test_a_mutual_fund_class_is_told_from_an_etf_by_ticker_shape():
     """A US mutual-fund class ticker is five characters ending in X; anything
     else in the fund lineage is exchange-traded."""
     sql, _ = queries.symbols()
-    assert "match(f.ticker, '^[A-Z]{4}X$'), 'Fund', 'ETF'" in sql
+    assert "match(f.ticker, '^[A-Z]{4,5}X$'), 'Fund', 'ETF'" in sql
 
 
 def test_filters_apply_after_the_merge():
@@ -86,5 +86,5 @@ def test_a_four_letter_ticker_ending_in_x_is_an_etf_not_a_mutual_fund():
     any ticker ending in X as a fund buried 331 real ETFs — SPRX, ACWX, SOXX —
     and a picker showing Stock and ETF never saw them."""
     sql, _ = queries.symbols()
-    assert "match(f.ticker, '^[A-Z]{4}X$'), 'Fund', 'ETF'" in sql
+    assert "match(f.ticker, '^[A-Z]{4,5}X$'), 'Fund', 'ETF'" in sql
     assert "NOT endsWith(f.ticker, 'X')" not in sql
