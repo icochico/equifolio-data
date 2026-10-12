@@ -365,6 +365,47 @@ def one_off(series, s, d, rev, tax):
     return after_tax, cash
 
 
+def piotroski_at(series, s, d):
+    """The Piotroski F-score as known at d: (signals passed, signals computed).
+
+    Eight of the nine signals: the cache holds no current liabilities, so the
+    current-ratio signal is left out and the gate reads the share passed, not
+    the count. None when fewer than six could be computed, which the model
+    treats as a score it cannot check.
+    """
+    y = d - timedelta(days=365)
+    bal = lambda f, t: latest(series, s, f, t)[0]  # noqa: E731
+    ta, ta_p = bal("total_assets", d), bal("total_assets", y)
+    ni, ni_p = ttm(series, s, "net_income", d), ttm(series, s, "net_income", y)
+    ocf = ttm(series, s, "operating_cash_flow", d)
+    rev, rev_p = ttm(series, s, "revenue", d), ttm(series, s, "revenue", y)
+    gp, gp_p = ttm(series, s, "gross_profit", d), ttm(series, s, "gross_profit", y)
+    ltd, ltd_p = bal("debt_noncurrent", d), bal("debt_noncurrent", y)
+    sh, sh_p = latest(series, s, "shares_diluted", d)[0], latest(series, s, "shares_diluted", y)[0]
+
+    def ok(*xs):
+        return all(x is not None and math.isfinite(x) for x in xs)
+
+    sig = []
+    if ok(ni, ta) and ta > 0:
+        sig.append(ni / ta > 0)
+    if ok(ocf):
+        sig.append(ocf > 0)
+    if ok(ni, ta, ni_p, ta_p) and ta > 0 and ta_p > 0:
+        sig.append(ni / ta > ni_p / ta_p)
+    if ok(ni, ocf):
+        sig.append(ocf > ni)
+    if ok(ltd, ta, ltd_p, ta_p) and ta > 0 and ta_p > 0:
+        sig.append(ltd / ta <= ltd_p / ta_p)
+    if ok(sh, sh_p) and sh_p > 0 and sh / sh_p < 1.5:  # a larger jump is a split
+        sig.append(sh / sh_p <= 1.02)
+    if ok(gp, rev, gp_p, rev_p) and rev > 0 and rev_p > 0:
+        sig.append(gp / rev > gp_p / rev_p)
+    if ok(rev, ta, rev_p, ta_p) and ta > 0 and ta_p > 0:
+        sig.append(rev / ta > rev_p / ta_p)
+    return (float(sum(sig)), float(len(sig))) if len(sig) >= 6 else None
+
+
 # ---------------------------------------------------------------- build
 
 def fundamentals_at(series, s, d):
@@ -564,7 +605,12 @@ def inputs_for(series, s, d, r, rows, by_sic, sic, beta, panel, prior_grid):
             ttm_ocf = ttm_ocf - cash if ttm_ocf is not None else None
 
     b = r["bal"]
+    # Mirrors `fair_value::apply_quality_gate`. The gate changes only the
+    # verdict, and the model reports when it held one back (`quality_hold` in
+    # the outputs), so one run scores both with and without it.
+    f_score = piotroski_at(series, s, d)
     return {
+        "quality": {"passed": f_score[0], "of": f_score[1]} if f_score else None,
         "current_price": r["price"],
         "shares_diluted": shares,
         "ttm_fcf": ttm_fcf,
@@ -713,6 +759,27 @@ def score(out_dir: str):
     rep["ic_by_method"] = {k: ic_table("upside", g) for k, g in df.dropna(subset=["upside"]).groupby("method")
                            if len(g) >= 500}
     df["sic1"] = df.sic.astype(str).str[:2]
+    # Sector-neutral: rank each signal and the outcome within its two-digit SIC
+    # group on each date, then score the deviations. A value signal can look
+    # predictive only because it buys cheap sectors that happened to rally;
+    # this asks whether it picks the better stock inside a sector.
+    def sector_neutral(col):
+        f = df.dropna(subset=[col]).copy()
+        grp = f.groupby(["date", "sic1"])
+        f = f[grp[col].transform("size") >= 5]
+        grp = f.groupby(["date", "sic1"])
+        f["_x"] = grp[col].rank(pct=True) - 0.5
+        f["_y"] = grp["y"].rank(pct=True) - 0.5
+        per = f.groupby("date").apply(lambda g: g._x.corr(g._y) if len(g) >= 30 else np.nan,
+                                      include_groups=False).dropna()
+        if per.empty:
+            return None
+        t = per.mean() / per.std(ddof=1) * math.sqrt(len(per))
+        return {"ic": round(per.mean(), 4), "t": round(t, 2),
+                "pos": round((per > 0).mean(), 2), "dates": len(per), "obs": len(f)}
+    rep["ic_sector_neutral"] = {c: sector_neutral(c) for c in
+                                ["upside", "up_dcf", "up_own_multiples", "up_peer_multiples",
+                                 "up_asset", "yield_pe", "yield_ps"]}
     rep["ic_by_sic2_top"] = dict(sorted(((k, ic_table("upside", g)) for k, g in df.groupby("sic1") if len(g) >= 1500),
                                         key=lambda kv: -kv[1]["obs"] if kv[1] else 0)[:12])
     df.to_parquet(os.path.join(out_dir, "scored.parquet"))
@@ -731,7 +798,8 @@ def track_record(out_dir: str, years: int = 3):
     ch = _client()
     uni = pd.read_json(os.path.join(out_dir, "universe.jsonl"), lines=True, dtype={"sic": str})
     out = pd.read_json(os.path.join(out_dir, "outputs.jsonl"), lines=True)
-    df = uni.merge(out[["key", "verdict", "fair_value"]], on="key").dropna(subset=["verdict"])
+    cols = ["key", "verdict", "fair_value"] + (["quality_hold"] if "quality_hold" in out else [])
+    df = uni.merge(out[cols], on="key").dropna(subset=["verdict"])
     df["date"] = pd.to_datetime(df["date"]).astype("datetime64[ns]")
     px = ch.query_df(
         "SELECT symbol, dt, adj_close FROM eod_bars FINAL WHERE symbol IN %(s)s AND dt >= %(lo)s",
@@ -762,12 +830,23 @@ def track_record(out_dir: str, years: int = 3):
     df["r"] = df.r.clip(lo, hi)
     df["rel"] = df.r - df.groupby("date").r.transform("mean")
     df["beat"] = df.r > df.groupby("date").r.transform("median")
-    rel = df.groupby(["date", "verdict"]).rel.mean().unstack().mean()
-    beat = df.groupby(["date", "verdict"]).beat.mean().unstack().mean()
-    n = df.verdict.value_counts()
+    # "held": an undervalued call the quality gate held at fair. The page quotes
+    # its own record, not fair's, since it is a different group of stocks.
+    held = df.get("quality_hold", pd.Series(False, index=df.index)).fillna(False).astype(bool)
+    df["group"] = df.verdict.where(~held, "held")
+    rel = df.groupby(["date", "group"]).rel.mean().unstack().mean()
+    beat = df.groupby(["date", "group"]).beat.mean().unstack().mean()
+    n = df.group.value_counts()
     print(f"{years}y outcomes, {df.date.min().date()}..{df.date.max().date()}, {df.date.nunique()} dates")
-    for v in ("undervalued", "fair", "expensive"):
-        print(f'        "{v}" => ({rel[v] * 100:.1f}, {beat[v]:.3f}, {int(n[v]):_}),')
+    for v in ("undervalued", "fair", "expensive", "held"):
+        if v in rel:
+            print(f'        "{v}" => ({rel[v] * 100:.1f}, {beat[v]:.3f}, {int(n[v]):_}),')
+    if held.any():
+        # The same run without the gate: held calls back as undervalued.
+        ungated = df.verdict.where(~held, "undervalued")
+        r0 = df.assign(g=ungated).groupby(["date", "g"]).rel.mean().unstack().mean()
+        shown = ", ".join(f"{v} {r0[v] * 100:+.1f}" for v in ("undervalued", "fair", "expensive"))
+        print(f"without the gate: {shown}")
 
 
 if __name__ == "__main__":
