@@ -365,6 +365,20 @@ def one_off(series, s, d, rev, tax):
     return after_tax, cash
 
 
+def weekly_volatility(wk_by: dict, s, d) -> float | None:
+    """Annualised volatility of the year of weekly closes before d, as
+    `fair_value::weekly_volatility` measures it live. None under 40 weeks."""
+    g = wk_by.get(s)
+    if g is None:
+        return None
+    weeks, px = g
+    i1 = np.searchsorted(weeks, np.datetime64(d), side="right")
+    seg = px[max(0, i1 - 53):i1]
+    if len(seg) < 40 or (seg <= 0).any():
+        return None
+    return float(np.std(np.diff(np.log(seg)), ddof=1) * math.sqrt(52))
+
+
 def piotroski_at(series, s, d):
     """The Piotroski F-score as known at d: (signals passed, signals computed).
 
@@ -497,6 +511,8 @@ def build(out_dir: str):
         os.makedirs(guided_dir, exist_ok=True)
     gh = open(os.path.join(guided_dir, "inputs.jsonl"), "w") if guidance is not None else None
     n = n_guided = 0
+    wk_sorted = wk.sort_values(["symbol", "wk"])
+    wk_by = {s: (g.wk.values, g.px.values) for s, g in wk_sorted.groupby("symbol")}
     with open(os.path.join(out_dir, "inputs.jsonl"), "w") as fh, \
          open(os.path.join(out_dir, "universe.jsonl"), "w") as uh:
         for gi, d in enumerate(grid):
@@ -513,6 +529,7 @@ def build(out_dir: str):
                 inp = inputs_for(series, s, d, r, rows, by_sic, sic, beta, panel, grid[:gi])
                 if inp is None:
                     continue
+                inp["volatility_1y"] = weekly_volatility(wk_by, s, d)
                 key = f"{d}|{s}"
                 fh.write(json.dumps({"key": key, "inputs": inp}) + "\n")
                 guided = guidance_at(series, guidance, s, d) if guidance is not None else None
