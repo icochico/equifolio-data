@@ -517,3 +517,57 @@
   - FiniteLivedIntangibleAssetsNet
   ifrs_tags:
   - IntangibleAssetsOtherThanGoodwill
+- field: operating_lease_liability
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - OperatingLeaseLiability
+  components:
+  - OperatingLeaseLiabilityCurrent
+  - OperatingLeaseLiabilityNoncurrent
+  ifrs_tags:
+  - LeaseLiabilities
+- field: minority_interest
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - MinorityInterest
+  ifrs_tags:
+  - NoncontrollingInterests
+- field: preferred_stock
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - PreferredStockValue
+  - PreferredStockValueOutstanding
+  - TemporaryEquityCarryingAmountAttributableToParent
+- field: pension_liability
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - PensionAndOtherPostretirementDefinedBenefitPlansLiabilitiesNoncurrent
+  - DefinedBenefitPensionPlanLiabilitiesNoncurrent
+- field: long_term_investments
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - MarketableSecuritiesNoncurrent
+  - AvailableForSaleSecuritiesDebtSecuritiesNoncurrent
+  - HeldToMaturitySecuritiesNoncurrent
+- field: equity_method_investments
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - EquityMethodInvestments

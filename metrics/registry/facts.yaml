@@ -506,3 +506,61 @@
   xbrl: [IntangibleAssetsNetExcludingGoodwill, FiniteLivedIntangibleAssetsNet]
   ifrs: [IntangibleAssetsOtherThanGoodwill]
   sign: as_reported
+
+# ---- Claims ahead of common shareholders, and assets outside free cash flow.
+# The fair value bridges from the business to the shares through net debt;
+# these are the items that bridge missed. Operating leases only: a finance
+# lease is usually already inside reported debt.
+- id: operating_lease_liability
+  name: Operating Lease Liabilities
+  statement: balance
+  unit: currency
+  xbrl: [OperatingLeaseLiability]
+  components: [OperatingLeaseLiabilityCurrent, OperatingLeaseLiabilityNoncurrent]
+  ifrs: [LeaseLiabilities]
+  sign: as_reported
+
+- id: minority_interest
+  name: Noncontrolling Interest
+  statement: balance
+  unit: currency
+  xbrl: [MinorityInterest]
+  ifrs: [NoncontrollingInterests]
+  sign: as_reported
+
+- id: preferred_stock
+  name: Preferred Stock
+  statement: balance
+  unit: currency
+  # The balance-sheet carrying amount; redeemable preferred sits in temporary
+  # equity, outside stockholders' equity, and is a claim all the same.
+  xbrl: [PreferredStockValue, PreferredStockValueOutstanding,
+         TemporaryEquityCarryingAmountAttributableToParent]
+  sign: as_reported
+
+- id: pension_liability
+  name: Pension and Retiree Benefit Liabilities
+  statement: balance
+  unit: currency
+  xbrl: [PensionAndOtherPostretirementDefinedBenefitPlansLiabilitiesNoncurrent,
+         DefinedBenefitPensionPlanLiabilitiesNoncurrent]
+  sign: as_reported
+
+- id: long_term_investments
+  name: Long-term Investments
+  statement: balance
+  unit: currency
+  # Securities held beyond a year — Apple's are larger than its cash. Their
+  # income is not in free cash flow, so a cash-flow value leaves them out.
+  # Not the generic LongTermInvestments: GE's $37.9B under it is mostly the
+  # portfolio behind its run-off insurance liabilities, not spare cash.
+  xbrl: [MarketableSecuritiesNoncurrent, AvailableForSaleSecuritiesDebtSecuritiesNoncurrent,
+         HeldToMaturitySecuritiesNoncurrent]
+  sign: as_reported
+
+- id: equity_method_investments
+  name: Equity-method Investments
+  statement: balance
+  unit: currency
+  xbrl: [EquityMethodInvestments]
+  sign: as_reported
