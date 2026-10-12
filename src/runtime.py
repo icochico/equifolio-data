@@ -728,6 +728,17 @@ def _company_guidance(ch_client, as_of: str, *, recent_days: int | None) -> int:
     return n
 
 
+def _repair_13f_units(ch_client) -> int:
+    """Correct 13F rows filed with value and shares transposed or value in
+    thousands, over the last four quarters (transform/thirteenf_units.py)."""
+    from datetime import date, timedelta
+
+    from src.transform.thirteenf_units import repair
+
+    since = (date.today() - timedelta(days=400)).isoformat()
+    return sum(repair(ch_client, since).values())
+
+
 def _classify_eightk(ch_client, as_of: str) -> int:
     """What each catch-all 8-K is about, judged by Jev, and the guidance in
     those that carry it (transform/eightk_classify.py)."""
@@ -983,6 +994,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
     if ch_client is not None:
         runners["ingest:options-sentiment"] = lambda: _ingest_options_sentiment(as_of())
         runners["derive:business-peers"] = lambda: _business_peers(ch_client, as_of())
+        runners["repair:13f-units"] = lambda: _repair_13f_units(ch_client)
         runners["ingest:deals"] = lambda: _deals(ch_client, as_of())
         runners["classify:8k"] = lambda: _classify_eightk(ch_client, as_of())
         runners["ingest:company-guidance"] = lambda: _company_guidance(ch_client, as_of(), recent_days=4)

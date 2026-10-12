@@ -184,7 +184,7 @@ _FIT_SHARE = 0.6
 _FIT_TOLERANCE = 0.1
 
 
-def _normalise_units(holdings):
+def _normalise_units(holdings, key: str | list[str] = "accession"):
     """Put right the two ways a 13F's value column arrives wrong, per filing.
 
     * **Transposed:** CalSTRS's 13F for June 2026 swapped shares and value on
@@ -210,9 +210,10 @@ def _normalise_units(holdings):
     def fits(ratio):
         return ((ratio - 1).abs() < _FIT_TOLERANCE).mean()
 
+    keys = [key] if isinstance(key, str) else list(key)
     per_filing = (
         priced.join(market, on="cusip")
-        .group_by("accession")
+        .group_by(keys)
         .agg(
             fits(pl.col("value") / pl.col("shares") / pl.col("px")).alias("dollars"),
             fits(pl.col("shares") / pl.col("value") / pl.col("px")).alias("swapped"),
@@ -221,20 +222,22 @@ def _normalise_units(holdings):
         )
         .filter((pl.col("n") >= 2) & (pl.col("dollars") < _FIT_SHARE))
     )
-    swap = per_filing.filter(pl.col("swapped") >= _FIT_SHARE)["accession"].to_list()
+    swap = per_filing.filter(pl.col("swapped") >= _FIT_SHARE).select(keys)
     scale = per_filing.filter(
-        (pl.col("thousands") >= _FIT_SHARE) & (pl.col("swapped") < _FIT_SHARE)
-    )["accession"].to_list()
-    if not swap and not scale:
+        (pl.col("thousands") >= _FIT_SHARE) & (pl.col("swapped") < _FIT_SHARE)).select(keys)
+    if swap.is_empty() and scale.is_empty():
         return holdings
-    flip = pl.col("accession").is_in(swap)
-    grow = pl.col("accession").is_in(scale)
-    return holdings.with_columns(
+    marked = (holdings
+              .join(swap.with_columns(pl.lit(True).alias("_flip")), on=keys, how="left")
+              .join(scale.with_columns(pl.lit(True).alias("_grow")), on=keys, how="left"))
+    flip = pl.col("_flip").fill_null(False)
+    grow = pl.col("_grow").fill_null(False)
+    return marked.with_columns(
         pl.when(flip).then(pl.col("shares"))
           .when(grow).then(pl.col("value") * 1000)
           .otherwise(pl.col("value")).alias("value"),
         pl.when(flip).then(pl.col("value")).otherwise(pl.col("shares")).alias("shares"),
-    )
+    ).drop("_flip", "_grow")
 
 
 def options_frame(submission, coverpage, infotable, cusip_map: dict[str, str]):

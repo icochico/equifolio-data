@@ -87,6 +87,9 @@ JOBS: dict[str, Schedule] = {
     "ingest:fx": Schedule(hour=16, minute=30, weekdays=WEEKDAYS),  # after ECB ~16:00 CET publish
 
     "load:all": Schedule(hour=7, minute=0),
+    # After load:all has brought in the night's 13F rows, before compute reads
+    # them: puts back filings whose value column was transposed or in thousands.
+    "repair:13f-units": Schedule(hour=7, minute=20),
     "compute:metrics": Schedule(hour=7, minute=30),  # after load -> materialize metric_values
     # The daily price family (moving averages, RSI, 52-week range, volatility)
     # from eod_bars. It had no schedule at all: price_analytics moved only when
