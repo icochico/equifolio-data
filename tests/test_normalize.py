@@ -924,3 +924,12 @@ def test_a_lone_neighbour_rescales_only_when_the_filers_arithmetic_agrees():
 def test_a_lone_neighbour_without_a_witness_changes_nothing():
     rows = [_cover("2025-12-31", 1_068_508_877), _cover("2026-06-30", 1_070_929_187_000)]
     assert [r["value"] for r in norm._rescale_cover_counts(rows)] == [1_068_508_877, 1_070_929_187_000]
+
+
+def test_a_cover_with_no_neighbour_rescales_on_the_filers_arithmetic_alone():
+    """JBS's current companyfacts document holds only the broken June cover."""
+    rows = [_cover("2026-06-30", 1_070_929_187_000),
+            _fact("net_income", "2026-06-30", -102_109_000), _fact("eps_diluted", "2026-06-30", -0.09)]
+    assert norm._rescale_cover_counts(rows)[0]["value"] == 1_070_929_187
+    # Without the arithmetic a lone cover is left exactly as filed.
+    assert norm._rescale_cover_counts(rows[:1])[0]["value"] == 1_070_929_187_000

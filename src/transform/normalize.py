@@ -733,7 +733,10 @@ def _rescale_cover_counts(rows: list[dict]) -> list[dict]:
     shares on its June 2026 cover against 1,068,508,877 on its December one,
     and was valued at $14.6 trillion. With one neighbour the rescale also needs
     the filer's own arithmetic to agree: net income over diluted EPS for the
-    same period (JBS: 1.13 billion) within 25% of the corrected count.
+    same period (JBS: 1.13 billion) within 25% of the corrected count. JBS's
+    current companyfacts document holds only the June cover, so with no
+    neighbour at all that arithmetic decides alone: only a whole power of a
+    thousand can bring a count within 25% of it.
     """
     implied: dict[str, float] = {}
     per_period: dict[str, dict[str, float]] = {}
@@ -756,14 +759,19 @@ def _rescale_cover_counts(rows: list[dict]) -> list[dict]:
     for pos, (i, when, value) in enumerate(idx):
         nearest = sorted((abs((d - when).days), v) for j, (_, d, v) in enumerate(idx) if j != pos)
         neighbours = [v for gap, v in nearest[:2] if gap <= _COVER_NEIGHBOUR_DAYS]
-        if not neighbours:
-            continue
         if len(neighbours) < 2:
-            fix = _power_of_thousand_fix(value, neighbours[0], _COVER_SCALE_TOLERANCE)
+            # One neighbour, or none in this document (the earlier covers sit
+            # in older loads): the filer's own arithmetic has to agree.
             witness = implied.get(rows[i]["period_end"])
-            if fix is None or not witness or abs(fix / witness - 1) > 0.25:
+            if not witness:
                 continue
-        fixes = [_power_of_thousand_fix(value, n, _COVER_SCALE_TOLERANCE) for n in neighbours]
+            fix = _power_of_thousand_fix(value, neighbours[0] if neighbours else witness,
+                                         _COVER_SCALE_TOLERANCE)
+            if fix is None or abs(fix / witness - 1) > 0.25:
+                continue
+            fixes = [fix]
+        else:
+            fixes = [_power_of_thousand_fix(value, n, _COVER_SCALE_TOLERANCE) for n in neighbours]
         if all(f is not None for f in fixes) and len({round(f) for f in fixes}) == 1:
             fixed = fixes[0]
             near = [v for d, v in diluted if abs((d - when).days) <= _SHARE_SCALE_WINDOW_DAYS]
