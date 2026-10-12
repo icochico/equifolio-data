@@ -382,6 +382,15 @@ def weekly_volatility(wk_by: dict, s, d) -> float | None:
     return float(np.std(np.diff(np.log(seg)), ddof=1) * math.sqrt(52))
 
 
+def gross_profitability(row) -> float | None:
+    """Trailing gross profit over total assets for a panel row (Novy-Marx)."""
+    ta = row["bal"].get("total_assets")
+    gp = row.get("gp")
+    if gp is None or ta is None or not ta > 0 or not math.isfinite(gp):
+        return None
+    return gp / ta
+
+
 def piotroski_at(series, s, d):
     """The Piotroski F-score as known at d: (signals passed, signals computed).
 
@@ -650,6 +659,11 @@ def inputs_for(series, s, d, r, rows, by_sic, sic, beta, panel, prior_grid):
     return {
         "quality": {"passed": f_score[0], "of": f_score[1]} if f_score else None,
         "other_claims": other_claims,
+        # Mirrors `fair_value::apply_profitability_gate`: gross profit over
+        # total assets, the company's and its peers'.
+        "gross_profitability": gross_profitability(r),
+        "peer_gross_profitability": [
+            g for g in (gross_profitability(p) for p in pr) if g is not None],
         "current_price": r["price"],
         "shares_diluted": shares,
         "ttm_fcf": ttm_fcf,
@@ -837,7 +851,8 @@ def track_record(out_dir: str, years: int = 3):
     ch = _client()
     uni = pd.read_json(os.path.join(out_dir, "universe.jsonl"), lines=True, dtype={"sic": str})
     out = pd.read_json(os.path.join(out_dir, "outputs.jsonl"), lines=True)
-    cols = ["key", "verdict", "fair_value"] + (["quality_hold"] if "quality_hold" in out else [])
+    holds = [c for c in ("quality_hold", "profitability_hold") if c in out]
+    cols = ["key", "verdict", "fair_value"] + holds
     df = uni.merge(out[cols], on="key").dropna(subset=["verdict"])
     df["date"] = pd.to_datetime(df["date"]).astype("datetime64[ns]")
     px = ch.query_df(
@@ -873,16 +888,20 @@ def track_record(out_dir: str, years: int = 3):
     # its own record, not fair's, since it is a different group of stocks.
     held = df.get("quality_hold", pd.Series(False, index=df.index)).fillna(False).astype(bool)
     df["group"] = df.verdict.where(~held, "held")
+    # "held_expensive": an expensive call the profitability gate held at fair.
+    no = pd.Series(False, index=df.index)
+    held_e = df.get("profitability_hold", no).fillna(False).astype(bool)
+    df["group"] = df.group.where(~held_e, "held_expensive")
     rel = df.groupby(["date", "group"]).rel.mean().unstack().mean()
     beat = df.groupby(["date", "group"]).beat.mean().unstack().mean()
     n = df.group.value_counts()
     print(f"{years}y outcomes, {df.date.min().date()}..{df.date.max().date()}, {df.date.nunique()} dates")
-    for v in ("undervalued", "fair", "expensive", "held"):
+    for v in ("undervalued", "fair", "expensive", "held", "held_expensive"):
         if v in rel:
             print(f'        "{v}" => ({rel[v] * 100:.1f}, {beat[v]:.3f}, {int(n[v]):_}),')
-    if held.any():
+    if held.any() or held_e.any():
         # The same run without the gate: held calls back as undervalued.
-        ungated = df.verdict.where(~held, "undervalued")
+        ungated = df.verdict.where(~held, "undervalued").where(~held_e, "expensive")
         r0 = df.assign(g=ungated).groupby(["date", "g"]).rel.mean().unstack().mean()
         shown = ", ".join(f"{v} {r0[v] * 100:+.1f}" for v in ("undervalued", "fair", "expensive"))
         print(f"without the gate: {shown}")
