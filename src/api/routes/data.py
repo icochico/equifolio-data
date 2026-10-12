@@ -1184,8 +1184,12 @@ def etf_exposure(symbol: str, limit: int = Query(50, le=500),
     rows = _rows(client, sql, params)
     return {"symbol": sym,
             "funds": [{"fund_ticker": ft, "fund_name": fn, "shares": sh,
-                       "value": v, "pct": p, "period_end": str(pe)}
-                      for ft, fn, sh, v, p, pe in rows]}
+                       "value": v, "pct": p, "period_end": str(pe),
+                       "fund_type": queries.fund_type(ft),
+                       "rank": int(rank) if rank else None,
+                       "holdings_count": int(n) if n else None,
+                       "net_assets": float(na) if na else None}
+                      for ft, fn, sh, v, p, pe, rank, n, na in rows]}
 
 
 @router.get("/price-marks/{symbol}", response_model=models.PriceMarksResponse)
