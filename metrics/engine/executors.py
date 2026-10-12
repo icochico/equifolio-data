@@ -223,6 +223,11 @@ def institutional_holders_count() -> str:
     )
 
 
+#: Fewer shares than this is not a listed company's float but a placeholder: a
+#: new holding company's nominal shares before a conversion or reorganisation.
+MIN_LISTED_SHARES = 10_000
+
+
 def institutional_ownership_pct() -> str:
     """13F shares as a share of shares outstanding.
 
@@ -239,6 +244,11 @@ def institutional_ownership_pct() -> str:
 
     A 13F counts what the manager holds — ADSs, for a foreign issuer — while the
     cover-page count is ordinary shares, so holdings are scaled by the ADS ratio.
+
+    A count below `MIN_LISTED_SHARES` is not a listed company's float but a new
+    holding company's nominal shares (Columbia Financial's 100 before its
+    conversion, HQ's 1): dividing 13F holdings by it gave ownership in the
+    millions of percent, so such counts are skipped.
     """
     return (
         "-- institutional_ownership_pct: 13F shares / shares outstanding (dei)\n"
@@ -248,7 +258,7 @@ def institutional_ownership_pct() -> str:
         "), so AS (\n"
         "    SELECT symbol, period_end, argMax(value, filed) AS shares\n"
         "    FROM financials_std\n"
-        "    WHERE statement = 'dei' AND field = 'shares_outstanding' AND value > 0\n"
+        f"    WHERE statement = 'dei' AND field = 'shares_outstanding' AND value >= {MIN_LISTED_SHARES}\n"
         "    GROUP BY symbol, period_end\n"
         "), adr AS (\n"
         "    SELECT symbol, argMax(ratio, ingested_at) AS ratio FROM adr_ratios GROUP BY symbol\n"
@@ -508,9 +518,18 @@ _YOY_SERIES = (
 )
 
 
-def _stability_direct(metric_id: str, value_expr: str, damped: bool = True) -> str:
+#: The damping term in `1 - stddev / (D + |mean|)`, in the series' own units.
+#: The registry's formula is written for fractions (D = 1); a series held in
+#: percent needs D = 100, or a steady 10% grower whose growth moves 15 points
+#: scores 1 - 15/11, clamped to 0. That is what happened: revenue and FCF
+#: stability read 0 for most of the universe, NVIDIA's included.
+PERCENT_DAMPING = 100
+
+
+def _stability_direct(metric_id: str, value_expr: str, damped: bool = True,
+                      damping: float = 1) -> str:
     avg = "avg(m) OVER w20"
-    denom = f"(1 + abs({avg}))" if damped else avg
+    denom = f"({damping} + abs({avg}))" if damped else avg
     return (
         f"-- {metric_id}: 1 - dispersion (CV) over trailing 20q (>= {_MINP} periods)\n"
         f"SELECT symbol, period_end,\n"
@@ -533,7 +552,8 @@ def margin_stability() -> str:
 
 def fcf_stability() -> str:
     return _stability_direct(
-        "fcf_stability", "(operating_cash_flow - capex) / nullIf(revenue, 0) * 100"
+        "fcf_stability", "(operating_cash_flow - capex) / nullIf(revenue, 0) * 100",
+        damping=PERCENT_DAMPING,
     )
 
 
@@ -546,7 +566,7 @@ def revenue_stability() -> str:
         "-- revenue_stability: 1 - CV of YoY revenue growth over 20q\n"
         "SELECT symbol, period_end,\n"
         f"    if(count(g) OVER w20 >= {_MINP},\n"
-        "       greatest(least(1 - stddevPop(g) OVER w20 / nullIf(1 + abs(avg(g) OVER w20), 0), 1), 0),\n"
+        f"       greatest(least(1 - stddevPop(g) OVER w20 / nullIf({PERCENT_DAMPING} + abs(avg(g) OVER w20), 0), 1), 0),\n"
         "       NULL) AS revenue_stability\n"
         "FROM (\n"
         f"{_YOY_SERIES}\n"

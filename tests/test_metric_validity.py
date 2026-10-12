@@ -19,7 +19,8 @@ def test_margins_and_returns_declare_a_plausible_range():
         lo, hi = reg.metrics[mid].valid_range
         assert lo < 0 < hi
     assert reg.metrics["gross_margin"].valid_range == (-100.0, 100.0)
-    assert reg.metrics["pe_ratio"].valid_range is None
+    # A currency amount has no plausible range to declare.
+    assert reg.metrics["ebit"].valid_range is None
 
 
 def test_the_range_is_enforced_where_metrics_are_written():
@@ -32,8 +33,9 @@ def test_the_range_is_enforced_where_metrics_are_written():
     roe = compute._insert_metric("roe", reg, "executor", "2026-10-08")
     assert "BETWEEN -500.0 AND 500.0" in roe
     # An unbounded metric still drops non-finite values.
-    pe = compute._insert_metric("pe_ratio", reg, "executor", "2026-10-08")
-    assert "AND isFinite(pe_ratio)" in pe
+    ebit = (compute._insert_metric("ebit", reg, "auto", "2026-10-08")
+            or compute._insert_metric("ebit", reg, "executor", "2026-10-08"))
+    assert "AND isFinite(ebit)" in ebit
 
 
 def test_returns_need_a_positive_base():
@@ -69,3 +71,34 @@ def test_net_debt_survives_a_missing_short_term_investments_line():
     import compile_sql as CS
     sql = CS.inline("net_debt", R.load())
     assert "coalesce(f.short_term_investments, 0)" in sql
+
+
+def test_warrants_rights_and_units_get_no_valuation():
+    """GMBLZ's dividend yield read 2,403%: a warrant's price over its issuer's
+    per-share figures. Valuation metrics leave such tickers out; a metric
+    priced on the security itself (a return) keeps them."""
+    reg = R.load()
+    pe = compute._insert_metric("pe_ratio", reg, "executor", "2026-10-08", non_common=True)
+    assert "NOT IN (SELECT DISTINCT a.symbol FROM company_profiles" in pe
+    assert "company_profiles" not in compute._insert_metric("pe_ratio", reg, "executor", "2026-10-08")
+    margin = compute._insert_metric("gross_margin", reg, "auto", "2026-10-08", non_common=True)
+    assert "company_profiles" not in margin
+
+
+def test_implausible_values_are_stored_as_not_meaningful():
+    """Near-zero denominators gave P/E 23 million, interest coverage 1.4
+    million, days inventory 315 million; every ratio prone to it has a range."""
+    reg = R.load()
+    for mid in ("pe_ratio", "fcf_yield", "dividend_yield", "interest_coverage", "days_inventory",
+                "institutional_ownership_pct", "effective_tax_rate", "return_1m", "accrual_ratio"):
+        assert reg.metrics[mid].valid_range is not None, mid
+    lo, hi = reg.metrics["market_cap"].valid_range
+    assert lo == 1e3 and hi == 2e13
+
+
+def test_stability_damps_a_percent_series_in_percent():
+    """Revenue growth and FCF margin are held in percent; damping them by 1
+    (a fraction's unit) zeroed revenue stability for most companies."""
+    assert "nullIf(100 + abs(avg(g) OVER w20), 0)" in E.EXECUTORS["revenue_stability"]()
+    assert "(100 + abs(avg(m) OVER w20))" in E.EXECUTORS["fcf_stability"]()
+    assert "(1 + abs(avg(m) OVER w20))" in E.EXECUTORS["eps_stability"]()  # dollars, not percent

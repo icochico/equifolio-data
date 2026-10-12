@@ -7,6 +7,7 @@
   tier: 1
   needs_price: false
   unit: percent
+  valid_range: [-100, 5000]
   period_types: [ttm, quarterly]
   ttm_default: true
   definition: "Revenue vs. the same period one year earlier."
@@ -22,6 +23,7 @@
   tier: 1
   needs_price: false
   unit: percent
+  valid_range: [-100, 5000]
   period_types: [quarterly]
   ttm_default: false
   definition: "Revenue vs. the immediately prior quarter (seasonally noisy)."
@@ -52,6 +54,7 @@
   tier: 1
   needs_price: false
   unit: percent
+  valid_range: [-100, 5000]
   period_types: [annual, ttm]
   ttm_default: true
   definition: "Compound annual diluted-EPS growth over 3 years."
@@ -82,6 +85,7 @@
   tier: 1
   needs_price: false
   unit: percent
+  valid_range: [-100, 5000]
   period_types: [ttm]
   ttm_default: true
   definition: "Change in diluted share count vs. a year ago (dilution when positive)."

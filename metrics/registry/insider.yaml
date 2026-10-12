@@ -24,6 +24,7 @@
   tier: 1
   needs_price: false
   unit: currency
+  valid_range: [-1e11, 1e11]
   period_types: [rolling_180d]
   ttm_default: false
   definition: "Dollar value of insider buys minus sells (open-market) over 180 days."
@@ -39,6 +40,7 @@
   tier: 1
   needs_price: false
   unit: ratio
+  valid_range: [0, 1000]
   period_types: [rolling_180d]
   ttm_default: false
   definition: "Dollar value of insider buys over sells."
@@ -54,6 +56,7 @@
   tier: 1
   needs_price: false
   unit: currency
+  valid_range: [-1e11, 1e11]
   period_types: [rolling_180d]
   ttm_default: false
   definition: "Net open-market dollar buying by the CEO over 180 days (highest-signal insider)."
@@ -69,6 +72,7 @@
   tier: 1
   needs_price: false
   unit: per_share
+  valid_range: [0, 1e6]
   period_types: [rolling_180d]
   ttm_default: false
   definition: "Share-weighted average price insiders paid on open-market buys."

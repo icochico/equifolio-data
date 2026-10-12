@@ -6,6 +6,7 @@
   tier: 1
   needs_price: false
   unit: percent
+  valid_range: [-1000, 1000]
   period_types: [ttm]
   ttm_default: true
   definition: "Dividends paid as a share of net income."
@@ -21,6 +22,7 @@
   tier: 1
   needs_price: false
   unit: percent
+  valid_range: [-1000, 1000]
   period_types: [ttm]
   ttm_default: true
   definition: "Dividends paid as a share of free cash flow (more robust than earnings payout)."
@@ -36,6 +38,7 @@
   tier: 1
   needs_price: false
   unit: percent
+  valid_range: [-1000, 1000]
   period_types: [ttm]
   ttm_default: true
   definition: "Share repurchases as a share of free cash flow."
@@ -51,6 +54,7 @@
   tier: 1
   needs_price: false
   unit: percent
+  valid_range: [-1000, 1000]
   period_types: [ttm]
   ttm_default: true
   definition: "Dividends plus buybacks as a share of free cash flow."

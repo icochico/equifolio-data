@@ -6,6 +6,7 @@
   tier: 1
   needs_price: false
   unit: ratio  # a fraction (0.21), used as-is by nopat = ebit * (1 - tax_rate)
+  valid_range: [-1, 1]
   period_types: [ttm]
   ttm_default: true
   definition: "Income tax expense over pre-tax income."

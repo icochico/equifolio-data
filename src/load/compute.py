@@ -32,7 +32,7 @@ sys.path.insert(0, _ENGINE)
 import compile_sql as C  # noqa: E402
 import registry as R  # noqa: E402
 import scores as SC  # noqa: E402
-from executors import EXECUTORS  # noqa: E402
+from executors import EXECUTORS, MIN_LISTED_SHARES  # noqa: E402
 from plan import classify  # noqa: E402
 from price_executors import PRICE_EXECUTORS  # noqa: E402
 
@@ -291,7 +291,10 @@ _SNAP_Q_FIELDS = ["shares_diluted", "debt_current", "debt_noncurrent", "debt_tot
 #: the cover figure, also filed, is the one that can be true.
 _SHARES = ("if(cover_shares > 0 AND (shares_diluted IS NULL OR shares_diluted <= 0 "
            "OR shares_diluted * 100 < cover_shares), cover_shares, shares_diluted)")
-_COVER_COL = "    anyIfOrNull(v, field = 'shares_outstanding') AS cover_shares"
+#: A cover count below MIN_LISTED_SHARES is a placeholder (a new holding
+#: company's 100 nominal shares), never the shares in issue.
+_COVER_COL = ("    anyIfOrNull(v, field = 'shares_outstanding' "
+              f"AND v >= {MIN_LISTED_SHARES}) AS cover_shares")
 
 
 def _quarterly_snapshot_sql() -> str:
@@ -484,18 +487,19 @@ _COVER_SHARES_SQL = (
     # `known`, not `filed`: aliasing to a column the other aggregate reads
     # makes ClickHouse see an aggregate inside an aggregate.
     "SELECT symbol, min(first_filed) AS known, argMax(value, filed) AS shares\n"
-    "FROM financials_std WHERE field = 'shares_outstanding' AND value > 0\n"
+    f"FROM financials_std WHERE field = 'shares_outstanding' AND value >= {MIN_LISTED_SHARES}\n"
     "GROUP BY symbol, period_end"
 )
 
 
-def _metric_select(mid: str, reg: R.Registry, producer: str, as_of: str) -> str | None:
+def _metric_select(mid: str, reg: R.Registry, producer: str, as_of: str,
+                   *, non_common: bool = False) -> str | None:
     """The SELECT that yields one metric's rows in metric_values column order.
 
     Kept separate from the INSERT so many metrics can share a single insert: one
     INSERT per metric meant ~6,400 tiny inserts for a universe compute, and the
     resulting thousands of parts produced a merge too large to complete."""
-    ins = _insert_metric(mid, reg, producer, as_of)
+    ins = _insert_metric(mid, reg, producer, as_of, non_common=non_common)
     if ins is None:
         return None
     body = ins.split("\n", 1)[1]                     # drop the INSERT INTO ... line
@@ -516,7 +520,10 @@ def _combined_insert(selects: list[str], dest: str = "metric_values") -> str:
             + _INSERT_SETTINGS)
 
 
-def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str) -> str | None:
+def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str,
+                   *, non_common: bool = False) -> str | None:
+    """`non_common` leaves warrants, rights and units out of valuation metrics;
+    it needs `company_profiles`, so the caller says whether that table exists."""
     if reg.metrics[mid].source_inputs():
         # ownership aggregations (13F/Form4/13D-G): PIT-bound to as_of. Institutional
         # metrics carry period_end (a series); insider/activist are as-of snapshots.
@@ -553,6 +560,12 @@ def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str) -> str 
         keep = f"{mid} IS NOT NULL"
     else:
         value, keep = mid, f"{mid} IS NOT NULL AND isFinite({mid})"
+    # A warrant, right or unit is priced as itself but shares its issuer's
+    # filings, so a valuation multiple pairs the warrant's price with the
+    # company's per-share figures: GMBLZ's dividend yield read 2,403% and
+    # AIIOW's FCF yield 11,436%. Such a security has no P/E; it gets none.
+    if non_common and reg.metrics[mid].category == "valuation":
+        keep += f" AND symbol NOT IN ({NON_COMMON_SQL})"
     return (
         "INSERT INTO metric_values (symbol, metric, dt, period_type, value)\n"
         f"SELECT symbol, '{mid}' AS metric, {date} AS dt, {ptype} AS period_type, "
@@ -560,6 +573,16 @@ def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str) -> str 
         f"WHERE {keep}{_INSERT_SETTINGS}"
     )
 
+
+#: Tickers that are not an issuer's common stock: one that extends another
+#: ticker of the same CIK by a warrant, right or unit suffix (ONFO -> ONFOW,
+#: AACB -> AACBR, AACI -> AACIU). Share classes (GOOG/GOOGL) do not match.
+NON_COMMON_SQL = (
+    "SELECT DISTINCT a.symbol FROM company_profiles AS a "
+    "INNER JOIN company_profiles AS b ON a.cik = b.cik "
+    "WHERE a.cik > 0 AND a.symbol != b.symbol AND startsWith(a.symbol, b.symbol) "
+    "AND match(substring(a.symbol, length(b.symbol) + 1), '^(W|WS|WW|R|RT|U|UN|Z|ZZ)$')"
+)
 
 # a metric's history spans >100 monthly partitions of metric_values in one block
 _INSERT_SETTINGS = "\nSETTINGS max_partitions_per_insert_block = 100000"
@@ -789,6 +812,8 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
 
     produced: set[str] = set()
     failures: list[tuple[str, str]] = []
+    # Profiles are loaded by their own job; before the first run there are none.
+    non_common = str(client.command("EXISTS TABLE company_profiles")).strip() == "1"
 
     def _run(mid: str, sql: str) -> None:
         try:
@@ -800,7 +825,8 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
     def _run_group(mids: list[str]) -> None:
         """Insert a group of metrics in ONE statement. On failure, retry them
         individually so a single bad metric doesn't cost the whole group."""
-        pairs = [(m, _metric_select(m, reg, plan[m]["producer"], as_of)) for m in mids]
+        pairs = [(m, _metric_select(m, reg, plan[m]["producer"], as_of, non_common=non_common))
+                 for m in mids]
         pairs = [(m, s) for m, s in pairs if s is not None]
         if not pairs:
             return
@@ -809,7 +835,7 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
             produced.update(m for m, _ in pairs)
         except Exception:  # noqa: BLE001 - fall back to per-metric isolation
             for m, _ in pairs:
-                ins = _insert_metric(m, reg, plan[m]["producer"], as_of)
+                ins = _insert_metric(m, reg, plan[m]["producer"], as_of, non_common=non_common)
                 if ins is not None:
                     _run(m, ins)
 

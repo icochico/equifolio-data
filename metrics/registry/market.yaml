@@ -9,6 +9,7 @@
   tier: 2
   needs_price: true
   unit: percent
+  valid_range: [-100, 500]
   period_types: [daily]
   definition: "Percent change in close over 1 trading day."
   formula: "close / close[-1] - 1"
@@ -21,6 +22,7 @@
   tier: 2
   needs_price: true
   unit: percent
+  valid_range: [-100, 1000]
   period_types: [daily]
   definition: "Percent change in close over 5 trading days."
   formula: "close / close[-5] - 1"
@@ -33,6 +35,7 @@
   tier: 2
   needs_price: true
   unit: percent
+  valid_range: [-100, 2000]
   period_types: [daily]
   definition: "Percent change in close over 21 trading days."
   formula: "close / close[-21] - 1"
@@ -45,6 +48,7 @@
   tier: 2
   needs_price: true
   unit: percent
+  valid_range: [-100, 3000]
   period_types: [daily]
   definition: "Percent change in close over 63 trading days."
   formula: "close / close[-63] - 1"
@@ -57,6 +61,7 @@
   tier: 2
   needs_price: true
   unit: percent
+  valid_range: [-100, 5000]
   period_types: [daily]
   definition: "Percent change in close over 126 trading days."
   formula: "close / close[-126] - 1"
@@ -69,6 +74,7 @@
   tier: 2
   needs_price: true
   unit: percent
+  valid_range: [-100, 10000]
   period_types: [daily]
   definition: "Percent change in close over 252 trading days (price return)."
   formula: "close / close[-252] - 1"
@@ -81,6 +87,7 @@
   tier: 2
   needs_price: true
   unit: percent
+  valid_range: [-100, 10000]
   period_types: [daily]
   definition: "1-year return on the dividend/split-adjusted close (total return)."
   formula: "adj_close / adj_close[-252] - 1"
@@ -93,6 +100,7 @@
   tier: 2
   needs_price: true
   unit: percent
+  valid_range: [-100, 10000]
   period_types: [daily]
   definition: "12-month return skipping the most recent month (classic momentum)."
   formula: "close[-21] / close[-252] - 1"
@@ -105,6 +113,7 @@
   tier: 2
   needs_price: true
   unit: currency
+  valid_range: [0, 1e6]
   period_types: [daily]
   definition: "50-bar simple moving average of close."
   formula: "avg(close, 50)"
@@ -117,6 +126,7 @@
   tier: 2
   needs_price: true
   unit: currency
+  valid_range: [0, 1e6]
   period_types: [daily]
   definition: "200-bar simple moving average of close."
   formula: "avg(close, 200)"
@@ -129,6 +139,7 @@
   tier: 2
   needs_price: true
   unit: percent
+  valid_range: [-100, 2000]
   period_types: [daily]
   definition: "Percent of close above/below its 50-bar SMA."
   formula: "close / avg(close, 50) - 1"
@@ -141,6 +152,7 @@
   tier: 2
   needs_price: true
   unit: percent
+  valid_range: [-100, 2000]
   period_types: [daily]
   definition: "Percent of close above/below its 200-bar SMA."
   formula: "close / avg(close, 200) - 1"
@@ -153,6 +165,7 @@
   tier: 2
   needs_price: true
   unit: currency
+  valid_range: [0, 1e6]
   period_types: [daily]
   definition: "Highest high over the trailing 252 bars."
   formula: "max(high, 252)"
@@ -165,6 +178,7 @@
   tier: 2
   needs_price: true
   unit: currency
+  valid_range: [0, 1e6]
   period_types: [daily]
   definition: "Lowest low over the trailing 252 bars."
   formula: "min(low, 252)"
@@ -189,6 +203,7 @@
   tier: 2
   needs_price: true
   unit: percent
+  valid_range: [0, 10000]
   period_types: [daily]
   definition: "Percent of close above the trailing 52-week low."
   formula: "close / min(low, 252) - 1"
@@ -201,6 +216,7 @@
   tier: 2
   needs_price: true
   unit: percent
+  valid_range: [0, 2000]
   period_types: [daily]
   definition: "Annualized standard deviation of daily log returns over 30 bars."
   formula: "stddev(log_return, 30) * sqrt(252)"
@@ -213,6 +229,7 @@
   tier: 2
   needs_price: true
   unit: percent
+  valid_range: [0, 2000]
   period_types: [daily]
   definition: "Annualized standard deviation of daily log returns over 252 bars."
   formula: "stddev(log_return, 252) * sqrt(252)"

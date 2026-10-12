@@ -73,3 +73,26 @@ def test_a_multi_class_cover_count_is_summed():
     pts = doc["facts"]["dei"]["EntityCommonStockSharesOutstanding"]["units"]["shares"]
     assert pts == [{"end": "2026-07-28", "val": 13181779945, "accn": "0001628280-26-052535",
                     "filed": "2026-08-04", "fy": None, "fp": None, "form": "10-Q"}]
+
+
+def test_classes_counted_on_different_days_make_one_total():
+    """IREN counts its Class A shares on 14 August and its 2 Class B shares on
+    31 July. Summed per date that made two totals, and the 2 became IREN's
+    share count; one cover is one total, dated at the latest class date."""
+    from src.ingest.filing_xbrl import parse_instance
+    xml = """<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+      xmlns:dei="http://xbrl.sec.gov/dei/2024" xmlns:xbrldi="http://xbrl.org/2006/xbrldi">
+      <xbrli:context id="A"><xbrli:entity><xbrli:identifier scheme="x">1</xbrli:identifier>
+        <xbrli:segment><xbrldi:explicitMember dimension="us-gaap:StatementClassOfStockAxis">us-gaap:CommonClassAMember</xbrldi:explicitMember></xbrli:segment>
+        </xbrli:entity><xbrli:period><xbrli:instant>2026-08-14</xbrli:instant></xbrli:period></xbrli:context>
+      <xbrli:context id="B"><xbrli:entity><xbrli:identifier scheme="x">1</xbrli:identifier>
+        <xbrli:segment><xbrldi:explicitMember dimension="us-gaap:StatementClassOfStockAxis">us-gaap:CommonClassBMember</xbrldi:explicitMember></xbrli:segment>
+        </xbrli:entity><xbrli:period><xbrli:instant>2026-07-31</xbrli:instant></xbrli:period></xbrli:context>
+      <xbrli:unit id="sh"><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unit>
+      <dei:DocumentType>10-K</dei:DocumentType>
+      <dei:EntityCommonStockSharesOutstanding contextRef="A" unitRef="sh" decimals="INF">394058648</dei:EntityCommonStockSharesOutstanding>
+      <dei:EntityCommonStockSharesOutstanding contextRef="B" unitRef="sh" decimals="INF">2</dei:EntityCommonStockSharesOutstanding>
+    </xbrli:xbrl>"""
+    doc = parse_instance(xml, accession="0001878848-26-000052", filed="2026-08-27")
+    pts = doc["facts"]["dei"]["EntityCommonStockSharesOutstanding"]["units"]["shares"]
+    assert [(p["end"], p["val"]) for p in pts] == [("2026-08-14", 394058650)]

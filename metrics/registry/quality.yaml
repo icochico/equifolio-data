@@ -7,6 +7,7 @@
   tier: 1
   needs_price: false
   unit: percent
+  valid_range: [-100, 100]
   period_types: [ttm]
   ttm_default: true
   definition: "Cash-flow-based accruals scaled by assets; lower/negative = higher earnings quality."
