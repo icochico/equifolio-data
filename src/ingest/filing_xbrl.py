@@ -139,8 +139,14 @@ def parse_instance(xml: bytes | str, *, accession: str, filed: str) -> dict:
     # no total; companyfacts drops dimensional facts, so findata had no share
     # count at all and valued SpaceX on a weighted average from a quarter it
     # spent mostly private — 5.9 billion shares against 13.2 billion in issue.
+    #
+    # One total per cover, not per date: each class may be counted on its own
+    # day. IREN's FY2026 10-K counts 394,058,648 Class A shares on 14 August
+    # and its 2 Class B shares on 31 July; summed per date that was two
+    # "totals", and the 2 became IREN's share count (institutional ownership
+    # 11.8 billion percent). The total is dated at the latest class date.
     if "EntityCommonStockSharesOutstanding" not in facts.get("dei", {}):
-        by_instant: dict[str, float] = {}
+        total, latest_end = 0.0, None
         for el in root:
             ns, local = _split(el.tag)
             if (_taxonomy(ns) != "dei" or local != "EntityCommonStockSharesOutstanding"
@@ -150,12 +156,13 @@ def parse_instance(xml: bytes | str, *, accession: str, filed: str) -> dict:
                 v = float((el.text or "").strip())
             except ValueError:
                 continue
+            total += v
             end = class_instants[el.get("contextRef")]
-            by_instant[end] = by_instant.get(end, 0.0) + v
-        for end, total in by_instant.items():
+            latest_end = end if latest_end is None or end > latest_end else latest_end
+        if latest_end is not None:
             val = int(total) if float(total).is_integer() else total
             (facts.setdefault("dei", {}).setdefault("EntityCommonStockSharesOutstanding", {"units": {}})
-             ["units"].setdefault("shares", []).append({"end": end, "val": val, **meta}))
+             ["units"].setdefault("shares", []).append({"end": latest_end, "val": val, **meta}))
     return {"facts": facts, "dei": dei}
 
 

@@ -10,6 +10,7 @@
   tier: 1
   needs_price: false
   unit: percent
+  valid_range: [0, 150]
   period_types: [quarterly]
   ttm_default: false
   definition: "Shares held by 13F filers as a share of shares outstanding."

@@ -260,7 +260,7 @@ def eod_universe(pg_conn, ch_client=None) -> list[str]:
     tickers = {s["ticker"] for s in pg.all_symbols(pg_conn)}
     try:
         ch = ch_client or lazy_ch_client()
-        rows = ch.query("SELECT ticker FROM fund_tickers WHERE NOT match(ticker, '^[A-Z]{4}X$')").result_rows
+        rows = ch.query("SELECT ticker FROM fund_tickers WHERE NOT match(ticker, '^[A-Z]{4,5}X$')").result_rows
         # SEC's fund list carries placeholders ("N/A"); a ticker is letters,
         # digits, dots and dashes, and a slash would become a path on disk.
         tickers |= {r[0] for r in rows if r[0] and _TICKER.fullmatch(r[0])}

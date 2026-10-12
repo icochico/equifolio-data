@@ -6,6 +6,7 @@
   tier: 1
   needs_price: false
   unit: x
+  valid_range: [0, 50]
   period_types: [ttm]
   ttm_default: true
   definition: "Revenue over average total assets."
@@ -21,6 +22,7 @@
   tier: 1
   needs_price: false
   unit: x
+  valid_range: [0, 1000]
   period_types: [ttm]
   ttm_default: true
   definition: "Cost of revenue over average inventory."
@@ -36,6 +38,7 @@
   tier: 1
   needs_price: false
   unit: days
+  valid_range: [0, 3650]
   period_types: [ttm]
   ttm_default: true
   definition: "Average collection period for receivables."
@@ -51,6 +54,7 @@
   tier: 1
   needs_price: false
   unit: days
+  valid_range: [0, 3650]
   period_types: [ttm]
   ttm_default: true
   definition: "Average days inventory is held."
@@ -66,6 +70,7 @@
   tier: 1
   needs_price: false
   unit: days
+  valid_range: [0, 3650]
   period_types: [ttm]
   ttm_default: true
   definition: "Average days to pay suppliers."
@@ -81,6 +86,7 @@
   tier: 1
   needs_price: false
   unit: days
+  valid_range: [-3650, 3650]
   period_types: [ttm]
   ttm_default: true
   definition: "DSO + DIO - DPO: days cash is tied up in operations."

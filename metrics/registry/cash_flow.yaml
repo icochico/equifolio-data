@@ -37,6 +37,7 @@
   tier: 1
   needs_price: false
   unit: ratio
+  valid_range: [-50, 50]
   period_types: [ttm]
   ttm_default: true
   definition: "How much of net income converts to free cash flow."
@@ -52,6 +53,7 @@
   tier: 1
   needs_price: false
   unit: percent
+  valid_range: [-100, 1000]
   period_types: [ttm]
   ttm_default: true
   definition: "Capital expenditure as a share of revenue."

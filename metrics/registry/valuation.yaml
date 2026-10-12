@@ -9,6 +9,7 @@
   tier: 2
   needs_price: true
   unit: currency
+  valid_range: [1000, 2e13]
   period_types: [daily]
   ttm_default: false
   definition: "Share price times shares outstanding."
@@ -26,6 +27,7 @@
   tier: 2
   needs_price: true
   unit: currency
+  valid_range: [-5e12, 3e13]
   period_types: [daily]
   ttm_default: false
   definition: "Market cap plus net debt."
@@ -41,6 +43,7 @@
   tier: 2
   needs_price: true
   unit: x
+  valid_range: [0, 1000]
   period_types: [daily]
   ttm_default: false
   definition: "Price over trailing-twelve-month diluted EPS."
@@ -56,6 +59,7 @@
   tier: 2
   needs_price: true
   unit: x
+  valid_range: [-100, 1000]
   period_types: [daily]
   ttm_default: false
   definition: "Enterprise value over trailing EBITDA."
@@ -71,6 +75,7 @@
   tier: 2
   needs_price: true
   unit: x
+  valid_range: [-50, 1000]
   period_types: [daily]
   ttm_default: false
   definition: "Enterprise value over trailing revenue (a.k.a. EV/Sales)."
@@ -86,6 +91,7 @@
   tier: 2
   needs_price: true
   unit: x
+  valid_range: [0, 1000]
   period_types: [daily]
   ttm_default: false
   definition: "Market cap over trailing revenue."
@@ -101,6 +107,7 @@
   tier: 2
   needs_price: true
   unit: x
+  valid_range: [0, 1000]
   period_types: [daily]
   ttm_default: false
   definition: "Market cap over stockholders' equity."
@@ -116,6 +123,7 @@
   tier: 2
   needs_price: true
   unit: x
+  valid_range: [0, 1000]
   period_types: [daily]
   ttm_default: false
   definition: "Market cap over trailing free cash flow."
@@ -131,6 +139,7 @@
   tier: 2
   needs_price: true
   unit: percent
+  valid_range: [-200, 200]
   period_types: [daily]
   ttm_default: false
   definition: "Trailing free cash flow over market cap (inverse of P/FCF)."
@@ -146,6 +155,7 @@
   tier: 2
   needs_price: true
   unit: percent
+  valid_range: [0, 50]
   period_types: [daily]
   ttm_default: false
   definition: "Trailing dividends paid over market cap."
@@ -161,6 +171,7 @@
   tier: 2
   needs_price: true
   unit: score
+  valid_range: [-100, 100]
   period_types: [daily]
   ttm_default: false
   definition: "Bankruptcy-risk composite (>2.99 safe, <1.81 distress)."
