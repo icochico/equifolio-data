@@ -62,7 +62,10 @@ FLOW_A = ["revenue", "operating_cash_flow", "capex", "sbc", "interest_expense",
           "income_tax_expense", "pretax_income"]
 BAL = ["stockholders_equity", "cash_and_equivalents", "short_term_investments", "total_assets",
        "total_liabilities", "current_assets", "receivables", "inventory", "goodwill",
-       "intangibles", "debt_current", "debt_noncurrent", "debt_total"]
+       "intangibles", "debt_current", "debt_noncurrent", "debt_total",
+       # The DCF's other claims (equifolio-api `OtherClaims`).
+       "minority_interest", "preferred_stock", "pension_liability", "long_term_investments",
+       "equity_method_investments"]
 
 
 def _client():
@@ -450,9 +453,13 @@ def fundamentals_at(series, s, d):
 def build(out_dir: str):
     os.makedirs(out_dir, exist_ok=True)
     ch = _client()
-    # History starts where the fails-to-deliver file does; scoring starts a
+    # History starts where the fails-to-deliver file did; scoring starts a
     # year later so the own-history arm has something to look back on.
-    grid = quarter_ends(date(2017, 9, 1), date.today() - timedelta(days=HORIZON + 30))
+    # FV_BT_START moves it earlier now that file is backfilled to 2004. The
+    # floor is the filings, not the prices: XBRL was phased in over 2009-11,
+    # so a start before 2010 adds dates with almost no fundamentals.
+    start = date.fromisoformat(os.environ.get("FV_BT_START", "2017-09-01"))
+    grid = quarter_ends(start, date.today() - timedelta(days=HORIZON + 30))
     cache = os.path.join(out_dir, "load.pkl")
     if os.path.exists(cache):
         import pickle
@@ -622,12 +629,27 @@ def inputs_for(series, s, d, r, rows, by_sic, sic, beta, panel, prior_grid):
             ttm_ocf = ttm_ocf - cash if ttm_ocf is not None else None
 
     b = r["bal"]
+
+    def pos(k):
+        v = b.get(k)
+        return v if v is not None and math.isfinite(v) and v > 0 else None
+
+    # Mirrors `OtherClaims::from_facts`: the DCF's claims beyond net debt.
+    claim_parts = [pos(k) for k in ("minority_interest", "preferred_stock", "pension_liability",
+                                     "long_term_investments", "equity_method_investments")]
+    other_claims = None if all(v is None for v in claim_parts) else {
+        "minority_interest": claim_parts[0] or 0.0,
+        "preferred_stock": claim_parts[1] or 0.0,
+        "pension_deficit": (claim_parts[2] or 0.0) * (1 - min(max(tax, 0.0), 0.35)),
+        "investments": (claim_parts[3] or 0.0) + (claim_parts[4] or 0.0),
+    }
     # Mirrors `fair_value::apply_quality_gate`. The gate changes only the
     # verdict, and the model reports when it held one back (`quality_hold` in
     # the outputs), so one run scores both with and without it.
     f_score = piotroski_at(series, s, d)
     return {
         "quality": {"passed": f_score[0], "of": f_score[1]} if f_score else None,
+        "other_claims": other_claims,
         "current_price": r["price"],
         "shares_diluted": shares,
         "ttm_fcf": ttm_fcf,
