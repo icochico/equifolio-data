@@ -728,7 +728,22 @@ def _rescale_cover_counts(rows: list[dict]) -> list[dict]:
     correct 480.8 million — so a rescale must also not move the cover further
     from a diluted count filed within 120 days. Karyopharm's fix moves toward
     its diluted count; AEP's would have moved a million times away from it.
+
+    A recent listing has one neighbour, not two. JBS N.V. filed 1,070,929,187,000
+    shares on its June 2026 cover against 1,068,508,877 on its December one,
+    and was valued at $14.6 trillion. With one neighbour the rescale also needs
+    the filer's own arithmetic to agree: net income over diluted EPS for the
+    same period (JBS: 1.13 billion) within 25% of the corrected count.
     """
+    implied: dict[str, float] = {}
+    per_period: dict[str, dict[str, float]] = {}
+    for r in rows:
+        if r["field"] in ("net_income", "eps_diluted"):
+            per_period.setdefault(r["period_end"], {})[r["field"]] = r["value"]
+    for end, f in per_period.items():
+        ni, eps = f.get("net_income"), f.get("eps_diluted")
+        if ni and eps and (ni > 0) == (eps > 0):
+            implied[end] = ni / eps
     idx = [(i, date.fromisoformat(r["period_end"]), r["value"])
            for i, r in enumerate(rows)
            if r["field"] == "shares_outstanding" and r["value"] > 0
@@ -741,8 +756,13 @@ def _rescale_cover_counts(rows: list[dict]) -> list[dict]:
     for pos, (i, when, value) in enumerate(idx):
         nearest = sorted((abs((d - when).days), v) for j, (_, d, v) in enumerate(idx) if j != pos)
         neighbours = [v for gap, v in nearest[:2] if gap <= _COVER_NEIGHBOUR_DAYS]
-        if len(neighbours) < 2:
+        if not neighbours:
             continue
+        if len(neighbours) < 2:
+            fix = _power_of_thousand_fix(value, neighbours[0], _COVER_SCALE_TOLERANCE)
+            witness = implied.get(rows[i]["period_end"])
+            if fix is None or not witness or abs(fix / witness - 1) > 0.25:
+                continue
         fixes = [_power_of_thousand_fix(value, n, _COVER_SCALE_TOLERANCE) for n in neighbours]
         if all(f is not None for f in fixes) and len({round(f) for f in fixes}) == 1:
             fixed = fixes[0]

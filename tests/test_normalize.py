@@ -901,3 +901,26 @@ def test_a_line_tagged_cash_is_cash():
     """Schlumberger tags its balance-sheet cash `Cash` and had none without it."""
     slb = _fields(norm.standardize_company(_usgaap_cf({"Cash": 2.74e9})), "cash_and_equivalents")
     assert slb == {"cash_and_equivalents": 2.74e9}
+
+
+def _fact(field: str, end: str, value: float, period_type: str = "quarterly") -> dict:
+    return {"field": field, "period_end": end, "period_type": period_type, "value": value, "tag": field}
+
+
+def test_a_lone_neighbour_rescales_only_when_the_filers_arithmetic_agrees():
+    """JBS listed in 2025: two covers, the June 2026 one a thousand times over
+    (valued at $14.6 trillion). One neighbour is enough when net income over
+    diluted EPS for the same period confirms the corrected count; the correct
+    December cover, whose own arithmetic says 1.07 billion, is left alone."""
+    rows = [_cover("2025-12-31", 1_068_508_877), _cover("2026-06-30", 1_070_929_187_000),
+            _fact("net_income", "2025-12-31", 2_024_333_000, "annual"),
+            _fact("eps_diluted", "2025-12-31", 1.89, "annual"),
+            _fact("net_income", "2026-06-30", -102_109_000), _fact("eps_diluted", "2026-06-30", -0.09)]
+    out = norm._rescale_cover_counts(rows)
+    assert out[1]["value"] == 1_070_929_187 and "rescaled /1000" in out[1]["tag"]
+    assert out[0]["value"] == 1_068_508_877
+
+
+def test_a_lone_neighbour_without_a_witness_changes_nothing():
+    rows = [_cover("2025-12-31", 1_068_508_877), _cover("2026-06-30", 1_070_929_187_000)]
+    assert [r["value"] for r in norm._rescale_cover_counts(rows)] == [1_068_508_877, 1_070_929_187_000]
