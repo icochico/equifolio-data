@@ -97,3 +97,13 @@ def test_an_insurers_growth_carries_the_revenue_caveat():
     rows = {(r[0], r[1]): r for r in R.rows_for(f, SPEC, date(2026, 10, 12))}
     keys = lambda s: [x["key"] for x in json.loads(rows[(s, "growth")][7])]  # noqa: E731
     assert R.INSURER_NOTE in keys("LMND") and R.INSURER_NOTE not in keys("X")
+
+
+def test_a_financials_valuation_inputs_say_so():
+    # LMND: valued through a revenue multiple, the wrong lens for an insurer;
+    # the API holds Valuation at Neutral when it sees this marker.
+    f = feats([("LMND", "6331", 0.2, 0.1, True, True, True, "2026-06-30", 0.1, 0.05, 0.04),
+               ("X", "3571", 0.2, 0.1, True, True, False, "2026-06-30", 0.1, 0.05, 0.04)])
+    vi = {r[0]: [x["key"] for x in json.loads(r[7])] for r in R.rows_for(f, SPEC, date(2026, 10, 12))
+          if r[1] == "valuation_inputs"}
+    assert R.FINANCIAL_MARKER in vi["LMND"] and R.FINANCIAL_MARKER not in vi["X"]
