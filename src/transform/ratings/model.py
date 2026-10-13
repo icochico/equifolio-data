@@ -1,0 +1,162 @@
+"""The Overview ratings' transform: inputs in, a 0..100 score out.
+
+One function chain, used by both the daily job (`run.py`) and the offline fit
+(`scripts/ratings_fit.py`), so the coefficients are applied to exactly the
+transform they were fitted on.
+
+    prepare: clip each input to its bounds -> optional sector percentile ->
+             impute a missing input at its sector's median in the universe
+             (falling back to the universe median, then the fitted centre) ->
+             coverage = share of the inputs present, weighted by |coef|
+    score:   standardise with the fitted centre and scale -> z = intercept +
+             sum(coef * x) -> link (identity | logistic | rank) -> anchors
+
+A rating may have size `tiers` (by market cap), each with its own intercept
+and coefficients over the shared inputs and scaling: growth persists in
+large companies and fades in small ones, which one set of coefficients
+cannot say. A company with no market cap takes the smallest tier.
+
+Polars and the standard library only: the production image has no numpy.
+"""
+from __future__ import annotations
+
+import bisect
+import math
+import statistics
+from pathlib import Path
+
+import polars as pl
+import yaml
+
+SPEC_PATH = Path(__file__).resolve().parents[3] / "metrics" / "config" / "ratings.yaml"
+LABELS = [(80, "excellent"), (60, "good"), (40, "neutral"), (20, "poor")]
+#: A SIC-2 sector smaller than this in the universe borrows its SIC-1 group.
+MIN_SECTOR = 10
+
+
+def load_spec(path: Path | None = None) -> dict:
+    with open(path or SPEC_PATH) as fh:
+        return yaml.safe_load(fh)
+
+
+def label_for(score: float) -> str:
+    for floor, name in LABELS:
+        if score >= floor:
+            return name
+    return "very_poor"
+
+
+def interpolate(anchors: list[list[float]], x: float) -> float:
+    """Piecewise-linear through `anchors` ([[x, score], ...], x ascending),
+    clamped to the end scores."""
+    if x <= anchors[0][0]:
+        return float(anchors[0][1])
+    if x >= anchors[-1][0]:
+        return float(anchors[-1][1])
+    for (x0, y0), (x1, y1) in zip(anchors, anchors[1:]):
+        if x0 <= x <= x1:
+            return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    return float(anchors[-1][1])
+
+
+def _sectors(sic: list[str | None], universe: list[bool]) -> list[str]:
+    """SIC-2, or SIC-1 where the SIC-2 group has under MIN_SECTOR members."""
+    two = [(s or "")[:2] for s in sic]
+    size: dict[str, int] = {}
+    for t, u in zip(two, universe):
+        if u:
+            size[t] = size.get(t, 0) + 1
+    return [t if size.get(t, 0) >= MIN_SECTOR else (t[:1] or "?") for t in two]
+
+
+def _fitted_tiers(rating: dict) -> list[dict]:
+    return [t for t in rating.get("tiers") or [] if t.get("coef")]
+
+
+def _weights(rating: dict) -> list[float]:
+    tiers = _fitted_tiers(rating)
+    if tiers:
+        w = [sum(abs(t["coef"].get(i["key"], 0.0)) for t in tiers) / len(tiers) for i in rating["inputs"]]
+    else:
+        w = [abs(i.get("coef", 0.0)) for i in rating["inputs"]]
+    return w if any(w) else [1.0] * len(w)
+
+
+def tier_index(rating: dict, mcap: list) -> list[int]:
+    """The size tier of each company (0 when there is no market cap)."""
+    tiers = rating.get("tiers") or []
+    out = []
+    for m in mcap:
+        k = 0
+        if m is not None:
+            for k, t in enumerate(tiers):
+                if t.get("max_mcap") is None or m < t["max_mcap"]:
+                    break
+        out.append(k)
+    return out
+
+
+def prepare(feats: pl.DataFrame, rating: dict, universe: pl.Series) -> pl.DataFrame:
+    uni = universe.to_list()
+    sector = _sectors(feats["sic"].to_list(), uni)
+    out: dict[str, list] = {"symbol": feats["symbol"].to_list(), "sector": sector,
+                            "mcap": feats["mcap"].to_list() if "mcap" in feats.columns else [None] * len(uni)}
+    present = [[False] * len(uni) for _ in rating["inputs"]]
+    for j, inp in enumerate(rating["inputs"]):
+        key, lo, hi = inp["key"], inp["lo"], inp["hi"]
+        raw = feats[key].to_list() if key in feats.columns else [None] * len(uni)
+        vals = [None if v is None or not math.isfinite(v) else min(max(v, lo), hi) for v in raw]
+        if inp.get("transform") == "sector_pct":
+            ref: dict[str, list[float]] = {}
+            for v, s, u in zip(vals, sector, uni):
+                if u and v is not None:
+                    ref.setdefault(s, []).append(v)
+            for lst in ref.values():
+                lst.sort()
+            vals = [None if v is None or not ref.get(s) else bisect.bisect_right(ref[s], v) / len(ref[s])
+                    for v, s in zip(vals, sector)]
+        med: dict[str, list[float]] = {}
+        for v, s, u in zip(vals, sector, uni):
+            if u and v is not None:
+                med.setdefault(s, []).append(v)
+        all_u = [v for v, u in zip(vals, uni) if u and v is not None]
+        fallback = statistics.median(all_u) if all_u else inp.get("center", 0.0)
+        sec_med = {s: statistics.median(lst) for s, lst in med.items()}
+        out[f"{key}__raw"] = vals
+        out[key] = [v if v is not None else sec_med.get(s, fallback) for v, s in zip(vals, sector)]
+        present[j] = [v is not None for v in vals]
+    w = _weights(rating)
+    out["coverage"] = [sum(wj for wj, p in zip(w, col) if p) / sum(w) for col in zip(*present)] \
+        if present and uni else []
+    return pl.DataFrame(out, schema_overrides={k: pl.Float64 for k in out if k not in ("symbol", "sector")})
+
+
+def score(prepared: pl.DataFrame, rating: dict, universe: pl.Series) -> pl.DataFrame:
+    n = prepared.height
+    tiers = _fitted_tiers(rating)
+    tier = tier_index(rating, prepared["mcap"].to_list() if "mcap" in prepared.columns else [None] * n) \
+        if tiers else [0] * n
+    z = [tiers[t]["intercept"] if tiers else rating.get("intercept", 0.0) for t in tier]
+    imps: dict[str, list[float]] = {}
+    orient = rating.get("orientation", 1)
+    for inp in rating["inputs"]:
+        key = inp["key"]
+        coefs = [tiers[t]["coef"].get(key, 0.0) for t in tier] if tiers else [inp.get("coef", 0.0)] * n
+        c, s = inp.get("center", 0.0), inp.get("scale", 1.0) or 1.0
+        terms = [b * (x - c) / s for b, x in zip(coefs, prepared[key].to_list())]
+        z = [a + b for a, b in zip(z, terms)]
+        imps[f"imp__{key}"] = [orient * t for t in terms]
+    link = rating["link"]
+    if link == "logistic":
+        pred = [1 / (1 + math.exp(-max(min(v, 50.0), -50.0))) for v in z]
+    else:
+        pred = list(z)
+    if link == "rank":
+        ref = sorted(v for v, u in zip(z, universe.to_list()) if u)
+        sc = [100.0 * bisect.bisect_right(ref, v) / len(ref) if ref else None for v in z]
+    else:
+        sc = [interpolate(rating["anchors"], p) for p in pred]
+    floor = rating.get("min_coverage", 0.6)
+    sc = [v if cov >= floor else None for v, cov in zip(sc, prepared["coverage"].to_list())]
+    return pl.DataFrame({"symbol": prepared["symbol"], "z": z, "prediction": pred, "score": sc, **imps},
+                        schema_overrides={"score": pl.Float64})

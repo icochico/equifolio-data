@@ -422,6 +422,13 @@ def short_interest(symbol: str, since: str | None = None,
     return sql, params
 
 
+def ratings(symbol: str) -> tuple[str, dict]:
+    """Each rating's latest row for a symbol (transform/ratings/run.py)."""
+    return ("SELECT rating, as_of, score, prediction, model_version, not_rated_reason, factors "
+            "FROM ratings FINAL WHERE symbol = {s:String} ORDER BY rating, as_of DESC LIMIT 1 BY rating",
+            {"s": symbol})
+
+
 def price_marks(symbol: str, since: str | None = None,
                 limit: int = 60) -> tuple[str, dict]:
     """A symbol's quarter-end price marks, newest first."""

@@ -96,6 +96,9 @@ JOBS: dict[str, Schedule] = {
     # rebuilt by hand, and sat eight days behind current bars. After load:all,
     # which brings in the previous evening's EOD partition.
     "compute:price-analytics": Schedule(hour=8, minute=0),
+    # The Overview ratings read the night's metrics and the last close, so
+    # after both the metric compute and the price family.
+    "compute:ratings": Schedule(hour=8, minute=30),
     # The SEC publishes each half-month of fails-to-deliver a couple of weeks
     # later, so a weekly pull is as fresh as the source gets. Ahead of the CUSIP
     # bootstrap, which consumes it.

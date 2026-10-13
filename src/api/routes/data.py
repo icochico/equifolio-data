@@ -3,6 +3,7 @@
 """
 from __future__ import annotations
 
+import json
 import math
 import re
 from datetime import date, timedelta
@@ -1190,6 +1191,33 @@ def etf_exposure(symbol: str, limit: int = Query(50, le=500),
                        "holdings_count": int(n) if n else None,
                        "net_assets": float(na) if na else None}
                       for ft, fn, sh, v, p, pe, rank, n, na in rows]}
+
+
+#: Ratings computed from vendor prices: served to internal keys only.
+_MARKET_RATINGS = {"health", "valuation_inputs"}
+
+
+@router.get("/ratings/{symbol}", response_model=models.RatingsResponse)
+def ratings(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """The Overview ratings: Growth Potential, Business Quality and Financial
+    Health, each a 0..100 score from a model fitted to its own outcome
+    (transform/ratings, metrics/config/ratings.yaml), with the inputs behind
+    it ranked by their impact. `valuation_inputs` carries sector-relative
+    yield percentiles for a caller that combines them with its own price.
+    Health and the yields are computed from vendor prices and are withheld
+    from plans that may not receive them.
+    """
+    sym = symbol.strip().upper()
+    sql, params = queries.ratings(sym)
+    out = {}
+    for rating, as_of, score, pred, ver, reason, factors in _rows(client, sql, params):
+        if rating in _MARKET_RATINGS and not licensing.servable_dataset(plan, "ratings_market"):
+            out[rating] = {"as_of": str(as_of), "model_version": ver,
+                           "not_rated_reason": licensing.dataset_refusal("ratings_market"), "factors": []}
+            continue
+        out[rating] = {"as_of": str(as_of), "score": score, "prediction": pred, "model_version": ver,
+                       "not_rated_reason": reason, "factors": json.loads(factors or "[]")}
+    return {"symbol": sym, "ratings": out}
 
 
 @router.get("/price-marks/{symbol}", response_model=models.PriceMarksResponse)

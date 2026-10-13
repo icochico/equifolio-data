@@ -927,6 +927,98 @@ def track_record(out_dir: str, years: int = 3):
         print(f"without the gate: {shown}")
 
 
+# ---------------------------------------------------------------- valuation rating
+
+VAL_FACTORS = ["p_fv", "p_ps", "p_fcf", "p_ey_adj"]
+
+
+def simplex(step: float = 0.1) -> list[dict]:
+    n = round(1 / step)
+    out = []
+    for a in range(n + 1):
+        for b in range(n + 1 - a):
+            for c in range(n + 1 - a - b):
+                d = n - a - b - c
+                out.append(dict(zip(VAL_FACTORS, (a * step, b * step, c * step, d * step))))
+    return out
+
+
+def value_percentiles(df: pd.DataFrame) -> pd.DataFrame:
+    """The Valuation rating's inputs, as the live job builds them
+    (transform/ratings/run.py `_value_inputs`)."""
+    df = df.copy()
+    df["sic2"] = df.sic.astype(str).str[:2]
+    size = df.groupby(["date", "sic2"]).symbol.transform("size")
+    df["sector"] = np.where(size >= 10, df.sic2, df.sic.astype(str).str[:1])
+    df["p_fv"] = df.groupby("date").upside.rank(pct=True, method="max")
+    for col, src in (("p_ps", "yield_ps"), ("p_fcf", "yield_pfcf"), ("p_ey", "yield_pe")):
+        df[col] = df.groupby(["date", "sector"])[src].rank(pct=True, method="max")
+    # The earnings yield net of what predicted growth explains, per date.
+    df["_r"] = np.nan
+    for _, idx in df.groupby("date").groups.items():
+        g = df.loc[idx]
+        ok = g.yield_pe.notna() & g.pred_growth.notna()
+        if ok.sum() > 30:
+            b = np.polyfit(g.pred_growth[ok], g.yield_pe[ok], 1)
+            df.loc[ok[ok].index, "_r"] = g.yield_pe[ok] - np.polyval(b, g.pred_growth[ok])
+    df["p_ey_adj"] = df.groupby("date")._r.rank(pct=True, method="max")
+    return df.drop(columns="_r")
+
+
+def blend(df: pd.DataFrame, w: dict) -> pd.Series:
+    num = sum(df[k].fillna(0) * v for k, v in w.items())
+    den = sum(df[k].notna() * v for k, v in w.items())
+    return (num / den).where(den > 0)
+
+
+def _sn_ic(df: pd.DataFrame, col: str) -> float:
+    f = df.dropna(subset=[col, "y"])
+    grp = f.groupby(["date", "sic2"])
+    f = f[grp[col].transform("size") >= 5]
+    grp = f.groupby(["date", "sic2"])
+    x, y = grp[col].rank(pct=True) - 0.5, grp["y"].rank(pct=True) - 0.5
+    per = pd.DataFrame({"x": x, "y": y, "date": f.date}).groupby("date").apply(
+        lambda g: g.x.corr(g.y) if len(g) >= 30 else np.nan, include_groups=False).dropna()
+    return float(per.mean()) if len(per) else float("nan")
+
+
+def best_weights(df: pd.DataFrame, step: float = 0.1) -> dict:
+    """The simplex point with the best sector-neutral IC on `df`; a blend with
+    no data (NaN IC) never wins."""
+    def ic(w):
+        v = _sn_ic(df.assign(_b=blend(df, w)), "_b")
+        return v if np.isfinite(v) else -np.inf
+    # Weight on a factor with no data is renormalised away, so it would only
+    # tie with the blend without it; such points are not candidates.
+    empty = [k for k in VAL_FACTORS if not df[k].notna().any()]
+    cands = [w for w in simplex(step) if all(w[k] == 0 for k in empty)] or simplex(step)
+    return max(cands, key=ic)
+
+
+def valuation(out_dir: str, oos_path: str):
+    df = pd.read_parquet(os.path.join(out_dir, "scored.parquet"))
+    g = pd.read_parquet(oos_path)[["date", "symbol", "pred_growth"]]
+    df["date"] = pd.to_datetime(df.date)
+    g["date"] = pd.to_datetime(g.date)
+    df = value_percentiles(df.merge(g, on=["date", "symbol"], how="left"))
+    years = sorted(df.date.dt.year.unique())
+    rows = []
+    for y in years[2:]:
+        train = df[df.date < pd.Timestamp(y - 1, 1, 1)]   # 12-month outcomes closed
+        test = df[df.date.dt.year == y]
+        best = best_weights(train)
+        rows.append((y, best, _sn_ic(test.assign(_b=blend(test, best)), "_b"), _sn_ic(test, "p_fv")))
+        print(f"{y}: blend {rows[-1][2]:.4f} vs fair value alone {rows[-1][3]:.4f}  weights {best}")
+    half = len(rows) // 2
+    gain = [r[2] - r[3] for r in rows]
+    print(f"mean OOS IC blend {np.mean([r[2] for r in rows]):.4f}, fair value {np.mean([r[3] for r in rows]):.4f}; "
+          f"halves {np.mean(gain[:half]):+.4f} / {np.mean(gain[half:]):+.4f}")
+    final = best_weights(df)
+    keys = {"p_fv": "fv_upside", "p_ps": "ps_yield", "p_fcf": "fcf_yield", "p_ey_adj": "ey_growth_adj"}
+    print("pub const WEIGHTS: [(&str, f64); 4] = [" +
+          ", ".join(f'("{keys[k]}", {v:.1f})' for k, v in final.items()) + "];")
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1]
     if cmd == "build":
@@ -937,3 +1029,5 @@ if __name__ == "__main__":
         score(sys.argv[2])
     elif cmd == "track-record":
         track_record(sys.argv[2])
+    elif cmd == "valuation":
+        valuation(sys.argv[2], sys.argv[3])

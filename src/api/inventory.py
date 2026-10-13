@@ -165,6 +165,12 @@ def table_inventory(client) -> list[dict]:
     return out
 
 
+#: Tables written by a transform rather than a loader, keyed to the dataset whose
+#: licence they carry. `ratings` mixes filings-only rows (growth, quality) with
+#: price-derived ones (health, valuation_inputs); the table reports the stricter.
+DERIVED_TABLE_DATASET = {"ratings": "ratings_market"}
+
+
 def _licence_for(table: str) -> dict | None:
     """The non-redistribution entry for a table, if any.
 
@@ -175,6 +181,8 @@ def _licence_for(table: str) -> dict | None:
     """
     if table in NON_REDISTRIBUTABLE:
         return NON_REDISTRIBUTABLE[table]
+    if DERIVED_TABLE_DATASET.get(table) in NON_REDISTRIBUTABLE:
+        return NON_REDISTRIBUTABLE[DERIVED_TABLE_DATASET[table]]
     try:
         from src.load.clickhouse import DATASET_TABLE
     except Exception:  # noqa: BLE001

@@ -1,0 +1,75 @@
+import json
+from datetime import date
+
+import polars as pl
+
+from src.transform.ratings import run as R
+
+SPEC = {"model_version": 3, "ratings": {"growth": {
+    "link": "identity", "orientation": 1, "min_coverage": 0.6, "exclude_lenders": False,
+    "anchors": [[-0.1, 0], [0.35, 100]], "intercept": 0.0,
+    "inputs": [{"key": "a", "label": "A", "unit": "frac", "lo": -1, "hi": 1, "transform": "raw",
+                "coef": 0.1, "center": 0, "scale": 1},
+               {"key": "b", "label": "B", "unit": "frac", "lo": -1, "hi": 1, "transform": "raw",
+                "coef": 0.0, "center": 0, "scale": 1}]},
+    "health": {"link": "logistic", "orientation": -1, "min_coverage": 0.6, "exclude_lenders": True,
+               "anchors": [[0.01, 100], [0.6, 0]], "intercept": -3.0,
+               "inputs": [{"key": "a", "label": "A", "unit": "frac", "lo": -1, "hi": 1,
+                           "transform": "raw", "coef": 0.5, "center": 0, "scale": 1}]}}}
+
+
+def feats(rows):
+    cols = {"symbol": pl.Utf8, "sic": pl.Utf8, "a": pl.Float64, "b": pl.Float64, "in_universe": pl.Boolean,
+            "in_value_universe": pl.Boolean, "is_lender": pl.Boolean, "period_end": pl.Utf8,
+            "ps_yield": pl.Float64, "fcf_yield": pl.Float64, "earnings_yield": pl.Float64}
+    return pl.DataFrame(rows, schema=cols, orient="row")
+
+
+def test_rows_carry_score_version_and_ranked_factors():
+    f = feats([("X", "3571", 0.2, None, True, True, False, "2026-06-30", 0.1, 0.05, 0.04)])
+    rows = {(r[0], r[1]): r for r in R.rows_for(f, SPEC, date(2026, 10, 12))}
+    sym, rating, as_of, score, pred, ver, reason, factors = rows[("X", "growth")]
+    assert ver == 3 and reason == "" and score is not None
+    fs = json.loads(factors)
+    assert fs[0]["key"] == "a" and fs[0]["impact"] > 0 and fs[0]["period_end"] == "2026-06-30"
+    assert fs[1]["imputed"] is True and fs[1]["value"] is None
+
+
+def test_lenders_are_not_rated_on_health():
+    f = feats([("JPM", "6022", 0.2, 0.1, True, True, True, "2026-06-30", 0.1, 0.05, 0.04)])
+    rows = {(r[0], r[1]): r for r in R.rows_for(f, SPEC, date(2026, 10, 12))}
+    r = rows[("JPM", "health")]
+    assert r[3] is None and "Banks" in r[6]
+
+
+def test_low_coverage_says_why():
+    f = feats([("X", "3571", None, None, True, True, False, "2026-06-30", None, None, None)])
+    rows = {(r[0], r[1]): r for r in R.rows_for(f, SPEC, date(2026, 10, 12))}
+    assert rows[("X", "growth")][3] is None
+    assert rows[("X", "growth")][6] == "Too few of its inputs are filed"
+
+
+def test_valuation_inputs_are_sector_percentiles_in_the_value_universe():
+    rows = [(f"S{i}", "3571", 0.0, 0.0, True, True, False, "2026-06-30", 0.01 * i, 0.01 * i, 0.01 * i)
+            for i in range(1, 11)]
+    out = {r[0]: r for r in R.rows_for(feats(rows), SPEC, date(2026, 10, 12)) if r[1] == "valuation_inputs"}
+    top = {f["key"]: f for f in json.loads(out["S10"][7])}
+    assert top["ps_yield"]["pct"] == 1.0 and top["ps_yield"]["value"] == 0.1
+
+
+def test_a_lender_is_told_why_each_rating_does_not_apply():
+    spec = dict(SPEC, ratings=dict(SPEC["ratings"], quality=dict(SPEC["ratings"]["growth"], link="rank", anchors=[],
+                                                                 exclude_lenders=True)))
+    f = feats([("JPM", "6022", 0.2, 0.1, True, True, True, "2026-06-30", 0.1, 0.05, 0.04)])
+    rows = {(r[0], r[1]): r for r in R.rows_for(f, spec, date(2026, 10, 12))}
+    assert "regulatory capital" in rows[("JPM", "health")][6]
+    assert "gross profit" in rows[("JPM", "quality")][6]
+    assert rows[("JPM", "quality")][3] is None
+
+
+def test_ratings_wait_while_metric_values_is_being_rewritten():
+    # compute:metrics deletes a run's symbols and re-inserts metric by metric;
+    # mid-run, market_cap once covered 14 symbols.
+    assert R.unsettled_reason(writers=1, recent_symbols=6000) is not None
+    assert R.unsettled_reason(writers=0, recent_symbols=14) is not None
+    assert R.unsettled_reason(writers=0, recent_symbols=6000) is None
