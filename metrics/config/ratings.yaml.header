@@ -1,0 +1,13 @@
+# Overview ratings. Spec: equifolio-api/docs/superpowers/specs/2026-10-12-overview-ratings-design.md
+#
+# Edit the candidate inputs, their bounds, labels and units by hand.
+# `coef`, `center`, `scale`, `intercept`, `model_version` and `fitted` are
+# WRITTEN by `scripts/ratings_fit.py write-config`. Never edit them by hand:
+# the report under docs/ratings/ is their evidence.
+#
+# Units say how rating_text in equifolio-api formats a value:
+#   frac  a fraction shown as a percent (0.12 -> 12%)
+#   x     a multiple (3.4x)
+#   score a 0..1 score
+#   count a plain number (Piotroski 7)
+#   months
