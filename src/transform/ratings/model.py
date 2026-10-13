@@ -59,14 +59,26 @@ def interpolate(anchors: list[list[float]], x: float) -> float:
     return float(anchors[-1][1])
 
 
+def _groups(code: str) -> tuple[str, str, str]:
+    """The reference groups a company belongs to: its SIC-2, its division, all."""
+    return (code[:2], code[:1] or "?", "*")
+
+
 def _sectors(sic: list[str | None], universe: list[bool]) -> list[str]:
-    """SIC-2, or SIC-1 where the SIC-2 group has under MIN_SECTOR members."""
-    two = [(s or "")[:2] for s in sic]
+    """SIC-2; where that has under MIN_SECTOR universe members, the whole SIC-1
+    division (every member, the big SIC-2 groups included); where that is still
+    too small, the universe ("*"). Pooling only the small SIC-2 groups under a
+    digit left a company alone in its group, first whatever its value."""
     size: dict[str, int] = {}
-    for t, u in zip(two, universe):
+    for s, u in zip(sic, universe):
         if u:
-            size[t] = size.get(t, 0) + 1
-    return [t if size.get(t, 0) >= MIN_SECTOR else (t[:1] or "?") for t in two]
+            for g in _groups(s or ""):
+                size[g] = size.get(g, 0) + 1
+    out = []
+    for s in sic:
+        two, one, _ = _groups(s or "")
+        out.append(two if size.get(two, 0) >= MIN_SECTOR else one if size.get(one, 0) >= MIN_SECTOR else "*")
+    return out
 
 
 def _fitted_tiers(rating: dict) -> list[dict]:
@@ -98,7 +110,8 @@ def tier_index(rating: dict, mcap: list) -> list[int]:
 
 def prepare(feats: pl.DataFrame, rating: dict, universe: pl.Series) -> pl.DataFrame:
     uni = universe.to_list()
-    sector = _sectors(feats["sic"].to_list(), uni)
+    sic = feats["sic"].to_list()
+    sector = _sectors(sic, uni)
     out: dict[str, list] = {"symbol": feats["symbol"].to_list(), "sector": sector,
                             "mcap": feats["mcap"].to_list() if "mcap" in feats.columns else [None] * len(uni)}
     present = [[False] * len(uni) for _ in rating["inputs"]]
@@ -108,17 +121,19 @@ def prepare(feats: pl.DataFrame, rating: dict, universe: pl.Series) -> pl.DataFr
         vals = [None if v is None or not math.isfinite(v) else min(max(v, lo), hi) for v in raw]
         if inp.get("transform") == "sector_pct":
             ref: dict[str, list[float]] = {}
-            for v, s, u in zip(vals, sector, uni):
+            for v, code, u in zip(vals, sic, uni):
                 if u and v is not None:
-                    ref.setdefault(s, []).append(v)
+                    for g in _groups(code or ""):
+                        ref.setdefault(g, []).append(v)
             for lst in ref.values():
                 lst.sort()
             vals = [None if v is None or not ref.get(s) else bisect.bisect_right(ref[s], v) / len(ref[s])
                     for v, s in zip(vals, sector)]
         med: dict[str, list[float]] = {}
-        for v, s, u in zip(vals, sector, uni):
+        for v, code, u in zip(vals, sic, uni):
             if u and v is not None:
-                med.setdefault(s, []).append(v)
+                for g in _groups(code or ""):
+                    med.setdefault(g, []).append(v)
         all_u = [v for v, u in zip(vals, uni) if u and v is not None]
         fallback = statistics.median(all_u) if all_u else inp.get("center", 0.0)
         sec_med = {s: statistics.median(lst) for s, lst in med.items()}

@@ -157,3 +157,20 @@ def test_past_growth_may_only_push_growth_potential_its_own_way():
         assert next(i for i in growth["inputs"] if i["key"] == key).get("sign") == 1, key
         for t in growth.get("tiers") or []:
             assert t.get("coef", {}).get(key, 0.0) >= 0.0, (t["name"], key)
+
+
+def test_a_small_sector_falls_back_to_its_whole_division():
+    # Review finding #2: the fallback pooled only the small SIC-2 groups under a
+    # digit, so a company alone in its group ranked first whatever its value.
+    rows = [(f"B{i}", "3571", 0.0, 1.0 + i) for i in range(12)] + [("X", "3990", 0.0, 0.5)]
+    f = feats(rows)
+    uni = pl.Series([True] * len(rows))
+    p = M.prepare(f, RATING, uni)
+    assert p.filter(pl.col("symbol") == "X")["sector"][0] == "3"
+    assert p.filter(pl.col("symbol") == "X")["b"][0] < 0.2      # the lowest of 13, not the top
+
+
+def test_a_division_still_too_small_uses_the_universe():
+    rows = [(f"B{i}", "3571", 0.0, 1.0 + i) for i in range(12)] + [("X", "7990", 0.0, 0.5)]
+    p = M.prepare(feats(rows), RATING, pl.Series([True] * len(rows)))
+    assert p.filter(pl.col("symbol") == "X")["sector"][0] == "*"
