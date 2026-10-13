@@ -383,7 +383,7 @@ def test_the_destination_is_merged_during_a_full_rebuild():
     from src.load import compute
 
     src = inspect.getsource(compute._materialize)
-    assert "_merge_destination(client)" in src, "the run must merge as it goes"
+    assert "_merge_destination(client, dest)" in src, "the run must merge as it goes"
     assert "_MERGE_EVERY_N_BATCHES" in src
 
     # And a merge failure must not abort the rebuild.

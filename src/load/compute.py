@@ -588,20 +588,21 @@ NON_COMMON_SQL = (
 _INSERT_SETTINGS = "\nSETTINGS max_partitions_per_insert_block = 100000"
 
 
-def _insert_score(sid: str, reg: R.Registry) -> str:
+def _insert_score(sid: str, reg: R.Registry, *, dest: str = "metric_values",
+                  source: str = "metric_values", wide: str = "scores_wide") -> str:
     return (
-        "INSERT INTO metric_values (symbol, metric, dt, period_type, value)\n"
+        f"INSERT INTO {dest} (symbol, metric, dt, period_type, value)\n"
         f"SELECT symbol, '{sid}' AS metric, dt, 'quarterly' AS period_type, {sid} AS value\n"
-        f"FROM (\n{SC.render_score(sid, reg)}\n)\n"
+        f"FROM (\n{SC.render_score(sid, reg, source=source, wide=wide)}\n)\n"
         f"WHERE {sid} IS NOT NULL AND isFinite({sid}){_INSERT_SETTINGS}"
     )
 
 
-def _scores_wide_sql(pctile_scores: list[str]) -> str:
+def _scores_wide_sql(pctile_scores: list[str], table: str = "metric_values") -> str:
     # OrNull so a company missing a sub-score doesn't get a phantom 0 averaged in
     cols = ",\n".join(f"    anyIfOrNull(value, metric = '{s}') AS {s}" for s in pctile_scores)
     ids = ", ".join(f"'{s}'" for s in pctile_scores)
-    return (f"SELECT symbol, dt,\n{cols}\nFROM metric_values "
+    return (f"SELECT symbol, dt,\n{cols}\nFROM {table} "
             f"WHERE metric IN ({ids})\nGROUP BY symbol, dt")
 
 
@@ -640,6 +641,35 @@ def ownership_metric_ids(reg: R.Registry | None = None) -> list[str]:
     reg = reg or R.load()
     return sorted(m for m, meta in reg.metrics.items() if meta.source_inputs())
 
+
+
+#: Where a staged run builds the table it swaps in.
+BUILD_TABLE = "metric_values__build"
+#: A refresh of at least this many symbols is staged; fewer are refreshed in
+#: place. The earnings poller refreshes a handful every few minutes, and
+#: copying ten million rows for each would cost more than the seconds those
+#: symbols are briefly absent.
+STAGE_MIN_SYMBOLS = 100
+#: A build covering fewer symbols than this share of the live table's is not
+#: swapped in: a run that failed most of its metrics must not replace a good
+#: table with a thin one.
+STAGE_MIN_COVERAGE = 0.9
+
+
+def _symbol_count(client, table: str) -> int:
+    rows = client.query(f"SELECT uniqExact(symbol) FROM {table}").result_rows
+    return int(rows[0][0]) if rows and rows[0] and str(rows[0][0]).isdigit() else 0
+
+
+def _swap_in(client, build: str) -> None:
+    """Replace metric_values with the finished build, atomically, and drop the
+    table it replaced. Refuses a build much thinner than what it replaces."""
+    new, old = _symbol_count(client, build), _symbol_count(client, "metric_values")
+    if old and new < old * STAGE_MIN_COVERAGE:
+        raise RuntimeError(f"metrics build covers {new:,} symbols against {old:,} served; "
+                           f"not swapped in ({build} kept for inspection)")
+    client.command(f"EXCHANGE TABLES metric_values AND {build}")
+    client.command(f"DROP TABLE {build}")
 
 
 #: How many symbol batches may be inserted before the destination is merged.
@@ -799,12 +829,31 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
         avg = [s for s in avg if s in metric_filter]
 
     targets = sorted(symbols) if symbols is not None else _distinct_symbols(client)
-    if metric_filter:
+    # A full rebuild, or a refresh of many symbols, is computed into a build
+    # table and swapped in when it is complete. Done in place it truncated
+    # the served table, or deleted every symbol it would refresh, and filled
+    # it back metric by metric: on 13 October 2026 a catch-up refresh of the
+    # whole universe left market_cap on 14 symbols for over ten minutes, and
+    # peers, screens and fair values read the gap (Fluence had two peers).
+    # The untouched symbols are copied in first, so scores still rank the
+    # whole universe. A failed run leaves the served table as it was.
+    staged = metric_filter is None and (symbols is None or len(targets) >= STAGE_MIN_SYMBOLS)
+    dest = BUILD_TABLE if staged else "metric_values"
+
+    def _to_dest(sql: str) -> str:
+        return sql.replace("INSERT INTO metric_values ", f"INSERT INTO {dest} ", 1)
+
+    if staged:
+        client.command(f"DROP TABLE IF EXISTS {BUILD_TABLE}")
+        client.command(f"CREATE TABLE {BUILD_TABLE} AS metric_values")
+        if symbols is not None:
+            ids = ", ".join(f"'{s}'" for s in targets)
+            client.command(f"INSERT INTO {BUILD_TABLE} SELECT * FROM metric_values "
+                           f"WHERE symbol NOT IN ({ids}){_INSERT_SETTINGS}")
+    elif metric_filter:
         ids = ", ".join(f"'{m}'" for m in sorted(metric_filter))
         client.command(f"ALTER TABLE metric_values DELETE WHERE metric IN ({ids}) "
                        "SETTINGS mutations_sync = 1")
-    elif symbols is None:
-        client.command("TRUNCATE TABLE metric_values")
     elif targets:
         ids = ", ".join(f"'{s}'" for s in targets)
         client.command(f"ALTER TABLE metric_values DELETE WHERE symbol IN ({ids}) "
@@ -831,13 +880,13 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
         if not pairs:
             return
         try:
-            client.command(_combined_insert([s for _, s in pairs]))
+            client.command(_combined_insert([s for _, s in pairs], dest))
             produced.update(m for m, _ in pairs)
         except Exception:  # noqa: BLE001 - fall back to per-metric isolation
             for m, _ in pairs:
                 ins = _insert_metric(m, reg, plan[m]["producer"], as_of, non_common=non_common)
                 if ins is not None:
-                    _run(m, ins)
+                    _run(m, _to_dest(ins))
 
     # Metrics that read a shared table directly (not the symbol-scoped views) run
     # once, over the whole universe: ownership gold tables, and Tier-2 valuation
@@ -859,12 +908,12 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
         # Merge as we go, so part count stays bounded across the whole run
         # rather than peaking at the end where the scores read the full table.
         if i % _MERGE_EVERY_N_BATCHES == 0:
-            _merge_destination(client)
+            _merge_destination(client, dest)
 
     # Settle before the full-universe phase: merge what the per-symbol batches
     # wrote, then drop caches. See `_release_memory` — these metrics are small
     # but they run at the point in the job where memory is tightest.
-    _merge_destination(client)
+    _merge_destination(client, dest)
     _release_memory(client)
 
     # once-metrics read shared tables directly -> full-universe views, run once
@@ -888,22 +937,31 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
 
     # Scores scan the entire table, so merge before they start: this is the
     # point where fragmentation actually bites.
-    _merge_destination(client)
+    _merge_destination(client, dest)
 
     # cross-sectional scores over the full metric_values
     for sid in pctile:
-        _run(sid, _insert_score(sid, reg))
+        _run(sid, _insert_score(sid, reg, dest=dest, source=dest))
     # The view names every percentile score, so it is defined by the registry and
     # not by which metrics this run happened to touch. Rebuilding it from a
     # `metrics=`-scoped run would narrow it to that subset — and scoping to
     # metrics with no scores at all (the ownership refresh the real-time poller
     # does) leaves the list empty, which is both invalid SQL, `IN ()`, and an
     # attempt to replace a working view with an empty one.
-    if metric_filter is None:
+    if metric_filter is None and not staged:
         client.command(
             f"CREATE OR REPLACE VIEW scores_wide AS {_scores_wide_sql(pctile)}")
+    # A staged run's average scores read its own percentile scores, not the
+    # served table's.
+    wide = f"(\n{_scores_wide_sql(pctile, dest)}\n)" if staged else "scores_wide"
     for sid in avg:
-        _run(sid, _insert_score(sid, reg))
+        _run(sid, _insert_score(sid, reg, dest=dest, wide=wide))
+
+    if staged:
+        _merge_destination(client, dest)
+        _swap_in(client, dest)
+        client.command(
+            f"CREATE OR REPLACE VIEW scores_wide AS {_scores_wide_sql(pctile)}")
 
     if failures:
         print(f"[compute] {len(failures)} metric(s) failed: "

@@ -41,7 +41,8 @@ def _multiif_orient(weights: dict[str, float]) -> str:
     return f"multiIf(metric IN ({_quote_list(neg)}), 1 - pctile, pctile)"
 
 
-def _percentile_score(score_id: str, weights: dict[str, float]) -> str:
+def _percentile_score(score_id: str, weights: dict[str, float],
+                      source: str = "metric_values") -> str:
     metrics = list(weights)
     return (
         f"-- {score_id}: cross-sectional percentile blend (0..100)\n"
@@ -64,7 +65,7 @@ def _percentile_score(score_id: str, weights: dict[str, float]) -> str:
         # the 30 June cohort, and 25 January joins 31 December.
         f"        (rank() OVER (PARTITION BY metric, bucket ORDER BY value ASC) - 1)\n"
         f"          / nullIf(count() OVER (PARTITION BY metric, bucket) - 1, 0) AS pctile\n"
-        f"    FROM metric_values\n"
+        f"    FROM {source}\n"
         # isFinite, not IS NOT NULL: a not-meaningful period is stored as NaN
         # (compute._insert_metric) and must not take a rank.
         f"    WHERE isFinite(value) AND metric IN ({_quote_list(metrics)})\n"
@@ -80,25 +81,30 @@ def _percentile_score(score_id: str, weights: dict[str, float]) -> str:
     )
 
 
-def _avg_score(score_id: str, weights: dict[str, float]) -> str:
+def _avg_score(score_id: str, weights: dict[str, float], wide: str = "scores_wide") -> str:
     terms = " + ".join(f"{w} * {m}" for m, w in weights.items())
     return (
         f"-- {score_id}: weighted average of sub-scores (0..100)\n"
         f"SELECT symbol, dt,\n"
         f"    round({terms}, 1) AS {score_id}\n"
-        f"FROM scores_wide\n"
+        f"FROM {wide}\n"
         f"ORDER BY symbol, dt"
     )
 
 
-def render_score(score_id: str, reg: R.Registry | None = None) -> str:
+def render_score(score_id: str, reg: R.Registry | None = None, *,
+                 source: str = "metric_values", wide: str = "scores_wide") -> str:
+    """`source` is the table percentile scores rank, `wide` the relation
+    average scores read (a table or a parenthesised subquery): a staged
+    rebuild scores its build table before it is swapped in."""
     reg = reg or R.load()
     m = reg.metrics[score_id]
     weights = m.raw.get("weights") or {}
     kind = m.raw.get("kind", "percentile")
     if not weights:
         raise ValueError(f"{score_id}: missing `weights`")
-    return _avg_score(score_id, weights) if kind == "avg" else _percentile_score(score_id, weights)
+    return (_avg_score(score_id, weights, wide) if kind == "avg"
+            else _percentile_score(score_id, weights, source))
 
 
 def score_ids(reg: R.Registry | None = None) -> list[str]:
