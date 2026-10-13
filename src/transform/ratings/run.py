@@ -26,6 +26,9 @@ YIELDS = ["ps_yield", "fcf_yield", "earnings_yield"]
 #: what it cedes to reinsurers, so a change in reinsurance moves it apart from its
 #: premiums (LMND: revenue +65% guided, earned premium +32%). Weight 0; the API words it.
 INSURER_NOTE = "insurer_revenue"
+#: On a lender's or insurer's valuation_inputs: a revenue multiple does not value
+#: a financial company (they are valued on book), so the API makes no call from one.
+FINANCIAL_MARKER = "financial"
 
 
 def _clean(v):
@@ -98,7 +101,11 @@ def rows_for(feats: pl.DataFrame, spec: dict, as_of: date) -> list[tuple]:
                                     "imputed": False})
             rows.append((sym, name, as_of, score, None if lender else _clean(sc["prediction"][i]),
                          ver, reason, json.dumps(factors)))
+    lenders = {s for s, l in zip(feats["symbol"], feats["is_lender"]) if l}
     for sym, fs in _value_inputs(feats, growth_pred).items():
+        if sym in lenders:
+            fs = fs + [{"key": FINANCIAL_MARKER, "label": "Financial company", "unit": "", "value": None,
+                        "pct": None, "period_end": None, "impact": 0.0, "imputed": False}]
         rows.append((sym, "valuation_inputs", as_of, None, None, ver, "", json.dumps(fs)))
     return rows
 
