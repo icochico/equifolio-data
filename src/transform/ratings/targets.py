@@ -34,13 +34,42 @@ from src.transform.ratings.features import BALANCE_FIELDS, FLOW_FIELDS, Store, _
 DISTRESS_DAYS = 730
 
 
-def growth_target(store: Store, as_of: date, lag: int) -> pl.DataFrame:
-    v = store.facts.filter(pl.col("source") == "fs")
-    now = _ttm(v, "revenue", as_of - timedelta(days=lag), "r0")
-    nxt = _ttm(v, "revenue", as_of - timedelta(days=lag) + timedelta(days=365), "r1")
+def _growth(v: pl.DataFrame, metric: str, as_of: date, lag: int) -> pl.DataFrame:
+    now = _ttm(v, metric, as_of - timedelta(days=lag), "r0")
+    nxt = _ttm(v, metric, as_of - timedelta(days=lag) + timedelta(days=365), "r1")
     j = now.join(nxt, on="symbol").filter(
         (pl.col("r0") > 0) & ((pl.col("r1_end") - pl.col("r0_end")).dt.total_days().is_between(300, 430)))
     return j.select("symbol", (pl.col("r1") / pl.col("r0") - 1).clip(-0.5, 1.0).alias("y_growth"))
+
+
+def growth_target(store: Store, as_of: date, lag: int) -> pl.DataFrame:
+    """Next-year revenue growth; for an insurer, premium growth (gross written,
+    else net earned), as its inputs are: its revenue moves with reinsurance."""
+    v = store.facts.filter(pl.col("source") == "fs")
+    insurers = [s for s, c in store.sic.items() if (c or "").startswith("63")]
+    rev = _growth(v, "revenue", as_of, lag)
+    prem = pl.concat([_growth(v.filter(pl.col("symbol").is_in(insurers)), m, as_of, lag).with_columns(pl.lit(r).alias("_r"))
+                      for r, m in enumerate(("premiums_written_gross", "premiums_earned_net"))])
+    prem = prem.sort("_r").group_by("symbol", maintain_order=True).first().drop("_r")
+    return pl.concat([prem, rev.join(prem.select("symbol"), on="symbol", how="anti")])
+
+
+def quality_target_insurer(store: Store, as_of: date, insurer_syms: list[str]) -> pl.DataFrame:
+    """An insurer's mean return on equity over the fiscal years ending in the
+    next three, as a percentile among insurers: gross profit and ROIC do not
+    describe an insurer, and ROE is how it is judged."""
+    end = as_of + timedelta(days=3 * 365)
+    a = (store.facts.filter((pl.col("source") == "fs") & (pl.col("period_type") == "annual")
+                            & pl.col("symbol").is_in(insurer_syms) & (pl.col("dt") > as_of) & (pl.col("dt") <= end)
+                            & pl.col("metric").is_in(["net_income", "stockholders_equity"])))
+    if a.is_empty():
+        return pl.DataFrame(schema={"symbol": pl.Utf8, "y_quality_ins": pl.Float64})
+    w = a.pivot(on="metric", index=["symbol", "dt"], values="value", aggregate_function="last")
+    if not {"net_income", "stockholders_equity"} <= set(w.columns):
+        return pl.DataFrame(schema={"symbol": pl.Utf8, "y_quality_ins": pl.Float64})
+    r = (w.filter(pl.col("stockholders_equity") > 0)
+         .group_by("symbol").agg((pl.col("net_income") / pl.col("stockholders_equity")).mean().alias("roe")))
+    return r.select("symbol", (pl.col("roe").rank("average") / pl.col("roe").count()).alias("y_quality_ins"))
 
 
 def _pct(df: pl.DataFrame, col: str) -> pl.Expr:

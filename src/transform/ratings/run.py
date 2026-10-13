@@ -29,6 +29,13 @@ INSURER_NOTE = "insurer_revenue"
 #: On a lender's or insurer's valuation_inputs: a revenue multiple does not value
 #: a financial company (they are valued on book), so the API makes no call from one.
 FINANCIAL_MARKER = "financial"
+#: On a rating served by an insurer model: the API shows that model's track record.
+INSURER_MODEL = "insurer_model"
+
+
+def _marker(key: str, label: str, period_end) -> dict:
+    return {"key": key, "label": label, "unit": "", "value": None, "pct": None,
+            "period_end": period_end, "impact": 0.0, "imputed": False}
 
 
 def _clean(v):
@@ -69,19 +76,30 @@ def _value_inputs(feats: pl.DataFrame, growth_pred: dict[str, float]) -> dict[st
 
 
 def rows_for(feats: pl.DataFrame, spec: dict, as_of: date) -> list[tuple]:
+    """One row per symbol and served rating. A rating with `applies_to: insurer`
+    (SIC 63xx) is scored among insurers and served under its `served_as` name in
+    place of the general model, which skips insurers for that card."""
     ver = int(spec.get("model_version") or 0)
     uni = feats["in_universe"]
+    insurer = (feats["is_insurer"] if "is_insurer" in feats.columns
+               else feats["sic"].fill_null("").str.starts_with("63")).fill_null(False)
+    by_insurer_model = {r.get("served_as", n) for n, r in spec["ratings"].items() if r.get("applies_to") == "insurer"}
     rows, growth_pred = [], {}
     for name, rating in spec["ratings"].items():
-        prep = M.prepare(feats, rating, uni)
-        sc = M.score(prep, rating, uni)
+        applies, served = rating.get("applies_to"), rating.get("served_as", name)
+        u = (uni & insurer) if applies == "insurer" else uni
+        prep = M.prepare(feats, rating, u)
+        sc = M.score(prep, rating, u)
         if name == "growth":
             growth_pred = {s: p for s, p, v in zip(sc["symbol"], sc["prediction"], sc["score"]) if v is not None}
         for i, sym in enumerate(sc["symbol"]):
+            if (applies == "insurer") != bool(insurer[i]) and (applies == "insurer" or served in by_insurer_model):
+                continue
             lender = rating.get("exclude_lenders") and feats["is_lender"][i]
-            unpriced = name == "health" and "price" in feats.columns and feats["price"][i] is None
+            unpriced = (served == "health" and rating.get("link") != "scorecard"
+                        and "price" in feats.columns and feats["price"][i] is None)
             score = None if (lender or unpriced) else _clean(sc["score"][i])
-            reason = (NOT_RATED_LENDER.get(name, NOT_RATED_LENDER["health"]) if lender
+            reason = (NOT_RATED_LENDER.get(served, NOT_RATED_LENDER["health"]) if lender
                       else NOT_RATED_NO_PRICE if unpriced
                       else "" if score is not None else NOT_RATED_COVERAGE)
             factors = []
@@ -95,11 +113,15 @@ def rows_for(feats: pl.DataFrame, spec: dict, as_of: date) -> list[tuple]:
                                     "period_end": feats["period_end"][i],
                                     "impact": round(sc[f"imp__{k}"][i], 6), "imputed": prep[f"{k}__raw"][i] is None})
                 factors.sort(key=lambda f: -abs(f["impact"]))
-                if name == "growth" and (feats["sic"][i] or "").startswith("63"):
-                    factors.append({"key": INSURER_NOTE, "label": "Insurer revenue", "unit": "", "value": None,
-                                    "pct": None, "period_end": feats["period_end"][i], "impact": 0.0,
-                                    "imputed": False})
-            rows.append((sym, name, as_of, score, None if lender else _clean(sc["prediction"][i]),
+                if served == "growth" and (feats["sic"][i] or "").startswith("63"):
+                    m = _marker(INSURER_NOTE, "Insurer revenue", feats["period_end"][i])
+                    # 1.0: its growth inputs were read from premiums, not revenue.
+                    if "growth_on_premiums" in feats.columns and feats["growth_on_premiums"][i]:
+                        m["value"] = 1.0
+                    factors.append(m)
+                if applies == "insurer":
+                    factors.append(_marker(INSURER_MODEL, rating.get("link", ""), feats["period_end"][i]))
+            rows.append((sym, served, as_of, score, None if lender else _clean(sc["prediction"][i]),
                          ver, reason, json.dumps(factors)))
     lenders = {s for s, l in zip(feats["symbol"], feats["is_lender"]) if l}
     for sym, fs in _value_inputs(feats, growth_pred).items():

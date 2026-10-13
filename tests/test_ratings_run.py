@@ -2,6 +2,7 @@ import json
 from datetime import date
 
 import polars as pl
+import pytest
 
 from src.transform.ratings import run as R
 
@@ -107,3 +108,39 @@ def test_a_financials_valuation_inputs_say_so():
     vi = {r[0]: [x["key"] for x in json.loads(r[7])] for r in R.rows_for(f, SPEC, date(2026, 10, 12))
           if r[1] == "valuation_inputs"}
     assert R.FINANCIAL_MARKER in vi["LMND"] and R.FINANCIAL_MARKER not in vi["X"]
+
+
+def _ins_spec():
+    q = dict(SPEC["ratings"]["growth"], link="rank", anchors=[], exclude_lenders=True)
+    qi = dict(q, applies_to="insurer", served_as="quality", exclude_lenders=False)
+    hi = {"link": "scorecard", "orientation": 1, "min_coverage": 0.5, "exclude_lenders": False,
+          "applies_to": "insurer", "served_as": "health", "anchors": [], "intercept": 0.0,
+          "inputs": [{"key": "a", "label": "A", "unit": "x", "lo": -1, "hi": 1, "transform": "raw",
+                      "weight": 1.0, "points": [[-1, 0], [1, 100]]}]}
+    return dict(SPEC, ratings={"growth": SPEC["ratings"]["growth"], "quality": q, "health": SPEC["ratings"]["health"],
+                               "quality_insurer": qi, "health_insurer": hi})
+
+
+def test_insurers_are_rated_by_the_insurer_models_and_banks_still_are_not():
+    f = feats([("LMND", "6331", 0.2, 0.1, True, True, True, "2026-06-30", 0.1, 0.05, 0.04),
+               ("JPM", "6022", 0.2, 0.1, True, True, True, "2026-06-30", 0.1, 0.05, 0.04),
+               ("X", "3571", 0.2, 0.1, True, True, False, "2026-06-30", 0.1, 0.05, 0.04)]).with_columns(
+        pl.Series("is_insurer", [True, False, False]), pl.lit(10.0).alias("price"))
+    rows = R.rows_for(f, _ins_spec(), date(2026, 10, 12))
+    by = {(r[0], r[1]): r for r in rows}
+    assert {r[1] for r in rows} == {"growth", "quality", "health", "valuation_inputs"}   # served names only
+    assert sum(1 for r in rows if r[0] == "LMND" and r[1] == "quality") == 1
+    assert by[("LMND", "health")][3] == pytest.approx(60.0)                              # the scorecard
+    assert "Banks" in by[("JPM", "quality")][6] and "Banks" in by[("JPM", "health")][6]
+    assert by[("X", "quality")][3] is not None
+
+
+def test_the_insurer_note_says_whether_growth_was_read_from_premiums():
+    # The API words an insurer's growth in premiums only when premiums fed it;
+    # one without filed premiums is still read from revenue.
+    f = feats([("LMND", "6331", 0.2, 0.1, True, True, True, "2026-06-30", 0.1, 0.05, 0.04),
+               ("ROOT", "6331", 0.2, 0.1, True, True, True, "2026-06-30", 0.1, 0.05, 0.04)]).with_columns(
+        pl.Series("growth_on_premiums", [True, False]))
+    rows = {(r[0], r[1]): r for r in R.rows_for(f, SPEC, date(2026, 10, 12))}
+    note = lambda s: next(x for x in json.loads(rows[(s, "growth")][7]) if x["key"] == R.INSURER_NOTE)  # noqa: E731
+    assert note("LMND")["value"] == 1.0 and note("ROOT")["value"] is None

@@ -340,3 +340,118 @@ def test_market_cap_uses_the_close_before_a_pending_split():
     px = monthly("X", date(2026, 6, 30), 3, lambda i: 160.0 if i < 2 else 82.0)   # Jul 160, Aug 82
     f = F.features_at(store(rows, px), date(2026, 9, 10), ratio_lag_days=0).row(0, named=True)
     assert f["mcap"] == pytest.approx(160.0 * 1e8)
+
+
+def _guide(sym, filed, period_end, lo, hi):
+    return (sym, filed, "revenue", "year", period_end, "usd", lo, hi)
+
+
+def test_guidance_reads_the_latest_filing_for_the_period():
+    # FLNC: $3.4B guided first, cut to $3.0B in August and $2.4B in September.
+    rows = [("X", "fs", "annual", date(2025, 9, 30), "revenue", 2.263e9, date(2025, 11, 25))]
+    g = pl.DataFrame([_guide("X", date(2025, 11, 25), date(2026, 9, 30), 3.2e9, 3.6e9),
+                      _guide("X", date(2026, 8, 5), date(2026, 9, 30), 3.0e9, 3.0e9),
+                      _guide("X", date(2026, 9, 16), date(2026, 9, 30), 2.4e9, 2.4e9)],
+                     schema=F.GUIDANCE_SCHEMA, orient="row")
+    f = F.features_at(store(rows, guidance=g), date(2026, 9, 20), ratio_lag_days=0).row(0, named=True)
+    assert f["guided_growth"] == pytest.approx(2.4 / 2.263 - 1, rel=1e-6)
+
+
+def test_guidance_for_a_year_that_has_ended_is_not_forward_growth():
+    rows = [("X", "fs", "annual", date(2025, 9, 30), "revenue", 2.263e9, date(2025, 11, 25))]
+    g = pl.DataFrame([_guide("X", date(2026, 9, 16), date(2026, 9, 30), 2.4e9, 2.4e9)],
+                     schema=F.GUIDANCE_SCHEMA, orient="row")
+    f = F.features_at(store(rows, guidance=g), date(2026, 10, 13), ratio_lag_days=0).row(0, named=True)
+    assert f["guided_growth"] is None
+
+
+def test_gross_margin_is_trailing_twelve_months():
+    # FLNC: 5.1% in the latest quarter, 9.3% over the year (the fair value moved to TTM too).
+    rows = (quarters("X", "revenue", zip(Q[2:], [100.0] * 4)) + quarters("X", "gross_profit", zip(Q[2:], [15.0, 12.0, 10.0, 5.0])))
+    f = F.features_at(store(rows), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert f["gross_margin"] == pytest.approx(42.0 / 400.0)
+
+
+def test_an_insurers_inputs_come_from_its_premiums_and_claims():
+    # LMND, roughly: premiums +32% while revenue +65%, a 60% loss ratio.
+    ins = {"X": "6331"}
+    rows = (quarters("X", "premiums_written_gross", zip(Q, [100.0, 110.0, 120.0, 130.0, 132.0, 145.2]))
+            + quarters("X", "premiums_earned_net", zip(Q[2:], [60.0, 70.0, 80.0, 90.0]))
+            + quarters("X", "premiums_written_net", zip(Q[2:], [70.0, 75.0, 80.0, 85.0]))
+            + quarters("X", "claims_incurred_net", zip(Q[2:], [36.0, 42.0, 48.0, 54.0]))
+            + quarters("X", "net_income", zip(Q[2:], [-5.0] * 4))
+            + _point("X", "stockholders_equity", 500.0) + _point("X", "claims_reserves", 300.0)
+            + _point("X", "investments", 780.0) + _point("X", "cash_and_equivalents", 370.0))
+    early = [date(2024, 9, 30), date(2024, 12, 31)]
+    rows += quarters("X", "premiums_written_gross", zip(early, [90.0, 95.0]))
+    f = F.features_at(store(rows, sic=ins), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert f["is_insurer"] is True
+    assert f["loss_ratio"] == pytest.approx(180.0 / 300.0)
+    assert f["premium_growth"] == pytest.approx((120 + 130 + 132 + 145.2) / (90 + 95 + 100 + 110) - 1)
+    assert f["premium_leverage"] == pytest.approx(310.0 / 500.0)
+    assert f["reserves_to_equity"] == pytest.approx(0.6)
+    assert f["liquidity_to_reserves"] == pytest.approx((780.0 + 370.0) / 300.0)
+    assert f["roe"] == pytest.approx(-20.0 / 500.0)
+
+
+def test_an_insurers_loss_ratio_change_over_the_year():
+    ends = [date(2024, 9, 30), date(2024, 12, 31)] + Q
+    rows = (quarters("X", "premiums_earned_net", zip(ends, [100.0] * 8))
+            + quarters("X", "claims_incurred_net", zip(ends, [70.0] * 4 + [60.0] * 4)))
+    f = F.features_at(store(rows, sic={"X": "6331"}), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert f["loss_ratio"] == pytest.approx(0.60)
+    assert f["loss_ratio_change"] == pytest.approx(-0.10)
+
+
+def test_an_insurers_growth_inputs_are_its_premiums_not_its_revenue():
+    ends = [date(2024, 9, 30), date(2024, 12, 31)] + Q
+    rows = (quarters("X", "revenue", zip(ends, [100, 100, 100, 100, 100, 100, 150, 200]))   # reinsurance step-up
+            + quarters("X", "premiums_written_gross", zip(ends, [100, 100, 100, 100, 110, 110, 125, 130])))
+    g = pl.DataFrame([_guide("X", date(2026, 7, 29), date(2026, 12, 31), 900.0, 900.0)], schema=F.GUIDANCE_SCHEMA, orient="row")
+    f = F.features_at(store(rows, sic={"X": "6331"}, guidance=g), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert f["rev_growth_ttm"] == pytest.approx(f["premium_growth"])
+    assert f["rev_growth_q"] == pytest.approx(130 / 100 - 1)          # Jun 26 premium vs Jun 25
+    assert f["guided_growth"] is None                                   # revenue guidance, the wrong line for an insurer
+
+
+def test_a_life_insurers_benefits_are_not_a_loss_ratio():
+    # Life and health carriers pay out most of their premium by design (UNH ~85%):
+    # the property-casualty loss ratio would read them as failing.
+    rows = (quarters("X", "premiums_earned_net", zip(Q[2:], [100.0] * 4))
+            + quarters("X", "claims_incurred_net", zip(Q[2:], [88.0] * 4)))
+    f = F.features_at(store(rows, sic={"X": "6311"}), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert f["loss_ratio"] is None and f["loss_ratio_change"] is None
+
+
+def test_a_loss_ratio_never_divides_a_years_claims_by_another_twelve_months():
+    # LMND files claims only annually ($347M, FY25) and premiums quarterly: claims
+    # over TTM premiums read 44%; on the same fiscal year it is 66%.
+    rows = (quarters("X", "premiums_earned_net", zip(Q[2:], [190.0, 200.0, 210.0, 220.0]))
+            + [("X", "fs", "annual", date(2025, 12, 31), "premiums_earned_net", 526.0, date(2026, 2, 25)),
+               ("X", "fs", "annual", date(2025, 12, 31), "claims_incurred_net", 347.0, date(2026, 2, 25))])
+    f = F.features_at(store(rows, sic={"X": "6331"}), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert f["loss_ratio"] == pytest.approx(347.0 / 526.0)
+
+
+def test_an_insurer_with_only_annual_premiums_takes_its_quarter_from_revenue():
+    # Allstate tags no quarterly premium line companyfacts carries (12 of 145
+    # insurers): with no quarter at all its Growth went unrated on coverage.
+    ends = [date(2024, 9, 30), date(2024, 12, 31)] + Q
+    rows = (quarters("X", "revenue", zip(ends, [100, 100, 100, 100, 100, 100, 110, 120]))
+            + [("X", "fs", "annual", date(2024, 12, 31), "premiums_earned_net", 400.0, date(2025, 2, 20)),
+               ("X", "fs", "annual", date(2025, 12, 31), "premiums_earned_net", 440.0, date(2026, 2, 20))])
+    f = F.features_at(store(rows, sic={"X": "6331"}), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert f["rev_growth_q"] == pytest.approx(120 / 100 - 1)
+
+
+def test_a_life_insurers_reserves_are_not_read_from_its_claims_line():
+    # AFL: its liabilities are policy reserves, not claims reserves, so claims
+    # reserves of 1.7% of equity scored it top marks on two Health inputs.
+    rows = (quarters("X", "premiums_earned_net", zip(Q[2:], [100.0] * 4))
+            + quarters("X", "claims_reserves", zip(Q[2:], [10.0] * 4))
+            + quarters("X", "investments", zip(Q[2:], [5000.0] * 4))
+            + quarters("X", "stockholders_equity", zip(Q[2:], [600.0] * 4)))
+    life = F.features_at(store(rows, sic={"X": "6311"}), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert life["reserves_to_equity"] is None and life["liquidity_to_reserves"] is None
+    pc = F.features_at(store(rows, sic={"X": "6331"}), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert pc["reserves_to_equity"] == pytest.approx(10 / 600)

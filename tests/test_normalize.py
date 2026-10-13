@@ -1008,3 +1008,36 @@ def test_a_cover_with_no_neighbour_rescales_on_the_filers_arithmetic_alone():
     assert norm._rescale_cover_counts(rows)[0]["value"] == 1_070_929_187
     # Without the arithmetic a lone cover is left exactly as filed.
     assert norm._rescale_cover_counts(rows[:1])[0]["value"] == 1_070_929_187_000
+
+
+def _std_field(cf, field, period_end="2025-12-31"):
+    return next((r for r in norm.standardize_company(cf)
+                 if r["field"] == field and r["period_end"] == period_end), None)
+
+
+def test_an_insurers_premiums_claims_and_investments_are_standardised():
+    """Lemonade's revenue grew 65% on less reinsurance while its premiums grew
+    ~32%: the ratings need the premium lines themselves, and its liquidity
+    sits in investments, not cash."""
+    cf = _cf(PremiumsEarnedNet=526_000_000, PremiumsWrittenGross=1_100_000_000,
+             PremiumsWrittenNet=763_500_000, PolicyholderBenefitsAndClaimsIncurredNet=347_000_000,
+             Investments=777_700_000, LiabilityForClaimsAndClaimsAdjustmentExpense=307_500_000,
+             UnearnedPremiums=661_700_000)
+    want = {"premiums_earned_net": 526_000_000, "premiums_written_gross": 1_100_000_000,
+            "premiums_written_net": 763_500_000, "claims_incurred_net": 347_000_000,
+            "investments": 777_700_000, "claims_reserves": 307_500_000, "unearned_premiums": 661_700_000}
+    for field, value in want.items():
+        row = _std_field(cf, field)
+        assert row is not None and row["value"] == value, field
+
+
+def test_gross_written_premium_falls_back_to_direct_premium():
+    row = _std_field(_cf(DirectPremiumsWritten=900_000_000), "premiums_written_gross")
+    assert row is not None and row["value"] == 900_000_000
+
+
+def test_claims_incurred_read_the_reserve_rollforward_line_too():
+    # Hippo and Root tag their incurred losses only in the reserve roll-forward.
+    row = _std_field(_cf(LiabilityForUnpaidClaimsAndClaimsAdjustmentExpenseIncurredClaims1=420_000_000),
+                     "claims_incurred_net")
+    assert row is not None and row["value"] == 420_000_000

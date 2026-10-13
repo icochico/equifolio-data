@@ -97,9 +97,9 @@ def test_unfitted_spec_weights_inputs_equally_for_coverage():
     assert p["coverage"][0] == pytest.approx(0.5)
 
 
-def test_spec_file_loads_and_names_three_ratings():
+def test_spec_file_loads_and_serves_three_ratings():
     spec = M.load_spec()
-    assert set(spec["ratings"]) == {"growth", "quality", "health"}
+    assert {r.get("served_as", n) for n, r in spec["ratings"].items()} == {"growth", "quality", "health"}
 
 
 def _tiered():
@@ -186,3 +186,30 @@ def test_tiers_can_be_set_by_filed_revenue():
     s = M.score(M.prepare(f, r, uni), r, uni)
     got = dict(zip(s["symbol"], s["prediction"]))
     assert got["S"] == pytest.approx(0.05) and got["L"] == pytest.approx(0.17)
+
+
+SCORECARD = {"link": "scorecard", "orientation": 1, "min_coverage": 0.5, "exclude_lenders": False,
+             "anchors": [], "intercept": 0.0,
+             "inputs": [{"key": "a", "lo": -10, "hi": 10, "transform": "raw", "weight": 3.0,
+                         "points": [[0.0, 0], [1.0, 100]]},
+                        {"key": "b", "lo": -10, "hi": 10, "transform": "raw", "weight": 1.0,
+                         "points": [[0.0, 100], [2.0, 0]]}]}
+
+
+def test_a_scorecard_is_the_weighted_mean_of_its_published_points():
+    # Insurer Health: too few insurer failures to fit a model, so fixed thresholds.
+    f = feats([("X", "6331", 0.5, 1.0), ("Y", "6331", None, 1.0)])
+    uni = pl.Series([True, True])
+    s = {r["symbol"]: r for r in M.score(M.prepare(f, SCORECARD, uni), SCORECARD, uni).iter_rows(named=True)}
+    assert s["X"]["score"] == pytest.approx((3 * 50 + 1 * 50) / 4)
+    # a missing input is left out, never imputed: Y is scored on b alone, but below the coverage floor
+    assert s["Y"]["score"] is None
+    assert s["X"]["imp__a"] == pytest.approx(0.0) and s["X"]["imp__b"] == pytest.approx(0.0)
+
+
+def test_a_scorecard_factor_helps_or_hurts_by_its_points():
+    f = feats([("X", "6331", 1.0, 2.0)])
+    uni = pl.Series([True])
+    s = M.score(M.prepare(f, SCORECARD, uni), SCORECARD, uni).row(0, named=True)
+    assert s["score"] == pytest.approx(75.0)
+    assert s["imp__a"] > 0 > s["imp__b"]

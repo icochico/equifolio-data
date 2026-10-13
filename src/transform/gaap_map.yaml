@@ -571,3 +571,61 @@
   taxonomy: us-gaap
   tags:
   - EquityMethodInvestments
+- field: premiums_earned_net
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - PremiumsEarnedNet
+  - PremiumsEarnedNetPropertyAndCasualty
+  - PremiumsEarnedNetLife
+- field: premiums_written_gross
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - PremiumsWrittenGross
+  - DirectPremiumsWritten
+- field: premiums_written_net
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - PremiumsWrittenNet
+- field: claims_incurred_net
+  statement: income
+  unit: currency
+  sign: abs
+  taxonomy: us-gaap
+  tags:
+  - PolicyholderBenefitsAndClaimsIncurredNet
+  - IncurredClaimsPropertyCasualtyAndLiability
+  - LiabilityForUnpaidClaimsAndClaimsAdjustmentExpenseIncurredClaims1
+- field: investments
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - Investments
+  - AvailableForSaleSecuritiesDebtSecurities
+  - MarketableSecurities
+- field: claims_reserves
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - LiabilityForClaimsAndClaimsAdjustmentExpense
+  - LiabilityForUnpaidClaimsAndClaimsAdjustmentExpense
+  - LiabilityForUnpaidClaimsAndClaimsAdjustmentExpenseNet
+- field: unearned_premiums
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - UnearnedPremiums

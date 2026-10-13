@@ -29,14 +29,17 @@ from src.transform.ratings import prices as P
 #: Flows, summed to TTM.
 FLOW_FIELDS = ["revenue", "gross_profit", "cost_of_revenue", "net_income", "operating_cash_flow",
                "capex", "operating_income", "pretax_income", "interest_expense", "income_tax_expense",
-               "depreciation_amortization", "buybacks"]
+               "depreciation_amortization", "buybacks",
+               # insurers (normalised from XBRL; see metrics/registry/facts.yaml)
+               "premiums_written_gross", "premiums_earned_net", "premiums_written_net", "claims_incurred_net"]
 #: Balances, the latest filed.
 SHARE_FIELDS = ["shares_outstanding", "shares_diluted"]
 BALANCE_FIELDS = ["total_assets", "total_liabilities", "current_liabilities", "stockholders_equity", "cash_and_equivalents",
-                  "short_term_investments", "debt_total", "debt_current", "debt_noncurrent"]
+                  "short_term_investments", "debt_total", "debt_current", "debt_noncurrent",
+                  "investments", "claims_reserves", "unearned_premiums"]
 FS_FIELDS = FLOW_FIELDS + BALANCE_FIELDS + SHARE_FIELDS
 #: metric_values ratio -> divisor that turns it into the YAML's unit
-RATIO_METRICS = {"revenue_cagr_3y": 100, "growth_consistency_score": 1, "gross_margin": 100,
+RATIO_METRICS = {"revenue_cagr_3y": 100, "growth_consistency_score": 1,
                  "margin_stability": 1, "cash_conversion": 1, "accrual_ratio": 100,
                  "piotroski_f_score": 1, "share_count_growth": 100,
                  "total_shareholder_return_payout": 100, "eps_stability": 1}
@@ -50,6 +53,8 @@ GUIDANCE_SCHEMA = {"symbol": pl.Utf8, "filed": pl.Date, "metric": pl.Utf8, "scop
 ACTIONS_SCHEMA = {"symbol": pl.Utf8, "dt": pl.Date, "ratio": pl.Float64}
 LENDER_SIC = [(6000, 6499), (6700, 6799)]
 ROIC_HURDLE = 0.08
+#: Property-casualty, surety and title carriers: the ones a loss ratio describes.
+PC_SIC = ["6331", "6351", "6361"]
 #: The tax rate NOPAT is struck at is clamped to this range; a loss year or an
 #: unfiled tax line takes the statutory rate.
 TAX_CLAMP = (0.0, 0.35)
@@ -183,25 +188,29 @@ def _latest(v: pl.DataFrame, metrics: list[str], cutoff: date) -> pl.DataFrame:
     return wide
 
 
-def _quarter_growth(v: pl.DataFrame, cutoff: date) -> pl.DataFrame:
-    q = v.filter((pl.col("metric") == "revenue") & (pl.col("period_type") == "quarterly")
+def _quarter_growth(v: pl.DataFrame, cutoff: date, metric: str = "revenue",
+                    name: str = "rev_growth_q") -> pl.DataFrame:
+    q = v.filter((pl.col("metric") == metric) & (pl.col("period_type") == "quarterly")
                  & (pl.col("dt") <= cutoff) & (pl.col("dt") > cutoff - timedelta(days=200)))
     last = q.sort("dt").group_by("symbol").agg(pl.col("dt").last().alias("q0"), pl.col("value").last().alias("r0"))
-    prev = v.filter((pl.col("metric") == "revenue") & (pl.col("period_type") == "quarterly")).select(
+    prev = v.filter((pl.col("metric") == metric) & (pl.col("period_type") == "quarterly")).select(
         "symbol", pl.col("dt").alias("qa"), pl.col("value").alias("ra"))
     j = last.join(prev, on="symbol").filter(
         ((pl.col("q0") - pl.col("qa")).dt.total_days() - 365).abs() <= 24)
     return (j.sort("qa").group_by("symbol").agg(pl.col("r0").last(), pl.col("ra").last(), pl.col("q0").last())
-            .with_columns(pl.when(pl.col("ra") > 0).then(pl.col("r0") / pl.col("ra") - 1).alias("rev_growth_q"))
-            .select("symbol", "rev_growth_q"))
+            .with_columns(pl.when(pl.col("ra") > 0).then(pl.col("r0") / pl.col("ra") - 1).alias(name))
+            .select("symbol", name))
 
 
 def _guided(store: Store, v: pl.DataFrame, cutoff: date) -> pl.DataFrame:
-    g = store.guidance.filter((pl.col("filed") <= cutoff) & (pl.col("period_end") >= cutoff - timedelta(days=45)))
+    # A fiscal year still open on the date: guidance for one that has ended is a
+    # forecast of a past year, not forward growth (FLNC on 13 Oct 2026, FY to 30 Sep).
+    g = store.guidance.filter((pl.col("filed") <= cutoff) & (pl.col("period_end") > cutoff))
     if g.is_empty():
         return pl.DataFrame(schema={"symbol": pl.Utf8, "guided_growth": pl.Float64})
-    g = g.sort("period_end", "filed").group_by("symbol").agg(pl.all().first())  # soonest open year, newest filing
-    g = g.sort("filed").group_by("symbol").agg(pl.all().last())
+    # The soonest open year, at its newest filing: FLNC guided $3.4B, then cut to
+    # $3.0B and $2.4B, and the first figure had stood in for all three.
+    g = g.sort(["period_end", "filed"], descending=[False, True]).group_by("symbol").agg(pl.all().first())
     base = v.filter((pl.col("metric") == "revenue") & (pl.col("period_type") == "annual")).select(
         "symbol", pl.col("dt").alias("bdt"), pl.col("value").alias("base"))
     j = g.join(base, on="symbol", how="left").filter(
@@ -326,12 +335,59 @@ def _splits_between(store: Store, keys: pl.DataFrame) -> pl.DataFrame:
     return keys.select("symbol").join(hit, on="symbol", how="left").with_columns(pl.col("s").fill_null(1.0))
 
 
+def _annual_pair(v: pl.DataFrame, cutoff: date, a: str, b: str, na: str, nb: str) -> pl.DataFrame:
+    """Two annual figures of the same, latest fiscal year both are filed for."""
+    ann = v.filter((pl.col("period_type") == "annual") & pl.col("metric").is_in([a, b])
+                   & (pl.col("dt") <= cutoff) & (pl.col("dt") > cutoff - timedelta(days=STALE_DAYS)))
+    if ann.is_empty():
+        return pl.DataFrame(schema={"symbol": pl.Utf8, na: pl.Float64, nb: pl.Float64})
+    w = ann.pivot(on="metric", index=["symbol", "dt"], values="value", aggregate_function="last")
+    for m in (a, b):
+        if m not in w.columns:
+            w = w.with_columns(pl.lit(None, dtype=pl.Float64).alias(m))
+    return (w.drop_nulls([a, b]).sort("dt").group_by("symbol")
+            .agg(pl.col(a).last().alias(na), pl.col(b).last().alias(nb)))
+
+
+def _insurer_exprs() -> list[pl.Expr]:
+    """An insurer's own measures. Its revenue is net of reinsurance and moves with
+    it, so growth is read from premiums: gross written where filed, else net
+    earned (Lemonade, 2026: revenue +65%, gross earned premium +32%)."""
+    eq = pl.col("stockholders_equity")
+    same = pl.col("claims_incurred_net_t_end") == pl.col("premiums_earned_net_t_end")
+    gross = pl.when(pl.col("premiums_written_gross_p") > 0).then(
+        pl.col("premiums_written_gross_t") / pl.col("premiums_written_gross_p") - 1)
+    net = pl.when(pl.col("premiums_earned_net_p") > 0).then(
+        pl.col("premiums_earned_net_t") / pl.col("premiums_earned_net_p") - 1)
+    liquid = (pl.col("cash_and_equivalents").fill_null(0) + pl.col("short_term_investments").fill_null(0)
+              + pl.col("investments").fill_null(0))
+    return [
+        pl.coalesce(gross, net).alias("premium_growth"),
+        # Claims and premiums of the same period: TTM when both end together, else the
+        # latest fiscal year both filed (LMND files claims only annually: a year's
+        # claims over another twelve months of premiums read 44% for 66%).
+        pl.when(same & (pl.col("premiums_earned_net_t") > 0))
+        .then(pl.col("claims_incurred_net_t") / pl.col("premiums_earned_net_t"))
+        .when(pl.col("_pa") > 0).then(pl.col("_ca") / pl.col("_pa")).alias("loss_ratio"),
+        pl.when(eq > 0).then(pl.coalesce("premiums_written_net_t", "premiums_earned_net_t") / eq).alias("premium_leverage"),
+        pl.when(eq > 0).then(pl.col("claims_reserves") / eq).alias("reserves_to_equity"),
+        pl.when(pl.col("claims_reserves") > 0).then(liquid / pl.col("claims_reserves")).alias("liquidity_to_reserves"),
+        pl.when(eq > 0).then(pl.col("net_income_t") / eq).alias("roe"),
+        pl.when(same & (pl.col("premiums_earned_net_t") > 0) & (pl.col("premiums_earned_net_p") > 0))
+        .then(pl.col("claims_incurred_net_t") / pl.col("premiums_earned_net_t")
+              - pl.col("claims_incurred_net_p") / pl.col("premiums_earned_net_p")).alias("loss_ratio_change"),
+    ]
+
+
 def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
     v = _visible(store, as_of, ratio_lag_days)
     # Every company the store holds gets a row, even before any of its figures are visible.
     syms = pl.DataFrame({"symbol": sorted(set(store.facts["symbol"]) | set(store.monthly["symbol"]))},
                         schema={"symbol": pl.Utf8})
     ttm = {m: _ttm(v, m, as_of, f"{m}_t") for m in FLOW_FIELDS}
+    prem_prior = {m: _ttm_year_before(v, m, ttm[m].select("symbol", pl.col(f"{m}_t_end").alias("end"),
+                                                               pl.col(f"{m}_t_kind").alias("kind")), f"{m}_p")
+                  for m in ("premiums_written_gross", "premiums_earned_net", "claims_incurred_net")}
     rev_prior = _ttm_year_before(v, "revenue", ttm["revenue"].select(
         "symbol", pl.col("revenue_t_end").alias("end"), pl.col("revenue_t_kind").alias("kind")), "rev_p")
     bal = _latest(v.filter(pl.col("source") == "fs"), BALANCE_FIELDS, as_of)
@@ -354,10 +410,15 @@ def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
     f = syms
     for t in ttm.values():
         f = f.join(t, on="symbol", how="left")
+    for t in prem_prior.values():
+        f = f.join(t, on="symbol", how="left")
+    f = f.join(_annual_pair(v, as_of, "claims_incurred_net", "premiums_earned_net", "_ca", "_pa"), on="symbol", how="left")
     f = (f.join(rev_prior, on="symbol", how="left").join(bal, on="symbol", how="left")
          .join(ratios, on="symbol", how="left").join(size, on="symbol", how="left")
          .join(px_now, on="symbol", how="left")
          .join(_quarter_growth(v, as_of), on="symbol", how="left")
+         .join(_quarter_growth(v, as_of, "premiums_written_gross", "_pq_gross"), on="symbol", how="left")
+         .join(_quarter_growth(v, as_of, "premiums_earned_net", "_pq_net"), on="symbol", how="left")
          .join(P.price_features(rets, as_of, mkt), on="symbol", how="left")
          .join(_guided(store, v, as_of), on="symbol", how="left"))
     gp = pl.coalesce(pl.col("gross_profit_t"), pl.col("revenue_t") - pl.col("cost_of_revenue_t"))
@@ -380,7 +441,8 @@ def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
         pl.col("growth_consistency_score").alias("growth_consistency"),
         _dilution().alias("dilution"),
         pl.when(pl.col("revenue_t") > 0).then(pl.col("revenue_t").log()).alias("log_revenue"),
-        (pl.col("gross_margin") / 100).alias("gross_margin"),
+        # TTM, as the fair value reads it: the latest quarter alone swings (FLNC 5.1% vs 9.3%).
+        pl.when(pl.col("revenue_t") > 0).then(pl.col("gp_t") / pl.col("revenue_t")).alias("gross_margin"),
         (pl.col("roic") - ROIC_HURDLE).alias("roic_spread"),
         pl.when(pl.col("total_assets") > 0).then(pl.col("gp_t") / pl.col("total_assets")).alias("gp_assets"),
         (pl.col("accrual_ratio") / 100).alias("accrual_ratio"),
@@ -407,6 +469,27 @@ def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
         .fill_null(False).alias("in_universe"),
         ((pl.col("mcap") >= 500e6) & (pl.col("price") >= 2.0)).fill_null(False).alias("in_value_universe"),
         lender.alias("is_lender"),
+        sic_col.str.starts_with("63").alias("is_insurer"),
+        *_insurer_exprs(),
         pl.max_horizontal("revenue_t_end", "net_income_t_end").cast(pl.Utf8).alias("period_end"),
     )
-    return out.drop("_big")
+    # A loss ratio reads only for property-casualty, surety and title carriers;
+    # life and health insurers pay out most of their premium by design. Their
+    # reserves are policy reserves, not the claims line either (AFL's claims
+    # reserves were 1.7% of its equity).
+    pc = pl.col("sic").str.slice(0, 4).is_in(PC_SIC)
+    out = out.with_columns(*[pl.when(pc).then(pl.col(c)).alias(c) for c in
+                             ("loss_ratio", "loss_ratio_change", "reserves_to_equity", "liquidity_to_reserves")])
+    # An insurer's growth inputs are its premiums: its revenue is net of reinsurance
+    # and moves with it, and its revenue guidance is the same distorted line.
+    ins = pl.col("is_insurer") & pl.col("premium_growth").is_not_null()
+    # A carrier filing premiums only annually (Allstate) takes its quarter from revenue.
+    pq = pl.coalesce("_pq_gross", "_pq_net", "rev_growth_q")
+    out = out.with_columns(
+        pl.when(ins).then(pl.col("premium_growth")).otherwise(pl.col("rev_growth_ttm")).alias("rev_growth_ttm"),
+        pl.when(ins).then(pq).otherwise(pl.col("rev_growth_q")).alias("rev_growth_q"),
+        pl.when(ins).then(None).otherwise(pl.col("guided_growth")).alias("guided_growth"),
+        ins.fill_null(False).alias("growth_on_premiums"),
+    ).with_columns(
+        pl.when(ins).then(pl.col("rev_growth_q") - pl.col("rev_growth_ttm")).otherwise(pl.col("rev_accel")).alias("rev_accel"))
+    return out.drop("_big", "_pq_gross", "_pq_net", "_ca", "_pa")
