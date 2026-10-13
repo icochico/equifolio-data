@@ -70,6 +70,12 @@ def test_a_lender_is_told_why_each_rating_does_not_apply():
 def test_ratings_wait_while_metric_values_is_being_rewritten():
     # compute:metrics deletes a run's symbols and re-inserts metric by metric;
     # mid-run, market_cap once covered 14 symbols.
-    assert R.unsettled_reason(writers=1, recent_symbols=6000) is not None
-    assert R.unsettled_reason(writers=0, recent_symbols=14) is not None
-    assert R.unsettled_reason(writers=0, recent_symbols=6000) is None
+    assert R.unsettled_reason(writers=1, recent_symbols=6000, filers=5000) is not None
+    assert R.unsettled_reason(writers=0, recent_symbols=14, filers=5000) is not None
+    assert R.unsettled_reason(writers=0, recent_symbols=6000, filers=5000) is None
+
+
+def test_the_coverage_check_is_relative_to_the_filers():
+    # Review finding #7: a fixed 3,000 passed a full rewrite about 40% done.
+    assert R.unsettled_reason(writers=0, recent_symbols=3500, filers=5000) is not None
+    assert R.unsettled_reason(writers=0, recent_symbols=4600, filers=5000) is None

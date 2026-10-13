@@ -141,12 +141,35 @@ def _ttm(v: pl.DataFrame, metric: str, cutoff: date, name: str) -> pl.DataFrame:
                                  pl.col("dt").min().alias("_first"), pl.len().alias("_n"))
          .filter((pl.col("_n") == 4) & ((pl.col(f"{name}_end") - pl.col("_first")).dt.total_days() <= 300)
                  & ((pl.lit(cutoff) - pl.col(f"{name}_end")).dt.total_days() <= 200))
-         .select("symbol", name, f"{name}_end"))
+         .select("symbol", name, f"{name}_end", pl.lit("q").alias(f"{name}_kind")))
     a = (v.filter((pl.col("metric") == metric) & (pl.col("period_type") == "annual")
                   & (pl.col("dt") <= cutoff) & (pl.col("dt") > cutoff - timedelta(days=460)))
          .sort("dt").group_by("symbol").agg(pl.col("value").last().alias(name),
-                                             pl.col("dt").last().alias(f"{name}_end")))
+                                             pl.col("dt").last().alias(f"{name}_end"))
+         .with_columns(pl.lit("a").alias(f"{name}_kind")))
     return pl.concat([q, a.join(q.select("symbol"), on="symbol", how="anti")])
+
+
+def _ttm_year_before(v: pl.DataFrame, metric: str, cur: pl.DataFrame, name: str) -> pl.DataFrame:
+    """The TTM ending a year (+/-24 days) before each symbol's current TTM, of
+    the same kind (four quarters, or one fiscal year). `cur` carries `end` and
+    `kind`. Cutting at the date a year back instead compared nine months of
+    growth between a quarter end and its 10-Q, and a fiscal year with itself
+    before an annual filer's 10-K."""
+    m = v.filter(pl.col("metric") == metric)
+    q = (cur.filter(pl.col("kind") == "q").join(m.filter(pl.col("period_type") == "quarterly"), on="symbol")
+         .filter((pl.col("dt") <= pl.col("end") - pl.duration(days=341))
+                 & (pl.col("dt") > pl.col("end") - pl.duration(days=365 + 400)))
+         .sort("dt", descending=True).group_by("symbol", maintain_order=True).head(4)
+         .group_by("symbol").agg(pl.col("value").sum().alias(name), pl.col("dt").max().alias("_last"),
+                                 pl.col("dt").min().alias("_first"), pl.len().alias("_n"), pl.col("end").first())
+         .filter((pl.col("_n") == 4) & ((pl.col("_last") - pl.col("_first")).dt.total_days() <= 300)
+                 & ((pl.col("end") - pl.col("_last")).dt.total_days() <= 389))
+         .select("symbol", name))
+    a = (cur.filter(pl.col("kind") == "a").join(m.filter(pl.col("period_type") == "annual"), on="symbol")
+         .filter(((pl.col("end") - pl.col("dt")).dt.total_days() - 365).abs() <= 24)
+         .sort("dt").group_by("symbol").agg(pl.col("value").last().alias(name)))
+    return pl.concat([q, a])
 
 
 def _latest(v: pl.DataFrame, metrics: list[str], cutoff: date) -> pl.DataFrame:
@@ -368,9 +391,9 @@ def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
     # Every company the store holds gets a row, even before any of its figures are visible.
     syms = pl.DataFrame({"symbol": sorted((set(store.facts["symbol"]) | set(store.prices["symbol"])) - {"SPY"})},
                         schema={"symbol": pl.Utf8})
-    year_ago = as_of - timedelta(days=365)
     ttm = {m: _ttm(v, m, as_of, f"{m}_t") for m in FLOW_FIELDS}
-    rev_prior = _ttm(v, "revenue", year_ago, "rev_p")  # the year before, as known on as_of
+    rev_prior = _ttm_year_before(v, "revenue", ttm["revenue"].select(
+        "symbol", pl.col("revenue_t_end").alias("end"), pl.col("revenue_t_kind").alias("kind")), "rev_p")
     bal = _latest(v.filter(pl.col("source") == "fs"), BALANCE_FIELDS, as_of)
     ratios = _latest(v.filter(pl.col("source") == "mv"), list(RATIO_METRICS) + BASELINE_METRICS, as_of)
     px_now = _px_at(store.prices, as_of)
@@ -422,10 +445,11 @@ def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
         pl.when(pl.col("price") > 0).then(pl.min_horizontal(pl.col("price"), pl.lit(15.0)).log()).alias("log_price"),
         pl.when(pl.col("mcap") > 0).then(pl.col("stockholders_equity") / pl.col("mcap")).alias("book_to_market"),
         *leverage_exprs(),
-        pl.when(pl.col("operating_cash_flow_t") < 0)
+        pl.when((pl.col("operating_cash_flow_t") < 0)
+                & (pl.col("cash_and_equivalents").is_not_null() | pl.col("short_term_investments").is_not_null()))
         .then((pl.col("cash_and_equivalents").fill_null(0) + pl.col("short_term_investments").fill_null(0))
               / (-pl.col("operating_cash_flow_t") / 12))
-        .when(pl.col("operating_cash_flow_t").is_not_null()).then(pl.lit(RUNWAY_CAP))
+        .when(pl.col("operating_cash_flow_t") >= 0).then(pl.lit(RUNWAY_CAP))
         .alias("runway_months"),
         pl.when(pl.col("mcap") > 0).then(pl.col("revenue_t") / pl.col("mcap")).alias("ps_yield"),
         pl.when(pl.col("mcap") > 0).then(fcf / pl.col("mcap")).alias("fcf_yield"),

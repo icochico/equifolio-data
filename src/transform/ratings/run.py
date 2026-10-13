@@ -91,34 +91,57 @@ def rows_for(feats: pl.DataFrame, spec: dict, as_of: date) -> list[tuple]:
     return rows
 
 
-#: Fewer companies than this with a recent metric means metric_values is mid-rewrite.
-MIN_METRIC_SYMBOLS = 3000
+#: Companies with a recent Piotroski score, as a share of companies with recently filed
+#: revenue, below which metric_values is taken to be mid-rewrite (about 1.2 when settled).
+MIN_METRIC_COVERAGE = 0.9
 
 
-def unsettled_reason(writers: int, recent_symbols: int) -> str | None:
-    """Why the ratings must not run now, or None. compute:metrics deletes a
-    run's symbols and re-inserts them metric by metric, so for tens of minutes
-    metric_values is nearly empty (market_cap covered 14 symbols once);
-    ratings struck then would rate everyone on imputed sector medians."""
+def unsettled_reason(writers: int, recent_symbols: int, filers: int) -> str | None:
+    """Why the ratings must not run now, or None. A metrics run used to delete
+    its symbols and re-insert them metric by metric, leaving metric_values
+    nearly empty for tens of minutes (market_cap covered 14 symbols once).
+    `compute` also holds the compute lock, so this is the fallback for a
+    writer outside it. The coverage test is relative to the filers, which the
+    metrics run does not rewrite: a fixed floor passed a rewrite 40% done."""
     if writers:
         return f"metric_values is being written ({writers} insert(s) running)"
-    if recent_symbols < MIN_METRIC_SYMBOLS:
-        return f"metric_values covers {recent_symbols:,} companies, under {MIN_METRIC_SYMBOLS:,}: mid-rewrite"
+    if filers and recent_symbols < MIN_METRIC_COVERAGE * filers:
+        return (f"metric_values covers {recent_symbols:,} companies against {filers:,} recent filers: "
+                "mid-rewrite")
     return None
 
 
 COLUMNS = ["symbol", "rating", "as_of", "score", "prediction", "model_version", "not_rated_reason", "factors"]
 
 
-def compute(ch, as_of: date) -> int:  # pragma: no cover - db
+def _settled(ch) -> str | None:  # pragma: no cover - db
     writers = ch.query("SELECT count() FROM system.processes WHERE query ILIKE 'INSERT INTO metric_values%' "
-                       "OR query ILIKE 'ALTER TABLE metric_values%'").result_rows[0][0]
+                       "OR query ILIKE 'ALTER TABLE metric_values%' OR query ILIKE 'TRUNCATE%metric_values%'"
+                       ).result_rows[0][0]
     recent = ch.query("SELECT uniqExact(symbol) FROM metric_values WHERE metric = 'piotroski_f_score' "
                       "AND dt >= today() - 200").result_rows[0][0]
-    why = unsettled_reason(writers, recent)
-    if why:
-        raise RuntimeError(f"[ratings] not run: {why}; yesterday's ratings stand")
-    store = F.load_store(ch, as_of - timedelta(days=4 * 365))
+    filers = ch.query("SELECT uniqExact(symbol) FROM financials_std WHERE field = 'revenue' "
+                      "AND period_end >= today() - 200").result_rows[0][0]
+    return unsettled_reason(writers, recent, filers)
+
+
+def compute(ch, as_of: date) -> int:  # pragma: no cover - db
+    # The compute lock serialises this with compute:metrics and price-analytics:
+    # it waits for a running metrics job instead of reading its half-written table.
+    from src.load.compute import _exclusive
+
+    with _exclusive("ratings"):
+        why = _settled(ch)
+        if why:
+            raise RuntimeError(f"[ratings] not run: {why}; yesterday's ratings stand")
+        store = F.load_store(ch, as_of - timedelta(days=4 * 365))
+        why = _settled(ch)  # again: the load takes a while
+        if why:
+            raise RuntimeError(f"[ratings] not run: {why} during the load; yesterday's ratings stand")
+    return _write(ch, store, as_of)
+
+
+def _write(ch, store, as_of: date) -> int:  # pragma: no cover - db
     feats = F.features_at(store, as_of, ratio_lag_days=0).filter(
         pl.col("rev_ttm").is_not_null() | pl.col("mcap").is_not_null())
     rows = rows_for(feats, M.load_spec(), as_of)

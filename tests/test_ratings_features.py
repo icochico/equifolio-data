@@ -359,3 +359,31 @@ def test_small_share_count_changes_need_no_corroboration():
     px = weekly("X", date(2026, 6, 29), 12, lambda i: 10.0)
     f = F.features_at(store(rows, px), date(2026, 9, 14), ratio_lag_days=0).row(0, named=True)
     assert f["dilution"] == pytest.approx(0.03)
+
+
+def test_ttm_growth_compares_twelve_months_with_the_twelve_before_at_a_quarter_end():
+    # Between a quarter end and its 10-Q the year-ago TTM must end a year
+    # before the current one, not a year before the date (review finding #1:
+    # +2% a quarter read 6.1%, nine months of growth, on every quarter end).
+    ends = [date(2024, 3, 31) + timedelta(days=91 * i) for i in range(10)]
+    vals = [100 * 1.02 ** i for i in range(10)]
+    rows = quarters("X", "revenue", zip(ends, vals), lag=40)
+    as_of = ends[-1] + timedelta(days=10)          # the last quarter is not filed yet
+    f = F.features_at(store(rows), as_of, ratio_lag_days=0).row(0, named=True)
+    assert f["rev_growth_ttm"] == pytest.approx(1.02 ** 4 - 1, rel=1e-6)
+
+
+def test_an_annual_filer_before_its_10k_compares_the_two_filed_years():
+    rows = [("X", "fs", "annual", date(2024, 12, 31), "revenue", 500.0, date(2025, 2, 20)),
+            ("X", "fs", "annual", date(2023, 12, 31), "revenue", 400.0, date(2024, 2, 20)),
+            ("X", "fs", "annual", date(2025, 12, 31), "revenue", 600.0, date(2026, 2, 20))]
+    f = F.features_at(store(rows), date(2026, 1, 15), ratio_lag_days=0).row(0, named=True)
+    assert f["rev_growth_ttm"] == pytest.approx(0.25)   # FY24 over FY23, not FY24 over FY24
+
+
+def test_a_burner_with_no_cash_filed_has_no_runway_not_zero():
+    # Review: both cash tags missing read as 0 months of cash, a strong distress
+    # signal and a false sentence on the card.
+    burn = quarters("X", "operating_cash_flow", zip(Q[2:], [-30, -30, -30, -30]))
+    f = F.features_at(store(burn), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert f["runway_months"] is None
