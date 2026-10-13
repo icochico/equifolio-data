@@ -129,3 +129,23 @@ def test_three_year_return_against_the_universe_mean():
     px = (monthly("X", AS_OF, 40, lambda i: 10.0 * 1.01 ** i) + monthly("Y", AS_OF, 40, lambda i: 10.0))
     t = dict(T.excess_return(store([], px), AS_OF, 3, ["X", "Y"]).iter_rows())
     assert t["X"] > 0 > t["Y"]
+
+
+def test_an_insurers_growth_target_is_its_premium_growth():
+    rows = (quarters("X", "revenue", zip(Q, [100] * 4 + [100] * 4 + [300] * 4))
+            + quarters("X", "premiums_written_gross", zip(Q, [100] * 8 + [120] * 4)))
+    t = T.growth_target(store(rows, sic={"X": "6331"}), Q[7] + timedelta(days=1), lag=0).row(0, named=True)
+    assert t["y_growth"] == pytest.approx(0.2)
+
+
+def test_the_insurer_quality_target_ranks_future_roe_among_insurers():
+    ends = [date(2025, 12, 31), date(2026, 12, 31)]
+    rows = []
+    for sym, ni in (("A", 5.0), ("B", 15.0), ("C", 30.0)):
+        for e in ends:
+            rows += [(sym, "fs", "annual", e, "net_income", ni, e + timedelta(days=60)),
+                     (sym, "fs", "annual", e, "stockholders_equity", 100.0, e + timedelta(days=60))]
+    t = T.quality_target_insurer(store(rows, sic={"A": "6331", "B": "6331", "C": "6331"}), date(2025, 6, 30),
+                                 ["A", "B", "C"])
+    got = dict(zip(t["symbol"], t["y_quality_ins"]))
+    assert got["A"] < got["B"] < got["C"]

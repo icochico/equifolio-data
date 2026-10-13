@@ -44,10 +44,14 @@ from src.transform.ratings import targets as T  # noqa: E402
 START = date(2017, 9, 30)
 TARGET = {"growth": ("y_growth", 365 + F.RATIO_LAG_DAYS, 2019),
           "quality": ("y_quality", 3 * 365, 2021),
-          "health": ("y_distress", T.DISTRESS_DAYS, 2020)}
+          "health": ("y_distress", T.DISTRESS_DAYS, 2020),
+          "quality_insurer": ("y_quality_ins", 3 * 365, 2021),
+          "health_insurer": ("y_distress", T.DISTRESS_DAYS, 2020)}
 BASELINES = {"growth": [("growth_score", 1), ("rev_growth_ttm", 1)],
              "quality": [("profitability_score", 1)],
-             "health": [("financial_health_score", -1), ("altman_z_score", -1)]}
+             "health": [("financial_health_score", -1), ("altman_z_score", -1)],
+             "quality_insurer": [("roe", 1)],
+             "health_insurer": []}
 LAMBDAS = [1e-3, 1e-2, 1e-1, 1.0, 10.0]
 DEFAULT_LAMBDA = 1e-2
 
@@ -172,6 +176,8 @@ def build(out: str):
         t = (T.growth_target(store, d, F.RATIO_LAG_DAYS)
              .join(T.quality_target(store, d, uni), on="symbol", how="full", coalesce=True)
              .join(T.distress_target(store, d, data_end), on="symbol", how="full", coalesce=True)
+             .join(T.quality_target_insurer(store, d, f.filter(pl.col("in_universe") & pl.col("is_insurer"))["symbol"].to_list()),
+                   on="symbol", how="full", coalesce=True)
              .join(T.excess_return(store, d, 3, uni).rename({"y_ret": "y_ret3"}), on="symbol",
                    how="full", coalesce=True))
         frames.append(f.join(t, on="symbol", how="left").with_columns(pl.lit(d).alias("date")))
@@ -317,6 +323,8 @@ def fit(out: str):
             rating = dict(rating, anchors=scale_anchors(rating["anchors_relative"], base))
             report.setdefault(name, {})["anchors_base_rate"] = round(base, 4)
         sub = panel.filter(pl.col("in_universe") & ~(pl.col("is_lender") if rating["exclude_lenders"] else pl.lit(False)))
+        if rating.get("applies_to") == "insurer":
+            sub = sub.filter(pl.col("is_insurer"))
         if name == "health":  # rated only where a resellable price is on file (run.py), so fitted there too
             sub = sub.filter(pl.col("price").is_not_null())
         keep = sub.select("date", "symbol", pl.col(ycol).alias("y"), "y_ret3",
@@ -332,12 +340,17 @@ def fit(out: str):
             val_dates = [d for d in train if d.year == max(t.year for t in train)]
             fit_part = tr.filter(~pl.col("date").is_in(val_dates))
             val_part = tr.filter(pl.col("date").is_in(val_dates))
-            installed, lambda_last = _fit_model(name, rating, fit_part, val_part, tr, centers, scales)
+            if rating.get("link") == "scorecard":  # published points: scored and judged, never fitted
+                installed, lambda_last = rating, []
+            else:
+                installed, lambda_last = _fit_model(name, rating, fit_part, val_part, tr, centers, scales)
             te = prep.filter(pl.col("date").is_in(test))
             for _, g in te.group_by("date", maintain_order=True):
                 s = M.score(g, installed, g["in_universe"])
+                # A scorecard predicts health (high = sound); its AUC is read against distress.
+                pred = (1 - s["prediction"]) if rating.get("link") == "scorecard" else s["prediction"]
                 oos.append(g.select("date", "symbol", "y", "y_ret3", *[f"base_{b}" for b, _ in BASELINES[name]])
-                           .with_columns(s["prediction"].alias("pred"), s["score"].alias("score"),
+                           .with_columns(pred.alias("pred"), s["score"].alias("score"),
                                          pl.lit(year).alias("year")))
         o = pl.concat(oos) if oos else pl.DataFrame()
         report[name] = {**report.get(name, {}), **_evaluate(name, o)}
@@ -347,12 +360,15 @@ def fit(out: str):
         centers, scales = _standardise(prep, rating, rows)
         lab = prep.filter(rows)
         last = lab["date"].dt.year().max()
-        final, _ = _fit_model(name, rating, lab.filter(pl.col("date").dt.year() < last),
-                              lab.filter(pl.col("date").dt.year() == last), lab, centers, scales)
+        if rating.get("link") == "scorecard":
+            final = rating
+        else:
+            final, _ = _fit_model(name, rating, lab.filter(pl.col("date").dt.year() < last),
+                                  lab.filter(pl.col("date").dt.year() == last), lab, centers, scales)
         fitted["ratings"][name] = final
         report[name]["coefficients"] = (
             {t["name"]: t["coef"] for t in final["tiers"]} if final.get("tiers")
-            else {i["key"]: i["coef"] for i in final["inputs"]})
+            else {i["key"]: i.get("coef", i.get("weight")) for i in final["inputs"]})
         report[name]["rated_share"] = round(prep.height / max(sub.height, 1), 3)
         oos_all.append(o.select("date", "symbol", pl.col("pred").alias(f"pred_{name}"),
                                 pl.col("score").alias(f"score_{name}")) if o.height else None)
@@ -382,7 +398,7 @@ def _evaluate(name: str, o: pl.DataFrame) -> dict:
     if o.is_empty():
         return {"gate": "FAIL", "why": "no out-of-sample rows"}
     rep = {"oos_rows": o.height, "years": sorted(set(o["year"].to_list()))}
-    if name == "health":
+    if name.startswith("health"):
         y = o["y"].to_numpy()
         rep["auc"] = round(auc(o["pred"].to_numpy(), y), 4)
         rep["base_rate"] = round(float(y.mean()), 4)

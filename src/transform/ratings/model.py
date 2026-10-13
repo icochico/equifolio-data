@@ -86,6 +86,8 @@ def _fitted_tiers(rating: dict) -> list[dict]:
 
 
 def _weights(rating: dict) -> list[float]:
+    if rating.get("link") == "scorecard":
+        return [float(i.get("weight", 1.0)) for i in rating["inputs"]]
     tiers = _fitted_tiers(rating)
     if tiers:
         w = [sum(abs(t["coef"].get(i["key"], 0.0)) for t in tiers) / len(tiers) for i in rating["inputs"]]
@@ -154,7 +156,36 @@ def prepare(feats: pl.DataFrame, rating: dict, universe: pl.Series) -> pl.DataFr
     return pl.DataFrame(out, schema_overrides={k: pl.Float64 for k in out if k not in ("symbol", "sector")})
 
 
+def _scorecard(prepared: pl.DataFrame, rating: dict) -> pl.DataFrame:
+    """A published scorecard, for a rating with too few outcomes to fit (insurer
+    Health): each input's points map its value to 0..100, and the score is the
+    weighted mean of the inputs present. A missing input is left out, never
+    imputed; impact is the input's pull from 50, as a share of the weight present."""
+    n = prepared.height
+    num, den = [0.0] * n, [0.0] * n
+    subs: dict[str, list] = {}
+    for inp in rating["inputs"]:
+        w = float(inp.get("weight", 1.0))
+        raw = prepared[f"{inp['key']}__raw"].to_list()
+        sub = [None if v is None else interpolate(inp["points"], v) for v in raw]
+        subs[inp["key"]] = sub
+        for i, v in enumerate(sub):
+            if v is not None:
+                num[i] += w * v
+                den[i] += w
+    floor = rating.get("min_coverage", 0.6)
+    cov = prepared["coverage"].to_list()
+    sc = [num[i] / den[i] if den[i] and cov[i] >= floor else None for i in range(n)]
+    imps = {f"imp__{inp['key']}": [0.0 if v is None or not den[i] else float(inp.get("weight", 1.0)) * (v - 50) / den[i] / 100
+                                   for i, v in enumerate(subs[inp["key"]])] for inp in rating["inputs"]}
+    return pl.DataFrame({"symbol": prepared["symbol"], "z": [None if v is None else v / 100 for v in sc],
+                         "prediction": [None if v is None else v / 100 for v in sc], "score": sc, **imps},
+                        schema_overrides={"score": pl.Float64, "z": pl.Float64, "prediction": pl.Float64})
+
+
 def score(prepared: pl.DataFrame, rating: dict, universe: pl.Series) -> pl.DataFrame:
+    if rating.get("link") == "scorecard":
+        return _scorecard(prepared, rating)
     n = prepared.height
     tiers = _fitted_tiers(rating)
     tier = tier_index(rating, prepared[TIER_COL].to_list() if TIER_COL in prepared.columns else [None] * n) \
