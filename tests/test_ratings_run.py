@@ -133,3 +133,14 @@ def test_insurers_are_rated_by_the_insurer_models_and_banks_still_are_not():
     assert by[("LMND", "health")][3] == pytest.approx(60.0)                              # the scorecard
     assert "Banks" in by[("JPM", "quality")][6] and "Banks" in by[("JPM", "health")][6]
     assert by[("X", "quality")][3] is not None
+
+
+def test_the_insurer_note_says_whether_growth_was_read_from_premiums():
+    # The API words an insurer's growth in premiums only when premiums fed it;
+    # one without filed premiums is still read from revenue.
+    f = feats([("LMND", "6331", 0.2, 0.1, True, True, True, "2026-06-30", 0.1, 0.05, 0.04),
+               ("ROOT", "6331", 0.2, 0.1, True, True, True, "2026-06-30", 0.1, 0.05, 0.04)]).with_columns(
+        pl.Series("growth_on_premiums", [True, False]))
+    rows = {(r[0], r[1]): r for r in R.rows_for(f, SPEC, date(2026, 10, 12))}
+    note = lambda s: next(x for x in json.loads(rows[(s, "growth")][7]) if x["key"] == R.INSURER_NOTE)  # noqa: E731
+    assert note("LMND")["value"] == 1.0 and note("ROOT")["value"] is None

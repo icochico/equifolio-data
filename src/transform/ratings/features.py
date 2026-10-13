@@ -486,6 +486,7 @@ def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
         pl.when(ins).then(pl.col("premium_growth")).otherwise(pl.col("rev_growth_ttm")).alias("rev_growth_ttm"),
         pl.when(ins).then(pq).otherwise(pl.col("rev_growth_q")).alias("rev_growth_q"),
         pl.when(ins).then(None).otherwise(pl.col("guided_growth")).alias("guided_growth"),
+        ins.fill_null(False).alias("growth_on_premiums"),
     ).with_columns(
         pl.when(ins).then(pl.col("rev_growth_q") - pl.col("rev_growth_ttm")).otherwise(pl.col("rev_accel")).alias("rev_accel"))
     return out.drop("_big", "_pq_gross", "_pq_net", "_ca", "_pa")

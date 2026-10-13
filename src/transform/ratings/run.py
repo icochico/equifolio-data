@@ -114,7 +114,11 @@ def rows_for(feats: pl.DataFrame, spec: dict, as_of: date) -> list[tuple]:
                                     "impact": round(sc[f"imp__{k}"][i], 6), "imputed": prep[f"{k}__raw"][i] is None})
                 factors.sort(key=lambda f: -abs(f["impact"]))
                 if served == "growth" and (feats["sic"][i] or "").startswith("63"):
-                    factors.append(_marker(INSURER_NOTE, "Insurer revenue", feats["period_end"][i]))
+                    m = _marker(INSURER_NOTE, "Insurer revenue", feats["period_end"][i])
+                    # 1.0: its growth inputs were read from premiums, not revenue.
+                    if "growth_on_premiums" in feats.columns and feats["growth_on_premiums"][i]:
+                        m["value"] = 1.0
+                    factors.append(m)
                 if applies == "insurer":
                     factors.append(_marker(INSURER_MODEL, rating.get("link", ""), feats["period_end"][i]))
             rows.append((sym, served, as_of, score, None if lender else _clean(sc["prediction"][i]),
