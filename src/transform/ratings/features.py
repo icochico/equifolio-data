@@ -6,18 +6,15 @@ known on `as_of`:
 - the metric engine's ratios (`metric_values`) from `ratio_lag_days` after
   their period end (75 in the fit, 0 live, where everything stored is
   already filed);
-- prices from the weekly close on or before the date.
+- prices from the resellable month-end close on or before the date
+  (`prices.py`: IEX, else fails-to-deliver, else the 13F mark). No vendor
+  price is read (spec §12).
 
 The live job and the offline fit call this same function.
 
-Market cap is the filed share count times the close. The vendor's closes are
-split-adjusted to today's basis while a share count is on the basis of its own
-period end, so the count is put on today's basis with the split factor F at its
-period end (unadjusted / adjusted close: every split since). F comes from the
-SEC fails-to-deliver file, which prints the unadjusted close, then from
-corporate_actions, then 1. The price on a past date, for the $1 floor and the
-log price, is the close times F on that date. (findata's quarter-end market cap
-marks begin in 2024, too late for the fit.)
+Market cap is the filed share count times that close. Both are as reported, so
+the only correction is for a split between the share count's period end and the
+price's month: confirmed splits from the monthly series, and corporate_actions.
 """
 from __future__ import annotations
 
@@ -26,6 +23,8 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 import polars as pl
+
+from src.transform.ratings import prices as P
 
 #: Flows, summed to TTM.
 FLOW_FIELDS = ["revenue", "gross_profit", "cost_of_revenue", "net_income", "operating_cash_flow",
@@ -47,8 +46,6 @@ RATIO_LAG_DAYS = 75
 STALE_DAYS = 460
 GUIDANCE_SCHEMA = {"symbol": pl.Utf8, "filed": pl.Date, "metric": pl.Utf8, "scope": pl.Utf8,
                    "period_end": pl.Date, "unit": pl.Utf8, "low": pl.Float64, "high": pl.Float64}
-#: Fails-to-deliver price / vendor close, median per symbol and week (Monday; raw, snapped on use).
-SPLITS_SCHEMA = {"symbol": pl.Utf8, "wk": pl.Date, "f": pl.Float64}
 #: corporate_actions splits: new shares per old share, on the ex-date.
 ACTIONS_SCHEMA = {"symbol": pl.Utf8, "dt": pl.Date, "ratio": pl.Float64}
 LENDER_SIC = [(6000, 6499), (6700, 6799)]
@@ -63,13 +60,27 @@ RUNWAY_CAP = 120.0
 @dataclass
 class Store:
     facts: pl.DataFrame
-    prices: pl.DataFrame
     sic: dict[str, str]
     guidance: pl.DataFrame
-    splits: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=SPLITS_SCHEMA))
+    #: resellable month-end closes (prices.MONTHLY_SCHEMA)
+    monthly: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=P.MONTHLY_SCHEMA))
     actions: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=ACTIONS_SCHEMA))
     #: ordinary shares per US depositary share, for foreign filers listed as ADRs
     adr: dict[str, float] = field(default_factory=dict)
+    #: IEX overnight split-sized moves, and the months IEX traded each symbol
+    jumps: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=P.JUMPS_SCHEMA))
+    iex_months: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=P.IEX_MONTHS_SCHEMA))
+    _rets: pl.DataFrame | None = field(default=None, repr=False)
+    _mkt: pl.DataFrame | None = field(default=None, repr=False)
+
+    def returns(self) -> tuple[pl.DataFrame, pl.DataFrame]:
+        """Split-free monthly returns and the median company's, computed once."""
+        if self._rets is None:
+            sh = (self.facts.filter((pl.col("source") == "fs") & pl.col("metric").is_in(SHARE_FIELDS))
+                  .group_by("symbol", "dt").agg(pl.col("value").max().alias("shares")))
+            self._rets = P.split_returns(self.monthly, sh, self.actions, self.jumps, self.iex_months)
+            self._mkt = P.market_returns(self._rets)
+        return self._rets, self._mkt
 
 
 def _frame(ch, sql: str, params: dict | None = None) -> pl.DataFrame:  # pragma: no cover - db
@@ -89,24 +100,10 @@ def load_store(ch, since: date) -> Store:  # pragma: no cover - db
         "WHERE dt >= {s:Date} AND metric IN {m:Array(String)} AND isFinite(value) "
         "GROUP BY symbol, period_type, dt, metric",
         {"s": since, "m": list(RATIO_METRICS) + BASELINE_METRICS})
-    px = _frame(ch,
-        "SELECT symbol, toMonday(dt) AS wk, argMax(adj_close, dt) AS adj, argMax(close, dt) AS close "
-        "FROM eod_bars FINAL WHERE dt >= {s:Date} AND adj_close > 0 GROUP BY symbol, wk",
-        {"s": since - timedelta(days=400)})
     sic = dict(ch.query("SELECT symbol, any(sic) FROM company_profiles FINAL GROUP BY symbol").result_rows)
     g = _frame(ch,
         "SELECT symbol, filed, metric, scope, period_end, unit, low, high FROM company_guidance FINAL "
         "WHERE metric IN ('revenue', 'revenue_growth') AND basis = '' AND scope = 'year'")
-    # `val`, not `value`: an aggregate aliased as its own column shadows it in WHERE.
-    splits = _frame(ch,
-        "SELECT f.symbol AS symbol, toMonday(f.settlement_date) AS wk, median(f.px / b.close) AS f "
-        "FROM (SELECT symbol, settlement_date, any(price) AS px FROM fails_to_deliver "
-        "      WHERE settlement_date >= {s:Date} AND price > 0 GROUP BY symbol, settlement_date) AS f "
-        "ASOF JOIN (SELECT symbol, dt, close FROM eod_bars WHERE dt >= {s0:Date} AND close > 0) AS b "
-        "ON f.symbol = b.symbol AND f.settlement_date > b.dt "
-        "WHERE dateDiff('day', b.dt, f.settlement_date) <= 5 "
-        "GROUP BY symbol, wk",
-        {"s": since, "s0": since - timedelta(days=10)})
     actions = _frame(ch,
         "SELECT symbol, dt, any(amount) AS ratio FROM corporate_actions FINAL "
         "WHERE kind = 'split' AND amount > 0 GROUP BY symbol, dt")
@@ -115,11 +112,11 @@ def load_store(ch, since: date) -> Store:  # pragma: no cover - db
     facts = pl.concat([fs, mv], how="vertical_relaxed").rename({"val": "value"}).with_columns(
         *(pl.col(c).cast(pl.Utf8) for c in ("symbol", "source", "period_type", "metric")),
         pl.col("dt").cast(pl.Date), pl.col("known").cast(pl.Date), pl.col("value").cast(pl.Float64))
-    prices, splits = repair_prices(px.with_columns(pl.col("symbol").cast(pl.Utf8), pl.col("wk").cast(pl.Date)),
-                                   splits.cast(SPLITS_SCHEMA, strict=False))
-    return Store(facts=facts, prices=prices,
-                 sic={k: v or "" for k, v in sic.items()}, guidance=g.cast(GUIDANCE_SCHEMA, strict=False),
-                 splits=splits, actions=actions.cast(ACTIONS_SCHEMA, strict=False),
+    return Store(facts=facts, sic={k: v or "" for k, v in sic.items()},
+                 guidance=g.cast(GUIDANCE_SCHEMA, strict=False),
+                 monthly=P.load_monthly(ch, since - timedelta(days=400)),
+                 **dict(zip(("jumps", "iex_months"), P.load_jumps(ch, since - timedelta(days=400)))),
+                 actions=actions.cast(ACTIONS_SCHEMA, strict=False),
                  adr={k: float(v) for k, v in adr.items()})
 
 
@@ -186,11 +183,6 @@ def _latest(v: pl.DataFrame, metrics: list[str], cutoff: date) -> pl.DataFrame:
     return wide
 
 
-def _px_at(prices: pl.DataFrame, d: date) -> pl.DataFrame:
-    return (prices.filter((pl.col("wk") <= d) & (pl.col("wk") > d - timedelta(days=10)))
-            .sort("wk").group_by("symbol").agg(pl.col("adj").last(), pl.col("close").last()))
-
-
 def _quarter_growth(v: pl.DataFrame, cutoff: date) -> pl.DataFrame:
     q = v.filter((pl.col("metric") == "revenue") & (pl.col("period_type") == "quarterly")
                  & (pl.col("dt") <= cutoff) & (pl.col("dt") > cutoff - timedelta(days=200)))
@@ -202,19 +194,6 @@ def _quarter_growth(v: pl.DataFrame, cutoff: date) -> pl.DataFrame:
     return (j.sort("qa").group_by("symbol").agg(pl.col("r0").last(), pl.col("ra").last(), pl.col("q0").last())
             .with_columns(pl.when(pl.col("ra") > 0).then(pl.col("r0") / pl.col("ra") - 1).alias("rev_growth_q"))
             .select("symbol", "rev_growth_q"))
-
-
-def _price_features(prices: pl.DataFrame, d: date) -> pl.DataFrame:
-    """52-week log excess return over SPY and annualised weekly volatility."""
-    w = prices.filter((pl.col("wk") <= d) & (pl.col("wk") > d - timedelta(weeks=53))).sort("symbol", "wk")
-    r = w.with_columns((pl.col("adj") / pl.col("adj").shift(1).over("symbol")).log().alias("lr"))
-    agg = r.group_by("symbol").agg(pl.col("lr").drop_nulls().sum().alias("cum"),
-                                    pl.col("lr").drop_nulls().std().alias("sd"),
-                                    pl.col("lr").drop_nulls().len().alias("n"))
-    spy = agg.filter(pl.col("symbol") == "SPY")["cum"]
-    m = float(spy[0]) if len(spy) else 0.0
-    return agg.filter(pl.col("n") >= 40).select(
-        "symbol", (pl.col("cum") - m).alias("exret_1y"), (pl.col("sd") * math.sqrt(52)).alias("sigma_1y"))
 
 
 def _guided(store: Store, v: pl.DataFrame, cutoff: date) -> pl.DataFrame:
@@ -233,65 +212,6 @@ def _guided(store: Store, v: pl.DataFrame, cutoff: date) -> pl.DataFrame:
         pl.when(pl.col("metric") == "revenue_growth").then(mid / 100)
         .when((pl.col("metric") == "revenue") & (pl.col("base") > 0)).then(mid / pl.col("base") - 1)
         .alias("guided_growth"))
-
-
-def _snap(r: pl.Expr, tol: float = 0.04) -> pl.Expr:
-    """A raw split factor to the split ratio it must be (k or 1/k, or 3:2 and
-    2:3), or null when it is none: a reused ticker or a stale print. A weekly
-    price move carries the week's return too, so it is snapped with a wider `tol`."""
-    up, dn = r.round(), (1 / r).round()
-    return (pl.when((r - 1).abs() < min(tol, 0.03)).then(1.0)
-            .when((up >= 2) & ((r / up - 1).abs() < tol)).then(up)
-            .when((dn >= 2) & ((r * dn - 1).abs() < tol)).then(1 / dn)
-            .when((r - 1.5).abs() < min(tol, 0.06)).then(1.5)
-            .when((r - 2 / 3).abs() < min(tol, 0.04)).then(2 / 3))
-
-
-def repair_prices(prices: pl.DataFrame, splits: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Undo a split the vendor series left half-adjusted.
-
-    eod_bars is re-written over a recent window only, so after a split the rows
-    before the window stay on the old basis and the series jumps by the split
-    ratio in a week nothing happened (APH, September 2026: 172 -> 78). A weekly
-    move of a split ratio k is an artifact when fails-to-deliver says the
-    unadjusted price did not make it: the factor F (unadjusted / vendor close)
-    moves by 1/k across the same week. A real collapse moves both. The weeks
-    before an artifact are rescaled onto the later basis, and F with them.
-    """
-    if prices.is_empty() or splits.is_empty():
-        return prices, splits
-    sp = splits.select("symbol", "wk", _snap(pl.col("f")).alias("fs")).drop_nulls()
-    p = prices.sort("symbol", "wk").with_columns(
-        (pl.col("adj") / pl.col("adj").shift(1).over("symbol")).alias("_r"),
-        pl.col("wk").shift(1).over("symbol").alias("_wb"), pl.col("wk").shift(-1).over("symbol").alias("_wa"))
-    # The week a re-write starts mixes both bases: compare the weeks either side.
-    p = (p.with_columns(_snap(pl.col("_r"), tol=0.15).alias("_k"))
-         .join(sp.rename({"wk": "_wb", "fs": "_fb"}), on=["symbol", "_wb"], how="left")
-         .join(sp.rename({"wk": "_wa", "fs": "_fa"}), on=["symbol", "_wa"], how="left"))
-    art = ((pl.col("_k") != 1) & ((pl.col("_k") * pl.col("_fa") / pl.col("_fb") - 1).abs() < 0.1)).fill_null(False)
-    p = p.with_columns(pl.when(art).then(pl.col("_k")).otherwise(1.0).log().alias("_lg")).sort("symbol", "wk")
-    # corr(w): the product of the artifacts strictly after w.
-    p = p.with_columns((pl.col("_lg").reverse().cum_sum().reverse().over("symbol") - pl.col("_lg")).exp()
-                       .alias("_corr"))
-    fixed = p.with_columns(pl.col("adj") * pl.col("_corr"), pl.col("close") * pl.col("_corr"))
-    sp_out = (splits.join(fixed.select("symbol", "wk", "_corr"), on=["symbol", "wk"], how="left")
-              .select("symbol", "wk", (pl.col("f") / pl.col("_corr").fill_null(1.0)).alias("f")))
-    return fixed.select(prices.columns), sp_out
-
-
-def split_factor(store: Store, keys: pl.DataFrame) -> pl.DataFrame:
-    """F at each (symbol, t) in `keys`: unadjusted / adjusted close, the product
-    of every split after t. Fails-to-deliver for t's week (or the latest in
-    the six weeks before), else corporate_actions, else 1."""
-    k = keys.select("symbol", "t").unique().with_columns(pl.col("t").dt.truncate("1w").alias("wk")).sort("wk")
-    ftd = (k.join_asof(store.splits.sort("wk"), on="wk", by="symbol", strategy="backward", check_sortedness=False,
-                       tolerance=timedelta(days=42))
-           .select("symbol", "t", _snap(pl.col("f")).alias("f_ftd")))
-    ca = (k.join(store.actions, on="symbol").filter(pl.col("dt") > pl.col("t"))
-          .group_by("symbol", "t").agg(pl.col("ratio").log().sum().exp().alias("f_ca")))
-    return (k.select("symbol", "t").join(ftd, on=["symbol", "t"], how="left")
-            .join(ca, on=["symbol", "t"], how="left")
-            .select("symbol", "t", pl.coalesce("f_ftd", "f_ca", pl.lit(1.0)).alias("f")))
 
 
 def _shares_at(v: pl.DataFrame, cutoff: date) -> pl.DataFrame:
@@ -386,34 +306,62 @@ def roic_expr() -> pl.Expr:
     return pl.when(ic > 0).then(ebit * (1 - rate) / ic)
 
 
+#: The universe: a company of at least this many assets ...
+MIN_ASSETS = 50e6
+#: ... at a resellable price of at least $1 where one is on file.
+MIN_PRICE = 1.0
+
+
+def _splits_between(store: Store, keys: pl.DataFrame) -> pl.DataFrame:
+    """The product of splits after a share count's period end `t` up to the
+    price's month `mo`: those the monthly series confirmed, and any
+    corporate_actions split in a month the series did not catch."""
+    rets, _ = store.returns()
+    conf = rets.filter(pl.col("split") != 1.0).select("symbol", pl.col("mo").alias("smo"), pl.col("split").alias("k"))
+    ca = (store.actions.select("symbol", pl.col("dt").dt.month_end().alias("smo"), pl.col("ratio").alias("k"))
+          .join(conf.select("symbol", "smo"), on=["symbol", "smo"], how="anti"))
+    every = pl.concat([conf, ca], how="vertical_relaxed")
+    hit = (keys.join(every, on="symbol").filter((pl.col("smo") > pl.col("t")) & (pl.col("smo") <= pl.col("mo")))
+           .group_by("symbol").agg(pl.col("k").log().sum().exp().alias("s")))
+    return keys.select("symbol").join(hit, on="symbol", how="left").with_columns(pl.col("s").fill_null(1.0))
+
+
 def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
     v = _visible(store, as_of, ratio_lag_days)
     # Every company the store holds gets a row, even before any of its figures are visible.
-    syms = pl.DataFrame({"symbol": sorted((set(store.facts["symbol"]) | set(store.prices["symbol"])) - {"SPY"})},
+    syms = pl.DataFrame({"symbol": sorted(set(store.facts["symbol"]) | set(store.monthly["symbol"]))},
                         schema={"symbol": pl.Utf8})
     ttm = {m: _ttm(v, m, as_of, f"{m}_t") for m in FLOW_FIELDS}
     rev_prior = _ttm_year_before(v, "revenue", ttm["revenue"].select(
         "symbol", pl.col("revenue_t_end").alias("end"), pl.col("revenue_t_kind").alias("kind")), "rev_p")
     bal = _latest(v.filter(pl.col("source") == "fs"), BALANCE_FIELDS, as_of)
     ratios = _latest(v.filter(pl.col("source") == "mv"), list(RATIO_METRICS) + BASELINE_METRICS, as_of)
-    px_now = _px_at(store.prices, as_of)
+    px_now = P.price_at(store.monthly, as_of).select("symbol", pl.col("px").alias("price"), pl.col("mo").alias("px_mo"),
+                                                       pl.col("src").alias("price_source"))
     sh = _shares_at(v, as_of)
-    f_then = split_factor(store, sh).rename({"f": "f_shares"})
-    f_now = split_factor(store, syms.with_columns(pl.lit(as_of).alias("t"))).select("symbol", pl.col("f").alias("f_now"))
-    size = (sh.join(f_then, on=["symbol", "t"], how="left").join(px_now, on="symbol")
+    keyed = sh.join(px_now, on="symbol").select("symbol", "t", pl.col("px_mo").alias("mo"))
+    rets, mkt = store.returns()
+    # A pending split between the share count and the price: value the count at the close before it.
+    pend = (keyed.join(rets.filter(pl.col("pending")).select("symbol", pl.col("mo").alias("pmo"), "prev_px"),
+                       on="symbol")
+            .filter((pl.col("pmo") > pl.col("t")) & (pl.col("pmo") <= pl.col("mo")))
+            .sort("pmo").group_by("symbol").agg(pl.col("prev_px").first().alias("_ref_px")))
+    size = (sh.join(px_now, on="symbol").join(_splits_between(store, keyed), on="symbol", how="left")
+            .join(pend, on="symbol", how="left")
             .with_columns(pl.col("symbol").replace_strict(store.adr, default=1.0, return_dtype=pl.Float64).alias("_adr"))
-            .select("symbol", (pl.col("close") * pl.col("shares") * pl.col("f_shares") / pl.col("_adr")).alias("mcap")))
+            .select("symbol", (pl.coalesce("_ref_px", "price") * pl.col("shares") * pl.col("s") / pl.col("_adr"))
+                    .alias("mcap")))
     f = syms
     for t in ttm.values():
         f = f.join(t, on="symbol", how="left")
     f = (f.join(rev_prior, on="symbol", how="left").join(bal, on="symbol", how="left")
          .join(ratios, on="symbol", how="left").join(size, on="symbol", how="left")
-         .join(px_now, on="symbol", how="left").join(f_now, on="symbol", how="left")
+         .join(px_now, on="symbol", how="left")
          .join(_quarter_growth(v, as_of), on="symbol", how="left")
-         .join(_price_features(store.prices, as_of), on="symbol", how="left")
+         .join(P.price_features(rets, as_of, mkt), on="symbol", how="left")
          .join(_guided(store, v, as_of), on="symbol", how="left"))
     gp = pl.coalesce(pl.col("gross_profit_t"), pl.col("revenue_t") - pl.col("cost_of_revenue_t"))
-    f = f.with_columns((pl.col("close") * pl.col("f_now")).alias("price"), gp.alias("gp_t"),
+    f = f.with_columns(gp.alias("gp_t"),
                        roic_expr().alias("roic"), _ebit().alias("ebit"))
     mta = pl.col("mcap") + pl.col("total_liabilities")
     fcf = pl.col("operating_cash_flow_t") - pl.col("capex_t").abs()
@@ -454,7 +402,9 @@ def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
         pl.when(pl.col("mcap") > 0).then(pl.col("revenue_t") / pl.col("mcap")).alias("ps_yield"),
         pl.when(pl.col("mcap") > 0).then(fcf / pl.col("mcap")).alias("fcf_yield"),
         pl.when(pl.col("mcap") > 0).then(pl.col("net_income_t") / pl.col("mcap")).alias("earnings_yield"),
-        ((pl.col("mcap") >= 50e6) & (pl.col("price") >= 1.0)).fill_null(False).alias("in_universe"),
+        # Filings define the universe; the price floor applies only where a resellable price exists.
+        ((pl.col("total_assets") >= MIN_ASSETS) & (pl.col("price").is_null() | (pl.col("price") >= MIN_PRICE)))
+        .fill_null(False).alias("in_universe"),
         ((pl.col("mcap") >= 500e6) & (pl.col("price") >= 2.0)).fill_null(False).alias("in_value_universe"),
         lender.alias("is_lender"),
         pl.max_horizontal("revenue_t_end", "net_income_t_end").cast(pl.Utf8).alias("period_end"),

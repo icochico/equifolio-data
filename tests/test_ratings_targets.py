@@ -5,7 +5,7 @@ import pytest
 
 from src.transform.ratings import features as F
 from src.transform.ratings import targets as T
-from tests.test_ratings_features import quarters, store, weekly
+from tests.test_ratings_features import monthly, quarters, store
 
 Q = [date(2024, 3, 31) + timedelta(days=91 * i) for i in range(12)]
 
@@ -16,53 +16,73 @@ def test_growth_target_is_next_year_over_this_year():
     assert t["y_growth"] == pytest.approx(0.5)
 
 
+def _filing(sym, until):
+    """Quarterly revenue filed 40 days after each quarter end, Q1 2023 to `until`."""
+    ends, d = [], date(2023, 3, 31)
+    while d <= until:
+        ends.append(d)
+        d = (d + timedelta(days=95)).replace(day=1) - timedelta(days=1)
+        d = date(d.year, d.month, 28) if d.month == 2 else d
+    return quarters(sym, "revenue", [(e, 100.0) for e in ends])
+
+
+AS_OF = date(2024, 1, 31)
+
+
 def test_distress_on_an_80pct_collapse():
-    px = weekly("X", date(2024, 1, 1), 130, lambda i: 10.0 if i < 60 else 1.5)
-    t = T.distress_target(store([], px), date(2024, 1, 8), data_end=date(2026, 6, 1))
+    px = monthly("X", AS_OF, 30, lambda i: 10.0 if i < 10 else 1.5)
+    t = T.distress_target(store(_filing("X", date(2026, 6, 30)), px), AS_OF, data_end=date(2026, 9, 1))
     assert t["y_distress"][0] == 1
 
 
 def test_an_acquisition_at_a_premium_is_not_distress():
-    # Trading stops at 12 (above the 10 on the date): taken over, not failed.
-    px = weekly("X", date(2024, 1, 1), 40, lambda i: 10.0 if i < 30 else 12.0)
-    t = T.distress_target(store([], px), date(2024, 1, 8), data_end=date(2026, 6, 1))
+    # Filings and prices stop at 12, above the 10 on the date: taken over.
+    px = monthly("X", AS_OF, 9, lambda i: 10.0 if i < 6 else 12.0)
+    t = T.distress_target(store(_filing("X", date(2024, 6, 30)), px), AS_OF, data_end=date(2026, 9, 1))
     assert t["y_distress"][0] == 0
 
 
-def test_stopping_after_a_halving_is_distress():
-    px = weekly("X", date(2024, 1, 1), 40, lambda i: 10.0 if i < 30 else 4.0)
-    t = T.distress_target(store([], px), date(2024, 1, 8), data_end=date(2026, 6, 1))
+def test_stopping_filing_after_a_halving_is_distress():
+    px = monthly("X", AS_OF, 9, lambda i: 10.0 if i < 6 else 4.0)
+    t = T.distress_target(store(_filing("X", date(2024, 6, 30)), px), AS_OF, data_end=date(2026, 9, 1))
     assert t["y_distress"][0] == 1
 
 
+def test_a_company_that_stops_filing_with_no_price_is_not_called_distressed():
+    t = T.distress_target(store(_filing("X", date(2024, 6, 30)), monthly("X", AS_OF, 1, lambda i: 10.0)),
+                          AS_OF, data_end=date(2026, 9, 1))
+    assert t["y_distress"][0] == 0
+
+
+def _burner(sym):
+    return (quarters(sym, "operating_cash_flow", zip([date(2023, 3, 31), date(2023, 6, 30), date(2023, 9, 30),
+                                                      date(2023, 12, 31)], [-10] * 4))
+            + [(sym, "mv", "quarterly", date(2024, 9, 30), "share_count_growth", 40.0, date(2024, 9, 30))])
+
+
 def test_rescue_dilution_while_burning_cash_is_distress():
-    rows = (quarters("X", "operating_cash_flow", zip(Q[:4], [-10] * 4))
-            + [("X", "mv", "quarterly", Q[3], "share_count_growth", 40.0, Q[3])]
-            + [("X", "mv", "quarterly", Q[7], "share_count_growth", 40.0, Q[7])])
-    # The raise comes at a depressed price: the stock halves (not an 80% collapse).
-    px = weekly("X", date(2024, 1, 1), 180, lambda i: 10.0 if i < 80 else 4.0)
-    t = T.distress_target(store(rows, px), Q[3] + timedelta(days=50), data_end=date(2027, 6, 1))
+    rows = _burner("X") + _filing("X", date(2026, 6, 30))
+    px = monthly("X", date(2023, 12, 31), 32, lambda i: 10.0 if i < 12 else 4.0)
+    t = T.distress_target(store(rows, px), date(2024, 2, 29), data_end=date(2026, 9, 1))
     assert t["y_distress"][0] == 1
 
 
 def test_a_growth_company_raising_equity_is_not_distress():
-    rows = (quarters("X", "operating_cash_flow", zip(Q[:4], [-10] * 4))
-            + [("X", "mv", "quarterly", Q[7], "share_count_growth", 40.0, Q[7])])
-    px = weekly("X", date(2024, 1, 1), 180, lambda i: 10.0 + 0.1 * i)
-    t = T.distress_target(store(rows, px), Q[3] + timedelta(days=50), data_end=date(2027, 6, 1))
+    rows = _burner("X") + _filing("X", date(2026, 6, 30))
+    px = monthly("X", date(2023, 12, 31), 32, lambda i: 10.0 + 0.2 * i)
+    t = T.distress_target(store(rows, px), date(2024, 2, 29), data_end=date(2026, 9, 1))
     assert t["y_distress"][0] == 0
 
 
-def test_a_halving_that_still_trades_is_not_a_stop():
-    # Down 60% two years on, but still listed at the end of the data.
-    px = weekly("X", date(2024, 1, 1), 150, lambda i: 10.0 if i < 60 else 4.0)
-    t = T.distress_target(store([], px), date(2024, 1, 8), data_end=date(2026, 11, 1))
+def test_a_halving_that_still_trades_and_files_is_not_distress():
+    px = monthly("X", AS_OF, 32, lambda i: 10.0 if i < 12 else 4.0)
+    t = T.distress_target(store(_filing("X", date(2026, 6, 30)), px), AS_OF, data_end=date(2026, 9, 1))
     assert t["y_distress"][0] == 0
 
 
 def test_censored_windows_are_dropped():
-    px = weekly("X", date(2025, 1, 6), 60, lambda i: 10.0)
-    assert T.distress_target(store([], px), date(2025, 1, 13), data_end=date(2026, 3, 1)).is_empty()
+    px = monthly("X", date(2025, 1, 31), 14, lambda i: 10.0)
+    assert T.distress_target(store([], px), date(2025, 1, 31), data_end=date(2026, 3, 1)).is_empty()
 
 
 def test_quality_target_ranks_future_returns_on_capital():
@@ -85,15 +105,27 @@ def test_quality_target_ignores_periods_outside_the_window():
 
 
 def test_a_crash_that_recovers_is_not_distress():
-    # Down 85% at the trough, back to 60% of the start by the end of the window.
-    px = weekly("X", date(2024, 1, 1), 130, lambda i: 10.0 if i < 30 else 1.5 if i < 80 else 6.0)
-    t = T.distress_target(store([], px), date(2024, 1, 8), data_end=date(2026, 6, 1))
+    px = monthly("X", AS_OF, 30, lambda i: 10.0 if i < 6 else 1.5 if i < 14 else 6.0)
+    t = T.distress_target(store(_filing("X", date(2026, 6, 30)), px), AS_OF, data_end=date(2026, 9, 1))
     assert t["y_distress"][0] == 0
 
 
 def test_a_rescue_raise_that_restores_the_price_is_not_distress():
-    rows = (quarters("X", "operating_cash_flow", zip(Q[:4], [-10] * 4))
-            + [("X", "mv", "quarterly", Q[7], "share_count_growth", 40.0, Q[7])])
-    px = weekly("X", date(2024, 1, 1), 180, lambda i: 10.0 if i < 80 else 4.0 if i < 120 else 9.0)
-    t = T.distress_target(store(rows, px), Q[3] + timedelta(days=50), data_end=date(2027, 6, 1))
+    rows = _burner("X") + _filing("X", date(2026, 6, 30))
+    px = monthly("X", date(2023, 12, 31), 32, lambda i: 10.0 if i < 12 else 4.0 if i < 20 else 9.0)
+    t = T.distress_target(store(rows, px), date(2024, 2, 29), data_end=date(2026, 9, 1))
     assert t["y_distress"][0] == 0
+
+
+def test_a_split_is_not_a_collapse():
+    # 10:1 in month 8, recorded in corporate actions: the index does not fall.
+    px = monthly("X", AS_OF, 30, lambda i: 100.0 if i < 8 else 10.0)
+    t = T.distress_target(store(_filing("X", date(2026, 6, 30)), px, actions=[("X", date(2024, 9, 15), 10.0)]),
+                          AS_OF, data_end=date(2026, 9, 1))
+    assert t["y_distress"][0] == 0
+
+
+def test_three_year_return_against_the_universe_mean():
+    px = (monthly("X", AS_OF, 40, lambda i: 10.0 * 1.01 ** i) + monthly("Y", AS_OF, 40, lambda i: 10.0))
+    t = dict(T.excess_return(store([], px), AS_OF, 3, ["X", "Y"]).iter_rows())
+    assert t["X"] > 0 > t["Y"]

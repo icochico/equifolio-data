@@ -58,16 +58,6 @@ NON_REDISTRIBUTABLE: dict[str, dict[str, str]] = {
                   "licence",
         "attribution": "Derived from delayed vendor EOD data",
     },
-    # The Overview ratings that read prices: Financial Health (market-valued
-    # leverage, volatility, excess return) and the yield percentiles behind
-    # Valuation. Both are computed from `eod_bars`, so they inherit its terms.
-    # Growth and Business Quality are filings-only and stay redistributable.
-    "ratings_market": {
-        "license": "Vendor EOD terms (Yahoo Finance ToS)",
-        "reason": "Computed from scraped end-of-day bars, which may be displayed but not "
-                  "redistributed; a derived value carries its source's licence",
-        "attribution": "Derived from delayed vendor EOD data",
-    },
     "options_sentiment": {
         "license": "Cboe delayed-quote terms",
         "reason": "Put/call ratios and implied volatility aggregated from Cboe's "

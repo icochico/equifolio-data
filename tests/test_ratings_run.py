@@ -79,3 +79,21 @@ def test_the_coverage_check_is_relative_to_the_filers():
     # Review finding #7: a fixed 3,000 passed a full rewrite about 40% done.
     assert R.unsettled_reason(writers=0, recent_symbols=3500, filers=5000) is not None
     assert R.unsettled_reason(writers=0, recent_symbols=4600, filers=5000) is None
+
+
+def test_health_without_a_resellable_price_says_so():
+    f = feats([("X", "3571", 0.2, 0.1, True, True, False, "2026-06-30", None, None, None)]).with_columns(
+        pl.lit(None, dtype=pl.Float64).alias("price"))
+    rows = {(r[0], r[1]): r for r in R.rows_for(f, SPEC, date(2026, 10, 12))}
+    assert rows[("X", "health")][3] is None
+    assert rows[("X", "health")][6] == R.NOT_RATED_NO_PRICE
+
+
+def test_an_insurers_growth_carries_the_revenue_caveat():
+    # LMND: revenue +65% guided against premium +32% — an insurer's revenue moves
+    # with how much it cedes to reinsurers.
+    f = feats([("LMND", "6331", 0.2, 0.1, True, True, True, "2026-06-30", 0.1, 0.05, 0.04),
+               ("X", "3571", 0.2, 0.1, True, True, False, "2026-06-30", 0.1, 0.05, 0.04)])
+    rows = {(r[0], r[1]): r for r in R.rows_for(f, SPEC, date(2026, 10, 12))}
+    keys = lambda s: [x["key"] for x in json.loads(rows[(s, "growth")][7])]  # noqa: E731
+    assert R.INSURER_NOTE in keys("LMND") and R.INSURER_NOTE not in keys("X")

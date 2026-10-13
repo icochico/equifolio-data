@@ -1193,10 +1193,6 @@ def etf_exposure(symbol: str, limit: int = Query(50, le=500),
                       for ft, fn, sh, v, p, pe, rank, n, na in rows]}
 
 
-#: Ratings computed from vendor prices: served to internal keys only.
-_MARKET_RATINGS = {"health", "valuation_inputs"}
-
-
 @router.get("/ratings/{symbol}", response_model=models.RatingsResponse)
 def ratings(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     """The Overview ratings: Growth Potential, Business Quality and Financial
@@ -1204,20 +1200,19 @@ def ratings(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends
     (transform/ratings, metrics/config/ratings.yaml), with the inputs behind
     it ranked by their impact. `valuation_inputs` carries sector-relative
     yield percentiles for a caller that combines them with its own price.
-    Health and the yields are computed from vendor prices and are withheld
-    from plans that may not receive them.
+    Every input is a filing or a resellable price (IEX, SEC fails-to-deliver,
+    13F marks; spec §12), so every plan may receive them, with the credit
+    IEX's terms ask for in `attribution`.
     """
+    from src.transform.ratings.prices import ATTRIBUTION
+
     sym = symbol.strip().upper()
     sql, params = queries.ratings(sym)
     out = {}
     for rating, as_of, score, pred, ver, reason, factors in _rows(client, sql, params):
-        if rating in _MARKET_RATINGS and not licensing.servable_dataset(plan, "ratings_market"):
-            out[rating] = {"as_of": str(as_of), "model_version": ver,
-                           "not_rated_reason": licensing.dataset_refusal("ratings_market"), "factors": []}
-            continue
         out[rating] = {"as_of": str(as_of), "score": score, "prediction": pred, "model_version": ver,
                        "not_rated_reason": reason, "factors": json.loads(factors or "[]")}
-    return {"symbol": sym, "ratings": out}
+    return {"symbol": sym, "ratings": out, "attribution": ATTRIBUTION}
 
 
 @router.get("/price-marks/{symbol}", response_model=models.PriceMarksResponse)

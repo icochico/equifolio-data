@@ -164,7 +164,7 @@ def build(out: str):
     os.makedirs(out, exist_ok=True)
     ch = _ch_client()
     store = F.load_store(ch, START - timedelta(days=5 * 365))
-    data_end = store.prices["wk"].max()
+    data_end = store.monthly["mo"].max()
     frames = []
     for d in quarter_ends(START, data_end - timedelta(days=30)):
         f = F.features_at(store, d, ratio_lag_days=F.RATIO_LAG_DAYS)
@@ -186,7 +186,7 @@ def relabel(out: str):
     path = os.path.join(out, "panel.parquet")
     panel = pl.read_parquet(path)
     store = F.load_store(_ch_client(), START - timedelta(days=5 * 365))
-    data_end = store.prices["wk"].max()
+    data_end = store.monthly["mo"].max()
     labels = pl.concat([T.distress_target(store, d, data_end).with_columns(pl.lit(d).alias("date"))
                         for d in sorted(set(panel["date"].to_list()))], how="vertical_relaxed")
     panel = panel.drop("y_distress").join(labels, on=["date", "symbol"], how="left")
@@ -220,6 +220,12 @@ def _fit_one(name: str, rating: dict, X: np.ndarray, y: np.ndarray, Xv=None, yv=
         if best is None or m > best[0]:
             best = (m, b0, b, lam)
     return best[1], best[2], best[3]
+
+
+def scale_anchors(relative: list, base_rate: float) -> list:
+    """Probability anchors from anchors stated as multiples of the base rate,
+    so a change in the label's frequency does not tilt every band."""
+    return [[round(x * base_rate, 6), s] for x, s in relative]
 
 
 def _signs(rating: dict) -> list[int]:
@@ -284,7 +290,7 @@ def _fit_model(name: str, rating: dict, fit_part: pl.DataFrame, val_part: pl.Dat
         b0, b, lam = one(fit_part, val_part, all_part)
         return _install(rating, b0, b, centers, scales), [lam]
     installed, lams = _install(rating, 0.0, [0.0] * len(rating["inputs"]), centers, scales), []
-    keyed = lambda df: df.with_columns(pl.Series("_tier", M.tier_index(rating, df["mcap"].to_list()), dtype=pl.Int32))  # noqa: E731
+    keyed = lambda df: df.with_columns(pl.Series("_tier", M.tier_index(rating, df[M.TIER_COL].to_list()), dtype=pl.Int32))  # noqa: E731
     fp, vp, ap = keyed(fit_part), keyed(val_part), keyed(all_part)
     for k, t in enumerate(installed["tiers"]):
         sel = lambda df: df.filter(pl.col("_tier") == k)  # noqa: E731
@@ -301,7 +307,18 @@ def fit(out: str):
     report, fitted, oos_all = {}, copy.deepcopy(spec), []
     for name, rating in spec["ratings"].items():
         ycol, horizon, first = TARGET[name]
+        if rating.get("anchors_relative"):
+            # The base rate of the population this rating is fitted on and rates.
+            labelled = panel.filter(pl.col("in_universe") & pl.col(ycol).is_not_null()
+                                    & ~(pl.col("is_lender") if rating["exclude_lenders"] else pl.lit(False)))
+            if name == "health":
+                labelled = labelled.filter(pl.col("price").is_not_null())
+            base = float(labelled[ycol].mean())
+            rating = dict(rating, anchors=scale_anchors(rating["anchors_relative"], base))
+            report.setdefault(name, {})["anchors_base_rate"] = round(base, 4)
         sub = panel.filter(pl.col("in_universe") & ~(pl.col("is_lender") if rating["exclude_lenders"] else pl.lit(False)))
+        if name == "health":  # rated only where a resellable price is on file (run.py), so fitted there too
+            sub = sub.filter(pl.col("price").is_not_null())
         keep = sub.select("date", "symbol", pl.col(ycol).alias("y"), "y_ret3",
                           *[pl.col(b).alias(f"base_{b}") for b, _ in BASELINES[name]])
         prep = _design(sub, rating).join(keep, on=["date", "symbol"], how="left")
@@ -323,7 +340,7 @@ def fit(out: str):
                            .with_columns(s["prediction"].alias("pred"), s["score"].alias("score"),
                                          pl.lit(year).alias("year")))
         o = pl.concat(oos) if oos else pl.DataFrame()
-        report[name] = _evaluate(name, o)
+        report[name] = {**report.get(name, {}), **_evaluate(name, o)}
         report[name]["lambda_last"] = lambda_last
         # final fit on everything labelled; lambda chosen with the latest labelled year held out
         rows = prep["y"].is_not_null()
@@ -355,8 +372,9 @@ def fit(out: str):
 def _bands(o: pl.DataFrame, col: str):
     o = o.drop_nulls(["score", col]).with_columns(
         pl.col("score").map_elements(M.label_for, return_dtype=pl.Utf8).alias("label"))
-    return {r["label"]: {"n": r["n"], "mean": round(r["m"], 4)} for r in
-            o.group_by("label").agg(pl.len().alias("n"), pl.col(col).mean().alias("m")).iter_rows(named=True)}
+    return {r["label"]: {"n": r["n"], "mean": round(r["m"], 4), "median": round(r["md"], 4)} for r in
+            o.group_by("label").agg(pl.len().alias("n"), pl.col(col).mean().alias("m"),
+                                    pl.col(col).median().alias("md")).iter_rows(named=True)}
 
 
 def _evaluate(name: str, o: pl.DataFrame) -> dict:
@@ -391,7 +409,11 @@ def _evaluate(name: str, o: pl.DataFrame) -> dict:
             rep["bands_ret3"] = r
             spread = (r.get("excellent", {}).get("mean", 0) or 0) - (r.get("very_poor", {}).get("mean", 0) or 0)
             rep["ret3_spread_top_bottom"] = round(spread, 4)
-            beats = beats and spread >= 0
+            # Judged on medians (user decision, 2026-10-13): a handful of 10x
+            # rallies among weak businesses (2023's AI and space names) decide a mean.
+            med = (r.get("excellent", {}).get("median", 0) or 0) - (r.get("very_poor", {}).get("median", 0) or 0)
+            rep["ret3_median_spread_top_bottom"] = round(med, 4)
+            beats = beats and med >= 0
         rep["gate"] = "PASS" if beats else "FAIL"
     return rep
 

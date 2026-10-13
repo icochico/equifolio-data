@@ -166,9 +166,9 @@ def table_inventory(client) -> list[dict]:
 
 
 #: Tables written by a transform rather than a loader, keyed to the dataset whose
-#: licence they carry. `ratings` mixes filings-only rows (growth, quality) with
-#: price-derived ones (health, valuation_inputs); the table reports the stricter.
-DERIVED_TABLE_DATASET = {"ratings": "ratings_market"}
+#: licence they carry. (`ratings` has none: built on resellable prices only,
+#: spec §12.)
+DERIVED_TABLE_DATASET: dict[str, str] = {}
 
 
 def _licence_for(table: str) -> dict | None:

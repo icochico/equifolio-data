@@ -5,20 +5,23 @@ they were filed. The inputs (features.py) are the point-in-time half.
 
 Distress has no filed label: `eightk_events` starts in 2025. A company is
 distressed within 24 months of a date when any of these holds:
-- it loses 80% of its value and stays there (its close at the end of the
-  window, or its last, is <= 0.2x the close on the date): a crash that
-  recovers is volatility, not distress;
-- it stops trading inside the window (its last bar ever is in the window and
-  more than 90 days before the data ends) at a close below half its close on
-  the date, whereas a takeover usually closes at a premium;
+- it loses 80% of its value and stays there (still priced near the end of
+  the window at <= 0.2x its price on the date): a crash that recovers is
+  volatility, not distress;
+- it stops filing (it was filing around the date, and its last 10-Q or 10-K
+  is at least 270 days before the window ends) with its last price below
+  half its price on the date, whereas a takeover usually closes at a premium.
+  A company that stops filing with no price on file is not called either way;
 - it is burning cash (TTM operating cash flow < 0 on the date), raises its
   share count by more than 25% in a year, and ends the window below half its
   price: a rescue raise. Without the fall, burning cash and issuing equity is
   how growth companies are financed (Snowflake, Unity);
 - it is burning cash, its equity turns negative, and it ends below half.
 
-The first fit's label counted any 80% trough and any halving; at 15-27% a year
-it was a crash label, and the model learned that leverage lowers the risk.
+Prices are the resellable monthly series (prices.py), as a split-free index;
+no vendor price is read (spec §12). The first fit's label counted any 80%
+trough and any halving; at 15-27% a year it was a crash label, and the model
+learned that leverage lowers the risk.
 """
 from __future__ import annotations
 
@@ -74,29 +77,52 @@ def quality_target(store: Store, as_of: date, universe_syms: list[str]) -> pl.Da
     return j.select("symbol", pl.mean_horizontal("roic_pct", "gpa_pct").alias("y_quality")).drop_nulls()
 
 
+def _index(store: Store) -> pl.DataFrame:
+    """A split-free price index per symbol and month, from the resellable series."""
+    rets, _ = store.returns()
+    return (rets.sort("symbol", "mo")
+            .with_columns(pl.col("ret").fill_null(0.0).cum_sum().over("symbol").exp().alias("idx"))
+            .select("symbol", "mo", "idx"))
+
+
+def _idx_at(ix: pl.DataFrame, d: date, name: str, max_age: int | None = 45) -> pl.DataFrame:
+    w = ix.filter(pl.col("mo") <= d)
+    if max_age is not None:
+        w = w.filter(pl.col("mo") > d - timedelta(days=max_age))
+    return w.sort("mo").group_by("symbol").agg(pl.col("idx").last().alias(name), pl.col("mo").last().alias(f"{name}_mo"))
+
+
+#: A company has stopped filing when its last filing is this many days before the window ends.
+STOP_DAYS = 270
+
+
 def distress_target(store: Store, as_of: date, data_end: date) -> pl.DataFrame:
     end = as_of + timedelta(days=DISTRESS_DAYS)
     if end > data_end:
         return pl.DataFrame(schema={"symbol": pl.Utf8, "y_distress": pl.Int8})
-    p = store.prices
-    p0 = (p.filter((pl.col("wk") <= as_of) & (pl.col("wk") > as_of - timedelta(days=10)))
-          .sort("wk").group_by("symbol").agg(pl.col("adj").last().alias("p0")))
-    fwd = (p.filter((pl.col("wk") > as_of) & (pl.col("wk") <= end)).sort("wk").group_by("symbol")
-           .agg(pl.col("adj").min().alias("pmin"), pl.col("adj").last().alias("plast")))
-    last_ever = p.group_by("symbol").agg(pl.col("wk").max().alias("wlast"))
-    j = p0.join(fwd, on="symbol", how="left").join(last_ever, on="symbol", how="left")
-    stopped = (pl.col("wlast") <= end) & ((pl.lit(data_end) - pl.col("wlast")).dt.total_days() > 90)
-    collapse = pl.col("plast") <= 0.2 * pl.col("p0")
-    failed_stop = stopped & (pl.coalesce(pl.col("plast"), pl.lit(0.0)) < 0.5 * pl.col("p0"))
+    ix = _index(store)
+    j = (_idx_at(ix, as_of, "p0").join(_idx_at(ix, end, "plast", max_age=None), on="symbol", how="left"))
+    fs = store.facts.filter(pl.col("source") == "fs")
+    last_filed = fs.group_by("symbol").agg(pl.col("known").max().alias("last_filed"))
+    j = j.join(last_filed, on="symbol", how="left")
+    # Still priced near the end of the window, or not.
+    priced = (pl.lit(end) - pl.col("plast_mo")).dt.total_days() <= 62
+    # Filing around the date, then silent from at least STOP_DAYS before the window ends:
+    # a failure or a takeover, told apart by the last price.
+    stopped = ((pl.col("last_filed") > pl.lit(as_of) - pl.duration(days=200))
+               & (pl.col("last_filed") <= pl.lit(end) - pl.duration(days=STOP_DAYS))
+               & ((pl.lit(data_end) - pl.col("last_filed")).dt.total_days() > STOP_DAYS))
+    collapse = priced & (pl.col("plast") <= 0.2 * pl.col("p0"))
+    failed_stop = stopped & (pl.col("plast") < 0.5 * pl.col("p0"))
     v = store.facts
     burn = _ttm(v.filter(pl.col("dt") <= as_of), "operating_cash_flow", as_of, "ocf").filter(pl.col("ocf") < 0)
     later = v.filter((pl.col("dt") > as_of) & (pl.col("dt") <= end))
     dil = later.filter((pl.col("metric") == "share_count_growth") & (pl.col("value") > 25)).select("symbol").unique()
-    eq0 = _latest(v.filter(pl.col("source") == "fs"), ["stockholders_equity"], as_of)
+    eq0 = _latest(fs, ["stockholders_equity"], as_of)
     neg = later.filter((pl.col("metric") == "stockholders_equity") & (pl.col("value") < 0)).select("symbol").unique()
     eq_flip = eq0.filter(pl.col("stockholders_equity") > 0).join(neg, on="symbol").select("symbol")
     rescue = pl.concat([dil, eq_flip]).unique().join(burn.select("symbol"), on="symbol")
-    halved = pl.col("plast") <= 0.5 * pl.col("p0")
+    halved = priced & (pl.col("plast") <= 0.5 * pl.col("p0"))
     out = j.with_columns((collapse.fill_null(False) | failed_stop.fill_null(False)
                           | (pl.col("symbol").is_in(rescue["symbol"].implode()) & halved).fill_null(False))
                          .cast(pl.Int8).alias("y_distress"))
@@ -105,10 +131,9 @@ def distress_target(store: Store, as_of: date, data_end: date) -> pl.DataFrame:
 
 def excess_return(store: Store, as_of: date, years: int, universe_syms: list[str]) -> pl.DataFrame:
     end = as_of + timedelta(days=365 * years)
-    p = store.prices.filter(pl.col("symbol").is_in(universe_syms))
-    at = lambda d, n: (p.filter((pl.col("wk") <= d) & (pl.col("wk") > d - timedelta(days=10)))  # noqa: E731
-                       .sort("wk").group_by("symbol").agg(pl.col("adj").last().alias(n)))
-    j = at(as_of, "a").join(at(end, "b"), on="symbol").with_columns((pl.col("b") / pl.col("a") - 1).alias("r"))
+    ix = _index(store).filter(pl.col("symbol").is_in(universe_syms))
+    j = _idx_at(ix, as_of, "a").join(_idx_at(ix, end, "b"), on="symbol").with_columns(
+        (pl.col("b") / pl.col("a") - 1).alias("r"))
     if j.is_empty():
         return pl.DataFrame(schema={"symbol": pl.Utf8, "y_ret": pl.Float64})
     lo, hi = j["r"].quantile(0.01), j["r"].quantile(0.99)

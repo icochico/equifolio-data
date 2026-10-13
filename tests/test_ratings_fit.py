@@ -116,7 +116,7 @@ def test_fit_model_gives_each_size_tier_its_own_slope():
     mcap = np.where(np.arange(n) % 2 == 0, 5e8, 5e10)
     y = np.where(mcap < 1e9, 0.1 * x, 0.6 * x) + rng.normal(scale=0.01, size=n)
     dates = [date(2018, 6, 30) if i < n // 2 else date(2019, 6, 30) for i in range(n)]
-    prep = pl.DataFrame({"date": dates, "symbol": [f"S{i}" for i in range(n)], "a": x, "mcap": mcap, "y": y})
+    prep = pl.DataFrame({"date": dates, "symbol": [f"S{i}" for i in range(n)], "a": x, "_tier_by": mcap, "y": y})
     rating = {"link": "identity", "inputs": [{"key": "a"}],
               "tiers": [{"name": "small", "max_mcap": 1e9}, {"name": "large", "max_mcap": None}]}
     fit_part, val_part = prep.filter(pl.col("date").dt.year() == 2018), prep.filter(pl.col("date").dt.year() == 2019)
@@ -131,8 +131,32 @@ def test_fit_model_without_tiers_installs_flat_coefficients():
     rng = np.random.default_rng(7)
     x = rng.normal(size=1000)
     prep = pl.DataFrame({"date": [date(2018, 6, 30)] * 500 + [date(2019, 6, 30)] * 500,
-                         "symbol": [f"S{i}" for i in range(1000)], "a": x, "mcap": [1e9] * 1000,
+                         "symbol": [f"S{i}" for i in range(1000)], "a": x, "_tier_by": [1e9] * 1000,
                          "y": 0.3 * x + rng.normal(scale=0.01, size=1000)})
     rating = {"link": "identity", "inputs": [{"key": "a"}]}
     installed, _ = RF._fit_model("growth", rating, prep.head(500), prep.tail(500), prep, {"a": 0.0}, {"a": 1.0})
     assert "tiers" not in installed and installed["inputs"][0]["coef"] == pytest.approx(0.3, abs=0.02)
+
+
+def test_the_quality_return_check_is_judged_on_medians():
+    # A few 10x rallies (2023's AI and space names) decide a mean; the median
+    # company in each band does not move with them.
+    import polars as pl
+    n = 400
+    score = [90.0] * n + [10.0] * n
+    ret = [0.0] * n + [-0.4] * (n - 10) + [20.0] * 10
+    o = pl.DataFrame({"date": [date(2022, 6, 30)] * (2 * n), "symbol": [f"S{i}" for i in range(2 * n)],
+                      "y": [0.7] * n + [0.3] * n, "y_ret3": ret, "base_profitability_score": [50.0] * (2 * n),
+                      "pred": [0.7] * n + [0.3] * n, "score": score, "year": [2022] * (2 * n)})
+    rep = RF._evaluate("quality", o)
+    assert rep["ret3_median_spread_top_bottom"] == pytest.approx(0.4)
+    assert rep["ret3_spread_top_bottom"] < 0          # the mean says the opposite
+
+
+def test_health_thresholds_follow_the_base_rate():
+    # Set for a 12.2% distress rate; the resellable label gives 5.8%, which put
+    # 55% of companies in Excellent. Bands keep their risk relative to the average.
+    rel = [[0.0822, 100], [0.2467, 80], [0.5757, 60], [1.2336, 40], [2.4671, 20], [4.9342, 0]]
+    got = RF.scale_anchors(rel, 0.058)
+    assert got[1] == [pytest.approx(0.2467 * 0.058, rel=1e-4), 80]
+    assert [a[1] for a in got] == [100, 80, 60, 40, 20, 0]
