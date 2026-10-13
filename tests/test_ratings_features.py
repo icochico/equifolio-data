@@ -421,3 +421,13 @@ def test_a_life_insurers_benefits_are_not_a_loss_ratio():
             + quarters("X", "claims_incurred_net", zip(Q[2:], [88.0] * 4)))
     f = F.features_at(store(rows, sic={"X": "6311"}), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
     assert f["loss_ratio"] is None and f["loss_ratio_change"] is None
+
+
+def test_a_loss_ratio_never_divides_a_years_claims_by_another_twelve_months():
+    # LMND files claims only annually ($347M, FY25) and premiums quarterly: claims
+    # over TTM premiums read 44%; on the same fiscal year it is 66%.
+    rows = (quarters("X", "premiums_earned_net", zip(Q[2:], [190.0, 200.0, 210.0, 220.0]))
+            + [("X", "fs", "annual", date(2025, 12, 31), "premiums_earned_net", 526.0, date(2026, 2, 25)),
+               ("X", "fs", "annual", date(2025, 12, 31), "claims_incurred_net", 347.0, date(2026, 2, 25))])
+    f = F.features_at(store(rows, sic={"X": "6331"}), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert f["loss_ratio"] == pytest.approx(347.0 / 526.0)

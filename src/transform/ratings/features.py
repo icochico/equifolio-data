@@ -335,11 +335,26 @@ def _splits_between(store: Store, keys: pl.DataFrame) -> pl.DataFrame:
     return keys.select("symbol").join(hit, on="symbol", how="left").with_columns(pl.col("s").fill_null(1.0))
 
 
+def _annual_pair(v: pl.DataFrame, cutoff: date, a: str, b: str, na: str, nb: str) -> pl.DataFrame:
+    """Two annual figures of the same, latest fiscal year both are filed for."""
+    ann = v.filter((pl.col("period_type") == "annual") & pl.col("metric").is_in([a, b])
+                   & (pl.col("dt") <= cutoff) & (pl.col("dt") > cutoff - timedelta(days=STALE_DAYS)))
+    if ann.is_empty():
+        return pl.DataFrame(schema={"symbol": pl.Utf8, na: pl.Float64, nb: pl.Float64})
+    w = ann.pivot(on="metric", index=["symbol", "dt"], values="value", aggregate_function="last")
+    for m in (a, b):
+        if m not in w.columns:
+            w = w.with_columns(pl.lit(None, dtype=pl.Float64).alias(m))
+    return (w.drop_nulls([a, b]).sort("dt").group_by("symbol")
+            .agg(pl.col(a).last().alias(na), pl.col(b).last().alias(nb)))
+
+
 def _insurer_exprs() -> list[pl.Expr]:
     """An insurer's own measures. Its revenue is net of reinsurance and moves with
     it, so growth is read from premiums: gross written where filed, else net
     earned (Lemonade, 2026: revenue +65%, gross earned premium +32%)."""
     eq = pl.col("stockholders_equity")
+    same = pl.col("claims_incurred_net_t_end") == pl.col("premiums_earned_net_t_end")
     gross = pl.when(pl.col("premiums_written_gross_p") > 0).then(
         pl.col("premiums_written_gross_t") / pl.col("premiums_written_gross_p") - 1)
     net = pl.when(pl.col("premiums_earned_net_p") > 0).then(
@@ -348,13 +363,17 @@ def _insurer_exprs() -> list[pl.Expr]:
               + pl.col("investments").fill_null(0))
     return [
         pl.coalesce(gross, net).alias("premium_growth"),
-        pl.when(pl.col("premiums_earned_net_t") > 0)
-        .then(pl.col("claims_incurred_net_t") / pl.col("premiums_earned_net_t")).alias("loss_ratio"),
+        # Claims and premiums of the same period: TTM when both end together, else the
+        # latest fiscal year both filed (LMND files claims only annually: a year's
+        # claims over another twelve months of premiums read 44% for 66%).
+        pl.when(same & (pl.col("premiums_earned_net_t") > 0))
+        .then(pl.col("claims_incurred_net_t") / pl.col("premiums_earned_net_t"))
+        .when(pl.col("_pa") > 0).then(pl.col("_ca") / pl.col("_pa")).alias("loss_ratio"),
         pl.when(eq > 0).then(pl.coalesce("premiums_written_net_t", "premiums_earned_net_t") / eq).alias("premium_leverage"),
         pl.when(eq > 0).then(pl.col("claims_reserves") / eq).alias("reserves_to_equity"),
         pl.when(pl.col("claims_reserves") > 0).then(liquid / pl.col("claims_reserves")).alias("liquidity_to_reserves"),
         pl.when(eq > 0).then(pl.col("net_income_t") / eq).alias("roe"),
-        pl.when((pl.col("premiums_earned_net_t") > 0) & (pl.col("premiums_earned_net_p") > 0))
+        pl.when(same & (pl.col("premiums_earned_net_t") > 0) & (pl.col("premiums_earned_net_p") > 0))
         .then(pl.col("claims_incurred_net_t") / pl.col("premiums_earned_net_t")
               - pl.col("claims_incurred_net_p") / pl.col("premiums_earned_net_p")).alias("loss_ratio_change"),
     ]
@@ -393,6 +412,7 @@ def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
         f = f.join(t, on="symbol", how="left")
     for t in prem_prior.values():
         f = f.join(t, on="symbol", how="left")
+    f = f.join(_annual_pair(v, as_of, "claims_incurred_net", "premiums_earned_net", "_ca", "_pa"), on="symbol", how="left")
     f = (f.join(rev_prior, on="symbol", how="left").join(bal, on="symbol", how="left")
          .join(ratios, on="symbol", how="left").join(size, on="symbol", how="left")
          .join(px_now, on="symbol", how="left")
@@ -468,4 +488,4 @@ def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
         pl.when(ins).then(None).otherwise(pl.col("guided_growth")).alias("guided_growth"),
     ).with_columns(
         pl.when(ins).then(pl.col("rev_growth_q") - pl.col("rev_growth_ttm")).otherwise(pl.col("rev_accel")).alias("rev_accel"))
-    return out.drop("_big", "_pq_gross", "_pq_net")
+    return out.drop("_big", "_pq_gross", "_pq_net", "_ca", "_pa")

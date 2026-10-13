@@ -1034,3 +1034,10 @@ def test_an_insurers_premiums_claims_and_investments_are_standardised():
 def test_gross_written_premium_falls_back_to_direct_premium():
     row = _std_field(_cf(DirectPremiumsWritten=900_000_000), "premiums_written_gross")
     assert row is not None and row["value"] == 900_000_000
+
+
+def test_claims_incurred_read_the_reserve_rollforward_line_too():
+    # Hippo and Root tag their incurred losses only in the reserve roll-forward.
+    row = _std_field(_cf(LiabilityForUnpaidClaimsAndClaimsAdjustmentExpenseIncurredClaims1=420_000_000),
+                     "claims_incurred_net")
+    assert row is not None and row["value"] == 420_000_000
