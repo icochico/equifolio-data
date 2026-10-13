@@ -308,7 +308,11 @@ def fit(out: str):
     for name, rating in spec["ratings"].items():
         ycol, horizon, first = TARGET[name]
         if rating.get("anchors_relative"):
-            labelled = panel.filter(pl.col("in_universe") & pl.col(ycol).is_not_null())
+            # The base rate of the population this rating is fitted on and rates.
+            labelled = panel.filter(pl.col("in_universe") & pl.col(ycol).is_not_null()
+                                    & ~(pl.col("is_lender") if rating["exclude_lenders"] else pl.lit(False)))
+            if name == "health":
+                labelled = labelled.filter(pl.col("price").is_not_null())
             base = float(labelled[ycol].mean())
             rating = dict(rating, anchors=scale_anchors(rating["anchors_relative"], base))
             report.setdefault(name, {})["anchors_base_rate"] = round(base, 4)
