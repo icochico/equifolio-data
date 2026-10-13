@@ -118,3 +118,27 @@ def test_holders_ignores_a_quarter_that_is_still_filling_up():
     assert "filers >= (SELECT max(filers) FROM q) / 2" in sql
     assert "period_end = (SELECT * FROM reported)" in sql
     assert "period_end = (SELECT max(period_end)" not in sql
+
+
+# --- holder changes ---------------------------------------------------------
+
+def test_holder_changes_use_the_holders_quarter_and_the_newest_filing():
+    from src.api import queries
+
+    sql, params = queries.holder_changes("flnc", "up", 3)
+    assert params == {"symbol": "FLNC", "lim": 3}
+    assert "filers >= (SELECT max(filers) FROM q) / 2" in sql, "the same settled quarter as holders"
+    assert "argMax(shares, filed)" in sql, "a 13F/A replaces what it amends"
+    assert "ORDER BY shares_now - shares_prior DESC" in sql
+    assert "ORDER BY shares_now - shares_prior ASC" in queries.holder_changes("FLNC", "down")[0]
+
+
+def test_holder_changes_compare_only_filers_that_reported_both_quarters():
+    """Norges Bank files for June and December only: against March its 190M
+    Apple shares read as a new position, and in March they would read as a
+    sale. A filer whose newest report has not arrived would read as an exit."""
+    from src.api import queries
+
+    sql, _ = queries.holder_changes("AAPL")
+    assert "HAVING uniqExact(period_end) = 2" in sql
+    assert "holder_cik IN (SELECT holder_cik FROM filed_both)" in sql

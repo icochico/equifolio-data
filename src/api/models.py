@@ -150,6 +150,25 @@ class HoldersResponse(BaseModel):
     holders: list[Holder]
 
 
+class HolderChange(BaseModel):
+    name: str
+    cik: int | None = None
+    shares: float
+    shares_prior: float
+    change: float
+    new_position: bool
+    exited: bool
+
+
+class HolderChangesResponse(BaseModel):
+    symbol: str
+    period: str | None = None
+    prior_period: str | None = None
+    source: str
+    buyers: list[HolderChange]
+    sellers: list[HolderChange]
+
+
 class EodBar(BaseModel):
     dt: str
     open: float | None = None

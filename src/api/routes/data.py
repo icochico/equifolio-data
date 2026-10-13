@@ -521,6 +521,27 @@ def holders(symbol: str, limit: int = Query(25, le=100),
             "holders": [{"name": n, "cik": c, "shares": s, "value": v} for n, c, s, v in rows]}
 
 
+@router.get("/holder-changes/{symbol}", response_model=models.HolderChangesResponse)
+def holder_changes(symbol: str, limit: int = Query(3, ge=1, le=25),
+                   plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Who moved the institutional flow: the filers that added or cut the most
+    shares between the settled quarter and the one before (Form 13F)."""
+    out: dict = {"symbol": symbol.upper(), "period": None, "prior_period": None,
+                 "source": "SEC EDGAR Form 13F", "buyers": [], "sellers": []}
+    for side, direction in (("buyers", "up"), ("sellers", "down")):
+        for name, cik, now, before, held, held_prior, period, prior in _rows(
+                client, *queries.holder_changes(symbol, direction, limit)):
+            change = float(now) - float(before)
+            if (change > 0) != (side == "buyers"):
+                continue  # fewer movers than the limit: the other side's rows
+            out["period"], out["prior_period"] = str(period), str(prior)
+            out[side].append({"name": name, "cik": int(cik) if cik else None,
+                              "shares": float(now), "shares_prior": float(before),
+                              "change": change, "new_position": bool(held) and not held_prior,
+                              "exited": not held and bool(held_prior)})
+    return out
+
+
 @router.get("/eod/{symbol}", response_model=models.EodResponse)
 def eod(symbol: str, frm: str = Query(..., alias="from"), to: str = Query(...),
         sources: list[str] | None = Query(None),

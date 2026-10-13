@@ -355,6 +355,59 @@ def holders(symbol: str, limit: int = 25) -> tuple[str, dict]:
     return sql, {"symbol": symbol.upper(), "lim": limit}
 
 
+def holder_changes(symbol: str, direction: str = "up", limit: int = 3) -> tuple[str, dict]:
+    """The institutions that added (`up`) or cut (`down`) the most shares
+    between a company's settled quarter and the one before it.
+
+    The quarter is chosen as `holders` chooses it, so the names agree with the
+    holder list and with `institutional_net_flow`, which sums the same rows.
+    Each filer's newest filing for a quarter wins (a 13F/A replaces what it
+    amends), and a filer is one CIK however it spells itself.
+
+    Only filers that reported a 13F for both quarters are compared. Some file
+    every other quarter (Norges Bank files for June and December), so against
+    a quarter it skipped its 190M Apple shares read as a new position, and in
+    the quarter it skips they would read as a sale. A filer whose report for
+    the newest quarter has not arrived yet is likewise left out, rather than
+    named as having sold everything.
+    """
+    order = "DESC" if direction == "up" else "ASC"
+    sql = (
+        "WITH q AS ("
+        "    SELECT period_end, count(DISTINCT holder_cik) AS filers "
+        "    FROM institutional_holdings WHERE symbol = {symbol:String} "
+        "    GROUP BY period_end ORDER BY period_end DESC LIMIT 8"
+        "), reported AS ("
+        "    SELECT max(period_end) FROM q "
+        "    WHERE filers >= (SELECT max(filers) FROM q) / 2"
+        "), prior AS ("
+        "    SELECT max(period_end) FROM q WHERE period_end < (SELECT * FROM reported)"
+        "), filed_both AS ("
+        "    SELECT holder_cik FROM institutional_holdings "
+        "    WHERE period_end IN ((SELECT * FROM reported), (SELECT * FROM prior)) "
+        "    GROUP BY holder_cik HAVING uniqExact(period_end) = 2"
+        "), pos AS ("
+        "    SELECT holder_cik, period_end, argMax(holder_name, filed) AS nm, "
+        "           argMax(shares, filed) AS sh "
+        "    FROM institutional_holdings "
+        "    WHERE symbol = {symbol:String} "
+        "    AND period_end IN ((SELECT * FROM reported), (SELECT * FROM prior)) "
+        "    AND holder_cik IN (SELECT holder_cik FROM filed_both) "
+        "    GROUP BY holder_cik, period_end"
+        ") "
+        "SELECT argMax(nm, period_end) AS name, holder_cik, "
+        "       sumIf(sh, period_end = (SELECT * FROM reported)) AS shares_now, "
+        "       sumIf(sh, period_end = (SELECT * FROM prior)) AS shares_prior, "
+        "       countIf(period_end = (SELECT * FROM reported)) > 0 AS held_now, "
+        "       countIf(period_end = (SELECT * FROM prior)) > 0 AS held_prior, "
+        "       (SELECT * FROM reported) AS period, (SELECT * FROM prior) AS prior_period "
+        "FROM pos GROUP BY holder_cik "
+        "HAVING shares_now != shares_prior "
+        f"ORDER BY shares_now - shares_prior {order} LIMIT {{lim:UInt32}}"
+    )
+    return sql, {"symbol": symbol.upper(), "lim": limit}
+
+
 def sentiment_components(symbol: str, days: int = 400) -> tuple[str, dict]:
     """Every per-stock sentiment input we hold, on one timeline.
 
