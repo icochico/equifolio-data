@@ -82,3 +82,18 @@ def test_quality_target_ignores_periods_outside_the_window():
     rows = [("A", "fs", "annual", date(2024, 12, 31), "operating_income", 50.0, date(2025, 2, 1)),
             ("A", "fs", "annual", date(2024, 12, 31), "stockholders_equity", 100.0, date(2025, 2, 1))]
     assert T.quality_target(store(rows, sic={"A": "1"}), date(2025, 6, 30), ["A"]).is_empty()
+
+
+def test_a_crash_that_recovers_is_not_distress():
+    # Down 85% at the trough, back to 60% of the start by the end of the window.
+    px = weekly("X", date(2024, 1, 1), 130, lambda i: 10.0 if i < 30 else 1.5 if i < 80 else 6.0)
+    t = T.distress_target(store([], px), date(2024, 1, 8), data_end=date(2026, 6, 1))
+    assert t["y_distress"][0] == 0
+
+
+def test_a_rescue_raise_that_restores_the_price_is_not_distress():
+    rows = (quarters("X", "operating_cash_flow", zip(Q[:4], [-10] * 4))
+            + [("X", "mv", "quarterly", Q[7], "share_count_growth", 40.0, Q[7])])
+    px = weekly("X", date(2024, 1, 1), 180, lambda i: 10.0 if i < 80 else 4.0 if i < 120 else 9.0)
+    t = T.distress_target(store(rows, px), Q[3] + timedelta(days=50), data_end=date(2027, 6, 1))
+    assert t["y_distress"][0] == 0

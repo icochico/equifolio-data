@@ -54,3 +54,85 @@ def test_health_evaluation_ignores_unlabelled_rows():
     rep = RF._evaluate("health", o)
     assert 0.05 < rep["base_rate"] < 0.15
     assert rep["oos_rows"] == n - 100
+
+
+def test_logistic_survives_separable_data():
+    X = np.vstack([np.full((50, 2), -5.0), np.full((50, 2), 5.0)])
+    y = np.array([0.0] * 50 + [1.0] * 50)
+    b0, b = RF.logistic(X, y, lam=1e-3)
+    assert np.isfinite(b0) and np.all(np.isfinite(b)) and b[0] > 0
+
+
+def test_logistic_does_not_diverge_on_heavy_tailed_inputs():
+    # Undamped Newton blew up on a fold of the real panel (|w| 3 -> 1e20).
+    rng = np.random.default_rng(28)
+    X = rng.standard_t(1.5, size=(3700, 11))
+    z = -2.5 + 0.8 * np.clip(X[:, 0], -5, 5)
+    y = (rng.random(3700) < 1 / (1 + np.exp(-z))).astype(float)
+    b0, b = RF.logistic(X, y, lam=1e-3)
+    assert np.isfinite(b0) and np.all(np.abs(b) < 10) and b[0] > 0
+
+
+def test_lambda_search_is_skipped_without_rows_to_fit_on():
+    X, y = np.zeros((0, 3)), np.zeros(0)
+    Xv, yv = np.random.default_rng(0).normal(size=(50, 3)), np.array([0.0, 1.0] * 25)
+    assert RF._fit_one("health", {}, X, y, Xv, yv)[2] == RF.DEFAULT_LAMBDA
+
+
+def test_sign_constrained_fit_drops_an_input_that_fits_the_wrong_way():
+    rng = np.random.default_rng(4)
+    X = rng.normal(size=(5000, 3))
+    X[:, 2] = -0.9 * X[:, 0] + 0.1 * rng.normal(size=5000)   # collinear, so it can take a perverse sign
+    p = 1 / (1 + np.exp(-(-2.0 + 1.0 * X[:, 0] + 0.5 * X[:, 1] + 0.3 * X[:, 2])))
+    y = (rng.random(5000) < p).astype(float)
+    signs = [1, 1, 1]                                           # input 2 must raise the risk; it fits at -0.5
+    b0, b = RF.fit_signed(RF.logistic, X, y, 1e-3, signs)
+    assert all(c * s >= 0 for c, s in zip(b, signs))
+    assert b[2] == 0.0 and b[0] > 0
+
+
+def test_sign_constrained_fit_leaves_a_consistent_model_alone():
+    rng = np.random.default_rng(5)
+    X = rng.normal(size=(5000, 2))
+    y = 0.5 + X @ np.array([1.0, -2.0]) + rng.normal(scale=0.01, size=5000)
+    b0, b = RF.fit_signed(RF.ridge, X, y, 1e-6, [1, -1])
+    assert b == pytest.approx([1.0, -2.0], abs=0.01)
+
+
+def test_growth_lambda_is_chosen_for_calibration_not_rank():
+    # Growth is read through absolute anchors, so a prediction shrunk 10x is
+    # worse even when it ranks companies identically.
+    yv = np.array([0.0, 0.1, 0.2, 0.4])
+    assert RF._val_metric("growth", yv, yv) > RF._val_metric("growth", yv / 10, yv)
+    # Quality is a rank: scale does not matter.
+    assert RF._val_metric("quality", yv / 10, yv) == pytest.approx(RF._val_metric("quality", yv, yv))
+
+
+def test_fit_model_gives_each_size_tier_its_own_slope():
+    import polars as pl
+    rng = np.random.default_rng(6)
+    n = 4000
+    x = rng.normal(size=n)
+    mcap = np.where(np.arange(n) % 2 == 0, 5e8, 5e10)
+    y = np.where(mcap < 1e9, 0.1 * x, 0.6 * x) + rng.normal(scale=0.01, size=n)
+    dates = [date(2018, 6, 30) if i < n // 2 else date(2019, 6, 30) for i in range(n)]
+    prep = pl.DataFrame({"date": dates, "symbol": [f"S{i}" for i in range(n)], "a": x, "mcap": mcap, "y": y})
+    rating = {"link": "identity", "inputs": [{"key": "a"}],
+              "tiers": [{"name": "small", "max_mcap": 1e9}, {"name": "large", "max_mcap": None}]}
+    fit_part, val_part = prep.filter(pl.col("date").dt.year() == 2018), prep.filter(pl.col("date").dt.year() == 2019)
+    installed, _ = RF._fit_model("growth", rating, fit_part, val_part, prep, {"a": 0.0}, {"a": 1.0})
+    small, large = installed["tiers"]
+    assert small["coef"]["a"] == pytest.approx(0.1, abs=0.02)
+    assert large["coef"]["a"] == pytest.approx(0.6, abs=0.05)
+
+
+def test_fit_model_without_tiers_installs_flat_coefficients():
+    import polars as pl
+    rng = np.random.default_rng(7)
+    x = rng.normal(size=1000)
+    prep = pl.DataFrame({"date": [date(2018, 6, 30)] * 500 + [date(2019, 6, 30)] * 500,
+                         "symbol": [f"S{i}" for i in range(1000)], "a": x, "mcap": [1e9] * 1000,
+                         "y": 0.3 * x + rng.normal(scale=0.01, size=1000)})
+    rating = {"link": "identity", "inputs": [{"key": "a"}]}
+    installed, _ = RF._fit_model("growth", rating, prep.head(500), prep.tail(500), prep, {"a": 0.0}, {"a": 1.0})
+    assert "tiers" not in installed and installed["inputs"][0]["coef"] == pytest.approx(0.3, abs=0.02)

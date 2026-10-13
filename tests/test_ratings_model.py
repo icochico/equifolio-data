@@ -100,3 +100,41 @@ def test_unfitted_spec_weights_inputs_equally_for_coverage():
 def test_spec_file_loads_and_names_three_ratings():
     spec = M.load_spec()
     assert set(spec["ratings"]) == {"growth", "quality", "health"}
+
+
+def _tiered():
+    return dict(RATING, tiers=[
+        {"name": "small", "max_mcap": 1e9, "intercept": 0.0, "coef": {"a": 0.10, "b": 0.0}},
+        {"name": "large", "max_mcap": None, "intercept": 0.02, "coef": {"a": 0.30, "b": 0.0}}])
+
+
+def test_a_tiered_rating_scores_each_company_with_its_size_tier():
+    r = _tiered()
+    f = feats([("S", "3571", 0.5, 1.0), ("L", "3571", 0.5, 1.0)]).with_columns(pl.Series("mcap", [5e8, 5e10]))
+    uni = pl.Series([True, True])
+    s = M.score(M.prepare(f, r, uni), r, uni)
+    got = dict(zip(s["symbol"], s["prediction"]))
+    assert got["S"] == pytest.approx(0.05)
+    assert got["L"] == pytest.approx(0.02 + 0.15)
+    assert dict(zip(s["symbol"], s["imp__a"]))["L"] == pytest.approx(0.15)
+
+
+def test_a_tiered_rating_weights_coverage_by_the_mean_coefficient():
+    r = _tiered()
+    f = feats([("S", "3571", None, 1.0)]).with_columns(pl.Series("mcap", [5e8]))
+    assert M.prepare(f, r, pl.Series([True]))["coverage"][0] == pytest.approx(0.0)
+
+
+def test_a_company_without_a_market_cap_takes_the_smallest_tier():
+    r = _tiered()
+    f = feats([("S", "3571", 0.5, 1.0)]).with_columns(pl.Series("mcap", [None], dtype=pl.Float64))
+    s = M.score(M.prepare(f, r, pl.Series([True])), r, pl.Series([True]))
+    assert s["prediction"][0] == pytest.approx(0.05)
+
+
+def test_spec_numbers_parse_as_numbers():
+    # YAML 1.1 reads 1.0e9 (no sign in the exponent) as a string.
+    spec = M.load_spec()
+    assert all(isinstance(t["max_mcap"], (int, float)) or t["max_mcap"] is None
+               for t in spec["ratings"]["growth"]["tiers"])
+    assert isinstance(spec["universe"]["min_mcap"], (int, float))

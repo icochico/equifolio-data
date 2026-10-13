@@ -11,3 +11,7 @@
 #   score a 0..1 score
 #   count a plain number (Piotroski 7)
 #   months
+#
+# `sign` (optional) is the direction an input must move the model's prediction
+# (for health, the distress probability); the fit drops an input that fits the
+# other way rather than ship a perverse explanation. 0 or absent = free.

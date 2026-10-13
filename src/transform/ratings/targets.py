@@ -5,15 +5,20 @@ they were filed. The inputs (features.py) are the point-in-time half.
 
 Distress has no filed label: `eightk_events` starts in 2025. A company is
 distressed within 24 months of a date when any of these holds:
-- it loses 80% of its value (min weekly close <= 0.2x the close on the date);
+- it loses 80% of its value and stays there (its close at the end of the
+  window, or its last, is <= 0.2x the close on the date): a crash that
+  recovers is volatility, not distress;
 - it stops trading inside the window (its last bar ever is in the window and
   more than 90 days before the data ends) at a close below half its close on
   the date, whereas a takeover usually closes at a premium;
-- it is burning cash (TTM operating cash flow < 0 on the date), its price
-  halves at some point in the window, and it raises its share count by more
-  than 25% in a year: a rescue raise. Without the fall, burning cash and
-  issuing equity is how growth companies are financed (Snowflake, Unity);
-- it is burning cash, its price halves, and its equity turns negative.
+- it is burning cash (TTM operating cash flow < 0 on the date), raises its
+  share count by more than 25% in a year, and ends the window below half its
+  price: a rescue raise. Without the fall, burning cash and issuing equity is
+  how growth companies are financed (Snowflake, Unity);
+- it is burning cash, its equity turns negative, and it ends below half.
+
+The first fit's label counted any 80% trough and any halving; at 15-27% a year
+it was a crash label, and the model learned that leverage lowers the risk.
 """
 from __future__ import annotations
 
@@ -80,7 +85,7 @@ def distress_target(store: Store, as_of: date, data_end: date) -> pl.DataFrame:
     last_ever = p.group_by("symbol").agg(pl.col("wk").max().alias("wlast"))
     j = p0.join(fwd, on="symbol", how="left").join(last_ever, on="symbol", how="left")
     stopped = (pl.col("wlast") <= end) & ((pl.lit(data_end) - pl.col("wlast")).dt.total_days() > 90)
-    collapse = pl.col("pmin") <= 0.2 * pl.col("p0")
+    collapse = pl.col("plast") <= 0.2 * pl.col("p0")
     failed_stop = stopped & (pl.coalesce(pl.col("plast"), pl.lit(0.0)) < 0.5 * pl.col("p0"))
     v = store.facts
     burn = _ttm(v.filter(pl.col("dt") <= as_of), "operating_cash_flow", as_of, "ocf").filter(pl.col("ocf") < 0)
@@ -90,7 +95,7 @@ def distress_target(store: Store, as_of: date, data_end: date) -> pl.DataFrame:
     neg = later.filter((pl.col("metric") == "stockholders_equity") & (pl.col("value") < 0)).select("symbol").unique()
     eq_flip = eq0.filter(pl.col("stockholders_equity") > 0).join(neg, on="symbol").select("symbol")
     rescue = pl.concat([dil, eq_flip]).unique().join(burn.select("symbol"), on="symbol")
-    halved = pl.col("pmin") <= 0.5 * pl.col("p0")
+    halved = pl.col("plast") <= 0.5 * pl.col("p0")
     out = j.with_columns((collapse.fill_null(False) | failed_stop.fill_null(False)
                           | (pl.col("symbol").is_in(rescue["symbol"].implode()) & halved).fill_null(False))
                          .cast(pl.Int8).alias("y_distress"))

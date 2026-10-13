@@ -11,6 +11,11 @@ transform they were fitted on.
     score:   standardise with the fitted centre and scale -> z = intercept +
              sum(coef * x) -> link (identity | logistic | rank) -> anchors
 
+A rating may have size `tiers` (by market cap), each with its own intercept
+and coefficients over the shared inputs and scaling: growth persists in
+large companies and fades in small ones, which one set of coefficients
+cannot say. A company with no market cap takes the smallest tier.
+
 Polars and the standard library only: the production image has no numpy.
 """
 from __future__ import annotations
@@ -64,15 +69,38 @@ def _sectors(sic: list[str | None], universe: list[bool]) -> list[str]:
     return [t if size.get(t, 0) >= MIN_SECTOR else (t[:1] or "?") for t in two]
 
 
+def _fitted_tiers(rating: dict) -> list[dict]:
+    return [t for t in rating.get("tiers") or [] if t.get("coef")]
+
+
 def _weights(rating: dict) -> list[float]:
-    w = [abs(i.get("coef", 0.0)) for i in rating["inputs"]]
+    tiers = _fitted_tiers(rating)
+    if tiers:
+        w = [sum(abs(t["coef"].get(i["key"], 0.0)) for t in tiers) / len(tiers) for i in rating["inputs"]]
+    else:
+        w = [abs(i.get("coef", 0.0)) for i in rating["inputs"]]
     return w if any(w) else [1.0] * len(w)
+
+
+def tier_index(rating: dict, mcap: list) -> list[int]:
+    """The size tier of each company (0 when there is no market cap)."""
+    tiers = rating.get("tiers") or []
+    out = []
+    for m in mcap:
+        k = 0
+        if m is not None:
+            for k, t in enumerate(tiers):
+                if t.get("max_mcap") is None or m < t["max_mcap"]:
+                    break
+        out.append(k)
+    return out
 
 
 def prepare(feats: pl.DataFrame, rating: dict, universe: pl.Series) -> pl.DataFrame:
     uni = universe.to_list()
     sector = _sectors(feats["sic"].to_list(), uni)
-    out: dict[str, list] = {"symbol": feats["symbol"].to_list(), "sector": sector}
+    out: dict[str, list] = {"symbol": feats["symbol"].to_list(), "sector": sector,
+                            "mcap": feats["mcap"].to_list() if "mcap" in feats.columns else [None] * len(uni)}
     present = [[False] * len(uni) for _ in rating["inputs"]]
     for j, inp in enumerate(rating["inputs"]):
         key, lo, hi = inp["key"], inp["lo"], inp["hi"]
@@ -105,13 +133,17 @@ def prepare(feats: pl.DataFrame, rating: dict, universe: pl.Series) -> pl.DataFr
 
 def score(prepared: pl.DataFrame, rating: dict, universe: pl.Series) -> pl.DataFrame:
     n = prepared.height
-    z = [rating.get("intercept", 0.0)] * n
+    tiers = _fitted_tiers(rating)
+    tier = tier_index(rating, prepared["mcap"].to_list() if "mcap" in prepared.columns else [None] * n) \
+        if tiers else [0] * n
+    z = [tiers[t]["intercept"] if tiers else rating.get("intercept", 0.0) for t in tier]
     imps: dict[str, list[float]] = {}
     orient = rating.get("orientation", 1)
     for inp in rating["inputs"]:
-        key, coef = inp["key"], inp.get("coef", 0.0)
+        key = inp["key"]
+        coefs = [tiers[t]["coef"].get(key, 0.0) for t in tier] if tiers else [inp.get("coef", 0.0)] * n
         c, s = inp.get("center", 0.0), inp.get("scale", 1.0) or 1.0
-        terms = [coef * (x - c) / s for x in prepared[key].to_list()]
+        terms = [b * (x - c) / s for b, x in zip(coefs, prepared[key].to_list())]
         z = [a + b for a, b in zip(z, terms)]
         imps[f"imp__{key}"] = [orient * t for t in terms]
     link = rating["link"]

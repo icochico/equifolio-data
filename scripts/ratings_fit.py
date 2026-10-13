@@ -49,6 +49,7 @@ BASELINES = {"growth": [("growth_score", 1), ("rev_growth_ttm", 1)],
              "quality": [("profitability_score", 1)],
              "health": [("financial_health_score", -1), ("altman_z_score", -1)]}
 LAMBDAS = [1e-3, 1e-2, 1e-1, 1.0, 10.0]
+DEFAULT_LAMBDA = 1e-2
 
 
 def quarter_ends(start: date, end: date) -> list[date]:
@@ -74,22 +75,53 @@ def ridge(X: np.ndarray, y: np.ndarray, lam: float):
     return float(ym - xm @ b), b
 
 
-def logistic(X: np.ndarray, y: np.ndarray, lam: float, iters: int = 50):
+def logistic(X: np.ndarray, y: np.ndarray, lam: float, iters: int = 100):
+    """L2-penalised logistic regression (intercept unpenalised) by Newton's
+    method with a backtracking line search on the penalised loss. Plain Newton
+    diverges on heavy-tailed inputs: it did on a fold of the panel."""
     n, k = X.shape
     A = np.hstack([np.ones((n, 1)), X])
     w = np.zeros(k + 1)
     w[0] = math.log(max(y.mean(), 1e-6) / max(1 - y.mean(), 1e-6))
-    P = lam * np.eye(k + 1)
-    P[0, 0] = 0.0
+    pen = np.full(k + 1, lam)
+    pen[0] = 1e-10
+
+    def loss(v):
+        z = A @ v
+        return float(np.mean(np.logaddexp(0, z) - y * z) + 0.5 * pen @ (v * v))
+
+    cur = loss(w)
     for _ in range(iters):
         p = 1 / (1 + np.exp(-np.clip(A @ w, -50, 50)))
-        g = A.T @ (p - y) / n + P @ w
-        H = (A * (p * (1 - p))[:, None]).T @ A / n + P
-        step = np.linalg.solve(H, g)
-        w -= step
-        if np.abs(step).max() < 1e-8:
+        g = A.T @ (p - y) / n + pen * w
+        H = (A * (p * (1 - p))[:, None]).T @ A / n + np.diag(pen)
+        step = np.linalg.lstsq(H, g, rcond=None)[0]
+        t = 1.0
+        while t > 1e-6:
+            nxt = loss(w - t * step)
+            if nxt <= cur - 1e-4 * t * float(g @ step):
+                break
+            t /= 2
+        w, prev, cur = w - t * step, cur, nxt
+        if abs(prev - cur) < 1e-12 or np.abs(t * step).max() < 1e-8:
             break
     return float(w[0]), w[1:]
+
+
+def fit_signed(fitter, X: np.ndarray, y: np.ndarray, lam: float, signs):
+    """Fit, then drop the input whose coefficient contradicts its expected
+    sign most and refit, until none does (sign 0 = free). A scorecard must
+    not say more debt makes a company safer, whatever the collinearity in the
+    sample. Returns coefficients for every input, 0 for the dropped ones."""
+    active = list(range(X.shape[1]))
+    while True:
+        b0, b = fitter(X[:, active], y, lam) if active else (fitter(np.zeros((len(y), 0)), y, lam))
+        full = np.zeros(X.shape[1])
+        full[active] = b
+        bad = [(abs(full[j]), j) for j in active if signs[j] and full[j] * signs[j] < 0]
+        if not bad:
+            return b0, full
+        active.remove(max(bad)[1])
 
 
 def auc(score: np.ndarray, label: np.ndarray) -> float:
@@ -147,6 +179,21 @@ def build(out: str):
     pl.concat(frames, how="diagonal_relaxed").write_parquet(os.path.join(out, "panel.parquet"))
 
 
+def relabel(out: str):
+    """Recompute y_distress on an existing panel (the inputs are unchanged)."""
+    from src.cli import _ch_client
+
+    path = os.path.join(out, "panel.parquet")
+    panel = pl.read_parquet(path)
+    store = F.load_store(_ch_client(), START - timedelta(days=5 * 365))
+    data_end = store.prices["wk"].max()
+    labels = pl.concat([T.distress_target(store, d, data_end).with_columns(pl.lit(d).alias("date"))
+                        for d in sorted(set(panel["date"].to_list()))], how="vertical_relaxed")
+    panel = panel.drop("y_distress").join(labels, on=["date", "symbol"], how="left")
+    panel.write_parquet(path)
+    print(f"relabelled {labels.height:,} rows", file=sys.stderr)
+
+
 # ---------------------------------------------------------------- fit
 
 def _design(panel: pl.DataFrame, rating: dict):
@@ -161,17 +208,34 @@ def _design(panel: pl.DataFrame, rating: dict):
 def _fit_one(name: str, rating: dict, X: np.ndarray, y: np.ndarray, Xv=None, yv=None):
     """Fit, choosing lambda on the validation rows by the rating's own metric."""
     fitter = logistic if name == "health" else ridge
+    if len(y) == 0 or Xv is None or len(yv) == 0:  # the first fold has no year to hold out
+        return None, None, DEFAULT_LAMBDA
+    signs = _signs(rating) if rating else [0] * X.shape[1]
     best = None
-    for lam in LAMBDAS if Xv is not None else [1e-2]:
-        b0, b = fitter(X, y, lam)
+    for lam in LAMBDAS:
+        b0, b = fit_signed(fitter, X, y, lam, signs)
         if Xv is None:
             return b0, b, lam
-        z = b0 + Xv @ b
-        m = auc(z, yv) if name == "health" else float(pl.DataFrame({"z": z, "y": yv}).select(
-            pl.corr("z", "y", method="spearman")).item())
+        m = _val_metric(name, b0 + Xv @ b, yv)
         if best is None or m > best[0]:
             best = (m, b0, b, lam)
     return best[1], best[2], best[3]
+
+
+def _signs(rating: dict) -> list[int]:
+    return [int(i.get("sign", 0)) for i in rating["inputs"]]
+
+
+def _val_metric(name: str, z: np.ndarray, yv: np.ndarray) -> float:
+    """What lambda is chosen for, on the held-out year (higher is better):
+    health, AUC; quality, a rank score, Spearman; growth, read through
+    absolute anchors, minus the squared error, since shrinkage that keeps the
+    ranking still pulls every company toward the average."""
+    if name == "health":
+        return auc(z, yv)
+    if name == "growth":
+        return -float(np.mean((z - yv) ** 2))
+    return float(pl.DataFrame({"z": z, "y": yv}).select(pl.corr("z", "y", method="spearman")).item())
 
 
 def _standardise(prep: pl.DataFrame, rating: dict, rows: pl.Series):
@@ -201,6 +265,36 @@ def _install(rating: dict, b0: float, b, centers, scales) -> dict:
     return r
 
 
+def _fit_model(name: str, rating: dict, fit_part: pl.DataFrame, val_part: pl.DataFrame, all_part: pl.DataFrame,
+               centers, scales):
+    """Choose lambda on (fit_part, val_part), fit on all_part, install. A rating
+    with size `tiers` gets a fit per tier, on that tier's rows. Returns the
+    installed rating and the lambdas chosen."""
+    fitter = logistic if name == "health" else ridge
+    signs = _signs(rating)
+
+    def one(fp, vp, ap):
+        _, _, lam = _fit_one(name, rating, _matrix(fp, rating, centers, scales), fp["y"].to_numpy(),
+                             _matrix(vp, rating, centers, scales), vp["y"].to_numpy())
+        b0, b = fit_signed(fitter, _matrix(ap, rating, centers, scales), ap["y"].to_numpy(), lam, signs)
+        return b0, b, lam
+
+    tiers = rating.get("tiers") or []
+    if not tiers:
+        b0, b, lam = one(fit_part, val_part, all_part)
+        return _install(rating, b0, b, centers, scales), [lam]
+    installed, lams = _install(rating, 0.0, [0.0] * len(rating["inputs"]), centers, scales), []
+    keyed = lambda df: df.with_columns(pl.Series("_tier", M.tier_index(rating, df["mcap"].to_list()), dtype=pl.Int32))  # noqa: E731
+    fp, vp, ap = keyed(fit_part), keyed(val_part), keyed(all_part)
+    for k, t in enumerate(installed["tiers"]):
+        sel = lambda df: df.filter(pl.col("_tier") == k)  # noqa: E731
+        b0, b, lam = one(sel(fp), sel(vp), sel(ap))
+        t["intercept"] = round(b0, 6)
+        t["coef"] = {i["key"]: round(float(c), 6) for i, c in zip(rating["inputs"], b)}
+        lams.append(lam)
+    return installed, lams
+
+
 def fit(out: str):
     spec = M.load_spec()
     panel = pl.read_parquet(os.path.join(out, "panel.parquet"))
@@ -213,7 +307,7 @@ def fit(out: str):
         prep = _design(sub, rating).join(keep, on=["date", "symbol"], how="left")
         prep = prep.filter(pl.col("coverage") >= rating["min_coverage"])
         dates = sorted(set(prep["date"].to_list()))
-        oos, lambda_last = [], 1e-2
+        oos, lambda_last = [], [DEFAULT_LAMBDA]
         for year, train, test in walk_forward_years(dates, horizon, first):
             tr_rows = prep["date"].is_in(train) & prep["y"].is_not_null()
             centers, scales = _standardise(prep, rating, tr_rows)
@@ -221,13 +315,7 @@ def fit(out: str):
             val_dates = [d for d in train if d.year == max(t.year for t in train)]
             fit_part = tr.filter(~pl.col("date").is_in(val_dates))
             val_part = tr.filter(pl.col("date").is_in(val_dates))
-            Xf, yf = _matrix(fit_part, rating, centers, scales), fit_part["y"].to_numpy()
-            Xv, yv = _matrix(val_part, rating, centers, scales), val_part["y"].to_numpy()
-            _, _, lam = _fit_one(name, rating, Xf, yf, Xv, yv) if len(yv) else (0, 0, 1e-2)
-            lambda_last = lam
-            fitter = logistic if name == "health" else ridge
-            b0, b = fitter(_matrix(tr, rating, centers, scales), tr["y"].to_numpy(), lam)
-            installed = _install(rating, b0, b, centers, scales)
+            installed, lambda_last = _fit_model(name, rating, fit_part, val_part, tr, centers, scales)
             te = prep.filter(pl.col("date").is_in(test))
             for _, g in te.group_by("date", maintain_order=True):
                 s = M.score(g, installed, g["in_universe"])
@@ -236,16 +324,18 @@ def fit(out: str):
                                          pl.lit(year).alias("year")))
         o = pl.concat(oos) if oos else pl.DataFrame()
         report[name] = _evaluate(name, o)
-        report[name]["lambda_last"] = lambda_last if oos else 1e-2
-        # final fit on everything labelled
+        report[name]["lambda_last"] = lambda_last
+        # final fit on everything labelled; lambda chosen with the latest labelled year held out
         rows = prep["y"].is_not_null()
         centers, scales = _standardise(prep, rating, rows)
         lab = prep.filter(rows)
-        lam = report[name].get("lambda_last", 1e-2)
-        b0, b = (logistic if name == "health" else ridge)(_matrix(lab, rating, centers, scales),
-                                                          lab["y"].to_numpy(), lam)
-        fitted["ratings"][name] = _install(rating, b0, b, centers, scales)
-        report[name]["coefficients"] = {i["key"]: i["coef"] for i in fitted["ratings"][name]["inputs"]}
+        last = lab["date"].dt.year().max()
+        final, _ = _fit_model(name, rating, lab.filter(pl.col("date").dt.year() < last),
+                              lab.filter(pl.col("date").dt.year() == last), lab, centers, scales)
+        fitted["ratings"][name] = final
+        report[name]["coefficients"] = (
+            {t["name"]: t["coef"] for t in final["tiers"]} if final.get("tiers")
+            else {i["key"]: i["coef"] for i in final["inputs"]})
         report[name]["rated_share"] = round(prep.height / max(sub.height, 1), 3)
         oos_all.append(o.select("date", "symbol", pl.col("pred").alias(f"pred_{name}"),
                                 pl.col("score").alias(f"score_{name}")) if o.height else None)
@@ -323,4 +413,4 @@ def write_config(out: str):
 
 
 if __name__ == "__main__":
-    {"build": build, "fit": fit, "write-config": write_config}[sys.argv[1]](sys.argv[2])
+    {"build": build, "relabel": relabel, "fit": fit, "write-config": write_config}[sys.argv[1]](sys.argv[2])
