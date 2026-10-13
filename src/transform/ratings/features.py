@@ -30,7 +30,7 @@ import polars as pl
 #: Flows, summed to TTM.
 FLOW_FIELDS = ["revenue", "gross_profit", "cost_of_revenue", "net_income", "operating_cash_flow",
                "capex", "operating_income", "pretax_income", "interest_expense", "income_tax_expense",
-               "depreciation_amortization"]
+               "depreciation_amortization", "buybacks"]
 #: Balances, the latest filed.
 SHARE_FIELDS = ["shares_outstanding", "shares_diluted"]
 BALANCE_FIELDS = ["total_assets", "total_liabilities", "current_liabilities", "stockholders_equity", "cash_and_equivalents",
@@ -299,6 +299,21 @@ def _interest() -> pl.Expr:
     return pl.when(pl.col("interest_expense_t_end") == pl.col("pretax_income_t_end")).then(pl.col("interest_expense_t"))
 
 
+#: A share count falling faster than this must be paid for in buybacks to be believed.
+SHRINK_CHECK = 0.08
+
+
+def _dilution() -> pl.Expr:
+    """Share count growth over a year, as a fraction. A fall of more than 8%
+    stands only if TTM buybacks paid for at least half of it at today's market
+    value. findata reads an Up-C's diluted count dropping its Class B units as
+    a buyback (FLNC: -25%, no cash spent) and many unadjusted reverse splits as
+    -99.9%; 310 of its readings this year are below -10%."""
+    g = pl.col("share_count_growth") / 100
+    paid = pl.col("buybacks_t").abs().fill_null(0) >= 0.5 * (-g) * pl.col("mcap")
+    return pl.when(g >= -SHRINK_CHECK).then(g).when(paid).then(g)
+
+
 def _ebit() -> pl.Expr:
     # Operating income, so a one-off gain below it stays out (TDC's March 2026
     # disposal: pretax 437 on operating -36); else pretax + same-period interest;
@@ -392,7 +407,7 @@ def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
         (pl.col("rev_growth_q") - pl.col("rev_growth_ttm")).alias("rev_accel"),
         (pl.col("revenue_cagr_3y") / 100).alias("rev_cagr_3y"),
         pl.col("growth_consistency_score").alias("growth_consistency"),
-        (pl.col("share_count_growth") / 100).alias("dilution"),
+        _dilution().alias("dilution"),
         pl.when(pl.col("revenue_t") > 0).then(pl.col("revenue_t").log()).alias("log_revenue"),
         (pl.col("gross_margin") / 100).alias("gross_margin"),
         (pl.col("roic") - ROIC_HURDLE).alias("roic_spread"),

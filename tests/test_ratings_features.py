@@ -330,3 +330,32 @@ def test_a_one_off_gain_below_operating_income_stays_out_of_ebit():
     f = F.features_at(store(rows), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
     assert f["ebit"] == pytest.approx(127.0)
     assert f["interest_coverage"] == pytest.approx(127.0 / 25.0)
+
+
+def _scg(sym, v):
+    return [(sym, "mv", "quarterly", Q[-1], "share_count_growth", v, Q[-1])]
+
+
+def test_a_share_count_fall_without_buybacks_is_not_believed():
+    # FLNC: an Up-C's diluted count dropped its Class B units (184M -> 132M);
+    # findata read a 25% buyback that no cash paid for. Also reverse splits it
+    # has not adjusted (-99.9%).
+    rows = _shares("X", Q[-1], 1e8) + _scg("X", -25.0) + _q4("X", "buybacks", 0.0)
+    px = weekly("X", date(2026, 6, 29), 12, lambda i: 10.0)
+    f = F.features_at(store(rows, px), date(2026, 9, 14), ratio_lag_days=0).row(0, named=True)
+    assert f["dilution"] is None
+
+
+def test_a_share_count_fall_paid_for_with_buybacks_stands():
+    # $1B market cap, 10% fewer shares, $110M spent on buybacks.
+    rows = _shares("X", Q[-1], 1e8) + _scg("X", -10.0) + _q4("X", "buybacks", -27.5e6)
+    px = weekly("X", date(2026, 6, 29), 12, lambda i: 10.0)
+    f = F.features_at(store(rows, px), date(2026, 9, 14), ratio_lag_days=0).row(0, named=True)
+    assert f["dilution"] == pytest.approx(-0.10)
+
+
+def test_small_share_count_changes_need_no_corroboration():
+    rows = _shares("X", Q[-1], 1e8) + _scg("X", 3.0)
+    px = weekly("X", date(2026, 6, 29), 12, lambda i: 10.0)
+    f = F.features_at(store(rows, px), date(2026, 9, 14), ratio_lag_days=0).row(0, named=True)
+    assert f["dilution"] == pytest.approx(0.03)
