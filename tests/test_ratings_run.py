@@ -65,3 +65,11 @@ def test_a_lender_is_told_why_each_rating_does_not_apply():
     assert "regulatory capital" in rows[("JPM", "health")][6]
     assert "gross profit" in rows[("JPM", "quality")][6]
     assert rows[("JPM", "quality")][3] is None
+
+
+def test_ratings_wait_while_metric_values_is_being_rewritten():
+    # compute:metrics deletes a run's symbols and re-inserts metric by metric;
+    # mid-run, market_cap once covered 14 symbols.
+    assert R.unsettled_reason(writers=1, recent_symbols=6000) is not None
+    assert R.unsettled_reason(writers=0, recent_symbols=14) is not None
+    assert R.unsettled_reason(writers=0, recent_symbols=6000) is None

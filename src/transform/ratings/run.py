@@ -91,10 +91,33 @@ def rows_for(feats: pl.DataFrame, spec: dict, as_of: date) -> list[tuple]:
     return rows
 
 
+#: Fewer companies than this with a recent metric means metric_values is mid-rewrite.
+MIN_METRIC_SYMBOLS = 3000
+
+
+def unsettled_reason(writers: int, recent_symbols: int) -> str | None:
+    """Why the ratings must not run now, or None. compute:metrics deletes a
+    run's symbols and re-inserts them metric by metric, so for tens of minutes
+    metric_values is nearly empty (market_cap covered 14 symbols once);
+    ratings struck then would rate everyone on imputed sector medians."""
+    if writers:
+        return f"metric_values is being written ({writers} insert(s) running)"
+    if recent_symbols < MIN_METRIC_SYMBOLS:
+        return f"metric_values covers {recent_symbols:,} companies, under {MIN_METRIC_SYMBOLS:,}: mid-rewrite"
+    return None
+
+
 COLUMNS = ["symbol", "rating", "as_of", "score", "prediction", "model_version", "not_rated_reason", "factors"]
 
 
 def compute(ch, as_of: date) -> int:  # pragma: no cover - db
+    writers = ch.query("SELECT count() FROM system.processes WHERE query ILIKE 'INSERT INTO metric_values%' "
+                       "OR query ILIKE 'ALTER TABLE metric_values%'").result_rows[0][0]
+    recent = ch.query("SELECT uniqExact(symbol) FROM metric_values WHERE metric = 'piotroski_f_score' "
+                      "AND dt >= today() - 200").result_rows[0][0]
+    why = unsettled_reason(writers, recent)
+    if why:
+        raise RuntimeError(f"[ratings] not run: {why}; yesterday's ratings stand")
     store = F.load_store(ch, as_of - timedelta(days=4 * 365))
     feats = F.features_at(store, as_of, ratio_lag_days=0).filter(
         pl.col("rev_ttm").is_not_null() | pl.col("mcap").is_not_null())
