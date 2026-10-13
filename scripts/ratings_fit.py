@@ -222,6 +222,12 @@ def _fit_one(name: str, rating: dict, X: np.ndarray, y: np.ndarray, Xv=None, yv=
     return best[1], best[2], best[3]
 
 
+def scale_anchors(relative: list, base_rate: float) -> list:
+    """Probability anchors from anchors stated as multiples of the base rate,
+    so a change in the label's frequency does not tilt every band."""
+    return [[round(x * base_rate, 6), s] for x, s in relative]
+
+
 def _signs(rating: dict) -> list[int]:
     return [int(i.get("sign", 0)) for i in rating["inputs"]]
 
@@ -301,6 +307,11 @@ def fit(out: str):
     report, fitted, oos_all = {}, copy.deepcopy(spec), []
     for name, rating in spec["ratings"].items():
         ycol, horizon, first = TARGET[name]
+        if rating.get("anchors_relative"):
+            labelled = panel.filter(pl.col("in_universe") & pl.col(ycol).is_not_null())
+            base = float(labelled[ycol].mean())
+            rating = dict(rating, anchors=scale_anchors(rating["anchors_relative"], base))
+            report.setdefault(name, {})["anchors_base_rate"] = round(base, 4)
         sub = panel.filter(pl.col("in_universe") & ~(pl.col("is_lender") if rating["exclude_lenders"] else pl.lit(False)))
         if name == "health":  # rated only where a resellable price is on file (run.py), so fitted there too
             sub = sub.filter(pl.col("price").is_not_null())
@@ -325,7 +336,7 @@ def fit(out: str):
                            .with_columns(s["prediction"].alias("pred"), s["score"].alias("score"),
                                          pl.lit(year).alias("year")))
         o = pl.concat(oos) if oos else pl.DataFrame()
-        report[name] = _evaluate(name, o)
+        report[name] = {**report.get(name, {}), **_evaluate(name, o)}
         report[name]["lambda_last"] = lambda_last
         # final fit on everything labelled; lambda chosen with the latest labelled year held out
         rows = prep["y"].is_not_null()
@@ -357,8 +368,9 @@ def fit(out: str):
 def _bands(o: pl.DataFrame, col: str):
     o = o.drop_nulls(["score", col]).with_columns(
         pl.col("score").map_elements(M.label_for, return_dtype=pl.Utf8).alias("label"))
-    return {r["label"]: {"n": r["n"], "mean": round(r["m"], 4)} for r in
-            o.group_by("label").agg(pl.len().alias("n"), pl.col(col).mean().alias("m")).iter_rows(named=True)}
+    return {r["label"]: {"n": r["n"], "mean": round(r["m"], 4), "median": round(r["md"], 4)} for r in
+            o.group_by("label").agg(pl.len().alias("n"), pl.col(col).mean().alias("m"),
+                                    pl.col(col).median().alias("md")).iter_rows(named=True)}
 
 
 def _evaluate(name: str, o: pl.DataFrame) -> dict:
@@ -393,7 +405,11 @@ def _evaluate(name: str, o: pl.DataFrame) -> dict:
             rep["bands_ret3"] = r
             spread = (r.get("excellent", {}).get("mean", 0) or 0) - (r.get("very_poor", {}).get("mean", 0) or 0)
             rep["ret3_spread_top_bottom"] = round(spread, 4)
-            beats = beats and spread >= 0
+            # Judged on medians (user decision, 2026-10-13): a handful of 10x
+            # rallies among weak businesses (2023's AI and space names) decide a mean.
+            med = (r.get("excellent", {}).get("median", 0) or 0) - (r.get("very_poor", {}).get("median", 0) or 0)
+            rep["ret3_median_spread_top_bottom"] = round(med, 4)
+            beats = beats and med >= 0
         rep["gate"] = "PASS" if beats else "FAIL"
     return rep
 

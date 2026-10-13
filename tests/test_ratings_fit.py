@@ -136,3 +136,27 @@ def test_fit_model_without_tiers_installs_flat_coefficients():
     rating = {"link": "identity", "inputs": [{"key": "a"}]}
     installed, _ = RF._fit_model("growth", rating, prep.head(500), prep.tail(500), prep, {"a": 0.0}, {"a": 1.0})
     assert "tiers" not in installed and installed["inputs"][0]["coef"] == pytest.approx(0.3, abs=0.02)
+
+
+def test_the_quality_return_check_is_judged_on_medians():
+    # A few 10x rallies (2023's AI and space names) decide a mean; the median
+    # company in each band does not move with them.
+    import polars as pl
+    n = 400
+    score = [90.0] * n + [10.0] * n
+    ret = [0.0] * n + [-0.4] * (n - 10) + [20.0] * 10
+    o = pl.DataFrame({"date": [date(2022, 6, 30)] * (2 * n), "symbol": [f"S{i}" for i in range(2 * n)],
+                      "y": [0.7] * n + [0.3] * n, "y_ret3": ret, "base_profitability_score": [50.0] * (2 * n),
+                      "pred": [0.7] * n + [0.3] * n, "score": score, "year": [2022] * (2 * n)})
+    rep = RF._evaluate("quality", o)
+    assert rep["ret3_median_spread_top_bottom"] == pytest.approx(0.4)
+    assert rep["ret3_spread_top_bottom"] < 0          # the mean says the opposite
+
+
+def test_health_thresholds_follow_the_base_rate():
+    # Set for a 12.2% distress rate; the resellable label gives 5.8%, which put
+    # 55% of companies in Excellent. Bands keep their risk relative to the average.
+    rel = [[0.0822, 100], [0.2467, 80], [0.5757, 60], [1.2336, 40], [2.4671, 20], [4.9342, 0]]
+    got = RF.scale_anchors(rel, 0.058)
+    assert got[1] == [pytest.approx(0.2467 * 0.058, rel=1e-4), 80]
+    assert [a[1] for a in got] == [100, 80, 60, 40, 20, 0]

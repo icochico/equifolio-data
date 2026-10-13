@@ -235,6 +235,10 @@ ratings:
     orientation: -1
     min_coverage: 0.6
     exclude_lenders: true
+    # The distress probabilities each score stands for, as multiples of the base rate
+    # (the fit writes `anchors` from them): set at a 12.2% rate, kept relative so a change
+    # in the label's frequency does not tilt every band (user decision, 2026-10-13).
+    anchors_relative: [[0.0822, 100], [0.2467, 80], [0.5757, 60], [1.2336, 40], [2.4671, 20], [4.9342, 0]]
     anchors:
     - - 0.01
       - 100

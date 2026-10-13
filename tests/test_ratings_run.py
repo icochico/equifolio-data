@@ -87,3 +87,13 @@ def test_health_without_a_resellable_price_says_so():
     rows = {(r[0], r[1]): r for r in R.rows_for(f, SPEC, date(2026, 10, 12))}
     assert rows[("X", "health")][3] is None
     assert rows[("X", "health")][6] == R.NOT_RATED_NO_PRICE
+
+
+def test_an_insurers_growth_carries_the_revenue_caveat():
+    # LMND: revenue +65% guided against premium +32% — an insurer's revenue moves
+    # with how much it cedes to reinsurers.
+    f = feats([("LMND", "6331", 0.2, 0.1, True, True, True, "2026-06-30", 0.1, 0.05, 0.04),
+               ("X", "3571", 0.2, 0.1, True, True, False, "2026-06-30", 0.1, 0.05, 0.04)])
+    rows = {(r[0], r[1]): r for r in R.rows_for(f, SPEC, date(2026, 10, 12))}
+    keys = lambda s: [x["key"] for x in json.loads(rows[(s, "growth")][7])]  # noqa: E731
+    assert R.INSURER_NOTE in keys("LMND") and R.INSURER_NOTE not in keys("X")

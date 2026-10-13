@@ -22,6 +22,10 @@ NOT_RATED_COVERAGE = "Too few of its inputs are filed"
 #: Health reads market inputs, and only resellable prices may feed them (spec §12).
 NOT_RATED_NO_PRICE = "No resellable price on file (IEX, SEC fails-to-deliver or a 13F mark)"
 YIELDS = ["ps_yield", "fcf_yield", "earnings_yield"]
+#: A factor-shaped marker on an insurer's Growth (SIC 63xx): its revenue is net of
+#: what it cedes to reinsurers, so a change in reinsurance moves it apart from its
+#: premiums (LMND: revenue +65% guided, earned premium +32%). Weight 0; the API words it.
+INSURER_NOTE = "insurer_revenue"
 
 
 def _clean(v):
@@ -88,6 +92,10 @@ def rows_for(feats: pl.DataFrame, spec: dict, as_of: date) -> list[tuple]:
                                     "period_end": feats["period_end"][i],
                                     "impact": round(sc[f"imp__{k}"][i], 6), "imputed": prep[f"{k}__raw"][i] is None})
                 factors.sort(key=lambda f: -abs(f["impact"]))
+                if name == "growth" and (feats["sic"][i] or "").startswith("63"):
+                    factors.append({"key": INSURER_NOTE, "label": "Insurer revenue", "unit": "", "value": None,
+                                    "pct": None, "period_end": feats["period_end"][i], "impact": 0.0,
+                                    "imputed": False})
             rows.append((sym, name, as_of, score, None if lender else _clean(sc["prediction"][i]),
                          ver, reason, json.dumps(factors)))
     for sym, fs in _value_inputs(feats, growth_pred).items():
