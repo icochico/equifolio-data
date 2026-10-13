@@ -1,0 +1,71 @@
+# Overview ratings. Spec: equifolio-api/docs/superpowers/specs/2026-10-12-overview-ratings-design.md
+#
+# Edit the candidate inputs, their bounds, labels and units by hand.
+# `coef`, `center`, `scale`, `intercept`, `model_version` and `fitted` are
+# WRITTEN by `scripts/ratings_fit.py write-config`. Never edit them by hand:
+# the report under docs/ratings/ is their evidence.
+#
+# Units say how rating_text in equifolio-api formats a value:
+#   frac  a fraction shown as a percent (0.12 -> 12%)
+#   x     a multiple (3.4x)
+#   score a 0..1 score
+#   count a plain number (Piotroski 7)
+#   months
+model_version: 0
+fitted: null
+universe: {min_mcap: 50.0e6, min_price: 1.0}
+lender_sic: [[6000, 6499], [6700, 6799]]
+ratings:
+  growth:
+    link: identity          # predicts next-year revenue growth, as a fraction
+    orientation: 1
+    min_coverage: 0.6
+    exclude_lenders: false
+    anchors: [[-0.10, 0], [0.0, 20], [0.05, 40], [0.10, 60], [0.20, 80], [0.35, 100]]
+    intercept: 0.0
+    inputs:
+      - {key: rev_growth_ttm, label: TTM revenue growth, unit: frac, lo: -0.5, hi: 1.5, transform: raw}
+      - {key: rev_growth_q, label: Latest quarter growth, unit: frac, lo: -0.6, hi: 2.0, transform: raw}
+      - {key: rev_accel, label: Growth acceleration, unit: frac, lo: -0.6, hi: 0.6, transform: raw}
+      - {key: rev_cagr_3y, label: 3-year revenue CAGR, unit: frac, lo: -0.4, hi: 1.0, transform: raw}
+      - {key: growth_consistency, label: Growth consistency, unit: score, lo: 0.0, hi: 1.0, transform: raw}
+      - {key: guided_growth, label: Guided growth, unit: frac, lo: -0.5, hi: 1.5, transform: raw}
+      - {key: dilution, label: Share count growth, unit: frac, lo: -0.2, hi: 0.5, transform: raw}
+      - {key: log_revenue, label: Size (log revenue), unit: x, lo: 13.0, hi: 27.0, transform: raw}
+      - {key: gross_margin, label: Gross margin, unit: frac, lo: -0.5, hi: 1.0, transform: raw}
+  quality:
+    link: rank              # score = percentile of the prediction in the universe
+    orientation: 1
+    min_coverage: 0.6
+    exclude_lenders: false
+    anchors: []
+    intercept: 0.0
+    inputs:
+      - {key: roic_spread, label: ROIC over 8% cost of capital, unit: frac, lo: -0.6, hi: 0.8, transform: raw}
+      - {key: gp_assets, label: Gross profit to assets, unit: frac, lo: -0.5, hi: 1.5, transform: sector_pct}
+      - {key: margin_stability, label: Margin stability, unit: score, lo: -1.0, hi: 1.0, transform: raw}
+      - {key: cash_conversion, label: Cash conversion, unit: x, lo: -2.0, hi: 4.0, transform: raw}
+      - {key: accrual_ratio, label: Accruals to assets, unit: frac, lo: -0.4, hi: 0.4, transform: raw}
+      - {key: piotroski, label: Piotroski F-score, unit: count, lo: 0.0, hi: 9.0, transform: raw}
+      - {key: dilution, label: Share count growth, unit: frac, lo: -0.2, hi: 0.5, transform: raw}
+      - {key: payout, label: Shareholder payout of FCF, unit: frac, lo: 0.0, hi: 2.0, transform: raw}
+      - {key: eps_stability, label: EPS stability, unit: score, lo: -1.0, hi: 1.0, transform: raw}
+  health:
+    link: logistic          # predicts the probability of distress within 24 months
+    orientation: -1
+    min_coverage: 0.6
+    exclude_lenders: true
+    anchors: [[0.01, 100], [0.03, 80], [0.07, 60], [0.15, 40], [0.30, 20], [0.60, 0]]
+    intercept: 0.0
+    inputs:
+      - {key: nimta, label: Net income to market-valued assets, unit: frac, lo: -0.5, hi: 0.3, transform: raw}
+      - {key: tlmta, label: Liabilities to market-valued assets, unit: frac, lo: 0.0, hi: 1.0, transform: raw}
+      - {key: cashmta, label: Cash to market-valued assets, unit: frac, lo: 0.0, hi: 1.0, transform: raw}
+      - {key: exret_1y, label: Return vs market over a year, unit: frac, lo: -2.0, hi: 1.5, transform: raw}
+      - {key: sigma_1y, label: Annualised volatility, unit: frac, lo: 0.05, hi: 2.5, transform: raw}
+      - {key: rsize, label: Relative size, unit: x, lo: -25.0, hi: -3.0, transform: raw}
+      - {key: log_price, label: Share price (log, capped at $15), unit: x, lo: 0.0, hi: 2.7081, transform: raw}
+      - {key: book_to_market, label: Book to market, unit: x, lo: -2.0, hi: 3.0, transform: raw}
+      - {key: interest_coverage, label: Interest coverage, unit: x, lo: -20.0, hi: 50.0, transform: raw}
+      - {key: net_debt_ebitda, label: Net debt to EBITDA, unit: x, lo: -10.0, hi: 15.0, transform: raw}
+      - {key: runway_months, label: Cash runway, unit: months, lo: 0.0, hi: 120.0, transform: raw}
