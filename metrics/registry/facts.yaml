@@ -564,3 +564,62 @@
   unit: currency
   xbrl: [EquityMethodInvestments]
   sign: as_reported
+
+# --- Insurers -------------------------------------------------------------------
+# An insurer's revenue is net of what it cedes to reinsurers, so a change in its
+# reinsurance moves revenue apart from its business (Lemonade, 2026: revenue +65%
+# guided, gross earned premium +32%). The ratings read the premium lines, the claims
+# they paid, and the investment portfolio that is an insurer's real liquidity.
+
+- id: premiums_earned_net
+  name: Net Premiums Earned
+  statement: income
+  unit: currency
+  xbrl: [PremiumsEarnedNet, PremiumsEarnedNetPropertyAndCasualty, PremiumsEarnedNetLife]
+  sign: as_reported
+
+- id: premiums_written_gross
+  name: Gross Premiums Written
+  statement: income
+  unit: currency
+  # Direct premiums written are gross of reinsurance but exclude business assumed
+  # from other insurers: second best, and most insurers that do not tag the gross
+  # figure tag this one.
+  xbrl: [PremiumsWrittenGross, DirectPremiumsWritten]
+  sign: as_reported
+
+- id: premiums_written_net
+  name: Net Premiums Written
+  statement: income
+  unit: currency
+  xbrl: [PremiumsWrittenNet]
+  sign: as_reported
+
+- id: claims_incurred_net
+  name: Net Losses and Loss Adjustment Expense
+  statement: income
+  unit: currency
+  xbrl: [PolicyholderBenefitsAndClaimsIncurredNet, IncurredClaimsPropertyCasualtyAndLiability]
+  sign: abs
+
+- id: investments
+  name: Total Investments
+  statement: balance
+  unit: currency
+  xbrl: [Investments, AvailableForSaleSecuritiesDebtSecurities, MarketableSecurities]
+  sign: as_reported
+
+- id: claims_reserves
+  name: Reserve for Losses and Loss Adjustment Expense
+  statement: balance
+  unit: currency
+  xbrl: [LiabilityForClaimsAndClaimsAdjustmentExpense, LiabilityForUnpaidClaimsAndClaimsAdjustmentExpense,
+         LiabilityForUnpaidClaimsAndClaimsAdjustmentExpenseNet]
+  sign: as_reported
+
+- id: unearned_premiums
+  name: Unearned Premiums
+  statement: balance
+  unit: currency
+  xbrl: [UnearnedPremiums]
+  sign: as_reported
