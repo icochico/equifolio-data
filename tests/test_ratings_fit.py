@@ -40,3 +40,17 @@ def test_walk_forward_never_trains_on_an_unfinished_window():
 def test_auc():
     assert RF.auc(np.array([0.1, 0.2, 0.8, 0.9]), np.array([0, 0, 1, 1])) == 1.0
     assert RF.auc(np.array([0.9, 0.8, 0.2, 0.1]), np.array([0, 0, 1, 1])) == 0.0
+
+
+def test_health_evaluation_ignores_unlabelled_rows():
+    import polars as pl
+    rng = np.random.default_rng(2)
+    n = 2000
+    y = (rng.random(n) < 0.1).astype(float)
+    o = pl.DataFrame({"date": [date(2021, 6, 30)] * n, "symbol": [f"S{i}" for i in range(n)],
+                      "y": list(y[:-100]) + [None] * 100, "y_ret3": [0.0] * n,
+                      "base_financial_health_score": rng.random(n), "base_altman_z_score": rng.random(n),
+                      "pred": list(0.05 + 0.5 * y[:-100]) + [0.1] * 100, "score": [50.0] * n, "year": [2021] * n})
+    rep = RF._evaluate("health", o)
+    assert 0.05 < rep["base_rate"] < 0.15
+    assert rep["oos_rows"] == n - 100

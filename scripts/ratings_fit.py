@@ -270,6 +270,7 @@ def _bands(o: pl.DataFrame, col: str):
 
 
 def _evaluate(name: str, o: pl.DataFrame) -> dict:
+    o = o.filter(pl.col("y").is_not_null()) if not o.is_empty() else o  # unfinished windows carry no label
     if o.is_empty():
         return {"gate": "FAIL", "why": "no out-of-sample rows"}
     rep = {"oos_rows": o.height, "years": sorted(set(o["year"].to_list()))}
