@@ -158,6 +158,14 @@ _FORWARD = re.compile(r"expect|guidance|outlook|anticipat|forecast|project|\bsee
                       r"\bestimat", re.I)
 _PRIOR = re.compile(r"(?:prior|previous|previously\s+(?:issued|provided)|earlier|original)\s+"
                     r"(?:guidance|outlook|range|expectation)|\(\s*previously\b\s*:?", re.I)
+#: A loss stated in words rather than in parentheses: "Adjusted EBITDA loss of
+#: approximately $200.0 million" (Fluence, 16 September 2026). The figure is
+#: printed positive and means negative.
+_LOSS = re.compile(r"\s*(?:\(\d\)|\d(?=\s))?\s*(?:an?\s+)?loss\s+of\b", re.I)
+#: Between "prior guidance" and the figure it restates: "prior guidance
+#: midpoint of a loss of approximately $10.0 million".
+_PRIOR_LEAD = re.compile(
+    r"\s*(?:mid-?point\s+(?:of\s+)?)?(?:(?:for\s+)?(?:an?\s+)?(loss)\s+(?:of\b)?)?", re.I)
 
 
 @dataclass(frozen=True)
@@ -410,8 +418,12 @@ def parse_release(text: str) -> list[dict]:
                     values.append(v)
                     unit = "pct"
             start = after
+            loss = False
             if not values:
-                lead = _LEAD.match(text, after)
+                # Revenue is never a loss; EBITDA and cash flow can be.
+                lm_loss = _LOSS.match(text, after) if metric.key != "revenue" else None
+                loss = lm_loss is not None
+                lead = _LEAD.match(text, lm_loss.end() if lm_loss else after)
                 start = lead.end() if lead else after
                 if start - after > _GAP or _OTHER_METRIC.search(text[after:start]):
                     continue
@@ -434,6 +446,10 @@ def parse_release(text: str) -> list[dict]:
                         values.append(w)
                     else:
                         values[-1] = (last[0], last[1], last[2], w[3])
+            if loss:
+                # "loss of ($13) million" says it twice; it is still a loss.
+                values = [(-max(abs(a), abs(b)), -min(abs(a), abs(b)), u, e)
+                          for a, b, u, e in values]
             end = values[-1][3]
             lo, hi = _clause_bounds(text, lm.start(), end)
             clause = text[lo:hi]
@@ -442,6 +458,29 @@ def parse_release(text: str) -> list[dict]:
                 continue
             if _REPORTED_AFTER.match(text[end:hi]):
                 continue
+            # The guidance this figure replaces, when the release restates it.
+            tail = text[end:end + 260]
+            prior = None
+            restated = False
+            pm = _PRIOR.search(tail)
+            if pm and unit == "usd" and pm.start() < 120:
+                pl_ = _PRIOR_LEAD.match(tail, pm.end())
+                lead = _LEAD.match(tail, pl_.end())
+                p = _value_at(tail, lead.end() if lead else pl_.end(), table_scale)
+                if p:
+                    # The guidance a loss replaces was a loss too, whether or
+                    # not it says so again ("loss of $63 million to $57
+                    # million, compared to prior guidance of $65 million to
+                    # $55 million").
+                    if pl_.group(1) or loss:
+                        prior = (-max(abs(p[0]), abs(p[1])), -min(abs(p[0]), abs(p[1])))
+                    else:
+                        prior = (p[0], p[1])
+                    # Restating THIS figure's prior: in its own clause, with no
+                    # other metric between ("net sales of $3.18 billion for
+                    # fiscal 2025. Net income is expected to be ... (previously
+                    # ...)" restates net income's).
+                    restated = not _OTHER_METRIC.search(tail[:pm.start()])
             # An outlook says so: in its own sentence, or in the heading of the
             # list or table it sits in.
             # A range may rely on its heading; a lone figure in a table under
@@ -455,22 +494,19 @@ def parse_release(text: str) -> list[dict]:
             else:
                 # A lone figure needs its own sentence to say it is expected,
                 # before the figure, and a sentence rather than a flattened
-                # table (a clause that long has no sentence in it).
-                if lm.start() - lo > 250 or not _FORWARD.search(text[lo:start]):
+                # table (a clause that long has no sentence in it) — or to
+                # restate the guidance it replaces, which only an outlook does
+                # ("• Revenue of approximately $2.4 billion compared to the
+                # prior guidance midpoint of approximately $3.0 billion", under
+                # "revising its fiscal year 2026 guidance as follows:").
+                if lm.start() - lo > 250 or not (
+                        _FORWARD.search(text[lo:start]) or restated):
                     continue
             # "...the first quarter ended March 29, 2026: • Revenue of
             # approximately $970 million to $985 million" is a result.
             ended = list(_ENDED.finditer(back[-250:]))
             if ended and not _FORWARD.search(back[-250:][ended[-1].end():]):
                 continue
-            tail = text[end:end + 260]
-            prior = None
-            pm = _PRIOR.search(tail)
-            if pm and unit == "usd" and pm.start() < 120:
-                lead = _LEAD.match(tail, pm.end())
-                p = _value_at(tail, lead.end() if lead else pm.end(), table_scale)
-                if p:
-                    prior = (p[0], p[1])
             evidence = text[max(lo, lm.start() - 120):min(len(text), max(hi, end + 60))].strip()
             # Periods, nearest first: named in the clause after the label ("for
             # Q3 and $2.80 to $2.87 for FY27"), then everything above it — the
@@ -612,23 +648,45 @@ def extract(text: str, *, filed: date, fye: str, fy_offset: int = 0,
 _RELEASES = 8
 
 
+def select_filings(recent: dict, limit: int = _RELEASES) -> list[dict]:
+    """The 8-Ks to read for guidance from a submissions index, newest first:
+    the latest `limit` results releases (Item 2.02), and every Regulation FD
+    filing (Item 7.01) in the same span.
+
+    A guidance change between reports arrives under 7.01, often beside another
+    item: Fluence's fiscal 2026 revenue outlook went from $3.0 billion to $2.4
+    billion on 16 September 2026 in an 8-K filed under Items 5.02 (a new chief
+    operating officer), 7.01 and 9.01. Read only at 2.02, the August range
+    stood as current for two months. Most 7.01 filings carry no outlook (a
+    conference deck, a governance letter); the parser keeps only figures dated
+    to a period still ahead and printed verbatim, so reading them costs a fetch.
+    """
+    forms = recent.get("form", [])
+    items = recent.get("items", [""] * len(forms))
+    out: list[dict] = []
+    results = 0
+    for i, form in enumerate(forms):
+        if form not in ("8-K", "8-K/A"):
+            continue
+        cited = items[i] or ""
+        if "2.02" in cited:
+            results += 1
+        elif "7.01" not in cited:
+            continue
+        out.append({"accession": recent["accessionNumber"][i], "filed": recent["filingDate"][i]})
+        if results >= limit:
+            break
+    return out
+
+
 def releases(cik: int, limit: int = _RELEASES
              ) -> tuple[list[dict], str]:  # pragma: no cover - network
-    """Recent results 8-Ks (Item 2.02), newest first, and the fiscal year end."""
+    """The 8-Ks to read for guidance (`select_filings`) and the fiscal year end."""
     from src.ingest import sec
 
     sub = sec.submissions(str(cik))
     recent = sub.get("filings", {}).get("recent", {})
-    forms = recent.get("form", [])
-    items = recent.get("items", [""] * len(forms))
-    out = []
-    for i, form in enumerate(forms):
-        if form not in ("8-K", "8-K/A") or "2.02" not in (items[i] or ""):
-            continue
-        out.append({"accession": recent["accessionNumber"][i], "filed": recent["filingDate"][i]})
-        if len(out) >= limit:
-            break
-    return out, sub.get("fiscalYearEnd") or "1231"
+    return select_filings(recent, limit), sub.get("fiscalYearEnd") or "1231"
 
 
 def release_text(cik: int, accession: str, cache_dir) -> str:  # pragma: no cover - network
@@ -671,12 +729,13 @@ def quarter_before(series: list[tuple[date, float]], filed: date) -> float | Non
 
 
 def recent_reporters(ch, days: int) -> dict[str, int]:  # pragma: no cover - db
-    """Companies that furnished an earnings release (Item 2.02) in the last
-    `days` days, from the 8-K event feed: the only ones whose guidance can have
-    changed since the last run."""
+    """Companies that furnished an earnings release (Item 2.02) or a Regulation
+    FD disclosure (Item 7.01) in the last `days` days, from the 8-K event feed:
+    the only ones whose guidance can have changed since the last run."""
     rows = ch.query(
         "SELECT symbol, any(cik) FROM eightk_events FINAL "
-        "WHERE filed >= today() - {d:UInt32} AND items LIKE '%Results of Operations%' "
+        "WHERE filed >= today() - {d:UInt32} "
+        "AND (items LIKE '%Results of Operations%' OR items LIKE '%Regulation FD%') "
         "AND symbol != '' GROUP BY symbol", parameters={"d": days}).result_rows
     return {s: int(c) for s, c in rows}
 
@@ -698,7 +757,8 @@ def fiscal_year_offsets(ch, symbols: list[str] | None = None
 def ingest(symbols: dict[str, int] | None = None, *, ch=None, as_of: str | None = None,
            data_dir: str | None = None,
            limit: int = _RELEASES) -> int:  # pragma: no cover - network
-    """Guidance from each company's recent earnings releases (Item 2.02)."""
+    """Guidance from each company's recent earnings releases (Item 2.02) and
+    Regulation FD filings (Item 7.01)."""
     if symbols is None:
         from src.ingest.symbols import fetch_symbols
 

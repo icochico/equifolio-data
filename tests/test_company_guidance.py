@@ -7,7 +7,14 @@ from datetime import date
 
 import pytest
 
-from src.ingest.company_guidance import Period, extract, parse_release, period_end, plausible
+from src.ingest.company_guidance import (
+    Period,
+    extract,
+    parse_release,
+    period_end,
+    plausible,
+    select_filings,
+)
 
 
 def rows(text, filed, fye="1231", offset=0, last_q=None):
@@ -147,3 +154,70 @@ def test_evidence_carries_the_printed_numbers():
             "and $265 million. • GAAP Gross Margins between 29% and 31%.", "2026-08-10")
     assert "$250 million" in r["evidence"] and "$265 million" in r["evidence"]
     assert parse_release("Revenue between $250 million and $265 million.") == []  # no outlook word
+
+
+FLNC_REVISION = (
+    "Fluence Energy, Inc. today announced updated expectations for fiscal year 2026 due "
+    "largely to continuing supply chain issues affecting the Company's U.S. production. The "
+    "Company is revising its fiscal year 2026 guidance as follows: • Revenue of approximately "
+    "$2.4 billion compared to the prior guidance midpoint of approximately $3.0 billion. "
+    "• Adjusted EBITDA 1 loss of approximately $200.0 million compared to prior guidance "
+    "midpoint of a loss of approximately $10.0 million. “Demand for our products has "
+    "remained strong")
+
+
+def test_a_mid_quarter_revision_reads_figures_that_restate_the_prior_guidance():
+    got = {r["metric"]: r for r in rows(FLNC_REVISION, "2026-09-16", fye="0930",
+                                         last_q=649.8e6)}
+    rev, ebitda = got["revenue"], got["adjusted_ebitda"]
+    assert (rev["low"], rev["high"], rev["prior_low"]) == (2.4e9, 2.4e9, 3.0e9)
+    assert rev["period_end"] == "2026-09-30"
+    # "loss of" is a negative figure, and so is the prior it restates.
+    assert (ebitda["low"], ebitda["prior_low"]) == (-200e6, -10e6)
+    assert ebitda["basis"] == "non-gaap"
+
+
+def test_a_lone_figure_without_an_outlook_word_or_a_prior_is_not_guidance():
+    assert rows("Fiscal year 2026 highlights: • Revenue of approximately $2.4 billion. "
+                "• Adjusted EBITDA loss of approximately $200.0 million.", "2026-09-16",
+                fye="0930", last_q=649.8e6) == []
+
+
+def test_a_result_compared_with_prior_guidance_is_still_a_result():
+    # The quarter is over: a figure for it is reported, whatever it is compared to.
+    assert rows("Third quarter fiscal 2026: • Revenue of $649.8 million compared to the "
+                "prior guidance midpoint of $700.0 million.", "2026-08-05", fye="0930",
+                last_q=464.9e6) == []
+
+
+def test_revenue_is_never_read_as_a_loss():
+    got = rows("For fiscal year 2027 the Company expects revenue loss of $100.0 million.",
+               "2026-11-20", fye="0930", last_q=649.8e6)
+    assert all(r["metric"] != "revenue" or r["low"] > 0 for r in got)
+
+
+def _index(*filings):
+    return {"form": [f[0] for f in filings], "items": [f[1] for f in filings],
+            "accessionNumber": [f"a{i}" for i in range(len(filings))],
+            "filingDate": [f[2] for f in filings]}
+
+
+def test_guidance_is_read_from_regulation_fd_filings_as_well_as_results_releases():
+    recent = _index(("8-K", "5.02,7.01,9.01", "2026-09-16"),   # the FLNC revision
+                    ("8-K", "5.02", "2026-09-01"),
+                    ("4", "", "2026-08-20"),
+                    ("8-K", "2.02,9.01", "2026-08-05"),
+                    ("10-Q", "", "2026-08-05"),
+                    ("8-K", "7.01,9.01", "2026-06-01"),
+                    ("8-K", "2.02,9.01", "2026-05-06"),
+                    ("8-K", "7.01", "2026-03-01"))
+    assert [f["filed"] for f in select_filings(recent, limit=2)] == [
+        "2026-09-16", "2026-08-05", "2026-06-01", "2026-05-06"]
+
+
+def test_a_prior_restated_for_the_next_metric_does_not_make_a_result_guidance():
+    assert [r for r in rows(
+        "Net sales for fiscal 2026 are now expected to be approximately $3.14 billion. This "
+        "compares to net sales of $3.18 billion for fiscal 2025. Net income is expected to be "
+        "between $122 million and $132 million (previously $112 million to $122 million).",
+        "2025-12-09", fye="0131", last_q=988e6) if r["low"] == 3.18e9] == []
