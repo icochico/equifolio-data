@@ -203,6 +203,34 @@ class PriceMark(BaseModel):
     source: str = ""
 
 
+class RatingFactor(BaseModel):
+    key: str
+    label: str = ""
+    unit: str = ""
+    value: float | None = None
+    #: sector percentile (0..1) where the input is ranked within its sector
+    pct: float | None = None
+    period_end: str | None = None
+    #: signed, in model units: positive helps the rating
+    impact: float = 0.0
+    #: missing for this company and filled at its sector's median
+    imputed: bool = False
+
+
+class Rating(BaseModel):
+    as_of: str
+    score: float | None = None
+    prediction: float | None = None
+    model_version: int = 0
+    not_rated_reason: str = ""
+    factors: list[RatingFactor] = []
+
+
+class RatingsResponse(BaseModel):
+    symbol: str
+    ratings: dict[str, Rating]
+
+
 class PriceMarksResponse(BaseModel):
     symbol: str
     marks: list[PriceMark]
