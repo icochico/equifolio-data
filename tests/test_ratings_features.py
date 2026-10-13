@@ -274,3 +274,12 @@ def test_an_implausible_outstanding_count_yields_to_the_diluted_count():
     px = weekly("X", date(2026, 6, 29), 12, lambda i: 10.0)
     f = F.features_at(store(rows, px), date(2026, 9, 14), ratio_lag_days=0).row(0, named=True)
     assert f["mcap"] == pytest.approx(1e9)
+
+
+def test_an_up_c_keeps_the_outstanding_count_of_every_class():
+    # Blue Owl: diluted EPS counts Class A only; the cover counts every class.
+    rows = (_shares("X", date(2026, 6, 30), 1.5e9)
+            + [("X", "fs", "quarterly", date(2026, 6, 30), "shares_diluted", 6e8, date(2026, 7, 30))])
+    px = weekly("X", date(2026, 6, 29), 12, lambda i: 10.0)
+    f = F.features_at(store(rows, px), date(2026, 9, 14), ratio_lag_days=0).row(0, named=True)
+    assert f["mcap"] == pytest.approx(1.5e10)

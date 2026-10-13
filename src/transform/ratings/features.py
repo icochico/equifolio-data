@@ -273,9 +273,10 @@ def split_factor(store: Store, keys: pl.DataFrame) -> pl.DataFrame:
 
 def _shares_at(v: pl.DataFrame, cutoff: date) -> pl.DataFrame:
     """The latest filed share count and its period end. The point count
-    (outstanding) is preferred, unless the weighted diluted count of the same
-    period or later differs from it by more than 2x: then it is a mis-tag
-    (IREN filed 2 shares for June 2026) and the diluted count stands in."""
+    (outstanding) is preferred. When the weighted diluted count of about the
+    same period differs from it by more than 2x, the larger stands: a small
+    outstanding count is a mis-tag (IREN filed 2 shares for June 2026), and a
+    small diluted count is an Up-C's Class A alone (Blue Owl, Kinetik)."""
     s = v.filter((pl.col("source") == "fs") & pl.col("metric").is_in(SHARE_FIELDS) & (pl.col("value") > 0)
                  & (pl.col("dt") <= cutoff) & (pl.col("dt") > cutoff - timedelta(days=STALE_DAYS)))
     last = lambda m: (s.filter(pl.col("metric") == m).sort("dt").group_by("symbol")  # noqa: E731
@@ -284,7 +285,8 @@ def _shares_at(v: pl.DataFrame, cutoff: date) -> pl.DataFrame:
     sane = (pl.col("shares_diluted").is_null()
             | (pl.col("shares_diluted_dt") < pl.col("shares_outstanding_dt") - pl.duration(days=120))
             | ((pl.col("shares_outstanding") / pl.col("shares_diluted")).is_between(0.5, 2.0)))
-    use_out = pl.col("shares_outstanding").is_not_null() & sane
+    use_out = pl.col("shares_outstanding").is_not_null() & (
+        sane | (pl.col("shares_outstanding") > pl.col("shares_diluted")))
     return j.select("symbol",
                     pl.when(use_out).then(pl.col("shares_outstanding")).otherwise(pl.col("shares_diluted")).alias("shares"),
                     pl.when(use_out).then(pl.col("shares_outstanding_dt")).otherwise(pl.col("shares_diluted_dt")).alias("t"))
