@@ -79,7 +79,7 @@ def distress_target(store: Store, as_of: date, data_end: date) -> pl.DataFrame:
     stopped = pl.col("wlast").is_null() | ((pl.lit(data_end) - pl.col("wlast")).dt.total_days() > 90)
     collapse = pl.col("pmin") <= 0.2 * pl.col("p0")
     failed_stop = stopped & (pl.coalesce(pl.col("plast"), pl.lit(0.0)) < 0.5 * pl.col("p0"))
-    v = store.facts.filter(pl.col("source") != "mark")
+    v = store.facts
     burn = _ttm(v.filter(pl.col("dt") <= as_of), "operating_cash_flow", as_of, "ocf").filter(pl.col("ocf") < 0)
     later = v.filter((pl.col("dt") > as_of) & (pl.col("dt") <= end))
     dil = later.filter((pl.col("metric") == "share_count_growth") & (pl.col("value") > 25)).select("symbol").unique()

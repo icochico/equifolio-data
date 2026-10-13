@@ -25,11 +25,13 @@ def weekly(sym, start, n, px):
     return [(sym, start + timedelta(weeks=i), px(i), px(i)) for i in range(n)]
 
 
-def store(rows, prices=(), sic=None, guidance=None):
+def store(rows, prices=(), sic=None, guidance=None, splits=(), actions=()):
     p = pl.DataFrame(list(prices), schema={"symbol": pl.Utf8, "wk": pl.Date, "adj": pl.Float64,
                                            "close": pl.Float64}, orient="row")
     g = guidance if guidance is not None else pl.DataFrame(schema=F.GUIDANCE_SCHEMA)
-    return F.Store(facts=facts(rows), prices=p, sic=sic or {"X": "3571"}, guidance=g)
+    return F.Store(facts=facts(rows), prices=p, sic=sic or {"X": "3571"}, guidance=g,
+                   splits=pl.DataFrame(list(splits), schema=F.SPLITS_SCHEMA, orient="row"),
+                   actions=pl.DataFrame(list(actions), schema=F.ACTIONS_SCHEMA, orient="row"))
 
 
 def test_ttm_sums_four_known_quarters_and_respects_first_filed():
@@ -69,18 +71,51 @@ def test_ratio_metrics_wait_the_lag_and_are_scaled_to_fractions():
     assert live["cash_conversion"] == pytest.approx(1.5)
 
 
-def test_market_cap_is_carried_from_the_mark_by_the_price_move():
-    rows = [("X", "mark", "quarterly", date(2026, 6, 29), "market_cap", 1e9, date(2026, 6, 29))]
+def _shares(sym, end, n):
+    return [(sym, "fs", "quarterly", end, "shares_outstanding", n, end + timedelta(days=30))]
+
+
+def test_market_cap_is_filed_shares_times_the_close():
+    rows = _shares("X", date(2026, 6, 30), 1e8)
     px = weekly("X", date(2026, 6, 29), 12, lambda i: 10.0 if i == 0 else 12.0)
     f = F.features_at(store(rows, px), date(2026, 9, 14), ratio_lag_days=0).row(0, named=True)
     assert f["mcap"] == pytest.approx(1.2e9)
     assert f["price"] == 12.0 and f["in_universe"] is True
 
 
+def test_a_split_after_the_share_count_is_undone_by_the_fails_to_deliver_factor():
+    # 1e8 shares filed for June 2020; a 4:1 split later. The vendor close is on
+    # today's basis (25 for an actual 100), and fails-to-deliver priced it at 100.
+    rows = _shares("X", date(2020, 6, 30), 1e8)
+    px = weekly("X", date(2020, 6, 29), 14, lambda i: 25.0)
+    splits = [("X", date(2020, 6, 29), 4.0), ("X", date(2020, 9, 28), 4.0)]
+    f = F.features_at(store(rows, px, splits=splits), date(2020, 9, 28), ratio_lag_days=0).row(0, named=True)
+    assert f["mcap"] == pytest.approx(25.0 * 1e8 * 4)
+    assert f["price"] == pytest.approx(100.0)       # the price then, for the $1 floor and CHS log price
+
+
+def test_corporate_actions_stand_in_where_fails_to_deliver_is_silent():
+    rows = _shares("X", date(2020, 6, 30), 1e8)
+    px = weekly("X", date(2020, 6, 29), 14, lambda i: 25.0)
+    actions = [("X", date(2021, 7, 19), 4.0)]
+    f = F.features_at(store(rows, px, actions=actions), date(2020, 9, 28), ratio_lag_days=0).row(0, named=True)
+    assert f["mcap"] == pytest.approx(25.0 * 1e8 * 4)
+    assert f["price"] == pytest.approx(100.0)
+
+
+def test_a_factor_that_is_no_split_ratio_is_ignored():
+    # A reused ticker: fails-to-deliver prices another company.
+    rows = _shares("X", date(2020, 6, 30), 1e8)
+    px = weekly("X", date(2020, 6, 29), 14, lambda i: 25.0)
+    splits = [("X", date(2020, 6, 29), 7.3), ("X", date(2020, 9, 28), 7.3)]
+    f = F.features_at(store(rows, px, splits=splits), date(2020, 9, 28), ratio_lag_days=0).row(0, named=True)
+    assert f["mcap"] == pytest.approx(25.0 * 1e8)
+
+
 def test_negative_equity_still_has_market_leverage():
-    rows = [("X", "mark", "quarterly", date(2026, 6, 29), "market_cap", 1e9, date(2026, 6, 29)),
-            ("X", "fs", "quarterly", date(2026, 6, 30), "total_liabilities", 3e9, date(2026, 7, 30)),
-            ("X", "fs", "quarterly", date(2026, 6, 30), "stockholders_equity", -5e8, date(2026, 7, 30))]
+    rows = (_shares("X", date(2026, 6, 30), 1e8)
+            + [("X", "fs", "quarterly", date(2026, 6, 30), "total_liabilities", 3e9, date(2026, 7, 30)),
+               ("X", "fs", "quarterly", date(2026, 6, 30), "stockholders_equity", -5e8, date(2026, 7, 30))])
     px = weekly("X", date(2026, 6, 29), 12, lambda i: 10.0)
     f = F.features_at(store(rows, px), date(2026, 9, 14), ratio_lag_days=0).row(0, named=True)
     assert f["tlmta"] == pytest.approx(0.75)
@@ -172,3 +207,70 @@ def test_net_debt_to_ebitda_is_null_when_ebitda_is_not_positive():
             + _point("X", "debt_total", 350.0))
     f = F.features_at(store(rows), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
     assert f["net_debt_ebitda"] is None
+
+
+def test_an_adr_share_count_is_put_on_the_depositary_basis():
+    # Filed counts are ordinary shares; the price is per ADS (5 ordinary shares).
+    rows = _shares("X", date(2026, 6, 30), 5e8)
+    px = weekly("X", date(2026, 6, 29), 12, lambda i: 10.0)
+    s = store(rows, px)
+    s.adr = {"X": 5.0}
+    f = F.features_at(s, date(2026, 9, 14), ratio_lag_days=0).row(0, named=True)
+    assert f["mcap"] == pytest.approx(1e9)
+
+
+def _px_frame(rows):
+    return pl.DataFrame(rows, schema={"symbol": pl.Utf8, "wk": pl.Date, "adj": pl.Float64, "close": pl.Float64},
+                        orient="row")
+
+
+def test_an_unadjusted_split_in_the_vendor_series_is_repaired():
+    # A 2:1 split in September. The vendor re-wrote August onward on the new
+    # basis but left July unadjusted, so the series falls 50% in a week it did not.
+    wk = [date(2026, 7, 6) + timedelta(weeks=i) for i in range(8)]
+    px = _px_frame([("X", w, 160.0 if w < date(2026, 8, 3) else 80.0,
+                     160.0 if w < date(2026, 8, 3) else 80.0) for w in wk])
+    # The re-write starts mid-week, so the jump week itself mixes both bases.
+    splits = pl.DataFrame([("X", w, 1.0 if w < date(2026, 8, 3) else 1.5 if w == date(2026, 8, 3) else 2.0)
+                           for w in wk], schema=F.SPLITS_SCHEMA, orient="row")
+    p, sp = F.repair_prices(px, splits)
+    assert p["adj"].to_list() == pytest.approx([80.0] * 8)
+    assert p["close"].to_list() == pytest.approx([80.0] * 8)
+    assert dict(zip(sp["wk"], sp["f"]))[date(2026, 7, 6)] == pytest.approx(2.0)
+
+
+def test_a_real_collapse_is_not_repaired():
+    # The unadjusted price fell too (fails-to-deliver factor unchanged): a crash.
+    wk = [date(2026, 7, 6) + timedelta(weeks=i) for i in range(8)]
+    px = _px_frame([("X", w, 10.0 if w < date(2026, 8, 3) else 5.0,
+                     10.0 if w < date(2026, 8, 3) else 5.0) for w in wk])
+    splits = pl.DataFrame([("X", w, 1.0) for w in wk], schema=F.SPLITS_SCHEMA, orient="row")
+    p, _ = F.repair_prices(px, splits)
+    assert p["adj"].to_list() == px["adj"].to_list()
+
+
+def test_without_fails_to_deliver_nothing_is_repaired():
+    wk = [date(2026, 7, 6) + timedelta(weeks=i) for i in range(8)]
+    px = _px_frame([("X", w, 160.0 if w < date(2026, 8, 3) else 80.0,
+                     160.0 if w < date(2026, 8, 3) else 80.0) for w in wk])
+    p, _ = F.repair_prices(px, pl.DataFrame(schema=F.SPLITS_SCHEMA))
+    assert p["adj"].to_list() == px["adj"].to_list()
+
+
+def test_a_split_artifact_is_found_through_a_week_of_market_noise():
+    # APH, Aug 2026: 160.70 -> 84.59 (0.526: a 2:1 basis change and a 5% fall).
+    wk = [date(2026, 7, 20), date(2026, 7, 27), date(2026, 8, 3), date(2026, 8, 10)]
+    px = _px_frame([("X", w, v, v) for w, v in zip(wk, [152.67, 160.70, 84.59, 83.56])])
+    splits = pl.DataFrame([("X", w, f) for w, f in zip(wk, [1.0, 1.0, 2.0, 2.0])], schema=F.SPLITS_SCHEMA,
+                          orient="row")
+    p, _ = F.repair_prices(px, splits)
+    assert p["adj"].to_list() == pytest.approx([76.335, 80.35, 84.59, 83.56])
+
+
+def test_an_implausible_outstanding_count_yields_to_the_diluted_count():
+    # IREN, June 2026: shares_outstanding filed as 2.
+    rows = (_shares("X", date(2026, 6, 30), 2.0)
+            + [("X", "fs", "quarterly", date(2026, 6, 30), "shares_diluted", 1e8, date(2026, 7, 30))])
+    px = weekly("X", date(2026, 6, 29), 12, lambda i: 10.0)
+    f = F.features_at(store(rows, px), date(2026, 9, 14), ratio_lag_days=0).row(0, named=True)
+    assert f["mcap"] == pytest.approx(1e9)
