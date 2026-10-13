@@ -33,7 +33,7 @@ FLOW_FIELDS = ["revenue", "gross_profit", "cost_of_revenue", "net_income", "oper
                "depreciation_amortization"]
 #: Balances, the latest filed.
 SHARE_FIELDS = ["shares_outstanding", "shares_diluted"]
-BALANCE_FIELDS = ["total_assets", "total_liabilities", "stockholders_equity", "cash_and_equivalents",
+BALANCE_FIELDS = ["total_assets", "total_liabilities", "current_liabilities", "stockholders_equity", "cash_and_equivalents",
                   "short_term_investments", "debt_total", "debt_current", "debt_noncurrent"]
 FS_FIELDS = FLOW_FIELDS + BALANCE_FIELDS + SHARE_FIELDS
 #: metric_values ratio -> divisor that turns it into the YAML's unit
@@ -292,8 +292,19 @@ def _shares_at(v: pl.DataFrame, cutoff: date) -> pl.DataFrame:
                     pl.when(use_out).then(pl.col("shares_outstanding_dt")).otherwise(pl.col("shares_diluted_dt")).alias("t"))
 
 
+def _interest() -> pl.Expr:
+    """TTM interest, only when it covers the same period as pretax income: a
+    filer whose quarterly interest tags stop falls back to its fiscal year,
+    which must not be added to four other quarters (FLNC read -80x coverage)."""
+    return pl.when(pl.col("interest_expense_t_end") == pl.col("pretax_income_t_end")).then(pl.col("interest_expense_t"))
+
+
 def _ebit() -> pl.Expr:
-    return pl.coalesce(pl.col("pretax_income_t") + pl.col("interest_expense_t"), pl.col("operating_income_t"))
+    # Operating income, so a one-off gain below it stays out (TDC's March 2026
+    # disposal: pretax 437 on operating -36); else pretax + same-period interest;
+    # else pretax alone (FLNC files no operating income).
+    return pl.coalesce(pl.col("operating_income_t"), pl.col("pretax_income_t") + _interest(),
+                       pl.col("pretax_income_t"))
 
 
 def _debt() -> pl.Expr:
@@ -309,13 +320,16 @@ def leverage_exprs() -> list[pl.Expr]:
     net_debt = (_debt() - pl.col("cash_and_equivalents").fill_null(0)
                 - pl.col("short_term_investments").fill_null(0))
     return [pl.when(ebitda > 0).then(net_debt / ebitda).alias("net_debt_ebitda"),
-            pl.when(pl.col("interest_expense_t") > 0).then(_ebit() / pl.col("interest_expense_t"))
-            .alias("interest_coverage")]
+            pl.when(_interest() > 0).then(_ebit() / _interest()).alias("interest_coverage")]
 
 
 def roic_expr() -> pl.Expr:
     """ROIC from the filed statements, as a fraction: NOPAT TTM over the latest
-    invested capital (debt + equity - cash).
+    invested capital, measured from the operating side (total assets - cash -
+    the current liabilities that are not debt), else debt + equity - cash.
+    The operating side needs no debt tags: 41 of 250 recent convertible issuers
+    (FLNC, DDOG, MDB, SHOP) file their notes under tags the normaliser does not
+    map, which shrank FLNC's capital from ~$760M to $71M (ROIC -45%).
 
     Not findata's `roic` metric: its EBIT is pretax income plus interest expense
     with every input required, so a filer that stops tagging interest has no
@@ -326,7 +340,11 @@ def roic_expr() -> pl.Expr:
     rate = (pl.when(pl.col("pretax_income_t") > 0)
             .then(pl.col("income_tax_expense_t") / pl.col("pretax_income_t"))
             .clip(*TAX_CLAMP).fill_null(STATUTORY_TAX))
-    ic = _debt() + pl.col("stockholders_equity") - pl.col("cash_and_equivalents").fill_null(0)
+    cash = pl.col("cash_and_equivalents").fill_null(0) + pl.col("short_term_investments").fill_null(0)
+    operating = (pl.col("total_assets") - cash
+                 - (pl.col("current_liabilities") - pl.col("debt_current").fill_null(0)))
+    financing = _debt() + pl.col("stockholders_equity") - pl.col("cash_and_equivalents").fill_null(0)
+    ic = pl.coalesce(operating, financing)
     return pl.when(ic > 0).then(ebit * (1 - rate) / ic)
 
 
@@ -358,7 +376,7 @@ def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
          .join(_guided(store, v, as_of), on="symbol", how="left"))
     gp = pl.coalesce(pl.col("gross_profit_t"), pl.col("revenue_t") - pl.col("cost_of_revenue_t"))
     f = f.with_columns((pl.col("close") * pl.col("f_now")).alias("price"), gp.alias("gp_t"),
-                       roic_expr().alias("roic"))
+                       roic_expr().alias("roic"), _ebit().alias("ebit"))
     mta = pl.col("mcap") + pl.col("total_liabilities")
     fcf = pl.col("operating_cash_flow_t") - pl.col("capex_t").abs()
     tot = f.filter(pl.col("mcap") > 0)["mcap"].sum() or 1.0

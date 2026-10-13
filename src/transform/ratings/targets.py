@@ -55,7 +55,8 @@ def _annual_wide(f: pl.DataFrame) -> pl.DataFrame:
     for m in FLOW_FIELDS + BALANCE_FIELDS:
         if m not in a.columns:
             a = a.with_columns(pl.lit(None, dtype=pl.Float64).alias(m))
-    return a.rename({m: f"{m}_t" for m in FLOW_FIELDS})
+    return a.rename({m: f"{m}_t" for m in FLOW_FIELDS}).with_columns(
+        *(pl.col("dt").alias(f"{m}_t_end") for m in FLOW_FIELDS))  # one fiscal year: every flow covers it
 
 
 def quality_target(store: Store, as_of: date, universe_syms: list[str]) -> pl.DataFrame:

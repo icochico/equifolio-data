@@ -283,3 +283,50 @@ def test_an_up_c_keeps_the_outstanding_count_of_every_class():
     px = weekly("X", date(2026, 6, 29), 12, lambda i: 10.0)
     f = F.features_at(store(rows, px), date(2026, 9, 14), ratio_lag_days=0).row(0, named=True)
     assert f["mcap"] == pytest.approx(1.5e10)
+
+
+def test_roic_measures_invested_capital_from_the_operating_side():
+    # FLNC: $400M of convertible notes under a tag the normaliser does not map,
+    # so no debt is filed. Invested capital from the asset side does not need it:
+    # assets 2348 - cash 387 - (current liabilities 1200 - current debt 0) = 761.
+    rows = (_q4("X", "operating_income", -10.0) + _q4("X", "pretax_income", -10.0)
+            + _point("X", "total_assets", 2348.0) + _point("X", "cash_and_equivalents", 387.0)
+            + _point("X", "current_liabilities", 1200.0) + _point("X", "stockholders_equity", 458.0))
+    f = F.features_at(store(rows), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert f["roic"] == pytest.approx(-40.0 * (1 - 0.21) / 761.0)
+
+
+def test_roic_falls_back_to_debt_plus_equity_without_current_liabilities():
+    rows = (_q4("X", "operating_income", 25.0) + _point("X", "debt_total", 500.0)
+            + _point("X", "stockholders_equity", 500.0))
+    f = F.features_at(store(rows), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert f["roic"] == pytest.approx(100 * 0.79 / 1000)
+
+
+def test_interest_from_another_period_is_not_mixed_into_ebit():
+    # Quarterly interest tags stop; the fiscal-year figure must not be paired
+    # with four quarters of pretax income (FLNC: -80x coverage).
+    rows = (_q4("X", "pretax_income", -10.0) + _q4("X", "operating_income", -8.0)
+            + [("X", "fs", "annual", date(2025, 9, 30), "interest_expense", 0.5, date(2025, 11, 25))])
+    f = F.features_at(store(rows), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert f["interest_coverage"] is None
+    assert f["ebit"] == pytest.approx(-32.0)          # operating income, not pretax + a year's interest
+
+
+def test_ebit_falls_back_to_pretax_income_when_nothing_else_is_filed():
+    # FLNC files no operating income; pretax income understates EBIT by the
+    # interest only.
+    rows = (_q4("X", "pretax_income", -10.0)
+            + [("X", "fs", "annual", date(2025, 9, 30), "interest_expense", 0.5, date(2025, 11, 25))])
+    f = F.features_at(store(rows), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert f["ebit"] == pytest.approx(-40.0)
+
+
+def test_a_one_off_gain_below_operating_income_stays_out_of_ebit():
+    # TDC, March 2026: pretax income 437 on operating income -36 (a disposal gain).
+    rows = (quarters("X", "operating_income", zip(Q[2:], [61.0, 54.0, -36.0, 48.0]))
+            + quarters("X", "pretax_income", zip(Q[2:], [54.0, 53.0, 437.0, 47.0]))
+            + quarters("X", "interest_expense", zip(Q[2:], [7.0, 6.0, 6.0, 6.0])))
+    f = F.features_at(store(rows), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert f["ebit"] == pytest.approx(127.0)
+    assert f["interest_coverage"] == pytest.approx(127.0 / 25.0)
