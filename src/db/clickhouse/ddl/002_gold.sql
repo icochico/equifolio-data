@@ -21,8 +21,11 @@ CREATE TABLE IF NOT EXISTS financials_std (
 -- alone once quarters were classified by duration rather than by `fp`.
 -- Changing a sort key needs a rebuild, not an ALTER: drop the table, re-apply
 -- DDL and reload from silver (`rebuild-clickhouse`).
-ORDER BY (symbol, statement, period_end, period_type, field, filed)
-PARTITION BY toYYYYMM(period_end);
+ORDER BY (symbol, statement, period_end, period_type, field, filed);
+-- No partition key. Every read is one company across its whole history, and
+-- monthly partitions made each one probe hundreds of them (400 partitions,
+-- 838 parts, 0.1-0.4 s a read). Existing tables were rebuilt by
+-- scripts/repartition.py.
 
 CREATE TABLE IF NOT EXISTS shares_outstanding (
     symbol LowCardinality(String), period_end Date,
@@ -63,5 +66,5 @@ CREATE TABLE IF NOT EXISTS metric_values (
     map_version LowCardinality(String),
     ingested_at DateTime DEFAULT now()
 ) ENGINE = ReplacingMergeTree(ingested_at)
-ORDER BY (metric, symbol, dt)
-PARTITION BY toYYYYMM(dt);
+ORDER BY (metric, symbol, dt);
+-- No partition key, for the same reason as financials_std.
