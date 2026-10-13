@@ -434,6 +434,25 @@ def piotroski_at(series, s, d):
 
 # ---------------------------------------------------------------- build
 
+#: FV_BT_GM=quarter values every company on its latest quarter's gross margin
+#: instead of the trailing twelve months', for subject and peers alike, as
+#: the live model read it until October 2026.
+GM_BASIS = os.environ.get("FV_BT_GM", "ttm")
+
+
+def quarter_margin(series, s, d):
+    """The latest filed quarter's gross profit over its revenue, at d."""
+    rev = _known(series.get((s, "quarterly", "revenue"), []), d)
+    if not rev or (d - rev[0][0]).days > 200 or rev[0][1] <= 0:
+        return None
+    end, r = rev[0]
+    gp = dict(_known(series.get((s, "quarterly", "gross_profit"), []), d)).get(end)
+    if gp is None:
+        cor = dict(_known(series.get((s, "quarterly", "cost_of_revenue"), []), d)).get(end)
+        gp = r - cor if cor is not None else None
+    return gp / r if gp is not None else None
+
+
 def fundamentals_at(series, s, d):
     rev = ttm(series, s, "revenue", d)
     ni = ttm(series, s, "net_income", d)
@@ -511,7 +530,8 @@ def build(out_dir: str):
                            ev_ebitda=(mcap + fu["net_debt"]) / fu["ebitda"] if fu["ebitda"] and fu["ebitda"] > 0 else None,
                            ev_sales=(mcap + fu["net_debt"]) / fu["rev"] if fu["rev"] and fu["rev"] > 0 else None,
                            pfcf=mcap / (fu["ocf"] - fu["capex"]) if (fu["ocf"] is not None and fu["capex"] is not None and fu["ocf"] - fu["capex"] > 0) else None,
-                           gm=fu["gp"] / fu["rev"] if fu["gp"] is not None and fu["rev"] and fu["rev"] > 0 else None)
+                           gm=(quarter_margin(series, s, d) if GM_BASIS == "quarter" else
+                               fu["gp"] / fu["rev"] if fu["gp"] is not None and fu["rev"] and fu["rev"] > 0 else None))
         panel[d] = rows
         print(f"{d}: {len(rows):,} priced, {sum(1 for v in fac.values() if v != 1.0)} split-adjusted",
               file=sys.stderr)
