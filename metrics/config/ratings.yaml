@@ -15,7 +15,7 @@
 # `sign` (optional) is the direction an input must move the model's prediction
 # (for health, the distress probability); the fit drops an input that fits the
 # other way rather than ship a perverse explanation. 0 or absent = free.
-model_version: 2
+model_version: 3
 fitted: '2026-10-13'
 universe:
   min_mcap: 50000000.0
@@ -31,43 +31,43 @@ ratings:
     tiers:
     - name: small
       max_mcap: 1000000000.0
-      intercept: 0.026748
+      intercept: 0.029544
       coef:
-        rev_growth_ttm: 0.002223
-        rev_growth_q: 0.013192
-        rev_accel: 0.024024
-        rev_cagr_3y: -0.007991
-        growth_consistency: 0.01875
-        guided_growth: 0.002281
-        dilution: 0.00769
-        log_revenue: -0.051398
-        gross_margin: -0.002589
+        rev_growth_ttm: 0.003886
+        rev_growth_q: 0.013623
+        rev_accel: 0.024342
+        rev_cagr_3y: -0.007136
+        growth_consistency: 0.018073
+        guided_growth: 0.002671
+        dilution: 0.0
+        log_revenue: -0.062371
+        gross_margin: -0.003925
     - name: mid
       max_mcap: 10000000000.0
-      intercept: 0.08948
+      intercept: 0.096431
       coef:
-        rev_growth_ttm: 0.002635
-        rev_growth_q: 0.017032
-        rev_accel: 0.020537
-        rev_cagr_3y: 0.003656
-        growth_consistency: 9.3e-05
-        guided_growth: 0.002939
-        dilution: 0.00893
-        log_revenue: -0.051065
-        gross_margin: -0.000879
+        rev_growth_ttm: 0.004216
+        rev_growth_q: 0.019004
+        rev_accel: 0.020636
+        rev_cagr_3y: 0.003788
+        growth_consistency: 5.3e-05
+        guided_growth: 0.003306
+        dilution: 0.0
+        log_revenue: -0.062824
+        gross_margin: -0.001867
     - name: large
       max_mcap: null
-      intercept: 0.097737
+      intercept: 0.101924
       coef:
-        rev_growth_ttm: 0.003236
-        rev_growth_q: 0.009219
-        rev_accel: 0.007039
-        rev_cagr_3y: 0.001387
-        growth_consistency: 0.000876
-        guided_growth: 0.003804
-        dilution: 0.006645
-        log_revenue: -0.002903
-        gross_margin: 0.00159
+        rev_growth_ttm: 0.003865
+        rev_growth_q: 0.010018
+        rev_accel: 0.007379
+        rev_cagr_3y: 0.001659
+        growth_consistency: 0.000824
+        guided_growth: 0.004027
+        dilution: 0.0
+        log_revenue: -0.003641
+        gross_margin: 0.001638
     orientation: 1
     min_coverage: 0.6
     exclude_lenders: false
@@ -93,8 +93,8 @@ ratings:
       hi: 1.5
       transform: raw
       coef: 0.0
-      center: 0.040328
-      scale: 0.115619
+      center: 0.040234
+      scale: 0.115685
     - key: rev_growth_q
       label: Latest quarter growth
       unit: frac
@@ -102,8 +102,8 @@ ratings:
       hi: 2.0
       transform: raw
       coef: 0.0
-      center: 0.068385
-      scale: 0.183302
+      center: 0.068307
+      scale: 0.18183
     - key: rev_accel
       label: Growth acceleration
       unit: frac
@@ -111,8 +111,8 @@ ratings:
       hi: 0.6
       transform: raw
       coef: 0.0
-      center: 0.012041
-      scale: 0.118966
+      center: 0.01191
+      scale: 0.117694
     - key: rev_cagr_3y
       label: 3-year revenue CAGR
       unit: frac
@@ -120,8 +120,8 @@ ratings:
       hi: 1.0
       transform: raw
       coef: 0.0
-      center: 0.07356
-      scale: 0.107332
+      center: 0.073477
+      scale: 0.107201
     - key: growth_consistency
       label: Growth consistency
       unit: score
@@ -146,9 +146,10 @@ ratings:
       lo: -0.2
       hi: 0.5
       transform: raw
+      sign: -1
       coef: 0.0
-      center: 0.004958
-      scale: 0.036241
+      center: 0.004994
+      scale: 0.036597
     - key: log_revenue
       label: Size (log revenue)
       unit: x
@@ -156,8 +157,8 @@ ratings:
       hi: 27.0
       transform: raw
       coef: 0.0
-      center: 20.798699
-      scale: 2.224278
+      center: 20.792842
+      scale: 2.233586
     - key: gross_margin
       label: Gross margin
       unit: frac
@@ -165,15 +166,15 @@ ratings:
       hi: 1.0
       transform: raw
       coef: 0.0
-      center: 0.432424
-      scale: 0.245288
+      center: 0.432821
+      scale: 0.2445
   quality:
     link: rank
     orientation: 1
     min_coverage: 0.6
     exclude_lenders: true
     anchors: []
-    intercept: 0.537353
+    intercept: 0.534439
     inputs:
     - key: roic_spread
       label: ROIC over 8% cost of capital
@@ -181,52 +182,52 @@ ratings:
       lo: -0.6
       hi: 0.8
       transform: raw
-      coef: 0.034746
-      center: -0.017115
-      scale: 0.109904
+      coef: 0.034728
+      center: -0.019422
+      scale: 0.116653
     - key: gp_assets
       label: Gross profit to assets
       unit: frac
       lo: -0.5
       hi: 1.5
       transform: sector_pct
-      coef: 0.049535
-      center: 0.518158
-      scale: 0.339283
+      coef: 0.05229
+      center: 0.515152
+      scale: 0.366462
     - key: margin_stability
       label: Margin stability
       unit: score
       lo: -1.0
       hi: 1.0
       transform: raw
-      coef: -0.00112
-      center: 0.745986
-      scale: 0.433429
+      coef: -0.001739
+      center: 0.754497
+      scale: 0.420992
     - key: cash_conversion
       label: Cash conversion
       unit: x
       lo: -2.0
       hi: 4.0
       transform: raw
-      coef: 0.003575
-      center: 0.79405
-      scale: 1.072498
+      coef: 0.003265
+      center: 0.7896
+      scale: 1.066049
     - key: accrual_ratio
       label: Accruals to assets
       unit: frac
       lo: -0.4
       hi: 0.4
       transform: raw
-      coef: -0.001597
-      center: -0.002307
-      scale: 0.070999
+      coef: -0.001209
+      center: -0.0039
+      scale: 0.072477
     - key: piotroski
       label: Piotroski F-score
       unit: count
       lo: 0.0
       hi: 9.0
       transform: raw
-      coef: 0.013797
+      coef: 0.015269
       center: 5.0
       scale: 1.48258
     - key: dilution
@@ -235,27 +236,27 @@ ratings:
       lo: -0.2
       hi: 0.5
       transform: raw
-      coef: -0.003738
-      center: 0.005057
-      scale: 0.027276
+      coef: -0.00444
+      center: 0.006002
+      scale: 0.028553
     - key: payout
       label: Shareholder payout of FCF
       unit: frac
       lo: 0.0
       hi: 2.0
       transform: raw
-      coef: 0.00702
-      center: 0.426339
-      scale: 0.242778
+      coef: 0.006208
+      center: 0.426621
+      scale: 0.219457
     - key: eps_stability
       label: EPS stability
       unit: score
       lo: -1.0
       hi: 1.0
       transform: raw
-      coef: 0.006436
-      center: 0.7251
-      scale: 0.189956
+      coef: 0.00626
+      center: 0.729257
+      scale: 0.175459
   health:
     link: logistic
     orientation: -1
@@ -274,7 +275,7 @@ ratings:
       - 20
     - - 0.6
       - 0
-    intercept: -3.2303
+    intercept: -3.196286
     inputs:
     - key: nimta
       label: Net income to market-valued assets
@@ -283,9 +284,9 @@ ratings:
       hi: 0.3
       transform: raw
       sign: -1
-      coef: -0.020025
-      center: 0.012114
-      scale: 0.04143
+      coef: -0.020423
+      center: 0.011985
+      scale: 0.041133
     - key: tlmta
       label: Liabilities to market-valued assets
       unit: frac
@@ -294,8 +295,8 @@ ratings:
       transform: raw
       sign: 1
       coef: 0.0
-      center: 0.262355
-      scale: 0.279629
+      center: 0.26141
+      scale: 0.279917
     - key: cashmta
       label: Cash to market-valued assets
       unit: frac
@@ -304,8 +305,8 @@ ratings:
       transform: raw
       sign: -1
       coef: 0.0
-      center: 0.041732
-      scale: 0.058093
+      center: 0.041657
+      scale: 0.058104
     - key: exret_1y
       label: Return vs market over a year
       unit: frac
@@ -313,9 +314,9 @@ ratings:
       hi: 1.5
       transform: raw
       sign: -1
-      coef: -0.091548
-      center: -0.089279
-      scale: 0.399471
+      coef: -0.09856
+      center: -0.090009
+      scale: 0.403097
     - key: sigma_1y
       label: Annualised volatility
       unit: frac
@@ -323,9 +324,9 @@ ratings:
       hi: 2.5
       transform: raw
       sign: 1
-      coef: 0.408092
-      center: 0.45068
-      scale: 0.274351
+      coef: 0.417397
+      center: 0.451735
+      scale: 0.277834
     - key: rsize
       label: Relative size
       unit: x
@@ -334,8 +335,8 @@ ratings:
       transform: raw
       sign: -1
       coef: 0.0
-      center: -23.953205
-      scale: 3.014065
+      center: -23.964902
+      scale: 3.000755
     - key: log_price
       label: Share price (log
       capped at $15): null
@@ -346,16 +347,16 @@ ratings:
       sign: -1
       coef: 0.0
       center: 2.70805
-      scale: 0.328515
+      scale: 0.330828
     - key: book_to_market
       label: Book to market
       unit: x
       lo: -2.0
       hi: 3.0
       transform: raw
-      coef: -0.238053
-      center: 0.322097
-      scale: 0.385452
+      coef: -0.245964
+      center: 0.322095
+      scale: 0.386974
     - key: interest_coverage
       label: Interest coverage
       unit: x
@@ -363,9 +364,9 @@ ratings:
       hi: 50.0
       transform: raw
       sign: -1
-      coef: -0.127095
+      coef: -0.124134
       center: 3.023695
-      scale: 5.06166
+      scale: 5.027705
     - key: net_debt_ebitda
       label: Net debt to EBITDA
       unit: x
@@ -374,8 +375,8 @@ ratings:
       transform: raw
       sign: 1
       coef: 0.0
-      center: 1.073769
-      scale: 1.870466
+      center: 1.076536
+      scale: 1.860777
     - key: runway_months
       label: Cash runway
       unit: months
@@ -383,6 +384,6 @@ ratings:
       hi: 120.0
       transform: raw
       sign: -1
-      coef: -0.264116
+      coef: -0.206586
       center: 120.0
-      scale: 16.410093
+      scale: 13.280437

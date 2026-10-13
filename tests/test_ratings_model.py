@@ -138,3 +138,12 @@ def test_spec_numbers_parse_as_numbers():
     assert all(isinstance(t["max_mcap"], (int, float)) or t["max_mcap"] is None
                for t in spec["ratings"]["growth"]["tiers"])
     assert isinstance(spec["universe"]["min_mcap"], (int, float))
+
+
+def test_issuing_shares_may_not_raise_growth_potential():
+    # ADCT: revenue shrinking 27% a year, rated Good on a 36% share issue.
+    growth = M.load_spec()["ratings"]["growth"]
+    dil = next(i for i in growth["inputs"] if i["key"] == "dilution")
+    assert dil.get("sign") == -1
+    for t in growth.get("tiers") or []:
+        assert t.get("coef", {}).get("dilution", 0.0) <= 0.0
