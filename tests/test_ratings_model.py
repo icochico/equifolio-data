@@ -147,3 +147,13 @@ def test_issuing_shares_may_not_raise_growth_potential():
     assert dil.get("sign") == -1
     for t in growth.get("tiers") or []:
         assert t.get("coef", {}).get("dilution", 0.0) <= 0.0
+
+
+def test_past_growth_may_only_push_growth_potential_its_own_way():
+    # ADCT: a -27% three-year CAGR raised its Growth score (mean reversion is
+    # real, but a card cannot say shrinking revenue is a reason to expect growth).
+    growth = M.load_spec()["ratings"]["growth"]
+    for key in ("rev_growth_ttm", "rev_growth_q", "rev_accel", "rev_cagr_3y", "guided_growth", "growth_consistency"):
+        assert next(i for i in growth["inputs"] if i["key"] == key).get("sign") == 1, key
+        for t in growth.get("tiers") or []:
+            assert t.get("coef", {}).get(key, 0.0) >= 0.0, (t["name"], key)
