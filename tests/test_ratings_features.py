@@ -431,3 +431,27 @@ def test_a_loss_ratio_never_divides_a_years_claims_by_another_twelve_months():
                ("X", "fs", "annual", date(2025, 12, 31), "claims_incurred_net", 347.0, date(2026, 2, 25))])
     f = F.features_at(store(rows, sic={"X": "6331"}), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
     assert f["loss_ratio"] == pytest.approx(347.0 / 526.0)
+
+
+def test_an_insurer_with_only_annual_premiums_takes_its_quarter_from_revenue():
+    # Allstate tags no quarterly premium line companyfacts carries (12 of 145
+    # insurers): with no quarter at all its Growth went unrated on coverage.
+    ends = [date(2024, 9, 30), date(2024, 12, 31)] + Q
+    rows = (quarters("X", "revenue", zip(ends, [100, 100, 100, 100, 100, 100, 110, 120]))
+            + [("X", "fs", "annual", date(2024, 12, 31), "premiums_earned_net", 400.0, date(2025, 2, 20)),
+               ("X", "fs", "annual", date(2025, 12, 31), "premiums_earned_net", 440.0, date(2026, 2, 20))])
+    f = F.features_at(store(rows, sic={"X": "6331"}), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert f["rev_growth_q"] == pytest.approx(120 / 100 - 1)
+
+
+def test_a_life_insurers_reserves_are_not_read_from_its_claims_line():
+    # AFL: its liabilities are policy reserves, not claims reserves, so claims
+    # reserves of 1.7% of equity scored it top marks on two Health inputs.
+    rows = (quarters("X", "premiums_earned_net", zip(Q[2:], [100.0] * 4))
+            + quarters("X", "claims_reserves", zip(Q[2:], [10.0] * 4))
+            + quarters("X", "investments", zip(Q[2:], [5000.0] * 4))
+            + quarters("X", "stockholders_equity", zip(Q[2:], [600.0] * 4)))
+    life = F.features_at(store(rows, sic={"X": "6311"}), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert life["reserves_to_equity"] is None and life["liquidity_to_reserves"] is None
+    pc = F.features_at(store(rows, sic={"X": "6331"}), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
+    assert pc["reserves_to_equity"] == pytest.approx(10 / 600)

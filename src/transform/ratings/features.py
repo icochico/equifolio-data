@@ -474,14 +474,17 @@ def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
         pl.max_horizontal("revenue_t_end", "net_income_t_end").cast(pl.Utf8).alias("period_end"),
     )
     # A loss ratio reads only for property-casualty, surety and title carriers;
-    # life and health insurers pay out most of their premium by design.
+    # life and health insurers pay out most of their premium by design. Their
+    # reserves are policy reserves, not the claims line either (AFL's claims
+    # reserves were 1.7% of its equity).
     pc = pl.col("sic").str.slice(0, 4).is_in(PC_SIC)
-    out = out.with_columns(pl.when(pc).then(pl.col("loss_ratio")).alias("loss_ratio"),
-                           pl.when(pc).then(pl.col("loss_ratio_change")).alias("loss_ratio_change"))
+    out = out.with_columns(*[pl.when(pc).then(pl.col(c)).alias(c) for c in
+                             ("loss_ratio", "loss_ratio_change", "reserves_to_equity", "liquidity_to_reserves")])
     # An insurer's growth inputs are its premiums: its revenue is net of reinsurance
     # and moves with it, and its revenue guidance is the same distorted line.
     ins = pl.col("is_insurer") & pl.col("premium_growth").is_not_null()
-    pq = pl.coalesce("_pq_gross", "_pq_net")
+    # A carrier filing premiums only annually (Allstate) takes its quarter from revenue.
+    pq = pl.coalesce("_pq_gross", "_pq_net", "rev_growth_q")
     out = out.with_columns(
         pl.when(ins).then(pl.col("premium_growth")).otherwise(pl.col("rev_growth_ttm")).alias("rev_growth_ttm"),
         pl.when(ins).then(pq).otherwise(pl.col("rev_growth_q")).alias("rev_growth_q"),
