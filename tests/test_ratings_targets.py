@@ -39,9 +39,25 @@ def test_rescue_dilution_while_burning_cash_is_distress():
     rows = (quarters("X", "operating_cash_flow", zip(Q[:4], [-10] * 4))
             + [("X", "mv", "quarterly", Q[3], "share_count_growth", 40.0, Q[3])]
             + [("X", "mv", "quarterly", Q[7], "share_count_growth", 40.0, Q[7])])
-    px = weekly("X", date(2024, 1, 1), 140, lambda i: 10.0)
+    # The raise comes at a depressed price: the stock halves (not an 80% collapse).
+    px = weekly("X", date(2024, 1, 1), 180, lambda i: 10.0 if i < 80 else 4.0)
     t = T.distress_target(store(rows, px), Q[3] + timedelta(days=50), data_end=date(2027, 6, 1))
     assert t["y_distress"][0] == 1
+
+
+def test_a_growth_company_raising_equity_is_not_distress():
+    rows = (quarters("X", "operating_cash_flow", zip(Q[:4], [-10] * 4))
+            + [("X", "mv", "quarterly", Q[7], "share_count_growth", 40.0, Q[7])])
+    px = weekly("X", date(2024, 1, 1), 180, lambda i: 10.0 + 0.1 * i)
+    t = T.distress_target(store(rows, px), Q[3] + timedelta(days=50), data_end=date(2027, 6, 1))
+    assert t["y_distress"][0] == 0
+
+
+def test_a_halving_that_still_trades_is_not_a_stop():
+    # Down 60% two years on, but still listed at the end of the data.
+    px = weekly("X", date(2024, 1, 1), 150, lambda i: 10.0 if i < 60 else 4.0)
+    t = T.distress_target(store([], px), date(2024, 1, 8), data_end=date(2026, 11, 1))
+    assert t["y_distress"][0] == 0
 
 
 def test_censored_windows_are_dropped():
