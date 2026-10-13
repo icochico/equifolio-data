@@ -67,6 +67,9 @@ class Store:
     actions: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=ACTIONS_SCHEMA))
     #: ordinary shares per US depositary share, for foreign filers listed as ADRs
     adr: dict[str, float] = field(default_factory=dict)
+    #: IEX overnight split-sized moves, and the months IEX traded each symbol
+    jumps: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=P.JUMPS_SCHEMA))
+    iex_months: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=P.IEX_MONTHS_SCHEMA))
     _rets: pl.DataFrame | None = field(default=None, repr=False)
     _mkt: pl.DataFrame | None = field(default=None, repr=False)
 
@@ -75,7 +78,7 @@ class Store:
         if self._rets is None:
             sh = (self.facts.filter((pl.col("source") == "fs") & pl.col("metric").is_in(SHARE_FIELDS))
                   .group_by("symbol", "dt").agg(pl.col("value").max().alias("shares")))
-            self._rets = P.split_returns(self.monthly, sh, self.actions)
+            self._rets = P.split_returns(self.monthly, sh, self.actions, self.jumps, self.iex_months)
             self._mkt = P.market_returns(self._rets)
         return self._rets, self._mkt
 
@@ -112,6 +115,7 @@ def load_store(ch, since: date) -> Store:  # pragma: no cover - db
     return Store(facts=facts, sic={k: v or "" for k, v in sic.items()},
                  guidance=g.cast(GUIDANCE_SCHEMA, strict=False),
                  monthly=P.load_monthly(ch, since - timedelta(days=400)),
+                 **dict(zip(("jumps", "iex_months"), P.load_jumps(ch, since - timedelta(days=400)))),
                  actions=actions.cast(ACTIONS_SCHEMA, strict=False),
                  adr={k: float(v) for k, v in adr.items()})
 
@@ -336,10 +340,17 @@ def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
                                                        pl.col("src").alias("price_source"))
     sh = _shares_at(v, as_of)
     keyed = sh.join(px_now, on="symbol").select("symbol", "t", pl.col("px_mo").alias("mo"))
-    size = (sh.join(px_now, on="symbol").join(_splits_between(store, keyed), on="symbol", how="left")
-            .with_columns(pl.col("symbol").replace_strict(store.adr, default=1.0, return_dtype=pl.Float64).alias("_adr"))
-            .select("symbol", (pl.col("price") * pl.col("shares") * pl.col("s") / pl.col("_adr")).alias("mcap")))
     rets, mkt = store.returns()
+    # A pending split between the share count and the price: value the count at the close before it.
+    pend = (keyed.join(rets.filter(pl.col("pending")).select("symbol", pl.col("mo").alias("pmo"), "prev_px"),
+                       on="symbol")
+            .filter((pl.col("pmo") > pl.col("t")) & (pl.col("pmo") <= pl.col("mo")))
+            .sort("pmo").group_by("symbol").agg(pl.col("prev_px").first().alias("_ref_px")))
+    size = (sh.join(px_now, on="symbol").join(_splits_between(store, keyed), on="symbol", how="left")
+            .join(pend, on="symbol", how="left")
+            .with_columns(pl.col("symbol").replace_strict(store.adr, default=1.0, return_dtype=pl.Float64).alias("_adr"))
+            .select("symbol", (pl.coalesce("_ref_px", "price") * pl.col("shares") * pl.col("s") / pl.col("_adr"))
+                    .alias("mcap")))
     f = syms
     for t in ttm.values():
         f = f.join(t, on="symbol", how="left")

@@ -1,4 +1,5 @@
 """The resellable monthly price series behind the ratings (spec §12)."""
+import math
 from datetime import date
 
 import polars as pl
@@ -78,3 +79,38 @@ def test_too_few_months_gives_no_return_features():
     m = frame([("A", MO[0], 10.0), ("A", MO[1], 11.0)])
     r = P.split_returns(m, _shares([]), _actions())
     assert P.price_features(r, date(2026, 3, 1)).filter(pl.col("symbol") == "A").is_empty()
+
+
+def test_a_split_sized_move_after_the_last_share_count_is_pending_not_a_crash():
+    # APH, Sep 2026: a 2:1 split no filing has shown yet. Neither confirmed nor
+    # refuted, so the month's return is left out until the next 10-Q says which.
+    m = frame([("A", MO[0], 160.0), ("A", MO[1], 162.0), ("A", MO[2], 82.0)])
+    sh = _shares([("A", date(2025, 12, 31), 1e8)])
+    r = P.split_returns(m, sh, _actions()).sort("mo")
+    assert r["ret"][2] is None and r["pending"][2] is True
+    assert r["prev_px"][2] == pytest.approx(162.0)
+
+
+def _jumps(rows=()):
+    return frame(list(rows), {"symbol": pl.Utf8, "dt": pl.Date, "ratio": pl.Float64})
+
+
+def _iex_months(rows=()):
+    return frame(list(rows), {"symbol": pl.Utf8, "mo": pl.Date})
+
+
+def test_a_one_day_jump_on_iex_confirms_a_split_no_filing_has_shown():
+    # APH: 160.08 -> 84.31 over September, a 2:1 split on one day plus a month's drift.
+    m = frame([("A", MO[0], 160.0), ("A", MO[1], 160.08), ("A", MO[2], 84.31)])
+    sh = _shares([("A", date(2025, 12, 31), 1e8)])
+    r = P.split_returns(m, sh, _actions(), jumps=_jumps([("A", date(2026, 3, 10), 2.0)]),
+                        iex_months=_iex_months([("A", MO[2])])).sort("mo")
+    assert r["split"][2] == pytest.approx(2.0) and r["pending"][2] is False
+    assert r["ret"][2] == pytest.approx(math.log(84.31 * 2 / 160.08), rel=1e-9)
+
+
+def test_a_month_iex_traded_without_a_jump_is_a_real_move():
+    m = frame([("A", MO[0], 160.0), ("A", MO[1], 160.0), ("A", MO[2], 84.0)])
+    sh = _shares([("A", date(2025, 12, 31), 1e8)])
+    r = P.split_returns(m, sh, _actions(), jumps=_jumps(), iex_months=_iex_months([("A", MO[2])])).sort("mo")
+    assert r["pending"][2] is False and r["ret"][2] == pytest.approx(math.log(84.0 / 160.0))

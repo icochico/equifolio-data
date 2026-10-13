@@ -333,3 +333,10 @@ def test_return_and_volatility_come_from_the_monthly_series():
     f = F.features_at(store(rows, px, sic={"X": "3571", "Y": "3571"}), date(2026, 9, 1), ratio_lag_days=0)
     x = f.filter(pl.col("symbol") == "X").row(0, named=True)
     assert x["exret_1y"] > 0 and x["sigma_1y"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_market_cap_uses_the_close_before_a_pending_split():
+    rows = _shares("X", date(2026, 6, 30), 1e8)
+    px = monthly("X", date(2026, 6, 30), 3, lambda i: 160.0 if i < 2 else 82.0)   # Jul 160, Aug 82
+    f = F.features_at(store(rows, px), date(2026, 9, 10), ratio_lag_days=0).row(0, named=True)
+    assert f["mcap"] == pytest.approx(160.0 * 1e8)

@@ -56,10 +56,21 @@ def combine(iex: pl.DataFrame, ftd: pl.DataFrame, marks: pl.DataFrame) -> pl.Dat
             .select(list(MONTHLY_SCHEMA)).sort("symbol", "mo"))
 
 
-def split_returns(monthly: pl.DataFrame, shares: pl.DataFrame, actions: pl.DataFrame) -> pl.DataFrame:
+JUMPS_SCHEMA = {"symbol": pl.Utf8, "dt": pl.Date, "ratio": pl.Float64}
+IEX_MONTHS_SCHEMA = {"symbol": pl.Utf8, "mo": pl.Date}
+
+
+def split_returns(monthly: pl.DataFrame, shares: pl.DataFrame, actions: pl.DataFrame,
+                  jumps: pl.DataFrame | None = None, iex_months: pl.DataFrame | None = None) -> pl.DataFrame:
     """Each month's log return with confirmed splits taken out (`ret`, null on
     a symbol's first month) and the split applied that month (`split`, 1 if none).
-    `shares` is (symbol, dt, shares) by period end; `actions` (symbol, dt, ratio)."""
+    `shares` is (symbol, dt, shares) by period end; `actions` (symbol, dt, ratio).
+    `jumps` are IEX day-over-day moves of a split's size (symbol, dt, ratio =
+    previous close / close): a split is one overnight jump by the exact ratio,
+    which a month of drift around it cannot hide. `iex_months` are the months
+    IEX traded a symbol: such a month with no jump is a real move."""
+    jumps = jumps if jumps is not None else pl.DataFrame(schema=JUMPS_SCHEMA)
+    iex_months = iex_months if iex_months is not None else pl.DataFrame(schema=IEX_MONTHS_SCHEMA)
     m = (_with_src(monthly).sort("symbol", "mo").with_columns(
         pl.col("px").shift(1).over("symbol").alias("_p0"), pl.col("mo").shift(1).over("symbol").alias("_m0")))
     m = m.with_columns(_snap(pl.col("_p0") / pl.col("px"), tol=0.15).alias("_k"))
@@ -79,12 +90,31 @@ def split_returns(monthly: pl.DataFrame, shares: pl.DataFrame, actions: pl.DataF
         ok.append(cand.join(before, on=["symbol", "mo"]).join(after, on=["symbol", "mo"])
                   .filter(((pl.col("_a") / pl.col("_b")) / pl.col("_k") - 1).abs() < 0.15)
                   .select("symbol", "mo"))
+    if cand.height and jumps.height:
+        ok.append(cand.join(jumps, on="symbol")
+                  .filter((pl.col("dt") > pl.col("_m0")) & (pl.col("dt") <= pl.col("mo"))
+                          & ((pl.col("ratio") / pl.col("_k") - 1).abs() < 0.03))
+                  .select("symbol", "mo").unique())
     confirmed = pl.concat(ok).unique().with_columns(pl.lit(True).alias("_ok")) if ok else \
         pl.DataFrame(schema={"symbol": pl.Utf8, "mo": pl.Date, "_ok": pl.Boolean})
     m = m.join(confirmed, on=["symbol", "mo"], how="left").with_columns(
         pl.when(pl.col("_ok").fill_null(False)).then(pl.col("_k")).otherwise(1.0).alias("split"))
-    return m.with_columns((pl.col("px") * pl.col("split") / pl.col("_p0")).log().alias("ret")).select(
-        "symbol", "mo", "px", "src", "ret", "split", pl.col("_m0").alias("prev_mo"))
+    # A split-sized move after the latest filed share count is neither confirmed
+    # nor refuted yet (APH's September 2026 split, before its 10-Q): pending. Its
+    # return is left out, and market cap uses the close before it, until a filing says.
+    last_count = (shares.filter(pl.col("shares") > 0).group_by("symbol").agg(pl.col("dt").max().alias("_last"))
+                  if shares.height else pl.DataFrame(schema={"symbol": pl.Utf8, "_last": pl.Date}))
+    seen = iex_months.select("symbol", "mo").unique().with_columns(pl.lit(True).alias("_iex"))
+    m = m.join(last_count, on="symbol", how="left").join(seen, on=["symbol", "mo"], how="left").with_columns(
+        (pl.col("_k").is_not_null() & (pl.col("_k") != 1.0) & ~pl.col("_ok").fill_null(False)
+         & ~pl.col("_iex").fill_null(False)  # IEX traded it all month and saw no jump: real
+         # with no share count on file there is nothing to wait for: the move is real
+         & pl.col("_last").is_not_null() & (pl.col("mo") > pl.col("_last"))).fill_null(False).alias("pending"))
+    return m.with_columns(
+        pl.when(pl.col("pending")).then(None)
+        .otherwise((pl.col("px") * pl.col("split") / pl.col("_p0")).log()).alias("ret")).select(
+        "symbol", "mo", "px", "src", "ret", "split", "pending", pl.col("_p0").alias("prev_px"),
+        pl.col("_m0").alias("prev_mo"))
 
 
 def price_at(monthly: pl.DataFrame, as_of: date, max_age: int = MAX_AGE_DAYS) -> pl.DataFrame:
@@ -111,6 +141,20 @@ def price_features(rets: pl.DataFrame, as_of: date, mkt: pl.DataFrame | None = N
                                      (pl.col("ret").std() * math.sqrt(12)).alias("sigma_1y"),
                                      pl.len().alias("_n"))
             .filter(pl.col("_n") >= MIN_MONTHS).select("symbol", "exret_1y", "sigma_1y"))
+
+
+def load_jumps(ch, since: date) -> tuple[pl.DataFrame, pl.DataFrame]:  # pragma: no cover - db
+    """IEX overnight moves of at least 1.7x either way, and the months IEX traded each symbol."""
+    j = pl.from_arrow(ch.query_arrow(
+        "SELECT symbol, dt, prev / close AS ratio FROM ("
+        " SELECT symbol, dt, close, lagInFrame(close) OVER (PARTITION BY symbol ORDER BY dt) AS prev"
+        " FROM eod_bars_iex FINAL WHERE dt >= {s:Date} AND close > 0)"
+        " WHERE prev > 0 AND (prev / close >= 1.7 OR prev / close <= 1 / 1.7)", parameters={"s": since}))
+    mo = pl.from_arrow(ch.query_arrow(
+        "SELECT symbol, toLastDayOfMonth(dt) AS mo FROM eod_bars_iex FINAL WHERE dt >= {s:Date} "
+        "GROUP BY symbol, mo HAVING count() >= 15", parameters={"s": since}))
+    cast = lambda f, sch: f.with_columns(*(pl.col(c).cast(t) for c, t in sch.items()))  # noqa: E731
+    return cast(j, JUMPS_SCHEMA), cast(mo, IEX_MONTHS_SCHEMA)
 
 
 def load_monthly(ch, since: date) -> pl.DataFrame:  # pragma: no cover - db
