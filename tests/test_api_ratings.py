@@ -57,18 +57,19 @@ def test_ratings_serves_the_latest_row_per_rating(ch):
     assert body["ratings"]["health"]["score"] == 81.0
 
 
-def test_price_derived_ratings_are_withheld_from_customer_plans(ch):
-    rs = TestClient(app).get("/v1/ratings/VIAV", headers=_key("pro")).json()["ratings"]
-    for name in ("health", "valuation_inputs"):
-        assert rs[name]["score"] is None and rs[name]["factors"] == []
-        assert "not available on this plan" in rs[name]["not_rated_reason"]
-    assert rs["growth"]["score"] == 72.0, "filings-only ratings stay on every plan"
+def test_every_rating_reaches_customer_plans_with_its_attribution(ch):
+    # Spec §12: built on resellable prices only (IEX, fails-to-deliver, 13F), so
+    # Health and the yields are no longer withheld; IEX's credit travels with them.
+    body = TestClient(app).get("/v1/ratings/VIAV", headers=_key("pro")).json()
+    assert body["ratings"]["health"]["score"] == 81.0
+    assert body["ratings"]["valuation_inputs"]["factors"]
+    assert "IEX" in body["attribution"]
 
 
-def test_ratings_market_is_not_redistributable():
-    assert not licensing.dataset_is_redistributable("ratings_market")
+def test_ratings_are_no_longer_a_restricted_dataset():
+    assert "ratings_market" not in licensing.NON_REDISTRIBUTABLE
 
 
-def test_the_inventory_reports_the_ratings_table_under_its_dataset_licence():
+def test_the_inventory_reports_the_ratings_table_as_unrestricted():
     from src.api import inventory
-    assert inventory._licence_for("ratings") == licensing.NON_REDISTRIBUTABLE["ratings_market"]
+    assert inventory._licence_for("ratings") is None

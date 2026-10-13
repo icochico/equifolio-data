@@ -135,9 +135,9 @@ def test_a_company_without_a_market_cap_takes_the_smallest_tier():
 def test_spec_numbers_parse_as_numbers():
     # YAML 1.1 reads 1.0e9 (no sign in the exponent) as a string.
     spec = M.load_spec()
-    assert all(isinstance(t["max_mcap"], (int, float)) or t["max_mcap"] is None
+    assert all(isinstance(t["max"], (int, float)) or t["max"] is None
                for t in spec["ratings"]["growth"]["tiers"])
-    assert isinstance(spec["universe"]["min_mcap"], (int, float))
+    assert isinstance(spec["universe"]["min_assets"], (int, float))
 
 
 def test_issuing_shares_may_not_raise_growth_potential():
@@ -174,3 +174,15 @@ def test_a_division_still_too_small_uses_the_universe():
     rows = [(f"B{i}", "3571", 0.0, 1.0 + i) for i in range(12)] + [("X", "7990", 0.0, 0.5)]
     p = M.prepare(feats(rows), RATING, pl.Series([True] * len(rows)))
     assert p.filter(pl.col("symbol") == "X")["sector"][0] == "*"
+
+
+def test_tiers_can_be_set_by_filed_revenue():
+    # Spec §12: Growth's size tiers by TTM revenue, not a price-based market cap.
+    r = dict(RATING, tier_by="rev_ttm", tiers=[
+        {"name": "small", "max": 3e8, "intercept": 0.0, "coef": {"a": 0.10, "b": 0.0}},
+        {"name": "large", "max": None, "intercept": 0.02, "coef": {"a": 0.30, "b": 0.0}}])
+    f = feats([("S", "3571", 0.5, 1.0), ("L", "3571", 0.5, 1.0)]).with_columns(pl.Series("rev_ttm", [1e8, 5e9]))
+    uni = pl.Series([True, True])
+    s = M.score(M.prepare(f, r, uni), r, uni)
+    got = dict(zip(s["symbol"], s["prediction"]))
+    assert got["S"] == pytest.approx(0.05) and got["L"] == pytest.approx(0.17)

@@ -19,6 +19,8 @@ NOT_RATED_LENDER = {
     "quality": "Banks, insurers and other lenders: gross profit and return on capital do not describe a lender",
 }
 NOT_RATED_COVERAGE = "Too few of its inputs are filed"
+#: Health reads market inputs, and only resellable prices may feed them (spec §12).
+NOT_RATED_NO_PRICE = "No resellable price on file (IEX, SEC fails-to-deliver or a 13F mark)"
 YIELDS = ["ps_yield", "fcf_yield", "earnings_yield"]
 
 
@@ -70,9 +72,11 @@ def rows_for(feats: pl.DataFrame, spec: dict, as_of: date) -> list[tuple]:
             growth_pred = {s: p for s, p, v in zip(sc["symbol"], sc["prediction"], sc["score"]) if v is not None}
         for i, sym in enumerate(sc["symbol"]):
             lender = rating.get("exclude_lenders") and feats["is_lender"][i]
-            score = None if lender else _clean(sc["score"][i])
-            reason = NOT_RATED_LENDER.get(name, NOT_RATED_LENDER["health"]) if lender \
-                else ("" if score is not None else NOT_RATED_COVERAGE)
+            unpriced = name == "health" and "price" in feats.columns and feats["price"][i] is None
+            score = None if (lender or unpriced) else _clean(sc["score"][i])
+            reason = (NOT_RATED_LENDER.get(name, NOT_RATED_LENDER["health"]) if lender
+                      else NOT_RATED_NO_PRICE if unpriced
+                      else "" if score is not None else NOT_RATED_COVERAGE)
             factors = []
             if not lender:
                 for inp in rating["inputs"]:

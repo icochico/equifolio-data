@@ -1,0 +1,135 @@
+"""The ratings' resellable monthly prices (spec §12).
+
+The ratings may not read vendor prices, so every market input comes from one
+close per company per month end, built the same way for the fit and the daily
+job, from free sources that may be resold:
+
+1. IEX HIST: IEX's last trade of the month (redistributable with attribution;
+   twelve months online, backfilled);
+2. SEC fails-to-deliver: the price of the fail nearest the month end, within
+   ten days (public domain, 2004 on; it prints the prior day's close);
+3. the 13F quarter-end mark (`price_marks`, derived from filings).
+
+Prices are as traded. A split shows as a fall by the split ratio in a month the
+company did not lose value; it is recognised only when something else says so
+(corporate_actions, or a filed share count up by the same ratio) and then taken
+out of the return. An unconfirmed halving is a real fall.
+"""
+from __future__ import annotations
+
+import math
+from datetime import date, timedelta
+
+import polars as pl
+
+MONTHLY_SCHEMA = {"symbol": pl.Utf8, "mo": pl.Date, "px": pl.Float64, "src": pl.Utf8}
+#: The price on a date is the latest month end within this many days.
+MAX_AGE_DAYS = 45
+#: Months of returns a year's return and volatility need.
+MIN_MONTHS = 9
+ATTRIBUTION = ("Prices: IEX Historical Data (data provided for free by IEX; "
+               "https://www.iex.io/legal/hist-data-terms), SEC fails-to-deliver data, 13F filings.")
+
+
+def _snap(r: pl.Expr, tol: float = 0.04) -> pl.Expr:
+    """A ratio to the split ratio it must be (k or 1/k, 3:2, 2:3), else null."""
+    up, dn = r.round(), (1 / r).round()
+    return (pl.when((r - 1).abs() < min(tol, 0.03)).then(1.0)
+            .when((up >= 2) & ((r / up - 1).abs() < tol)).then(up)
+            .when((dn >= 2) & ((r * dn - 1).abs() < tol)).then(1 / dn)
+            .when((r - 1.5).abs() < min(tol, 0.06)).then(1.5)
+            .when((r - 2 / 3).abs() < min(tol, 0.04)).then(2 / 3))
+
+
+def _with_src(m: pl.DataFrame) -> pl.DataFrame:
+    return m if "src" in m.columns else m.with_columns(pl.lit(None, dtype=pl.Utf8).alias("src"))
+
+
+def combine(iex: pl.DataFrame, ftd: pl.DataFrame, marks: pl.DataFrame) -> pl.DataFrame:
+    """One close per (symbol, month end): IEX, else fails-to-deliver, else 13F."""
+    parts = [f.select("symbol", "mo", "px").with_columns(pl.lit(src).alias("src"), pl.lit(rank).alias("_r"))
+             for f, src, rank in ((iex, "iex", 0), (ftd, "ftd", 1), (marks, "13f", 2)) if f.height]
+    if not parts:
+        return pl.DataFrame(schema=MONTHLY_SCHEMA)
+    return (pl.concat(parts, how="vertical_relaxed").filter(pl.col("px") > 0)
+            .sort("_r").group_by("symbol", "mo", maintain_order=True).first()
+            .select(list(MONTHLY_SCHEMA)).sort("symbol", "mo"))
+
+
+def split_returns(monthly: pl.DataFrame, shares: pl.DataFrame, actions: pl.DataFrame) -> pl.DataFrame:
+    """Each month's log return with confirmed splits taken out (`ret`, null on
+    a symbol's first month) and the split applied that month (`split`, 1 if none).
+    `shares` is (symbol, dt, shares) by period end; `actions` (symbol, dt, ratio)."""
+    m = (_with_src(monthly).sort("symbol", "mo").with_columns(
+        pl.col("px").shift(1).over("symbol").alias("_p0"), pl.col("mo").shift(1).over("symbol").alias("_m0")))
+    m = m.with_columns(_snap(pl.col("_p0") / pl.col("px"), tol=0.15).alias("_k"))
+    cand = m.filter(pl.col("_k").is_not_null() & (pl.col("_k") != 1.0)).select("symbol", "mo", "_m0", "_k")
+    ok = []
+    if cand.height and actions.height:
+        ok.append(cand.join(actions, on="symbol")
+                  .filter((pl.col("dt") > pl.col("_m0")) & (pl.col("dt") <= pl.col("mo"))
+                          & ((pl.col("ratio") / pl.col("_k") - 1).abs() < 0.1))
+                  .select("symbol", "mo").unique())
+    if cand.height and shares.height:
+        s = shares.filter(pl.col("shares") > 0).sort("dt")
+        before = (cand.join(s, on="symbol").filter(pl.col("dt") <= pl.col("_m0"))
+                  .group_by("symbol", "mo").agg(pl.col("shares").last().alias("_b")))
+        after = (cand.join(s, on="symbol").filter(pl.col("dt") > pl.col("_m0"))
+                 .group_by("symbol", "mo").agg(pl.col("shares").first().alias("_a")))
+        ok.append(cand.join(before, on=["symbol", "mo"]).join(after, on=["symbol", "mo"])
+                  .filter(((pl.col("_a") / pl.col("_b")) / pl.col("_k") - 1).abs() < 0.15)
+                  .select("symbol", "mo"))
+    confirmed = pl.concat(ok).unique().with_columns(pl.lit(True).alias("_ok")) if ok else \
+        pl.DataFrame(schema={"symbol": pl.Utf8, "mo": pl.Date, "_ok": pl.Boolean})
+    m = m.join(confirmed, on=["symbol", "mo"], how="left").with_columns(
+        pl.when(pl.col("_ok").fill_null(False)).then(pl.col("_k")).otherwise(1.0).alias("split"))
+    return m.with_columns((pl.col("px") * pl.col("split") / pl.col("_p0")).log().alias("ret")).select(
+        "symbol", "mo", "px", "src", "ret", "split", pl.col("_m0").alias("prev_mo"))
+
+
+def price_at(monthly: pl.DataFrame, as_of: date, max_age: int = MAX_AGE_DAYS) -> pl.DataFrame:
+    """The latest month-end close on or before `as_of`, if under `max_age` days old."""
+    return (_with_src(monthly).filter((pl.col("mo") <= as_of) & (pl.col("mo") > as_of - timedelta(days=max_age)))
+            .sort("mo").group_by("symbol").agg(pl.col("px").last(), pl.col("mo").last(), pl.col("src").last()))
+
+
+def market_returns(rets: pl.DataFrame) -> pl.DataFrame:
+    """The median company's return each month (SPY's own price is vendor data)."""
+    return (rets.filter(pl.col("ret").is_not_null()
+                        & ((pl.col("mo") - pl.col("prev_mo")).dt.total_days() <= 35))
+            .group_by("mo").agg(pl.col("ret").median().alias("mkt")))
+
+
+def price_features(rets: pl.DataFrame, as_of: date, mkt: pl.DataFrame | None = None) -> pl.DataFrame:
+    """A year of monthly returns: the log return against the median company and
+    annualised volatility, for symbols with at least MIN_MONTHS of them."""
+    w = rets.filter((pl.col("mo") <= as_of) & (pl.col("mo") > as_of - timedelta(days=365))
+                    & pl.col("ret").is_not_null())
+    mkt = market_returns(rets) if mkt is None else mkt
+    w = w.join(mkt, on="mo", how="left")
+    return (w.group_by("symbol").agg((pl.col("ret") - pl.col("mkt").fill_null(0)).sum().alias("exret_1y"),
+                                     (pl.col("ret").std() * math.sqrt(12)).alias("sigma_1y"),
+                                     pl.len().alias("_n"))
+            .filter(pl.col("_n") >= MIN_MONTHS).select("symbol", "exret_1y", "sigma_1y"))
+
+
+def load_monthly(ch, since: date) -> pl.DataFrame:  # pragma: no cover - db
+    """The three sources as month-end closes, combined."""
+    def frame(sql: str) -> pl.DataFrame:
+        return pl.from_arrow(ch.query_arrow(sql, parameters={"s": since})).with_columns(
+            pl.col("symbol").cast(pl.Utf8), pl.col("mo").cast(pl.Date), pl.col("px").cast(pl.Float64))
+    iex = frame("SELECT symbol, toLastDayOfMonth(dt) AS mo, argMax(close, dt) AS px FROM eod_bars_iex FINAL "
+                "WHERE dt >= {s:Date} AND close > 0 GROUP BY symbol, mo "
+                "HAVING dateDiff('day', max(dt), toLastDayOfMonth(max(dt))) <= 7")
+    # A fail settling on day s prints the close of the trading day before it.
+    ftd = frame("SELECT symbol, mo, argMin(px, dist) AS px FROM ("
+                " SELECT symbol, d, px,"
+                "  if(toDayOfMonth(d) >= 16, toLastDayOfMonth(d), toLastDayOfMonth(d - toDayOfMonth(d))) AS mo,"
+                "  abs(dateDiff('day', d, mo)) AS dist"
+                " FROM (SELECT symbol, settlement_date - 1 AS d, any(price) AS px FROM fails_to_deliver"
+                "       WHERE settlement_date >= {s:Date} AND price > 0 GROUP BY symbol, d))"
+                " WHERE dist <= 10 GROUP BY symbol, mo")
+    marks = frame("SELECT symbol, toLastDayOfMonth(dt) AS mo, argMax(close, dt) AS px FROM price_marks FINAL "
+                  "WHERE dt >= {s:Date} AND close > 0 "
+                  "AND dateDiff('day', dt, toLastDayOfMonth(dt)) <= 10 GROUP BY symbol, mo")
+    return combine(iex, ftd, marks)

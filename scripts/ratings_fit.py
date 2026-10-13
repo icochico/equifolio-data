@@ -164,7 +164,7 @@ def build(out: str):
     os.makedirs(out, exist_ok=True)
     ch = _ch_client()
     store = F.load_store(ch, START - timedelta(days=5 * 365))
-    data_end = store.prices["wk"].max()
+    data_end = store.monthly["mo"].max()
     frames = []
     for d in quarter_ends(START, data_end - timedelta(days=30)):
         f = F.features_at(store, d, ratio_lag_days=F.RATIO_LAG_DAYS)
@@ -186,7 +186,7 @@ def relabel(out: str):
     path = os.path.join(out, "panel.parquet")
     panel = pl.read_parquet(path)
     store = F.load_store(_ch_client(), START - timedelta(days=5 * 365))
-    data_end = store.prices["wk"].max()
+    data_end = store.monthly["mo"].max()
     labels = pl.concat([T.distress_target(store, d, data_end).with_columns(pl.lit(d).alias("date"))
                         for d in sorted(set(panel["date"].to_list()))], how="vertical_relaxed")
     panel = panel.drop("y_distress").join(labels, on=["date", "symbol"], how="left")
@@ -284,7 +284,7 @@ def _fit_model(name: str, rating: dict, fit_part: pl.DataFrame, val_part: pl.Dat
         b0, b, lam = one(fit_part, val_part, all_part)
         return _install(rating, b0, b, centers, scales), [lam]
     installed, lams = _install(rating, 0.0, [0.0] * len(rating["inputs"]), centers, scales), []
-    keyed = lambda df: df.with_columns(pl.Series("_tier", M.tier_index(rating, df["mcap"].to_list()), dtype=pl.Int32))  # noqa: E731
+    keyed = lambda df: df.with_columns(pl.Series("_tier", M.tier_index(rating, df[M.TIER_COL].to_list()), dtype=pl.Int32))  # noqa: E731
     fp, vp, ap = keyed(fit_part), keyed(val_part), keyed(all_part)
     for k, t in enumerate(installed["tiers"]):
         sel = lambda df: df.filter(pl.col("_tier") == k)  # noqa: E731
@@ -302,6 +302,8 @@ def fit(out: str):
     for name, rating in spec["ratings"].items():
         ycol, horizon, first = TARGET[name]
         sub = panel.filter(pl.col("in_universe") & ~(pl.col("is_lender") if rating["exclude_lenders"] else pl.lit(False)))
+        if name == "health":  # rated only where a resellable price is on file (run.py), so fitted there too
+            sub = sub.filter(pl.col("price").is_not_null())
         keep = sub.select("date", "symbol", pl.col(ycol).alias("y"), "y_ret3",
                           *[pl.col(b).alias(f"base_{b}") for b, _ in BASELINES[name]])
         prep = _design(sub, rating).join(keep, on=["date", "symbol"], how="left")

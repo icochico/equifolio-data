@@ -116,7 +116,7 @@ def test_fit_model_gives_each_size_tier_its_own_slope():
     mcap = np.where(np.arange(n) % 2 == 0, 5e8, 5e10)
     y = np.where(mcap < 1e9, 0.1 * x, 0.6 * x) + rng.normal(scale=0.01, size=n)
     dates = [date(2018, 6, 30) if i < n // 2 else date(2019, 6, 30) for i in range(n)]
-    prep = pl.DataFrame({"date": dates, "symbol": [f"S{i}" for i in range(n)], "a": x, "mcap": mcap, "y": y})
+    prep = pl.DataFrame({"date": dates, "symbol": [f"S{i}" for i in range(n)], "a": x, "_tier_by": mcap, "y": y})
     rating = {"link": "identity", "inputs": [{"key": "a"}],
               "tiers": [{"name": "small", "max_mcap": 1e9}, {"name": "large", "max_mcap": None}]}
     fit_part, val_part = prep.filter(pl.col("date").dt.year() == 2018), prep.filter(pl.col("date").dt.year() == 2019)
@@ -131,7 +131,7 @@ def test_fit_model_without_tiers_installs_flat_coefficients():
     rng = np.random.default_rng(7)
     x = rng.normal(size=1000)
     prep = pl.DataFrame({"date": [date(2018, 6, 30)] * 500 + [date(2019, 6, 30)] * 500,
-                         "symbol": [f"S{i}" for i in range(1000)], "a": x, "mcap": [1e9] * 1000,
+                         "symbol": [f"S{i}" for i in range(1000)], "a": x, "_tier_by": [1e9] * 1000,
                          "y": 0.3 * x + rng.normal(scale=0.01, size=1000)})
     rating = {"link": "identity", "inputs": [{"key": "a"}]}
     installed, _ = RF._fit_model("growth", rating, prep.head(500), prep.tail(500), prep, {"a": 0.0}, {"a": 1.0})

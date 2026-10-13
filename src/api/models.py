@@ -229,6 +229,8 @@ class Rating(BaseModel):
 class RatingsResponse(BaseModel):
     symbol: str
     ratings: dict[str, Rating]
+    #: the credit the price sources ask for (IEX's terms require it)
+    attribution: str = ""
 
 
 class PriceMarksResponse(BaseModel):

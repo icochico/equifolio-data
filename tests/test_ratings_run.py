@@ -79,3 +79,11 @@ def test_the_coverage_check_is_relative_to_the_filers():
     # Review finding #7: a fixed 3,000 passed a full rewrite about 40% done.
     assert R.unsettled_reason(writers=0, recent_symbols=3500, filers=5000) is not None
     assert R.unsettled_reason(writers=0, recent_symbols=4600, filers=5000) is None
+
+
+def test_health_without_a_resellable_price_says_so():
+    f = feats([("X", "3571", 0.2, 0.1, True, True, False, "2026-06-30", None, None, None)]).with_columns(
+        pl.lit(None, dtype=pl.Float64).alias("price"))
+    rows = {(r[0], r[1]): r for r in R.rows_for(f, SPEC, date(2026, 10, 12))}
+    assert rows[("X", "health")][3] is None
+    assert rows[("X", "health")][6] == R.NOT_RATED_NO_PRICE

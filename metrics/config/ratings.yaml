@@ -18,7 +18,7 @@
 model_version: 5
 fitted: '2026-10-13'
 universe:
-  min_mcap: 50000000.0
+  min_assets: 50000000.0
   min_price: 1.0
 lender_sic:
 - - 6000
@@ -27,47 +27,14 @@ lender_sic:
   - 6799
 ratings:
   growth:
-    link: identity
+    # Growth persists in large companies and fades in small ones; size is filed TTM
+    # revenue (spec §12: no price-based market cap).
+    tier_by: rev_ttm
     tiers:
-    - name: small
-      max_mcap: 1000000000.0
-      intercept: 0.030109
-      coef:
-        rev_growth_ttm: 0.0
-        rev_growth_q: 0.022005
-        rev_accel: 0.017048
-        rev_cagr_3y: 0.0
-        growth_consistency: 0.015101
-        guided_growth: 0.002692
-        dilution: 0.0
-        log_revenue: -0.061346
-        gross_margin: -0.003899
-    - name: mid
-      max_mcap: 10000000000.0
-      intercept: 0.097781
-      coef:
-        rev_growth_ttm: 0.001688
-        rev_growth_q: 0.023884
-        rev_accel: 0.018941
-        rev_cagr_3y: 0.006448
-        growth_consistency: 0.000793
-        guided_growth: 0.003081
-        dilution: 0.0
-        log_revenue: -0.063559
-        gross_margin: -0.002637
-    - name: large
-      max_mcap: null
-      intercept: 0.104179
-      coef:
-        rev_growth_ttm: 0.001365
-        rev_growth_q: 0.010676
-        rev_accel: 0.008327
-        rev_cagr_3y: 0.002182
-        growth_consistency: 0.000907
-        guided_growth: 0.004049
-        dilution: 0.0
-        log_revenue: -0.003888
-        gross_margin: 0.001673
+    - {name: small, max: 3.0e+8}
+    - {name: mid, max: 3.0e+9}
+    - {name: large, max: null}
+    link: identity
     orientation: 1
     min_coverage: 0.6
     exclude_lenders: false
