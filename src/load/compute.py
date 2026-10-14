@@ -340,6 +340,9 @@ def _quarterly_snapshot_sql() -> str:
         "    (coalesce(greatest(coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total),\n"
         "              coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total)\n"
         "       - cash_and_equivalents) AS net_debt,\n"
+        # Beside net_debt for the market snapshot, which reads a company that
+        # files no debt line as debt-free rather than as having no EV.
+        "    cash_and_equivalents,\n"
         "    stockholders_equity, total_assets, total_liabilities, retained_earnings,\n"
         "    (current_assets - current_liabilities) AS working_capital,\n"
         f"{ttm}\n"
@@ -413,6 +416,9 @@ def _annual_snapshot_sql(capable_sql: str) -> str:
         "    (coalesce(greatest(coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total),\n"
         "              coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total)\n"
         "       - cash_and_equivalents) AS net_debt,\n"
+        # Beside net_debt for the market snapshot, which reads a company that
+        # files no debt line as debt-free rather than as having no EV.
+        "    cash_and_equivalents,\n"
         "    stockholders_equity, total_assets, total_liabilities, retained_earnings,\n"
         "    (current_assets - current_liabilities) AS working_capital,\n"
         f"{ttm}\n"
