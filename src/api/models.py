@@ -200,7 +200,9 @@ class MarketSnapshotItem(BaseModel):
     forward_revenue_growth: float | None = None
     #: "guidance" | "forecast" | ""
     forward_revenue_source: str = ""
-    #: Shares now per share in the filed count: a split after the last filing.
+    #: An overnight move by about a split ratio after the last filed share
+    #: count (a split or a separation): market value and multiples are
+    #: withheld until a filing settles the count. 1 if none.
     split_factor: float = 1.0
 
 

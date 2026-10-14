@@ -179,23 +179,25 @@ def _val(**kw):
     return pl.DataFrame(base)
 
 
-def test_a_split_after_the_filed_count_rescales_the_valuation():
-    # NVDA-style 10-for-1 after the last 10-Q: IEX's close is post-split, the
-    # filed count and EPS pre-split, until the next filing restates them.
+def test_a_split_sized_move_after_the_filed_count_withholds_the_valuation():
+    # NVDA's 10-for-1 before the 10-Q that restated its count, or Corteva's
+    # separation (a 6.2x overnight fall on 1 Oct 2026): one IEX move by about a
+    # split ratio cannot say which. The price stands; the per-share basis does
+    # not, so market value and multiples wait for the next filing.
     jumps = pl.DataFrame({"symbol": ["SPLT"], "dt": [date(2026, 9, 10)], "ratio": [10.0]})
-    out = M.apply_pending_splits(_val(), jumps).row(0, named=True)
-    assert out["split_factor"] == 10.0
-    assert out["market_cap"] == pytest.approx(5e10) and out["pe"] == pytest.approx(100.0)
-    assert out["enterprise_value"] == pytest.approx(6e9 + 5e9 * 9)
-    assert out["ev_revenue"] == pytest.approx(2.4 * (6e9 + 4.5e10) / 6e9)
+    out = M.flag_pending_splits(_val(), jumps).row(0, named=True)
+    assert out["split_factor"] == 10.0 and out["price"] == 50.0
+    for c in ("market_cap", "enterprise_value", "pe", "ps", "pfcf", "ev_ebitda", "ev_revenue", "price_to_book"):
+        assert out[c] is None, c
 
 
-def test_a_split_the_filed_count_already_reflects_changes_nothing():
+def test_a_move_the_filed_count_already_reflects_changes_nothing():
     jumps = pl.DataFrame({"symbol": ["SPLT"], "dt": [date(2026, 7, 10)], "ratio": [10.0]})
-    out = M.apply_pending_splits(_val(), jumps).row(0, named=True)
+    out = M.flag_pending_splits(_val(), jumps).row(0, named=True)
     assert out["split_factor"] == 1.0 and out["market_cap"] == 5e9
 
 
 def test_a_crash_that_is_no_split_ratio_is_not_a_split():
     jumps = pl.DataFrame({"symbol": ["SPLT"], "dt": [date(2026, 9, 10)], "ratio": [1.83]})
-    assert M.apply_pending_splits(_val(), jumps).row(0, named=True)["split_factor"] == 1.0
+    out = M.flag_pending_splits(_val(), jumps).row(0, named=True)
+    assert out["split_factor"] == 1.0 and out["pe"] == 10.0

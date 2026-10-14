@@ -98,19 +98,24 @@ def valuation_sql(as_of: str) -> str:
             f"p.source AS price_source, {known},\n    {cols}\n{frm}")
 
 
-#: Multiples that scale with the share count; EV-based ones are rebuilt.
-_SCALE_WITH_SHARES = ("pe", "ps", "pfcf", "price_to_book")
+#: What a pending split leaves unknown: everything struck on the share count.
+_ON_SHARE_COUNT = ("market_cap", "enterprise_value", "pe", "ps", "pfcf", "ev_ebitda", "ev_revenue",
+                   "price_to_book")
 
 
-def apply_pending_splits(val, jumps):
-    """Rescale the valuation for a split the filed count does not yet reflect.
+def flag_pending_splits(val, jumps):
+    """Withhold the valuation of a company whose price moved by a split ratio
+    overnight after its share count was filed.
 
-    Between a split and the next filing, IEX's close is post-split while the
-    filed share count and EPS are pre-split: NVDA's 10-for-1 of June 2024 read
-    10x low on market cap and P/E for eleven weeks, until the 10-Q restated
-    them. A split shows as one IEX overnight move by an exact split ratio
-    (`prices._snap`, as the ratings read it); a fall that is not one is a fall.
-    `jumps` is (symbol, dt, ratio = previous close / close).
+    Between a split and the next filing IEX's close is post-split while the
+    filed count and EPS are pre-split: NVDA's 10-for-1 of June 2024 read 10x
+    low on market cap and P/E for eleven weeks. But one overnight move by
+    about a split ratio is also what a separation looks like — Corteva fell
+    from $77.67 to $12.57 on 1 October 2026 — and rescaling it as a 6-for-1
+    split put its market value at $54bn against about $9bn. The price stands;
+    market value and the multiples wait for the filing that settles the count,
+    and `split_factor` says what moved. `jumps` is (symbol, dt, ratio =
+    previous close / close); a move that is no split ratio is a move.
     """
     import polars as pl
 
@@ -122,15 +127,9 @@ def apply_pending_splits(val, jumps):
          .filter((pl.col("dt") > pl.col("shares_known")) & (pl.col("dt") <= pl.col("price_date")))
          .group_by("symbol").agg(pl.col("k").product().alias("split_factor")))
     out = val.join(j, on="symbol", how="left").with_columns(pl.col("split_factor").fill_null(1.0))
-    k = pl.col("split_factor")
-    ev_new = pl.col("enterprise_value") + pl.col("market_cap") * (k - 1)
+    pending = pl.col("split_factor") != 1.0
     return out.with_columns(
-        *(pl.col(c) * k for c in _SCALE_WITH_SHARES),
-        (pl.col("ev_ebitda") * ev_new / pl.col("enterprise_value")).alias("ev_ebitda"),
-        (pl.col("ev_revenue") * ev_new / pl.col("enterprise_value")).alias("ev_revenue"),
-        ev_new.alias("enterprise_value"),
-        (pl.col("market_cap") * k).alias("market_cap"),
-    )
+        *(pl.when(pending).then(None).otherwise(pl.col(c)).alias(c) for c in _ON_SHARE_COUNT))
 
 
 def build(ch, as_of: date) -> int:  # pragma: no cover - db
@@ -143,7 +142,7 @@ def build(ch, as_of: date) -> int:  # pragma: no cover - db
     val = pl.from_arrow(ch.query_arrow(valuation_sql(as_of.isoformat()))).with_columns(
         pl.col("shares_known").cast(pl.Date), pl.col("price_date").cast(pl.Date))
     jumps, _ = prices.load_jumps(ch, as_of - timedelta(days=200))
-    val = apply_pending_splits(val, jumps)
+    val = flag_pending_splits(val, jumps)
     store = features.load_store(ch, as_of - timedelta(days=400))
     rets, mkt = store.returns()
     vol = prices.price_features(rets, as_of, mkt).select(
