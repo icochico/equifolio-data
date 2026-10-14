@@ -18,7 +18,7 @@ _DDL = [
     "field String, value Float64, filed Date) ENGINE=MergeTree ORDER BY (symbol, period_end, field, filed)",
     "CREATE TABLE adr_ratios (symbol String, ratio Float64, ingested_at DateTime DEFAULT now()) "
     "ENGINE=ReplacingMergeTree(ingested_at) ORDER BY symbol",
-    "CREATE TABLE class_shares (symbol String, shares Float64, total_shares Float64, as_of Date, filed Date, "
+    "CREATE TABLE class_shares (symbol String, cik UInt64 DEFAULT 0, shares Float64, total_shares Float64, as_of Date, filed Date, "
     "ingested_at DateTime DEFAULT now()) ENGINE=ReplacingMergeTree(ingested_at) ORDER BY (symbol, as_of)",
 ]
 

@@ -754,10 +754,13 @@ def _repair_13f_units(ch_client) -> int:
     thousands, over the last four quarters (transform/thirteenf_units.py)."""
     from datetime import date, timedelta
 
+    from src.transform import thirteenf_class
     from src.transform.thirteenf_units import repair
 
     since = (date.today() - timedelta(days=400)).isoformat()
-    return sum(repair(ch_client, since).values())
+    # Units first: a class is told by its price, which a unit error distorts.
+    return (sum(repair(ch_client, since).values())
+            + sum(thirteenf_class.repair(ch_client, since).values()))
 
 
 def _classify_eightk(ch_client, as_of: str) -> int:

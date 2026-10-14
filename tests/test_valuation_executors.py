@@ -49,7 +49,7 @@ def test_valuation_puts_price_and_fundamentals_on_one_security() -> None:
 
 def test_ownership_scales_adr_holdings_to_ordinary_shares() -> None:
     sql = E.render("institutional_ownership_pct")
-    assert "a.insh * if(adr.ratio > 0, adr.ratio, 1) / nullIf(" in sql
+    assert "a.insh * if(adr.ratio > 0, adr.ratio, 1) AS num" in sql
 
 
 def test_ownership_interpolates_the_share_count_to_the_quarter_end() -> None:
@@ -90,4 +90,11 @@ def test_a_count_only_after_the_quarter_end_still_serves() -> None:
     sql = E.render("institutional_ownership_pct")
     assert "s.shares > 0, s.shares," in sql
     nearest_after = "n.shares > 0 AND dateDiff('day', a.period_end, n.period_end) <= 120,\n"
-    assert nearest_after + "           n.shares, 0)" in sql
+    assert nearest_after + "               n.shares, 0)" in sql
+
+
+def test_an_issuers_classes_are_pooled_when_their_split_does_not_add_up() -> None:
+    """Fox's managers held 130% of FOXA and 64% of FOX, 95% of the two."""
+    sql = E.render("institutional_ownership_pct")
+    assert "HAVING count() > 1 AND max(hld / den) > 1 AND sum(hld) <= sum(den)" in sql
+    assert "if(c.grp > 0, c.pooled, p.num / nullIf(p.den, 0)) * 100" in sql

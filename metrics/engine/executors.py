@@ -272,11 +272,23 @@ def _over_quarter_end_shares(metric_id: str, what: str, agg_sql: str) -> str:
     the shares outstanding at the quarter's end: the cover-page count
     interpolated as `institutional_ownership_pct` describes and scaled to the
     listed class, holdings scaled from depositary to ordinary shares by the
-    ADS ratio."""
+    ADS ratio.
+
+    Where an issuer lists more than one class, filers sometimes report one
+    class under the other's CUSIP: Fox's managers held 258.9M FOXA against
+    199.4M Class A shares in issue (130%) and 140.7M FOX against 220.2M Class B
+    (64%), 95% of the two together. When a listed class's holdings exceed its
+    shares while the listed classes' together do not, the split between them
+    is not to be trusted, and every listed class of that issuer takes the
+    combined figure, for the flow as for the holding. A split that holds
+    together keeps its classes apart: GOOGL 80%, GOOG 61%."""
     return (
         f"-- {metric_id}: {what}\n"
         "WITH agg AS (\n"
         f"    {agg_sql}\n"
+        "), hold AS (\n"
+        f"    SELECT symbol, period_end, sum(shares) AS held FROM {_HOLD}\n"
+        "    GROUP BY symbol, period_end\n"
         "), so AS (\n"
         "    SELECT symbol, period_end, argMax(value, filed) AS shares\n"
         "    FROM financials_std\n"
@@ -288,32 +300,51 @@ def _over_quarter_end_shares(metric_id: str, what: str, agg_sql: str) -> str:
         "    SELECT symbol, as_of,\n"
         "        argMax(shares, filed) / nullIf(argMax(total_shares, filed), 0) AS ratio\n"
         "    FROM class_shares FINAL GROUP BY symbol, as_of\n"
-        ")\n"
-        # Aliased: with a third relation joined, ClickHouse leaves the output
-        # column named `a.symbol`, and the wrapper selects `symbol`.
-        "SELECT a.symbol AS symbol, a.period_end AS period_end,\n"
-        "    a.insh * if(adr.ratio > 0, adr.ratio, 1) / nullIf(\n"
+        "), issuer AS (\n"
+        "    SELECT symbol, argMax(cik, as_of) AS issuer_cik\n"
+        "    FROM class_shares FINAL GROUP BY symbol\n"
+        "), per AS (\n"
+        # Aliased: with several relations joined, ClickHouse leaves an output
+        # column named `a.symbol`, and the next step selects `symbol`.
+        "    SELECT a.symbol AS symbol, a.period_end AS period_end,\n"
+        "        a.insh * if(adr.ratio > 0, adr.ratio, 1) AS num,\n"
+        "        hd.held * if(adr.ratio > 0, adr.ratio, 1) AS hld,\n"
         "        multiIf(s.shares > 0 AND n.shares > 0\n"
-        "              AND dateDiff('day', a.period_end, n.period_end) <= 120,\n"
-        "           s.shares + (n.shares - s.shares)\n"
-        "               * dateDiff('day', s.period_end, a.period_end)\n"
-        "               / dateDiff('day', s.period_end, n.period_end),\n"
+        "                  AND dateDiff('day', a.period_end, n.period_end) <= 120,\n"
+        "               s.shares + (n.shares - s.shares)\n"
+        "                   * dateDiff('day', s.period_end, a.period_end)\n"
+        "                   / dateDiff('day', s.period_end, n.period_end),\n"
         # No count on or before the quarter end (a cover dated just after it,
         # as Brown-Forman's and Shake Shack's are): the next one, if near.
-        "           s.shares > 0, s.shares,\n"
-        "           n.shares > 0 AND dateDiff('day', a.period_end, n.period_end) <= 120,\n"
-        "           n.shares, 0)\n"
-        "        * if(cb.ratio > 0, cb.ratio, if(ca.ratio > 0, ca.ratio, 1)), 0) * 100\n"
+        "               s.shares > 0, s.shares,\n"
+        "               n.shares > 0 AND dateDiff('day', a.period_end, n.period_end) <= 120,\n"
+        "               n.shares, 0)\n"
+        "            * if(cb.ratio > 0, cb.ratio, if(ca.ratio > 0, ca.ratio, 1)) AS den,\n"
+        "        iss.issuer_cik AS grp\n"
+        "    FROM agg AS a\n"
+        "    ASOF LEFT JOIN so AS s\n"
+        "      ON a.symbol = s.symbol AND a.period_end >= s.period_end\n"
+        "    ASOF LEFT JOIN so AS n\n"
+        "      ON a.symbol = n.symbol AND a.period_end < n.period_end\n"
+        "    LEFT JOIN adr ON a.symbol = adr.symbol\n"
+        "    ASOF LEFT JOIN cls AS cb ON a.symbol = cb.symbol AND a.period_end >= cb.as_of\n"
+        "    ASOF LEFT JOIN cls AS ca ON a.symbol = ca.symbol AND a.period_end < ca.as_of\n"
+        "    LEFT JOIN hold AS hd ON a.symbol = hd.symbol AND a.period_end = hd.period_end\n"
+        "    LEFT JOIN issuer AS iss ON a.symbol = iss.symbol\n"
+        "), combined AS (\n"
+        # An issuer's listed classes together, where one reads over 100% and
+        # the whole does not.
+        "    SELECT grp, period_end, sum(num) / sum(den) AS pooled\n"
+        "    FROM per WHERE grp > 0 AND den > 0\n"
+        "    GROUP BY grp, period_end\n"
+        "    HAVING count() > 1 AND max(hld / den) > 1 AND sum(hld) <= sum(den)\n"
+        ")\n"
+        "SELECT p.symbol AS symbol, p.period_end AS period_end,\n"
+        "    if(c.grp > 0, c.pooled, p.num / nullIf(p.den, 0)) * 100\n"
         f"        AS {metric_id}\n"
-        "FROM agg AS a\n"
-        "ASOF LEFT JOIN so AS s\n"
-        "  ON a.symbol = s.symbol AND a.period_end >= s.period_end\n"
-        "ASOF LEFT JOIN so AS n\n"
-        "  ON a.symbol = n.symbol AND a.period_end < n.period_end\n"
-        "LEFT JOIN adr ON a.symbol = adr.symbol\n"
-        "ASOF LEFT JOIN cls AS cb ON a.symbol = cb.symbol AND a.period_end >= cb.as_of\n"
-        "ASOF LEFT JOIN cls AS ca ON a.symbol = ca.symbol AND a.period_end < ca.as_of\n"
-        "ORDER BY a.symbol, a.period_end"
+        "FROM per AS p\n"
+        "LEFT JOIN combined AS c ON p.grp = c.grp AND p.period_end = c.period_end\n"
+        "ORDER BY p.symbol, p.period_end"
     )
 
 
