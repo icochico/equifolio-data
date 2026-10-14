@@ -446,3 +446,25 @@ def test_total_debt_takes_the_larger_of_lines_and_footnote():
                 f"CAST({n}, 'Nullable(Float64)') n, CAST({t}, 'Nullable(Float64)') t)")
            for k, (c, n, t) in rows.items()}
     assert got == {"footnote only": "35551", "lines only": "26", "both": "26", "none": "\\N"}
+
+
+class _ClockClient(_RecordingClient):
+    """Records commands; `SELECT toString(now())` answers with a fixed time."""
+
+    def query(self, sql, *a, **kw):
+        class _R:
+            result_rows = [("2026-10-14 00:45:00",)] if "now()" in sql else []
+        return _R()
+
+
+def test_a_metric_scoped_run_inserts_before_it_deletes():
+    """Deleting first left the ownership metrics absent for the run's ~25 s,
+    every five minutes, and a page read in the gap cached it."""
+    from src.load import compute
+
+    client = _ClockClient()
+    compute.materialize(client, metrics=["institutional_ownership_pct"])
+    deletes = [i for i, c in enumerate(client.commands) if "DELETE" in c]
+    inserts = [i for i, c in enumerate(client.commands) if c.startswith("INSERT")]
+    assert inserts and deletes and min(deletes) > max(inserts)
+    assert "ingested_at < toDateTime('2026-10-14 00:45:00')" in client.commands[deletes[-1]]

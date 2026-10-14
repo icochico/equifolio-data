@@ -49,7 +49,15 @@ def test_valuation_puts_price_and_fundamentals_on_one_security() -> None:
 
 def test_ownership_scales_adr_holdings_to_ordinary_shares() -> None:
     sql = E.render("institutional_ownership_pct")
-    assert "a.insh * if(adr.ratio > 0, adr.ratio, 1) / nullIf(s.shares, 0)" in sql
+    assert "a.insh * if(adr.ratio > 0, adr.ratio, 1) / nullIf(" in sql
+
+
+def test_ownership_interpolates_the_share_count_to_the_quarter_end() -> None:
+    """Viavi's count was 233.9M on 25 April 2026 and 246.7M on 28 July: June's
+    13F shares read as 103.4% of April's count, 99.6% of the interpolated one."""
+    sql = E.render("institutional_ownership_pct")
+    assert "ASOF LEFT JOIN so AS n" in sql and "a.period_end < n.period_end" in sql
+    assert "dateDiff('day', a.period_end, n.period_end) <= 120" in sql
 
 
 def test_altman_z_has_five_terms() -> None:

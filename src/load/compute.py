@@ -838,6 +838,7 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
     # The untouched symbols are copied in first, so scores still rank the
     # whole universe. A failed run leaves the served table as it was.
     staged = metric_filter is None and (symbols is None or len(targets) >= STAGE_MIN_SYMBOLS)
+    refreshed_since = None  # a metric-scoped run's start, read below
     dest = BUILD_TABLE if staged else "metric_values"
 
     def _to_dest(sql: str) -> str:
@@ -851,9 +852,19 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
             client.command(f"INSERT INTO {BUILD_TABLE} SELECT * FROM metric_values "
                            f"WHERE symbol NOT IN ({ids}){_INSERT_SETTINGS}")
     elif metric_filter:
-        ids = ", ".join(f"'{m}'" for m in sorted(metric_filter))
-        client.command(f"ALTER TABLE metric_values DELETE WHERE metric IN ({ids}) "
-                       "SETTINGS mutations_sync = 1")
+        # Refreshed in place, newest first: the new rows supersede the old on
+        # the table's (metric, symbol, dt) key, and only once they are in are
+        # the older versions deleted (below). Deleting first left the 16
+        # ownership metrics absent for the run's ~25 s, every five minutes the
+        # real-time poller runs it, and a page read then cached the gap: on
+        # 14 October 2026 Fluence's Institutions card said "No settled 13F
+        # quarter on file". Rows a metric no longer produces still go.
+        rows = client.query("SELECT toString(now())").result_rows
+        refreshed_since = rows[0][0] if rows else None
+        if refreshed_since is None:  # no clock to compare against: as before
+            ids = ", ".join(f"'{m}'" for m in sorted(metric_filter))
+            client.command(f"ALTER TABLE metric_values DELETE WHERE metric IN ({ids}) "
+                           "SETTINGS mutations_sync = 1")
     elif targets:
         ids = ", ".join(f"'{s}'" for s in targets)
         client.command(f"ALTER TABLE metric_values DELETE WHERE symbol IN ({ids}) "
@@ -956,6 +967,12 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
     wide = f"(\n{_scores_wide_sql(pctile, dest)}\n)" if staged else "scores_wide"
     for sid in avg:
         _run(sid, _insert_score(sid, reg, dest=dest, wide=wide))
+
+    if metric_filter and not staged and refreshed_since is not None:
+        ids = ", ".join(f"'{m}'" for m in sorted(metric_filter))
+        client.command(f"ALTER TABLE metric_values DELETE WHERE metric IN ({ids}) "
+                       f"AND ingested_at < toDateTime('{refreshed_since}') "
+                       "SETTINGS mutations_sync = 1")
 
     if staged:
         _merge_destination(client, dest)
