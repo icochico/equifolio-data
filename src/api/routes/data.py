@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from src.api import auth, cache, catalog, licensing, models, queries, ratelimit
 from src.api.deps import get_client, require_plan
 from src.ingest import iex_hist
+from src.transform import market_snapshot as market_snapshot_tx
 from src.transform.private_companies import company_key, company_of, is_vehicle_name
 
 router = APIRouter()
@@ -576,11 +577,15 @@ def market_snapshot(symbols: str = Query(..., description="Comma-separated, at m
         items[r["symbol"]] = {k: (str(v) if k in ("as_of", "price_date") and v is not None
                                   else v if k in ("symbol", "price_source", "forward_revenue_source")
                                   else num(v)) for k, v in r.items()}
+        if items[r["symbol"]].get("split_factor") is None:
+            items[r["symbol"]]["split_factor"] = 1.0
     for sym in syms:
         if sym in items and items[sym]["price"] is not None:
             continue
         nav = _rows(client, *queries.fund_nav(sym))
-        if nav and nav[0][1]:
+        # The same bound as a 13F mark: an N-PORT NAV older than that is no
+        # current price for the fund.
+        if nav and nav[0][1] and (date.today() - nav[0][0]).days <= market_snapshot_tx.MARK_DAYS:
             items[sym] = {"symbol": sym, "price": float(nav[0][1]), "price_date": str(nav[0][0]),
                           "price_source": "nport_nav"}
     out = [items[s] for s in syms if s in items]

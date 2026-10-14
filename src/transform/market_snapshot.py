@@ -24,6 +24,9 @@ from metrics.engine import executors as E
 from src.load import compute as C
 
 IEX_SESSIONS = 10
+#: The ten sessions must also fall within this many calendar days: if the IEX
+#: ingest stalls, its last ten sessions on file are old, not current.
+IEX_MAX_AGE_DAYS = 16
 FTD_DAYS = 45
 MARK_DAYS = 120
 
@@ -42,7 +45,7 @@ def latest_close_sql(as_of: str) -> str:
         "       argMin(src, rk) AS source FROM (\n"
         "  SELECT symbol, max(dt) AS pdt, argMax(close, dt) AS pclose, 'iex' AS src, 0 AS rk\n"
         "  FROM eod_bars_iex FINAL\n"
-        f"  WHERE close > 0 AND dt <= {d} AND dt >= (\n"
+        f"  WHERE close > 0 AND dt <= {d} AND dt > {d} - {IEX_MAX_AGE_DAYS} AND dt >= (\n"
         "    SELECT min(d) FROM (SELECT DISTINCT dt AS d FROM eod_bars_iex\n"
         f"                        WHERE dt <= {d} ORDER BY d DESC LIMIT {IEX_SESSIONS}))\n"
         "  GROUP BY symbol\n"
@@ -88,8 +91,46 @@ def valuation_sql(as_of: str) -> str:
 
     cols = ",\n    ".join(f"{fresh(_ev_with_no_debt_as_zero(E._VALUATION[m]))} AS {c}"
                            for c, m in COLUMNS)
+    # When the count the market value is struck on became known: a split after
+    # it is not yet in the filed count (`apply_pending_splits`).
+    known = "if(c.shares > f.shares_outstanding, c.known, f.filed) AS shares_known"
     return (f"SELECT p.symbol AS symbol, p.close AS price, p.dt AS price_date, "
-            f"p.source AS price_source,\n    {cols}\n{frm}")
+            f"p.source AS price_source, {known},\n    {cols}\n{frm}")
+
+
+#: Multiples that scale with the share count; EV-based ones are rebuilt.
+_SCALE_WITH_SHARES = ("pe", "ps", "pfcf", "price_to_book")
+
+
+def apply_pending_splits(val, jumps):
+    """Rescale the valuation for a split the filed count does not yet reflect.
+
+    Between a split and the next filing, IEX's close is post-split while the
+    filed share count and EPS are pre-split: NVDA's 10-for-1 of June 2024 read
+    10x low on market cap and P/E for eleven weeks, until the 10-Q restated
+    them. A split shows as one IEX overnight move by an exact split ratio
+    (`prices._snap`, as the ratings read it); a fall that is not one is a fall.
+    `jumps` is (symbol, dt, ratio = previous close / close).
+    """
+    import polars as pl
+
+    from src.transform.ratings import prices as P
+
+    j = (jumps.with_columns(P._snap(pl.col("ratio")).alias("k"))
+         .filter(pl.col("k").is_not_null() & (pl.col("k") != 1.0))
+         .join(val.select("symbol", "shares_known", "price_date"), on="symbol")
+         .filter((pl.col("dt") > pl.col("shares_known")) & (pl.col("dt") <= pl.col("price_date")))
+         .group_by("symbol").agg(pl.col("k").product().alias("split_factor")))
+    out = val.join(j, on="symbol", how="left").with_columns(pl.col("split_factor").fill_null(1.0))
+    k = pl.col("split_factor")
+    ev_new = pl.col("enterprise_value") + pl.col("market_cap") * (k - 1)
+    return out.with_columns(
+        *(pl.col(c) * k for c in _SCALE_WITH_SHARES),
+        (pl.col("ev_ebitda") * ev_new / pl.col("enterprise_value")).alias("ev_ebitda"),
+        (pl.col("ev_revenue") * ev_new / pl.col("enterprise_value")).alias("ev_revenue"),
+        ev_new.alias("enterprise_value"),
+        (pl.col("market_cap") * k).alias("market_cap"),
+    )
 
 
 def build(ch, as_of: date) -> int:  # pragma: no cover - db
@@ -99,7 +140,10 @@ def build(ch, as_of: date) -> int:  # pragma: no cover - db
     from src.transform import revenue_forecast
     from src.transform.ratings import features, prices
 
-    val = pl.from_arrow(ch.query_arrow(valuation_sql(as_of.isoformat())))
+    val = pl.from_arrow(ch.query_arrow(valuation_sql(as_of.isoformat()))).with_columns(
+        pl.col("shares_known").cast(pl.Date), pl.col("price_date").cast(pl.Date))
+    jumps, _ = prices.load_jumps(ch, as_of - timedelta(days=200))
+    val = apply_pending_splits(val, jumps)
     store = features.load_store(ch, as_of - timedelta(days=400))
     rets, mkt = store.returns()
     vol = prices.price_features(rets, as_of, mkt).select(
@@ -113,7 +157,7 @@ def build(ch, as_of: date) -> int:  # pragma: no cover - db
                         pl.col("forward_revenue_source").fill_null(""),
                         pl.col("price_source").fill_null("")))
     cols = ["symbol", "as_of", "price", "price_date", "price_source"] + [c for c, _ in COLUMNS] + [
-        "volatility_1y", "forward_revenue_growth", "forward_revenue_source"]
+        "volatility_1y", "forward_revenue_growth", "forward_revenue_source", "split_factor"]
     df = df.select(cols)
     ch.insert_arrow("market_snapshot", df.to_arrow())
     return df.height

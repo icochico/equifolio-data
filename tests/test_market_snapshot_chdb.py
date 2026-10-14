@@ -67,7 +67,7 @@ def _company(sym: str, diluted: float, ni_q: float, cover: float | None = None,
 
 
 @pytest.fixture(scope="module")
-def snap():
+def db():
     from chdb import session
     s = session.Session()
     s.query("DROP DATABASE IF EXISTS mktsnap")
@@ -99,8 +99,13 @@ def snap():
             f"VALUES ('STALE','000000000','{D(30)}',100,10,'x')")
     s.query(f"INSERT INTO price_marks (symbol, dt, close) VALUES ('MARKONLY','{D(100)}',20),"
             f"('OLD','{D(200)}',20)")
-    out = str(s.query(M.valuation_sql(AS_OF.isoformat()), "JSONEachRow")).strip()
+    return s
+
+
+@pytest.fixture(scope="module")
+def snap(db):
     import json
+    out = str(db.query(M.valuation_sql(AS_OF.isoformat()), "JSONEachRow")).strip()
     return {r["symbol"]: r for r in map(json.loads, out.splitlines())}
 
 
@@ -151,3 +156,46 @@ def test_a_company_with_no_debt_line_has_its_cash_taken_off(snap):
 
 def test_debt_is_added_where_it_is_filed(snap):
     assert snap["IEXCO"]["enterprise_value"] == pytest.approx(5e9 + 2e9 - 1e9)
+
+
+def test_an_iex_session_window_is_anchored_to_the_day(db):
+    # The IEX branch reads the last ten sessions on file AND the last sixteen
+    # days: if the ingest stalls, old IEX closes are not priced as current.
+    s = db
+    later = (AS_OF + timedelta(days=30)).isoformat()
+    out = str(s.query(f"SELECT symbol, source FROM ({M.latest_close_sql(later)}) WHERE symbol='IEXCO'",
+                      "TabSeparated")).strip()
+    assert out == ""
+
+
+import polars as pl  # noqa: E402
+
+
+def _val(**kw):
+    base = {"symbol": ["SPLT"], "price": [50.0], "price_date": [date(2026, 10, 13)], "price_source": ["iex"],
+            "shares_known": [date(2026, 8, 1)], "market_cap": [5e9], "enterprise_value": [6e9], "pe": [10.0],
+            "ps": [2.0], "pfcf": [12.0], "ev_ebitda": [8.0], "ev_revenue": [2.4], "price_to_book": [3.0]}
+    base.update(kw)
+    return pl.DataFrame(base)
+
+
+def test_a_split_after_the_filed_count_rescales_the_valuation():
+    # NVDA-style 10-for-1 after the last 10-Q: IEX's close is post-split, the
+    # filed count and EPS pre-split, until the next filing restates them.
+    jumps = pl.DataFrame({"symbol": ["SPLT"], "dt": [date(2026, 9, 10)], "ratio": [10.0]})
+    out = M.apply_pending_splits(_val(), jumps).row(0, named=True)
+    assert out["split_factor"] == 10.0
+    assert out["market_cap"] == pytest.approx(5e10) and out["pe"] == pytest.approx(100.0)
+    assert out["enterprise_value"] == pytest.approx(6e9 + 5e9 * 9)
+    assert out["ev_revenue"] == pytest.approx(2.4 * (6e9 + 4.5e10) / 6e9)
+
+
+def test_a_split_the_filed_count_already_reflects_changes_nothing():
+    jumps = pl.DataFrame({"symbol": ["SPLT"], "dt": [date(2026, 7, 10)], "ratio": [10.0]})
+    out = M.apply_pending_splits(_val(), jumps).row(0, named=True)
+    assert out["split_factor"] == 1.0 and out["market_cap"] == 5e9
+
+
+def test_a_crash_that_is_no_split_ratio_is_not_a_split():
+    jumps = pl.DataFrame({"symbol": ["SPLT"], "dt": [date(2026, 9, 10)], "ratio": [1.83]})
+    assert M.apply_pending_splits(_val(), jumps).row(0, named=True)["split_factor"] == 1.0

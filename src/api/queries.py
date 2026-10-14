@@ -599,7 +599,7 @@ def fund_previous_holdings(symbol: str) -> tuple[str, dict]:
 MARKET_SNAPSHOT_COLUMNS = (
     "symbol", "as_of", "price", "price_date", "price_source", "market_cap", "enterprise_value",
     "pe", "ps", "pfcf", "ev_ebitda", "ev_revenue", "price_to_book", "volatility_1y",
-    "forward_revenue_growth", "forward_revenue_source")
+    "forward_revenue_growth", "forward_revenue_source", "split_factor")
 
 
 def market_snapshot(symbols: list[str]) -> tuple[str, dict]:

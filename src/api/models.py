@@ -200,6 +200,8 @@ class MarketSnapshotItem(BaseModel):
     forward_revenue_growth: float | None = None
     #: "guidance" | "forecast" | ""
     forward_revenue_source: str = ""
+    #: Shares now per share in the filed count: a split after the last filing.
+    split_factor: float = 1.0
 
 
 class MarketSnapshotResponse(BaseModel):
