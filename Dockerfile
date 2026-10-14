@@ -2,7 +2,7 @@
 
 # iex-hist-bars: streams IEX's daily TOPS file (~10 GB) into daily bars.
 # Rust because the file is over a billion messages; see tools/iex-hist.
-FROM rust:1.98-slim AS iex-hist
+FROM rust:1.99-slim AS iex-hist
 WORKDIR /build
 COPY tools/iex-hist ./
 RUN cargo build --release --locked && strip target/release/iex-hist-bars
