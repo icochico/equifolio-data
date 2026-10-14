@@ -262,11 +262,21 @@ def institutional_ownership_pct() -> str:
     conversion, HQ's 1): dividing 13F holdings by it gave ownership in the
     millions of percent, so such counts are skipped.
     """
+    return _over_quarter_end_shares(
+        "institutional_ownership_pct", "13F shares / shares outstanding (dei)",
+        f"SELECT symbol, period_end, sum(shares) AS insh FROM {_HOLD}\n    GROUP BY symbol, period_end")
+
+
+def _over_quarter_end_shares(metric_id: str, what: str, agg_sql: str) -> str:
+    """`agg_sql`'s `insh` (13F shares per symbol and quarter) as a percentage of
+    the shares outstanding at the quarter's end: the cover-page count
+    interpolated as `institutional_ownership_pct` describes and scaled to the
+    listed class, holdings scaled from depositary to ordinary shares by the
+    ADS ratio."""
     return (
-        "-- institutional_ownership_pct: 13F shares / shares outstanding (dei)\n"
+        f"-- {metric_id}: {what}\n"
         "WITH agg AS (\n"
-        f"    SELECT symbol, period_end, sum(shares) AS insh FROM {_HOLD}\n"
-        "    GROUP BY symbol, period_end\n"
+        f"    {agg_sql}\n"
         "), so AS (\n"
         "    SELECT symbol, period_end, argMax(value, filed) AS shares\n"
         "    FROM financials_std\n"
@@ -290,7 +300,7 @@ def institutional_ownership_pct() -> str:
         "               / dateDiff('day', s.period_end, n.period_end),\n"
         "           s.shares)\n"
         "        * if(cb.ratio > 0, cb.ratio, if(ca.ratio > 0, ca.ratio, 1)), 0) * 100\n"
-        "        AS institutional_ownership_pct\n"
+        f"        AS {metric_id}\n"
         "FROM agg AS a\n"
         "ASOF LEFT JOIN so AS s\n"
         "  ON a.symbol = s.symbol AND a.period_end >= s.period_end\n"
@@ -303,15 +313,57 @@ def institutional_ownership_pct() -> str:
     )
 
 
+#: Each settled quarter per symbol with the one before it, for `_MATCHED_FLOW`.
+_QUARTER_PAIRS = (
+    "(SELECT symbol, period_end, assumeNotNull(prior) AS prior FROM (\n"
+    "        SELECT symbol, period_end, lagInFrame(toNullable(period_end)) OVER (" + _ORD + ") AS prior\n"
+    "        FROM (SELECT DISTINCT symbol, period_end FROM " + _HOLD + "))\n"
+    "     WHERE prior IS NOT NULL AND dateDiff('day', prior, period_end) BETWEEN 80 AND 100)"
+)
+
+
+def _side(held_in: str, filed_in: str) -> str:
+    """Shares held at quarter `held_in` ('period_end' or 'prior') by filers that
+    also reported a 13F at `filed_in`, per symbol and quarter pair."""
+    return (
+        "(SELECT q.symbol AS symbol, q.period_end AS period_end, sum(h.shares) AS s\n"
+        f"     FROM {_QUARTER_PAIRS} AS q\n"
+        f"     INNER JOIN {_HOLD} AS h ON h.symbol = q.symbol AND h.period_end = q.{held_in}\n"
+        "     INNER JOIN (SELECT DISTINCT holder_cik, period_end FROM institutional_holdings) AS f\n"
+        f"       ON f.holder_cik = h.holder_cik AND f.period_end = q.{filed_in}\n"
+        "     GROUP BY q.symbol, q.period_end)"
+    )
+
+
+#: The quarter's net 13F flow per symbol, as `insh`, among filers that reported a
+#: 13F for both quarters. A manager that files every other quarter (Norges Bank:
+#: June and December) otherwise reads as buying its whole book one quarter and
+#: selling it the next, and one that starts or stops filing as a buyer or seller
+#: of everything it holds: on all filers, the S&P 500's median June 2026 flow was
+#: +1.8% of shares; among filers reporting both quarters it is +0.5%. The same
+#: rule `/v1/holder-changes` follows, so the names it gives agree with the figure.
+#: No row for the first quarter on file or across a missing quarter.
+_MATCHED_FLOW = (
+    "SELECT q.symbol AS symbol, q.period_end AS period_end, coalesce(nw.s, 0) - coalesce(bf.s, 0) AS insh\n"
+    f"    FROM {_QUARTER_PAIRS} AS q\n"
+    f"    LEFT JOIN {_side('period_end', 'prior')} AS nw ON nw.symbol = q.symbol AND nw.period_end = q.period_end\n"
+    f"    LEFT JOIN {_side('prior', 'period_end')} AS bf ON bf.symbol = q.symbol AND bf.period_end = q.period_end"
+)
+
+
+def institutional_net_flow_pct() -> str:
+    """The quarter's net 13F flow (`_MATCHED_FLOW`) as a percentage of shares
+    outstanding. A share count does not compare across companies (Apple has
+    ~15bn shares, a small S&P member ~100M); a percentage does."""
+    return _over_quarter_end_shares(
+        "institutional_net_flow_pct", "QoQ change in 13F shares / shares outstanding", _MATCHED_FLOW)
+
+
 def institutional_net_flow() -> str:
     return (
-        "-- institutional_net_flow: QoQ change in aggregate 13F shares\n"
-        "SELECT symbol, period_end,\n"
-        f"    agg - lagInFrame(agg) OVER ({_ORD}) AS institutional_net_flow\n"
-        "FROM (\n"
-        f"    SELECT symbol, period_end, sum(shares) AS agg FROM {_HOLD}\n"
-        "    GROUP BY symbol, period_end\n"
-        ") t\n"
+        "-- institutional_net_flow: QoQ change in 13F shares, filers reporting both quarters\n"
+        "SELECT symbol, period_end, insh AS institutional_net_flow\n"
+        f"FROM ({_MATCHED_FLOW})\n"
         "ORDER BY symbol, period_end"
     )
 
@@ -335,6 +387,7 @@ EXECUTORS.update({
     "institutional_holders_count": institutional_holders_count,
     "institutional_ownership_pct": institutional_ownership_pct,
     "institutional_net_flow": institutional_net_flow,
+    "institutional_net_flow_pct": institutional_net_flow_pct,
     "ownership_concentration": ownership_concentration,
 })
 

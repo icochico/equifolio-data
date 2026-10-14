@@ -169,6 +169,18 @@ class HolderChangesResponse(BaseModel):
     sellers: list[HolderChange]
 
 
+class FlowBenchmarkResponse(BaseModel):
+    index: str
+    period: str | None = None
+    members_as_of: str | None = None
+    companies: int
+    median_pct: float | None = None
+    p25_pct: float | None = None
+    p75_pct: float | None = None
+    source: str
+    membership_source: str
+
+
 class EodBar(BaseModel):
     dt: str
     open: float | None = None

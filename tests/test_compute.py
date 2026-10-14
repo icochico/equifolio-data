@@ -153,10 +153,12 @@ def test_materialize_produces_metrics_and_scores():
     # seller. Numbering quarters across all symbols at once did exactly that.
     assert q("SELECT value FROM metric_values WHERE metric='institutional_closed_positions' "
              "AND symbol='BBB'") == ''
-    # A summed 13F metric counts each holding once despite the duplicate load:
-    # BBB's only quarter is 200 shares (400 if the copies were summed).
+    # Net flow is read among filers reporting both quarters: H1 files nothing
+    # for Q3, so its 100 AAA shares are no sale, and H3 held 50 throughout.
+    # BBB has one quarter on file, so no flow (not its whole holding, bought).
     assert float(q("SELECT value FROM metric_values WHERE metric='institutional_net_flow' "
-                   "AND symbol='BBB' ORDER BY dt DESC LIMIT 1")) == 200.0
+                   "AND symbol='AAA' ORDER BY dt DESC LIMIT 1")) == 0.0
+    assert q("SELECT value FROM metric_values WHERE metric='institutional_net_flow' AND symbol='BBB'") == ''
     # insider (Form 4) metrics are as-of snapshots -> materialized from the fixture
     assert int(q("SELECT count(*) FROM metric_values WHERE period_type='snapshot'")) > 0
     # 13D/G activist metric materialized: largest current stake in AAA = 5.63%

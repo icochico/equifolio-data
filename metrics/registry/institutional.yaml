@@ -50,6 +50,21 @@
   edge_cases: "Latest quarter is partial until ~45 days pass — expose a `coverage` fraction."
   difficulty: high
 
+- id: institutional_net_flow_pct
+  name: Net Institutional Flow (% of shares)
+  category: institutional
+  tier: 1
+  needs_price: false
+  unit: percent
+  period_types: [quarterly]
+  ttm_default: false
+  definition: "The quarter's net institutional flow as a percentage of shares outstanding at the quarter's end."
+  formula: "(sum(shares)[q] - sum(shares)[q-1]) * ads_ratio / shares_outstanding(quarter end) * 100"
+  inputs: [{source: institutional_holdings}, {source: financials_std, field: shares_outstanding}]
+  pit: "As institutional_net_flow; the share count is the cover-page count interpolated to the quarter end."
+  edge_cases: "Empty for the first quarter on file and across a missing quarter. A multi-class company is divided by all classes, so it reads low."
+  difficulty: med
+
 - id: institutional_new_positions
   name: New Positions
   category: institutional

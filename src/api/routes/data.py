@@ -542,6 +542,23 @@ def holder_changes(symbol: str, limit: int = Query(3, ge=1, le=25),
     return out
 
 
+@router.get("/benchmarks/institutional-flow", response_model=models.FlowBenchmarkResponse)
+def flow_benchmark(plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """The S&P 500's net institutional flow in its latest settled quarter: the
+    median and middle half, as a percentage of each company's shares, among
+    13F filers that reported both quarters (`institutional_net_flow_pct`)."""
+    rows = _rows(client, *queries.flow_benchmark())
+    period, as_of, n, med, p25, p75 = rows[0] if rows else (None, None, 0, None, None, None)
+    num = lambda x: None if x is None or (isinstance(x, float) and math.isnan(x)) else round(float(x), 4)  # noqa: E731
+    has = period is not None and int(n or 0) > 0
+    return {"index": "S&P 500", "period": str(period) if has else None,
+            "members_as_of": str(as_of) if as_of else None, "companies": int(n or 0) if has else 0,
+            "median_pct": num(med) if has else None, "p25_pct": num(p25) if has else None,
+            "p75_pct": num(p75) if has else None,
+            "source": "SEC EDGAR Form 13F",
+            "membership_source": "Vanguard 500 Index Fund holdings, SEC Form N-PORT"}
+
+
 @router.get("/eod/{symbol}", response_model=models.EodResponse)
 def eod(symbol: str, frm: str = Query(..., alias="from"), to: str = Query(...),
         sources: list[str] | None = Query(None),

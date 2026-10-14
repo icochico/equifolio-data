@@ -32,9 +32,10 @@ def test_ownership_pct_denominator_is_point_in_time() -> None:
     assert "argMax(value, filed)" in sql
 
 
-def test_net_flow_is_qoq_lag() -> None:
+def test_net_flow_is_qoq_among_filers_reporting_both_quarters() -> None:
     sql = E.render("institutional_net_flow")
-    assert "lagInFrame(agg)" in sql
+    assert "lagInFrame(toNullable(period_end))" in sql
+    assert "SELECT DISTINCT holder_cik, period_end FROM institutional_holdings" in sql
 
 
 def test_concentration_top10() -> None:

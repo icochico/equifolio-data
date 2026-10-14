@@ -355,6 +355,38 @@ def holders(symbol: str, limit: int = 25) -> tuple[str, dict]:
     return sql, {"symbol": symbol.upper(), "lim": limit}
 
 
+#: Vanguard 500 Index Fund's N-PORT series: its holdings are the S&P 500's
+#: constituents (505 share classes at June 2026), from an SEC filing rather
+#: than the index provider's licensed list.
+SP500_FUND_SERIES = "S000002839"
+
+
+def flow_benchmark(metric: str = "institutional_net_flow_pct", min_members: int = 400) -> tuple[str, dict]:
+    """The S&P 500's median and middle half of `metric` in the newest quarter at
+    least `min_members` constituents have a value for: the latest quarter's 13F
+    deadline is 45 days out and the bulk windows lag, so a quarter still filling
+    up would be judged on its early filers. Constituents are the latest N-PORT
+    holdings of the Vanguard 500 Index Fund; each company's newest row wins."""
+    sql = (
+        "WITH members AS ("
+        "    SELECT DISTINCT holding_ticker AS symbol, period_end AS as_of FROM etf_holdings "
+        "    WHERE fund_series_id = {series:String} AND holding_ticker != '' "
+        "    AND period_end = (SELECT max(period_end) FROM etf_holdings WHERE fund_series_id = {series:String})"
+        "), v AS ("
+        "    SELECT symbol, dt, argMax(value, ingested_at) AS value FROM metric_values "
+        "    WHERE metric = {metric:String} AND period_type = 'quarterly' "
+        "    AND symbol IN (SELECT symbol FROM members) "
+        "    GROUP BY symbol, dt"
+        "), q AS ("
+        "    SELECT dt FROM v GROUP BY dt HAVING count() >= {min_members:UInt32} ORDER BY dt DESC LIMIT 1"
+        ") "
+        "SELECT (SELECT dt FROM q) AS period, (SELECT any(as_of) FROM members) AS as_of, count() AS n, "
+        "       median(value), quantile(0.25)(value), quantile(0.75)(value) "
+        "FROM v WHERE dt = (SELECT dt FROM q)"
+    )
+    return sql, {"series": SP500_FUND_SERIES, "metric": metric, "min_members": min_members}
+
+
 def holder_changes(symbol: str, direction: str = "up", limit: int = 3) -> tuple[str, dict]:
     """The institutions that added (`up`) or cut (`down`) the most shares
     between a company's settled quarter and the one before it.
