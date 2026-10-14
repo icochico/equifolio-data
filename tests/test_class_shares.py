@@ -77,3 +77,15 @@ def test_fails_to_deliver_tickers_take_the_masters_spelling():
             {"cusip": "x", "ticker": "ABC"}]
     got = align_tickers(rows, {"BRK-B", "BRK-A", "AAPL", "AB-C", "A-BC"})
     assert [r["ticker"] for r in got] == ["BRK-B", "AAPL", "ABC"]  # ABC is ambiguous: kept
+
+
+def test_an_unlisted_class_given_a_placeholder_symbol_gets_no_row():
+    got = parse_cover(page(
+        "Cover - shares",
+        ["Class A Common Stock", "", ""], ["Trading Symbol", "BXBL", ""],
+        ["Entity Common Stock, Shares Outstanding", "", "9,409,633"],
+        ["Class D Limited Partnership Units", "", ""], ["Trading Symbol", "None", ""],
+        ["Entity Common Stock, Shares Outstanding", "", "6,505,030"],
+        ["Exchangeable Units [Member]", "", ""], ["Trading Symbol", "BLK 35", ""],
+        ["Entity Common Stock, Shares Outstanding", "", "100"]))
+    assert [r["symbol"] for r in got] == ["BXBL"]

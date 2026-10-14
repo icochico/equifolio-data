@@ -29,6 +29,10 @@ _CLASS = re.compile(r"\bclass\b|common|ordinary|capital stock|\bunits?\b", re.I)
 _NOT_CLASS = re.compile(r"\[(line items|abstract|table|axis|domain)\]|notes? due|debentures|"
                         r"preferred|depositary|warrants?\b|rights?\b", re.I)
 _SCALE = {"thousands": 1e3, "millions": 1e6, "billions": 1e9}
+#: A ticker as exchanges print them. Unlisted classes are sometimes given a
+#: symbol of "None" or "N/A", and BlackRock's exchangeable units "BLK 35".
+_TICKER = re.compile(r"[A-Z][A-Z0-9]{0,5}(?:[.-][A-Z0-9]{1,3})?")
+_NOT_A_TICKER = {"NONE", "NA", "N-A", "TBD"}
 
 
 def _cells(row: str) -> list[str]:
@@ -119,9 +123,10 @@ def parse_cover(page: str) -> list[dict]:
             matches = [s for t, s in main_pairs
                        if _norm(t) and (_norm(t) in _norm(name) or _norm(name) in _norm(t))]
             symbol = matches[0] if len(matches) == 1 else None
-        if not symbol:
+        symbol = (symbol or "").strip().upper().replace(".", "-").replace("/", "-")
+        if not _TICKER.fullmatch(symbol) or symbol in _NOT_A_TICKER:
             continue
-        out.append({"symbol": symbol.strip().upper().replace(".", "-").replace("/", "-"),
+        out.append({"symbol": symbol,
                     "class_name": name, "shares": sec["shares"], "total_shares": total,
                     "as_of": sec.get("as_of")})
     return out
