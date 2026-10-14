@@ -246,6 +246,14 @@ def institutional_ownership_pct() -> str:
     June's 241.9M 13F shares read as 103.4% of the April count and are 99.7%
     of the count at the quarter end. With no later count, the last one stands.
 
+    For a company with more than one class of stock, the total is scaled to
+    the listed class a 13F position holds (`class_shares`, from the cover's
+    per-class counts): Fluence's 184.6M total covers 143.2M Class A shares,
+    which trade, and 41.4M Class B-1, which do not, and its institutions held
+    88% of FLNC rather than the 68% of the total. The class's share of the
+    total is taken from the nearest cover at or before the quarter, else the
+    earliest after it, so one cover corrects a company's whole history.
+
     A 13F counts what the manager holds — ADSs, for a foreign issuer — while the
     cover-page count is ordinary shares, so holdings are scaled by the ADS ratio.
 
@@ -266,6 +274,10 @@ def institutional_ownership_pct() -> str:
         "    GROUP BY symbol, period_end\n"
         "), adr AS (\n"
         "    SELECT symbol, argMax(ratio, ingested_at) AS ratio FROM adr_ratios GROUP BY symbol\n"
+        "), cls AS (\n"
+        "    SELECT symbol, as_of,\n"
+        "        argMax(shares, filed) / nullIf(argMax(total_shares, filed), 0) AS ratio\n"
+        "    FROM class_shares FINAL GROUP BY symbol, as_of\n"
         ")\n"
         # Aliased: with a third relation joined, ClickHouse leaves the output
         # column named `a.symbol`, and the wrapper selects `symbol`.
@@ -276,7 +288,8 @@ def institutional_ownership_pct() -> str:
         "           s.shares + (n.shares - s.shares)\n"
         "               * dateDiff('day', s.period_end, a.period_end)\n"
         "               / dateDiff('day', s.period_end, n.period_end),\n"
-        "           s.shares), 0) * 100\n"
+        "           s.shares)\n"
+        "        * if(cb.ratio > 0, cb.ratio, if(ca.ratio > 0, ca.ratio, 1)), 0) * 100\n"
         "        AS institutional_ownership_pct\n"
         "FROM agg AS a\n"
         "ASOF LEFT JOIN so AS s\n"
@@ -284,6 +297,8 @@ def institutional_ownership_pct() -> str:
         "ASOF LEFT JOIN so AS n\n"
         "  ON a.symbol = n.symbol AND a.period_end < n.period_end\n"
         "LEFT JOIN adr ON a.symbol = adr.symbol\n"
+        "ASOF LEFT JOIN cls AS cb ON a.symbol = cb.symbol AND a.period_end >= cb.as_of\n"
+        "ASOF LEFT JOIN cls AS ca ON a.symbol = ca.symbol AND a.period_end < ca.as_of\n"
         "ORDER BY a.symbol, a.period_end"
     )
 

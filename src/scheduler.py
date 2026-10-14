@@ -61,6 +61,9 @@ class Schedule:
 JOBS: dict[str, Schedule] = {
     "ingest:symbols": Schedule(hour=6, minute=0, weekdays=frozenset({6})),
     "ingest:edgar": Schedule(hour=3, minute=0),
+    # The per-class share counts on the last four days' 10-Q / 10-K covers,
+    # before load:all at 07:00 brings them in for compute:metrics.
+    "ingest:class-shares": Schedule(hour=4, minute=30),
     # Live EDGAR poller: every 5 min on weekdays, 11:00-01:00 UTC (covers the
     # 07:00-21:00 ET filing window) -> fundamentals minutes after a filing.
     "ingest:realtime": Schedule(hour=11, every_minutes=5, until_hour=24,

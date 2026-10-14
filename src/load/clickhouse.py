@@ -42,6 +42,7 @@ DATASET_TABLE = {
     "company_profiles": "company_profiles",
     "company_narrative": "company_narrative",
     "adr_ratios": "adr_ratios",
+    "class_shares": "class_shares",
     "corporate_actions": "corporate_actions",
     "eps_guidance": "eps_guidance",
     # EPS guidance from catch-all 8-Ks Jev flagged; see company_guidance_8k.

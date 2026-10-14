@@ -52,6 +52,9 @@ _DDL = [
     "pct_of_class Float64, shares Float64, filed Date) ENGINE=MergeTree ORDER BY (symbol, filed)",
     "CREATE TABLE adr_ratios (symbol String, ratio Float64, ingested_at DateTime DEFAULT now()) "
     "ENGINE=ReplacingMergeTree(ingested_at) ORDER BY symbol",
+    "CREATE TABLE class_shares (symbol String, cik UInt64, class_name String, shares Float64, "
+    "total_shares Float64, as_of Date, accession String, filed Date, ingested_at DateTime DEFAULT now()) "
+    "ENGINE=ReplacingMergeTree(ingested_at) ORDER BY (symbol, as_of)",
 ]
 
 

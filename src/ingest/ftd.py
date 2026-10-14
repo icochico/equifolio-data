@@ -118,6 +118,29 @@ def map_rows(rows: list[dict]) -> list[dict]:
     ]
 
 
+def align_tickers(rows: list[dict], master: set[str]) -> list[dict]:
+    """Spell each ticker as the symbols master does. Pure.
+
+    The fails-to-deliver file writes a class suffix without a separator —
+    BRKB, BFB, LENB, HEIA — while every other table keys on BRK-B, BF-B,
+    LEN-B, HEI-A. Mapped as filed, Berkshire's 13F holdings sat under BRKB and
+    never met its share count, so it had no institutional ownership at all;
+    30 such tickers, nearly all the second class of a dual-class company. A
+    ticker the master lacks is respelled when exactly one master ticker is it
+    with its separator restored.
+    """
+    squeezed: dict[str, list[str]] = {}
+    for t in master:
+        squeezed.setdefault(t.replace("-", "").replace(".", ""), []).append(t)
+    out = []
+    for r in rows:
+        t = r["ticker"]
+        if t not in master and len(squeezed.get(t, [])) == 1:
+            r = {**r, "ticker": squeezed[t][0]}
+        out.append(r)
+    return out
+
+
 INDEX_URL = "https://www.sec.gov/data-research/sec-markets-data/fails-deliver-data"
 
 

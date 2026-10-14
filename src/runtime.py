@@ -630,7 +630,10 @@ def _bootstrap_cusip(pg_conn, ch_client, data_dir: str | None = None) -> int:
 
     # 1. SEC fails-to-deliver: the authoritative pairing, published by the SEC
     #    itself. Written first so a name guess can never overwrite it.
-    n = pg.upsert_cusip_map(pg_conn, _ftd_map_rows(data_dir))
+    from src.ingest.ftd import align_tickers
+
+    master = {s["ticker"] for s in pg.all_symbols(pg_conn)}
+    n = pg.upsert_cusip_map(pg_conn, align_tickers(_ftd_map_rows(data_dir), master))
 
     # 2. Name matching for what FTD has not listed. A security with no
     #    settlement fails in any ingested period simply is not in those files.
@@ -791,6 +794,19 @@ def _ingest_splits(as_of: str, data_dir: str | None = None) -> int:
     from src.ingest.splits import ingest_splits
 
     return ingest_splits(as_of=as_of, data_dir=data_dir)
+
+
+def _ingest_class_shares(as_of: str, data_dir: str | None = None) -> int:
+    """Shares outstanding per listed class, from the cover sheets of the 10-Qs
+    and 10-Ks filed over the last four days (four, so a day the scheduler was
+    down is caught up; a re-read cover only rewrites the same rows)."""
+    from datetime import date, timedelta
+
+    from src.ingest.class_shares import ingest_class_shares, reports_filed
+
+    end = date.fromisoformat(as_of)
+    return ingest_class_shares(reports_filed(end - timedelta(days=4), end), as_of,
+                               data_dir=data_dir)
 
 
 def _ingest_adr_ratios(as_of: str, data_dir: str | None = None) -> int:
@@ -982,6 +998,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         "ingest:form4-bulk": lambda: _ingest_form4_bulk(as_of()),
         "ingest:narrative": lambda: _ingest_narrative(as_of()),
         "ingest:adr-ratios": lambda: _ingest_adr_ratios(as_of()),
+        "ingest:class-shares": lambda: _ingest_class_shares(as_of()),
         "ingest:splits": lambda: _ingest_splits(as_of()),
         "ingest:guidance": lambda: _ingest_guidance(as_of()),
         "ingest:8k": lambda: _ingest_eightk(as_of()),
