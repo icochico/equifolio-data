@@ -238,9 +238,13 @@ def institutional_ownership_pct() -> str:
     (6,071 symbols). Joining the empty table produced zero rows for every symbol
     while the input sat one `WHERE` clause away.
 
-    `argMax(value, filed)` keeps it point-in-time: a restated cover-page count
-    supersedes the original. The ASOF join then takes the latest count filed at
-    or before the 13F quarter being measured.
+    `argMax(value, filed)` keeps the latest version of each cover-page count.
+    The count is interpolated to the quarter's end, between the cover dates on
+    either side of it (the next one within 120 days). Taking the last count on
+    or before the quarter end overstated ownership wherever the share count
+    was growing: Viavi's was 233.9M on 25 April 2026 and 246.7M on 28 July, so
+    June's 241.9M 13F shares read as 103.4% of the April count and are 99.7%
+    of the count at the quarter end. With no later count, the last one stands.
 
     A 13F counts what the manager holds — ADSs, for a foreign issuer — while the
     cover-page count is ordinary shares, so holdings are scaled by the ADS ratio.
@@ -266,11 +270,18 @@ def institutional_ownership_pct() -> str:
         # Aliased: with a third relation joined, ClickHouse leaves the output
         # column named `a.symbol`, and the wrapper selects `symbol`.
         "SELECT a.symbol AS symbol, a.period_end AS period_end,\n"
-        "    a.insh * if(adr.ratio > 0, adr.ratio, 1) / nullIf(s.shares, 0) * 100\n"
+        "    a.insh * if(adr.ratio > 0, adr.ratio, 1) / nullIf(\n"
+        "        if(s.shares > 0 AND n.shares > 0 AND dateDiff('day', a.period_end, n.period_end) <= 120,\n"
+        "           s.shares + (n.shares - s.shares)\n"
+        "               * dateDiff('day', s.period_end, a.period_end)\n"
+        "               / dateDiff('day', s.period_end, n.period_end),\n"
+        "           s.shares), 0) * 100\n"
         "        AS institutional_ownership_pct\n"
         "FROM agg AS a\n"
         "ASOF LEFT JOIN so AS s\n"
         "  ON a.symbol = s.symbol AND a.period_end >= s.period_end\n"
+        "ASOF LEFT JOIN so AS n\n"
+        "  ON a.symbol = n.symbol AND a.period_end < n.period_end\n"
         "LEFT JOIN adr ON a.symbol = adr.symbol\n"
         "ORDER BY a.symbol, a.period_end"
     )

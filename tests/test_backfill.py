@@ -31,7 +31,7 @@ def test_backfill_ownership_iterates_dates_filters_forms_and_loads(monkeypatch):
     monkeypatch.setattr("src.ingest.form4.ingest_insider_filings",
                         lambda filings, as_of=None, data_dir=None: (seen["form4"].append((as_of, filings)) or len(filings)))
     monkeypatch.setattr("src.ingest.thirteenf.ingest_institutional_filings",
-                        lambda filings, cusip_map=None, as_of=None, data_dir=None: (seen["13f"].append((as_of, filings)) or len(filings)))
+                        lambda filings, cusip_map=None, as_of=None, data_dir=None, restated=None: (seen["13f"].append((as_of, filings)) or len(filings)))
     monkeypatch.setattr("src.ingest.activist.ingest_activist_filings",
                         lambda filings, cusip_map=None, as_of=None, data_dir=None: 0)
     monkeypatch.setattr("src.load.clickhouse.load",
@@ -58,7 +58,7 @@ def test_backfill_ownership_respects_dataset_subset(monkeypatch):
                         lambda d: [_index_row("13F-HR", "2", "b-2")])
     hits = []
     monkeypatch.setattr("src.ingest.thirteenf.ingest_institutional_filings",
-                        lambda filings, cusip_map=None, as_of=None, data_dir=None: (hits.append(as_of) or 1))
+                        lambda filings, cusip_map=None, as_of=None, data_dir=None, restated=None: (hits.append(as_of) or 1))
 
     r = backfill.backfill_ownership(pg_conn=None, ch_client=None, start="2026-07-02",
                                     end="2026-07-02", datasets=["institutional_holdings"])

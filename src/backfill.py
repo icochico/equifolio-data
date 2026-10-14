@@ -48,19 +48,21 @@ def backfill_ownership(pg_conn, ch_client, start, end, *, datasets=None,
     from src.ingest import daily_index
     from src.ingest.activist import ingest_activist_filings
     from src.ingest.form4 import ingest_insider_filings
-    from src.ingest.thirteenf import ingest_institutional_filings
+    from src.ingest.thirteenf import drop_superseded, ingest_institutional_filings
     from src.load import clickhouse
 
     targets = datasets or list(_OWNERSHIP)
     cmap = pg.cusip_map(pg_conn) if pg_conn is not None else {}
     cap = cap if cap is not None else int(os.environ.get("OWNERSHIP_MAX_FILERS", "1000"))
 
+    restated: list[tuple[int, str]] = []
+
     def _ingest(dataset, filings, as_of):
         if dataset == "insider_transactions":
             return ingest_insider_filings(filings, as_of=as_of, data_dir=data_dir)
         if dataset == "institutional_holdings":
             return ingest_institutional_filings(filings, cusip_map=cmap, as_of=as_of,
-                                                data_dir=data_dir)
+                                                data_dir=data_dir, restated=restated)
         return ingest_activist_filings(filings, cusip_map=cmap, as_of=as_of, data_dir=data_dir)
 
     results: dict[str, dict[str, int]] = {}
@@ -74,12 +76,19 @@ def backfill_ownership(pg_conn, ch_client, start, end, *, datasets=None,
             filings = [{"cik": r["cik"], "company": r["company"], "form": r["form"],
                         "accession": r["accession"], "filed": _iso(r["date"])}
                        for r in rows if r["form"].upper() in want][:cap]
+            restated.clear()
             n = _ingest(dataset, filings, as_of) if filings else 0
             if n and ch_client is not None:
+                # Read before the load: the restated rows land after it.
+                since = (ch_client.query("SELECT toString(now())").result_rows[0][0]
+                         if restated else None)
                 try:
                     clickhouse.load(ch_client, dataset, as_of)
                 except FileNotFoundError:
                     pass
+                # A restatement replaces its quarter's earlier report whole.
+                if since:
+                    drop_superseded(ch_client, restated, since)
             day[dataset] = n
         results[as_of] = day
     return results

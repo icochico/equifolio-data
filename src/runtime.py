@@ -130,7 +130,7 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
     from src.ingest.activist import ingest_activist_filings
     from src.ingest.edgar import ingest_fundamentals
     from src.ingest.form4 import ingest_insider_filings
-    from src.ingest.thirteenf import ingest_institutional_filings
+    from src.ingest.thirteenf import drop_superseded, ingest_institutional_filings
     from src.load import clickhouse, compute
 
     forms = [f.strip() for f in os.environ.get(
@@ -150,6 +150,7 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
     ingested: list[dict] = []
     datasets: list[str] = []          # silver partitions written this poll
     dirty: set[str] = set()           # symbols whose metrics must be recomputed
+    restated: list[tuple[int, str]] = []  # 13F quarters a restatement now stands for
 
     if buckets["fundamentals"]:
         # companyfacts is full-history and keyed by CIK, so re-fetching the filer
@@ -176,7 +177,7 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
             fn(batch, as_of=as_of, done=read, aliases=_issuer_tickers(pg_conn))
             batch = read
         elif dataset == "institutional_holdings":
-            fn(batch, cusip_map=cmap, as_of=as_of, done=read)
+            fn(batch, cusip_map=cmap, as_of=as_of, done=read, restated=restated)
             batch = read
         else:
             fn(batch, cusip_map=cmap, as_of=as_of)
@@ -186,11 +187,18 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
     pg.mark_seen(pg_conn, ingested)
 
     if ch_client is not None and datasets:
+        # Read before the load: the restated rows land after it.
+        since = (ch_client.query("SELECT toString(now())").result_rows[0][0]
+                 if restated else None)
         for dataset in datasets:
             try:
                 clickhouse.load(ch_client, dataset, as_of)
             except FileNotFoundError:
                 continue
+        # A restatement replaces its quarter's earlier report whole: the
+        # positions it leaves out are sold, not still held.
+        if since:
+            drop_superseded(ch_client, restated, since)
         # Ownership metrics are universe-wide as-of snapshots, so they can't be
         # refreshed per-symbol — but they must NOT trigger a full rebuild either:
         # this runs every 5 minutes, and the full path truncates metric_values,

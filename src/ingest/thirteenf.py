@@ -134,18 +134,79 @@ def holdings_rows(xml: str, *, holder_cik: str, holder_name: str, period_end: st
     return out
 
 
+#: How far an information table may outrun its own cover page before it is
+#: taken for someone else's. On 14 August 2026 Sixth Street Partners' 13F-HR
+#: declared 9 positions worth $579M and carried a 3,438-row, $751bn table:
+#: Charles Schwab Investment Management's, attached by their shared filing
+#: agent, and restated the same day. Both counts must be exceeded: covers are
+#: often sloppy the other way (an entry total of 945,089 for 372 rows is a
+#: dollar figure typed in the wrong box), and one alone is too weak a signal.
+COVER_OVERRUN = 3.0
+
+
+def table_matches_cover(entries: int, value: float, cover: dict) -> bool:
+    """False when the attached table is several times what the filing's own
+    cover page declares, in both entries and value. Pure."""
+    ce, cv = cover.get("entries"), cover.get("value")
+    if not ce or not cv:
+        return True
+    return not (entries > COVER_OVERRUN * ce and value > COVER_OVERRUN * cv)
+
+
+def resolve_amendments(filings: list[dict]) -> tuple[list[dict], list[tuple[int, str]]]:
+    """Which of a manager's filings for a quarter stand. Pure.
+
+    `filings` carry cik, period_end, filed, accession and amendment ("" for an
+    original, "RESTATEMENT", "NEW HOLDINGS"). A restatement replaces every
+    earlier report for the quarter — the positions it leaves out are gone, not
+    kept — and an original filed later replaces too; a NEW HOLDINGS amendment
+    adds to whatever stands. So per manager and quarter, the latest original
+    or restatement stands with the NEW HOLDINGS amendments filed after it.
+
+    Returns the filings kept and the (cik, period_end) pairs whose standing
+    report is a restatement: rows already loaded for those from an earlier
+    report must be removed (`drop_superseded`).
+    """
+    groups: dict[tuple[int, str], list[dict]] = {}
+    for f in filings:
+        groups.setdefault((int(f["cik"]), f["period_end"]), []).append(f)
+    kept: list[dict] = []
+    restated: list[tuple[int, str]] = []
+    for key, fs in groups.items():
+        fs = sorted(fs, key=lambda f: (f["filed"], f["accession"]))
+        bases = [i for i, f in enumerate(fs) if f.get("amendment") != "NEW HOLDINGS"]
+        start = bases[-1] if bases else 0
+        kept += fs[start:]
+        if bases and fs[start].get("amendment") == "RESTATEMENT":
+            restated.append(key)
+    return kept, restated
+
+
+def drop_superseded(ch, restated: list[tuple[int, str]], since: str) -> int:
+    """After a restatement's rows are loaded, delete what it replaced: the
+    manager's rows for that quarter ingested before `since` (a ClickHouse
+    `now()` read before the load). Returns the pairs touched."""
+    if not restated:
+        return 0
+    keys = ", ".join(f"({int(c)}, '{p}')" for c, p in sorted(set(restated)))
+    ch.command("ALTER TABLE institutional_holdings DELETE "
+               f"WHERE (holder_cik, period_end) IN ({keys}) "
+               f"AND ingested_at < toDateTime('{since}') SETTINGS mutations_sync = 1")
+    return len(set(restated))
+
+
 _SCHEMA = {"holder_cik": "Int64", "holder_name": "Utf8", "symbol": "Utf8",
            "cusip": "Utf8", "issuer": "Utf8", "period_end": "Utf8",
            "shares": "Float64", "value": "Float64", "filed": "Utf8"}
 
 
 def _write_silver(rows: list[dict], root: Path, as_of: str) -> int:
-    import polars as pl
-
     # A part file per call, as for Form 4: the real-time poller, the daily
     # crawl and a backfill all write today's partition, and one fixed
     # `data.parquet` let whichever ran last erase the others' rows from silver.
     import time
+
+    import polars as pl
     out = root / "silver" / "institutional_holdings" / f"dt={as_of}" / f"part-{time.time_ns()}.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)
     pl.DataFrame(rows, schema={k: getattr(pl, v) for k, v in _SCHEMA.items()}).write_parquet(out)
@@ -187,21 +248,27 @@ def ingest_institutional(ciks: list[str], cusip_map: dict[str, str] | None = Non
 
 def ingest_institutional_filings(filings: list[dict], cusip_map: dict[str, str] | None = None,
                                  as_of: str | None = None, data_dir=None,
-                                 done: list[dict] | None = None) -> int:
+                                 done: list[dict] | None = None,
+                                 restated: list[tuple[int, str]] | None = None) -> int:
     """Accession-driven: fetch exactly the 13F-HR filings from the daily index — one
-    full-submission request each (carries the info table AND the report period, so
-    no submissions.json/index.json lookup). `filings` = [{cik, company, accession,
-    filed}]. Returns holding-row count."""
+    full-submission request each (carries the info table, the cover page and the
+    report period, so no submissions.json/index.json lookup). `filings` = [{cik,
+    company, accession, filed}]. Returns holding-row count.
+
+    A table several times its own cover page is skipped (`table_matches_cover`);
+    originals and amendments are resolved per manager and quarter
+    (`resolve_amendments`), and the quarters a restatement now stands for are
+    appended to `restated` for the caller to `drop_superseded` after loading."""
     import os
 
-    from src.ingest.submission import infotable_xml, period_of_report
+    from src.ingest.submission import cover_summary, infotable_xml, period_of_report
 
     cusip_map = cusip_map or {}
     root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
     as_of = as_of or ""
     bronze = _bronze_dir(root, as_of)
 
-    rows: list[dict] = []
+    candidates: list[dict] = []
     for f in filings:
         cik, acc = str(f["cik"]).zfill(10), f["accession"]
         try:
@@ -217,10 +284,24 @@ def ingest_institutional_filings(filings: list[dict], cusip_map: dict[str, str] 
         if not xml:
             continue
         (bronze / f"{cik}__{acc}.xml").write_text(xml)
-        rows += holdings_rows(xml, holder_cik=cik, holder_name=f.get("company", ""),
-                              period_end=period_of_report(sub) or "",
-                              filed=f.get("filed", ""), cusip_map=cusip_map)
-    return _write_silver(rows, root, as_of)
+        cover = cover_summary(sub)
+        entries = parse_13f_infotable(xml)
+        if not table_matches_cover(len(entries), sum(e["value"] or 0 for e in entries), cover):
+            print(f"[13f] {f.get('company', cik)} {acc}: a {len(entries)}-row table under "
+                  f"a cover declaring {cover['entries']:.0f}; skipped as another filer's",
+                  flush=True)
+            continue
+        period = period_of_report(sub) or ""
+        candidates.append({"cik": int(cik), "period_end": period, "filed": f.get("filed", ""),
+                           "accession": acc, "amendment": cover["amendment"],
+                           "rows": holdings_rows(xml, holder_cik=cik,
+                                                 holder_name=f.get("company", ""),
+                                                 period_end=period, filed=f.get("filed", ""),
+                                                 cusip_map=cusip_map)})
+    kept, newly_restated = resolve_amendments(candidates)
+    if restated is not None:
+        restated += newly_restated
+    return _write_silver([r for c in kept for r in c["rows"]], root, as_of)
 
 
 if __name__ == "__main__":

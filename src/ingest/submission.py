@@ -39,6 +39,28 @@ def period_of_report(txt: str) -> str | None:
     return f"{d[:4]}-{d[4:6]}-{d[6:8]}"
 
 
+def _tag(txt: str, name: str) -> str | None:
+    m = re.search(rf"<(?:\w+:)?{name}>\s*([^<]*?)\s*</(?:\w+:)?{name}>", txt)
+    return m.group(1) if m else None
+
+
+def _num(v: str | None) -> float | None:
+    try:
+        return float(v.replace(",", "")) if v else None
+    except ValueError:
+        return None
+
+
+def cover_summary(txt: str) -> dict:
+    """A 13F's own cover page: the amendment type ("" for an original,
+    "RESTATEMENT" or "NEW HOLDINGS") and the entry count and total value it
+    declares for its information table."""
+    amended = (_tag(txt, "isAmendment") or "").strip().lower() in ("true", "y", "yes")
+    return {"amendment": (_tag(txt, "amendmentType") or "").strip().upper() if amended else "",
+            "entries": _num(_tag(txt, "tableEntryTotal")),
+            "value": _num(_tag(txt, "tableValueTotal"))}
+
+
 def primary_html(txt: str, type_prefix: str = "SC 13") -> str | None:
     """Body of the first <DOCUMENT> whose <TYPE> starts with `type_prefix` (the
     13D/G cover page), excluding exhibits."""

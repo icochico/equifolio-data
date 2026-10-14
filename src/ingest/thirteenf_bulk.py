@@ -115,6 +115,38 @@ def _filing_tables(submission, coverpage):
     return subs, names
 
 
+def standing_accessions(submission, coverpage, summary, infotable) -> set[str]:
+    """The filings of a window that stand, as `thirteenf.resolve_amendments`
+    decides: per manager and quarter the latest original or restatement with
+    the NEW HOLDINGS amendments after it, less any table several times its own
+    cover page (`thirteenf.table_matches_cover`). Pure."""
+    import polars as pl
+
+    from src.ingest.thirteenf import resolve_amendments, table_matches_cover
+
+    sizes = {a: (n, v) for a, n, v in infotable.group_by("ACCESSION_NUMBER").agg(
+        pl.len(), pl.col("VALUE").cast(pl.Float64, strict=False).sum()).rows()}
+    declared = {a: (e, v) for a, e, v in summary.select(
+        "ACCESSION_NUMBER",
+        pl.col("TABLEENTRYTOTAL").cast(pl.Float64, strict=False),
+        pl.col("TABLEVALUETOTAL").cast(pl.Float64, strict=False)).rows()}
+    amend = {a: ((t or "").strip().upper() if (i or "").strip().upper() == "Y" else "")
+             for a, i, t in coverpage.select(
+                 "ACCESSION_NUMBER", "ISAMENDMENT", "AMENDMENTTYPE").rows()}
+    subs, _ = _filing_tables(submission, coverpage.select("ACCESSION_NUMBER", "FILINGMANAGER_NAME"))
+    filings = []
+    for acc, cik, filed, period in subs.select(
+            "accession", "holder_cik", "filed", "period_end").rows():
+        n, v = sizes.get(acc, (0, 0.0))
+        e, dv = declared.get(acc, (None, None))
+        if not table_matches_cover(n, v or 0.0, {"entries": e, "value": dv}):
+            continue
+        filings.append({"cik": cik, "period_end": period, "filed": filed, "accession": acc,
+                        "amendment": amend.get(acc, "")})
+    kept, _ = resolve_amendments(filings)
+    return {f["accession"] for f in kept}
+
+
 def _aggregate(rows, subs, names, cusip_map: dict[str, str], extra_keys: list[str]):
     """Join to the filing metadata and collapse the discretion split.
 
@@ -343,14 +375,26 @@ class ThirteenFBulkScraper(BaseScraper):
                                            quote_char=None, truncate_ragged_lines=True)
 
                 frame_fn = globals()[self.KINDS[self.kind][1]]
+                submission = _tsv("SUBMISSION.tsv",
+                                  ["ACCESSION_NUMBER", "FILING_DATE", "SUBMISSIONTYPE", "CIK",
+                                   "PERIODOFREPORT"])
+                coverpage = _tsv("COVERPAGE.tsv", ["ACCESSION_NUMBER", "FILINGMANAGER_NAME",
+                                                   "ISAMENDMENT", "AMENDMENTTYPE"])
+                infotable = _tsv("INFOTABLE.tsv",
+                                 ["ACCESSION_NUMBER", "NAMEOFISSUER", "CUSIP", "VALUE",
+                                  "SSHPRNAMT", "SSHPRNAMTTYPE", "PUTCALL"])
+                # Restatements replace, NEW HOLDINGS amendments add, and a
+                # table that is not the filer's own is dropped — before the
+                # rows are summed, or an original and its restatement add up.
+                standing = standing_accessions(
+                    submission, coverpage,
+                    _tsv("SUMMARYPAGE.tsv",
+                         ["ACCESSION_NUMBER", "TABLEENTRYTOTAL", "TABLEVALUETOTAL"]),
+                    infotable)
                 frames.append(frame_fn(
-                    _tsv("SUBMISSION.tsv",
-                         ["ACCESSION_NUMBER", "FILING_DATE", "SUBMISSIONTYPE", "CIK",
-                          "PERIODOFREPORT"]),
-                    _tsv("COVERPAGE.tsv", ["ACCESSION_NUMBER", "FILINGMANAGER_NAME"]),
-                    _tsv("INFOTABLE.tsv",
-                         ["ACCESSION_NUMBER", "NAMEOFISSUER", "CUSIP", "VALUE",
-                          "SSHPRNAMT", "SSHPRNAMTTYPE", "PUTCALL"]),
+                    submission.filter(pl.col("ACCESSION_NUMBER").is_in(list(standing))),
+                    coverpage.select("ACCESSION_NUMBER", "FILINGMANAGER_NAME"),
+                    infotable,
                     self.cusip_map,
                 ))
         if not frames:
