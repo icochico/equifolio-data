@@ -83,6 +83,9 @@ JOBS: dict[str, Schedule] = {
     # TOPS file was stamped 06:45 UTC on the 8th); Tuesday-Saturday picks up
     # Monday-Friday. Streaming a day takes minutes on a server link.
     "ingest:iex-hist": Schedule(hour=12, minute=0, weekdays=frozenset({1, 2, 3, 4, 5})),
+    # The fair value's resellable price and multiples, after IEX's previous
+    # session has loaded (src/transform/market_snapshot.py).
+    "compute:market-snapshot": Schedule(hour=13, minute=0, weekdays=frozenset({1, 2, 3, 4, 5})),
     "ingest:crypto": Schedule(hour=2, minute=0),  # 24/7 market -> daily
     # Health check every 15 min, all day: catches a stalled poller or a failing job
     # within one SLA window instead of at the next nightly run.

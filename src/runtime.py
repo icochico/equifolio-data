@@ -749,6 +749,16 @@ def _compute_ratings(ch_client) -> int:
     return compute(ch_client, date.today())
 
 
+def _compute_market_snapshot(ch_client) -> int:
+    """The day's resellable close and the valuation at it, for every symbol
+    (transform/market_snapshot.py)."""
+    from datetime import date
+
+    from src.transform.market_snapshot import build
+
+    return build(ch_client, date.today())
+
+
 def _repair_13f_units(ch_client) -> int:
     """Correct 13F rows filed with value and shares transposed or value in
     thousands, over the last four quarters (transform/thirteenf_units.py)."""
@@ -1045,6 +1055,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["compute:metrics"] = lambda: _compute_metrics(ch_client)
         runners["compute:price-analytics"] = lambda: _compute_price_analytics(ch_client)
         runners["compute:ratings"] = lambda: _compute_ratings(ch_client)
+        runners["compute:market-snapshot"] = lambda: _compute_market_snapshot(ch_client)
         runners["bootstrap:cusip"] = lambda: _bootstrap_cusip(pg_conn, ch_client)
         runners["backfill:ownership-symbols"] = lambda: _remap_ownership_symbols(
             pg_conn, ch_client)

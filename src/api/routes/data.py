@@ -559,6 +559,36 @@ def flow_benchmark(plan: auth.Plan = Depends(require_plan), client=Depends(get_c
             "membership_source": "Vanguard 500 Index Fund holdings, SEC Form N-PORT"}
 
 
+@router.get("/market-snapshot", response_model=models.MarketSnapshotResponse)
+def market_snapshot(symbols: str = Query(..., description="Comma-separated, at most 50"),
+                    plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Each symbol's latest resellable close and the valuation at it, for every
+    plan: IEX (ten sessions), else SEC fails-to-deliver (45 days), else the 13F
+    mark (120 days); never a vendor's bar. A mutual fund, which has no exchange
+    price, is given its NAV as filed on N-PORT."""
+    syms = [x.strip().upper() for x in symbols.split(",") if x.strip()]
+    if len(syms) > 50:
+        raise HTTPException(400, "at most 50 symbols")
+    num = lambda x: None if x is None or (isinstance(x, float) and math.isnan(x)) else float(x)  # noqa: E731
+    items = {}
+    for row in _rows(client, *queries.market_snapshot(syms)):
+        r = dict(zip(queries.MARKET_SNAPSHOT_COLUMNS, row))
+        items[r["symbol"]] = {k: (str(v) if k in ("as_of", "price_date") and v is not None
+                                  else v if k in ("symbol", "price_source", "forward_revenue_source")
+                                  else num(v)) for k, v in r.items()}
+    for sym in syms:
+        if sym in items and items[sym]["price"] is not None:
+            continue
+        nav = _rows(client, *queries.fund_nav(sym))
+        if nav and nav[0][1]:
+            items[sym] = {"symbol": sym, "price": float(nav[0][1]), "price_date": str(nav[0][0]),
+                          "price_source": "nport_nav"}
+    out = [items[s] for s in syms if s in items]
+    iex = any(i.get("price_source") == "iex" for i in out)
+    return {"items": out, "attribution": iex_hist.ATTRIBUTION if iex else None,
+            "license": iex_hist.LICENSE if iex else None}
+
+
 @router.get("/eod/{symbol}", response_model=models.EodResponse)
 def eod(symbol: str, frm: str = Query(..., alias="from"), to: str = Query(...),
         sources: list[str] | None = Query(None),

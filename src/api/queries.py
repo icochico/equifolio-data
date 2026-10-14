@@ -596,6 +596,20 @@ def fund_previous_holdings(symbol: str) -> tuple[str, dict]:
     return sql, {"symbol": symbol.upper()}
 
 
+MARKET_SNAPSHOT_COLUMNS = (
+    "symbol", "as_of", "price", "price_date", "price_source", "market_cap", "enterprise_value",
+    "pe", "ps", "pfcf", "ev_ebitda", "ev_revenue", "price_to_book", "volatility_1y",
+    "forward_revenue_growth", "forward_revenue_source")
+
+
+def market_snapshot(symbols: list[str]) -> tuple[str, dict]:
+    """The newest day's snapshot rows for `symbols` (transform/market_snapshot.py)."""
+    sql = (f"SELECT {', '.join(MARKET_SNAPSHOT_COLUMNS)} FROM market_snapshot FINAL "
+           "WHERE symbol IN {s:Array(String)} "
+           "AND as_of = (SELECT max(as_of) FROM market_snapshot)")
+    return sql, {"s": [x.upper() for x in symbols]}
+
+
 def fund_nav(symbol: str) -> tuple[str, dict]:
     """A fund's reported NAV per share, newest first, with the net assets it
     filed on that date where it filed an N-PORT then."""

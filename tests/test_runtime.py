@@ -181,7 +181,8 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "bootstrap:cusip", "backfill:ownership-symbols",
                             # Picks its universe from market_cap in ClickHouse,
                             # so it is gated on the client like load/compute.
-                            "ingest:options-sentiment", "ingest:iex-hist"}
+                            "ingest:options-sentiment", "ingest:iex-hist",
+                            "compute:market-snapshot"}
     assert set(with_ch) <= set(JOBS)  # never schedule what we can't run
 
     # No database (CI / serverless): only the self-contained jobs are available.

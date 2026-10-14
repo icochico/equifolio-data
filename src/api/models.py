@@ -181,6 +181,34 @@ class FlowBenchmarkResponse(BaseModel):
     membership_source: str
 
 
+class MarketSnapshotItem(BaseModel):
+    symbol: str
+    as_of: str | None = None
+    price: float | None = None
+    price_date: str | None = None
+    #: "iex" | "ftd" | "13f_mark" | "nport_nav" | "" (no price)
+    price_source: str = ""
+    market_cap: float | None = None
+    enterprise_value: float | None = None
+    pe: float | None = None
+    ps: float | None = None
+    pfcf: float | None = None
+    ev_ebitda: float | None = None
+    ev_revenue: float | None = None
+    price_to_book: float | None = None
+    volatility_1y: float | None = None
+    forward_revenue_growth: float | None = None
+    #: "guidance" | "forecast" | ""
+    forward_revenue_source: str = ""
+
+
+class MarketSnapshotResponse(BaseModel):
+    items: list[MarketSnapshotItem]
+    #: IEX's required credit, present whenever an item is priced from IEX.
+    attribution: str | None = None
+    license: str | None = None
+
+
 class EodBar(BaseModel):
     dt: str
     open: float | None = None
