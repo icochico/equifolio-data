@@ -82,3 +82,12 @@ def test_a_long_stale_filing_prices_nothing() -> None:
     for mid in ("pe_ratio", "price_to_sales", "ev_revenue", "market_cap"):
         sql = executors.EXECUTORS[mid]()
         assert f"dateDiff('day', f.filed, p.dt) <= {executors.STALE_SNAPSHOT_DAYS}" in sql, mid
+
+
+def test_a_count_only_after_the_quarter_end_still_serves() -> None:
+    """Brown-Forman's only cover count is dated 31 July: with nothing on or
+    before 30 June the ownership was empty."""
+    sql = E.render("institutional_ownership_pct")
+    assert "s.shares > 0, s.shares," in sql
+    nearest_after = "n.shares > 0 AND dateDiff('day', a.period_end, n.period_end) <= 120,\n"
+    assert nearest_after + "           n.shares, 0)" in sql

@@ -293,12 +293,16 @@ def _over_quarter_end_shares(metric_id: str, what: str, agg_sql: str) -> str:
         # column named `a.symbol`, and the wrapper selects `symbol`.
         "SELECT a.symbol AS symbol, a.period_end AS period_end,\n"
         "    a.insh * if(adr.ratio > 0, adr.ratio, 1) / nullIf(\n"
-        "        if(s.shares > 0 AND n.shares > 0\n"
+        "        multiIf(s.shares > 0 AND n.shares > 0\n"
         "              AND dateDiff('day', a.period_end, n.period_end) <= 120,\n"
         "           s.shares + (n.shares - s.shares)\n"
         "               * dateDiff('day', s.period_end, a.period_end)\n"
         "               / dateDiff('day', s.period_end, n.period_end),\n"
-        "           s.shares)\n"
+        # No count on or before the quarter end (a cover dated just after it,
+        # as Brown-Forman's and Shake Shack's are): the next one, if near.
+        "           s.shares > 0, s.shares,\n"
+        "           n.shares > 0 AND dateDiff('day', a.period_end, n.period_end) <= 120,\n"
+        "           n.shares, 0)\n"
         "        * if(cb.ratio > 0, cb.ratio, if(ca.ratio > 0, ca.ratio, 1)), 0) * 100\n"
         f"        AS {metric_id}\n"
         "FROM agg AS a\n"
