@@ -796,17 +796,19 @@ def _ingest_splits(as_of: str, data_dir: str | None = None) -> int:
     return ingest_splits(as_of=as_of, data_dir=data_dir)
 
 
-def _ingest_class_shares(as_of: str, data_dir: str | None = None) -> int:
+def _ingest_class_shares(pg_conn, as_of: str, data_dir: str | None = None) -> int:
     """Shares outstanding per listed class, from the cover sheets of the 10-Qs
     and 10-Ks filed over the last four days (four, so a day the scheduler was
     down is caught up; a re-read cover only rewrites the same rows)."""
     from datetime import date, timedelta
 
+    from src.db import pg
     from src.ingest.class_shares import ingest_class_shares, reports_filed
 
     end = date.fromisoformat(as_of)
+    master = {s["ticker"] for s in pg.all_symbols(pg_conn)}
     return ingest_class_shares(reports_filed(end - timedelta(days=4), end), as_of,
-                               data_dir=data_dir)
+                               data_dir=data_dir, master=master)
 
 
 def _ingest_adr_ratios(as_of: str, data_dir: str | None = None) -> int:
@@ -998,7 +1000,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         "ingest:form4-bulk": lambda: _ingest_form4_bulk(as_of()),
         "ingest:narrative": lambda: _ingest_narrative(as_of()),
         "ingest:adr-ratios": lambda: _ingest_adr_ratios(as_of()),
-        "ingest:class-shares": lambda: _ingest_class_shares(as_of()),
+        "ingest:class-shares": lambda: _ingest_class_shares(pg_conn, as_of()),
         "ingest:splits": lambda: _ingest_splits(as_of()),
         "ingest:guidance": lambda: _ingest_guidance(as_of()),
         "ingest:8k": lambda: _ingest_eightk(as_of()),

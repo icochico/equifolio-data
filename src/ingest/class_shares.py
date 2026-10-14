@@ -157,9 +157,13 @@ def reports_filed(start, end) -> list[dict]:  # pragma: no cover - network
     return out
 
 
-def ingest_class_shares(filings: list[dict], as_of: str, data_dir=None) -> int:  # pragma: no cover
+def ingest_class_shares(filings: list[dict], as_of: str, data_dir=None,
+                        master: set[str] | None = None) -> int:  # pragma: no cover
     """Read each filing's cover sheet; keep the multi-class ones. The pages
-    of multi-class covers are kept in bronze so the parse can be audited."""
+    of multi-class covers are kept in bronze so the parse can be audited.
+
+    Symbols are spelled as the symbols `master` does: Brown-Forman's own
+    cover prints BFA and BFB for BF-A and BF-B (`ftd.align_tickers`)."""
     import os
     import time
     from pathlib import Path
@@ -184,6 +188,11 @@ def ingest_class_shares(filings: list[dict], as_of: str, data_dir=None) -> int: 
         (bronze / f"{cik}__{acc}.htm").write_text(page)
         rows += [{**r, "cik": cik, "accession": acc, "filed": f["filed"],
                   "as_of": r["as_of"] or f["filed"]} for r in got]
+    if master:
+        from src.ingest.ftd import align_tickers
+
+        rows = [{**r, "symbol": a["ticker"]} for r, a in zip(
+            rows, align_tickers([{"ticker": r["symbol"]} for r in rows], master), strict=True)]
     out = root / "silver" / "class_shares" / f"dt={as_of}" / f"part-{time.time_ns()}.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)
     pl.DataFrame(rows, schema={k: getattr(pl, v) for k, v in SCHEMA.items()}).write_parquet(out)
