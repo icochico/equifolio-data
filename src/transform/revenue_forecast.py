@@ -4,7 +4,8 @@ Analyst consensus is a vendor's property, so the fair value's forward revenue
 (`market_snapshot.forward_revenue_growth`) comes from two filed sources:
 
 1. the company's own revenue guidance (`company_guidance`, read from 8-K
-   earnings releases) for a fiscal year ending after today;
+   earnings releases) for a fiscal year ending after today — off by default,
+   see `load`;
 2. otherwise findata's forecast: trailing growth, winsorised to the industry's
    5th-95th percentiles, faded halfway toward the industry median, because
    extreme growth does not persist.
@@ -103,8 +104,15 @@ def _ttm_pairs(rows: list[tuple[date, float]]) -> tuple[float | None, float | No
     return ttm, prior
 
 
-def load(ch, as_of: date) -> list[dict]:  # pragma: no cover - db
-    """One row per symbol: {symbol, forward_revenue_growth, forward_revenue_source}."""
+def load(ch, as_of: date, use_guidance: bool = False) -> list[dict]:  # pragma: no cover - db
+    """One row per symbol: {symbol, forward_revenue_growth, forward_revenue_source}.
+
+    The forecast alone by default. In the fair-value backtest (2026-10-14,
+    scripts/fv_backtest.py) a filed outlook in place of the forecast moved the
+    12-month IC from 0.0388 to 0.0375, and an earlier run found guided growth
+    predicted returns the wrong way: what a company guides is already in its
+    price. `use_guidance=True` keeps the guided path for display or research.
+    """
     a = as_of.isoformat()
     q = ch.query(
         "SELECT symbol, period_end, argMax(value, filed) FROM financials_std "
@@ -174,7 +182,7 @@ def load(ch, as_of: date) -> list[dict]:  # pragma: no cover - db
     for s, t in ttm.items():
         band = bands.get(sic2.get(s, ""), bands.get(""))
         med, lo, hi = band if band else (None, -1.0, 10.0)
-        g, src = forward_growth(t, guides.get(s), trailing.get(s), med, lo, hi)
+        g, src = forward_growth(t, guides.get(s) if use_guidance else None, trailing.get(s), med, lo, hi)
         if g is not None:
             out.append({"symbol": s, "forward_revenue_growth": g, "forward_revenue_source": src})
     return out

@@ -47,3 +47,11 @@ def test_the_guided_year_is_counted_from_the_last_filed_quarter_not_today():
     from datetime import date
     assert F.months_left(date(2026, 12, 31), ttm_end=date(2026, 6, 30)) == 6
     assert F.months_left(date(2027, 3, 31), ttm_end=date(2026, 6, 30)) == 9
+
+
+def test_the_snapshot_uses_the_forecast_not_guidance_by_default():
+    # Backtest 2026-10-14: guidance in place of the forecast moved the IC
+    # 0.0388 -> 0.0375, and an earlier test found guided growth predicted
+    # returns the wrong way. What a company guides is already in its price.
+    import inspect
+    assert inspect.signature(F.load).parameters["use_guidance"].default is False

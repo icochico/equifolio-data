@@ -237,6 +237,8 @@ FV_PRICES = os.environ.get("FV_PRICES", "resellable")
 #: guidance, else revenue_forecast's faded rate), off (no forward arm).
 FV_FORWARD = os.environ.get("FV_FORWARD", "forecast")
 ENTRY_MAX_AGE_DAYS = 45
+#: Under FV_FORWARD=forecast, whether a filed outlook replaces the forecast.
+FV_FORECAST_GUIDANCE = os.environ.get("FV_FORECAST_GUIDANCE", "0") != "0"
 
 
 def index_monthly(monthly) -> dict:
@@ -701,7 +703,7 @@ def build(out_dir: str):
                     rr = rows.get(x)
                     if rr is None:
                         return None
-                    gd = guidance_at(series, guid, x, d) if guid else None
+                    gd = guidance_at(series, guid, x, d) if guid and FV_FORECAST_GUIDANCE else None
                     if gd:
                         return max(-0.5, min(1.0, gd["implied_growth"] / 100))
                     med, lo, hi = bands.get(sic[x][:2], bands[""])
