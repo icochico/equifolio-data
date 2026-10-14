@@ -23,18 +23,22 @@ What "as could have been known" means here, and where it falls short:
   later, and would hide most recent quarters.
 * Values are the latest restatement, not the figure first filed. Restatements
   are mostly reclassifications, but this is a small lookahead.
-* Survivorship. `eod_bars` holds what the vendor still lists; companies that
-  were delisted or acquired are thinner in it than they were in the market.
-  A company whose prices stop inside the forward window is scored on its last
-  price, which is not its delisting return.
-* Price basis. Filed share counts are as reported; vendor prices are split-
-  adjusted back through history. Market value needs both on one basis. The
-  SEC fails-to-deliver file prints the prior day's unadjusted close, so its
-  ratio to the adjusted close is the split factor since that date. That file
-  begins in September 2017, and so does this backtest's price history.
-* Forward estimates. The live model reads a vendor's forward revenue growth;
-  none survives point in time. Trailing growth stands in for subject and
-  peers alike, so the peer arm is compared like with like.
+* Survivorship. A company whose prices stop inside the forward window is
+  scored on its last price, which is not its delisting return.
+* Prices (FV_PRICES=resellable, the default). Entry prices and outcomes are
+  the ratings' month-end closes — IEX HIST, else SEC fails-to-deliver, else
+  the 13F mark — as traded, with confirmed splits taken out of the returns
+  (`src/transform/ratings/prices.py`). The live fair value may read no vendor
+  price, so neither may the record it quotes. A split between a share
+  count's period end and the price date rescales the count. Volatility is
+  the ratings' year of monthly returns, as the live snapshot reads it.
+  FV_PRICES=vendor is the old path on `eod_bars`, kept to reproduce v19: its
+  prices are split-adjusted back through history, and the fails-to-deliver
+  print's ratio to the adjusted close gives the split factor since.
+* Forward estimates (FV_FORWARD). None survives point in time. `trailing`
+  (v19) uses trailing growth for company and peers alike; `forecast` (v20)
+  uses the outlook filed by the date, else `revenue_forecast`'s faded rate;
+  `off` drops the forward arm.
 """
 from __future__ import annotations
 
@@ -49,6 +53,8 @@ from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 MIN_MCAP = 500e6
 MIN_PRICE = 2.0
@@ -93,7 +99,7 @@ def quarter_ends(start: date, end: date) -> list[date]:
 
 # ---------------------------------------------------------------- loading
 
-def load(ch, grid: list[date]):
+def load(ch, grid: list[date], prices: bool = True):
     lo = (grid[0] - timedelta(days=6 * 365)).isoformat()
     fields = sorted(set(FLOW_Q) | set(FLOW_A) | set(BAL) | {"shares_diluted"})
     # One row per period: the latest restated value, visible from the first
@@ -118,6 +124,8 @@ def load(ch, grid: list[date]):
 
     sic = dict(ch.query("SELECT symbol, any(sic) FROM company_profiles FINAL WHERE sic != '' GROUP BY symbol").result_rows)
     syms = sorted(set(fin.symbol) & set(sic))
+    if not prices:
+        return series, sic, syms, None, None, None
 
     # Closes on every trading day in the 40 days up to each grid date and each
     # forward date: enough for the fails-to-deliver comparison and the lookup.
@@ -215,6 +223,111 @@ def guidance_at(series, guidance, s, d):
             "low": g["low"], "high": g["high"], "mid": mid, "revision": revision,
             "implied_growth": growth, "filed": str(g["filed"])}))
     return min(picks, key=lambda p: p[0])[1] if picks else None
+
+
+# ---------------------------------------------------------------- resellable prices
+#
+# FV_PRICES=resellable (the default) prices every entry and outcome on the
+# ratings' month-end closes: IEX, else SEC fails-to-deliver, else the 13F mark,
+# with confirmed splits taken out of the returns (transform/ratings/prices.py).
+# The live fair value may not read a vendor's price, so neither may the record
+# it quotes. FV_PRICES=vendor keeps the old eod_bars path, to reproduce v19.
+FV_PRICES = os.environ.get("FV_PRICES", "resellable")
+#: trailing (v19: trailing growth for company and peers), forecast (filed
+#: guidance, else revenue_forecast's faded rate), off (no forward arm).
+FV_FORWARD = os.environ.get("FV_FORWARD", "forecast")
+ENTRY_MAX_AGE_DAYS = 45
+
+
+def index_monthly(monthly) -> dict:
+    """{symbol: (month ends, closes, sources)} from prices.MONTHLY_SCHEMA rows."""
+    out = {}
+    for (sym,), g in monthly.sort("symbol", "mo").group_by(["symbol"], maintain_order=True):
+        out[sym] = (list(g["mo"]), list(g["px"]), list(g["src"]))
+    return out
+
+
+def entry_price(idx: dict, sym: str, d: date):
+    """(close, source) at the latest month end on or before d, within 45 days."""
+    g = idx.get(sym)
+    if g is None:
+        return None
+    mos, px, src = g
+    i = bisect.bisect_right(mos, d) - 1
+    if i < 0 or (d - mos[i]).days > ENTRY_MAX_AGE_DAYS or not px[i] or px[i] <= 0:
+        return None
+    return px[i], src[i]
+
+
+def index_returns(rets) -> dict:
+    """{symbol: (month ends, cumulative split-free log return, split that month)}."""
+    out = {}
+    for (sym,), g in rets.sort("symbol", "mo").group_by(["symbol"], maintain_order=True):
+        r = [x if x is not None and math.isfinite(x) else 0.0 for x in g["ret"]]
+        out[sym] = (list(g["mo"]), list(np.cumsum(r)), list(g["split"]))
+    return out
+
+
+def fwd_return(idx: dict, sym: str, d: date, months: int = 12, require_full: bool = False):
+    """Return over the `months` after d; a company whose prices stop inside the
+    window is scored on its last one, as before (`require_full` refuses that)."""
+    g = idx.get(sym)
+    if g is None:
+        return None
+    mos, cum, _ = g
+    i0 = bisect.bisect_right(mos, d) - 1
+    if i0 < 0 or (d - mos[i0]).days > ENTRY_MAX_AGE_DAYS:
+        return None
+    end = date(d.year + (d.month - 1 + months) // 12, (d.month - 1 + months) % 12 + 1, 28)
+    i1 = bisect.bisect_right(mos, end + timedelta(days=5)) - 1
+    if i1 <= i0 or (require_full and (end - mos[i1]).days > ENTRY_MAX_AGE_DAYS):
+        return None
+    return math.exp(cum[i1] - cum[i0]) - 1
+
+
+def splits_between(idx: dict, sym: str, a, b) -> float:
+    """Product of the confirmed splits in the months after a, up to b."""
+    g = idx.get(sym)
+    if g is None or a is None:
+        return 1.0
+    mos, _, split = g
+    f = 1.0
+    for m, k in zip(mos, split):
+        if a < m <= b and k and k > 0:
+            f *= k
+    return f
+
+
+def with_forward(inp: dict, mode: str, own, peers: list) -> dict:
+    """The input set under FV_FORWARD: `own` and `peers` are the forward growth
+    rates for the company and, in order, its peer_forward entries."""
+    if mode == "off":
+        return dict(inp, forward_revenue_growth=None, peer_forward=[])
+    if mode == "forecast":
+        pf = [dict(p, revenue_growth=g) for p, g in zip(inp["peer_forward"], peers)]
+        return dict(inp, forward_revenue_growth=own, peer_forward=pf)
+    return inp
+
+
+def load_resellable(ch, lo: date, series) -> tuple:  # pragma: no cover - db
+    """Month-end closes, their split-free returns and the split ratios on file."""
+    import polars as pl
+
+    from src.transform.ratings import prices as P
+    from src.transform.ratings.features import ACTIONS_SCHEMA
+
+    monthly = P.load_monthly(ch, lo)
+    jumps, iex_months = P.load_jumps(ch, lo)
+    actions = pl.from_arrow(ch.query_arrow(
+        "SELECT symbol, dt, any(amount) AS ratio FROM corporate_actions FINAL "
+        "WHERE kind = 'split' AND amount > 0 GROUP BY symbol, dt")).cast(ACTIONS_SCHEMA, strict=False)
+    sh = pl.DataFrame([(s, pe, v) for (s, pt, f), pts in series.items()
+                       if f == "shares_diluted" for pe, v, _k in pts if v],
+                      schema={"symbol": pl.Utf8, "dt": pl.Date, "shares": pl.Float64}, orient="row")
+    sh = sh.group_by("symbol", "dt").agg(pl.col("shares").max())
+    rets = P.split_returns(monthly, sh, actions, jumps, iex_months)
+    print(f"resellable monthly closes: {monthly.height:,}; returns {rets.height:,}", file=sys.stderr)
+    return monthly, rets
 
 
 # ---------------------------------------------------------------- per-date pieces
@@ -488,43 +601,62 @@ def build(out_dir: str):
     # so a start before 2010 adds dates with almost no fundamentals.
     start = date.fromisoformat(os.environ.get("FV_BT_START", "2017-09-01"))
     grid = quarter_ends(start, date.today() - timedelta(days=HORIZON + 30))
-    cache = os.path.join(out_dir, "load.pkl")
+    resell = FV_PRICES == "resellable"
+    cache = os.path.join(out_dir, "load_resellable.pkl" if resell else "load.pkl")
+    import pickle
     if os.path.exists(cache):
-        import pickle
         with open(cache, "rb") as fh:
-            series, sic, syms, px, wk, ftd = pickle.load(fh)
+            series, sic, syms, px, wk, ftd, monthly, rets = pickle.load(fh)
     else:
-        import pickle
-        series, sic, syms, px, wk, ftd = load(ch, grid)
+        series, sic, syms, px, wk, ftd = load(ch, grid, prices=not resell)
+        monthly = rets = None
+        if resell:
+            monthly, rets = load_resellable(ch, grid[0] - timedelta(days=760), series)
         with open(cache, "wb") as fh:
-            pickle.dump((series, sic, syms, px, wk, ftd), fh)
-    px = px.sort_values(["symbol", "dt"])
-    px_by_sym = {s: (list(g.dt), list(g.close), list(g.adj_close)) for s, g in px.groupby("symbol")}
+            pickle.dump((series, sic, syms, px, wk, ftd, monthly, rets), fh)
+    if resell:
+        from src.transform.ratings import prices as P
+        mon_idx, ret_idx = index_monthly(monthly), index_returns(rets)
+    else:
+        px = px.sort_values(["symbol", "dt"])
+        px_by_sym = {s: (list(g.dt), list(g.close), list(g.adj_close)) for s, g in px.groupby("symbol")}
 
     # Pass 1: a market panel per date — size, multiples, price — for every
     # symbol with a usable price basis.
     panel: dict[date, dict[str, dict]] = {}
     factors: dict[date, dict[str, float]] = {}
     for d in grid:
-        fac = split_factors(px, ftd, d)
+        fac = {} if resell else split_factors(px, ftd, d)
         factors[d] = fac
         rows = {}
         ts = pd.Timestamp(d)
         for s in syms:
-            f = fac.get(s)
-            lc = last_close(px_by_sym, s, ts)
-            if f is None or lc is None:
-                continue
-            fu = fundamentals_at(series, s, d)
-            if not fu["shares"] or fu["shares"] <= 0:
-                continue
-            # The share count is on the basis of the day its period ended. A
-            # split between then and now is in the ratio of the two factors.
-            f_then = _factor_near(factors, fu["shares_end"], s)
-            shares = fu["shares"] * (f_then / f if f_then else 1.0)
-            price = lc[0] * f
+            if resell:
+                # As traded, beside an as-reported share count: a split after
+                # the count's period end rescales the count.
+                ep = entry_price(mon_idx, s, d)
+                if ep is None:
+                    continue
+                fu = fundamentals_at(series, s, d)
+                if not fu["shares"] or fu["shares"] <= 0:
+                    continue
+                shares = fu["shares"] * splits_between(ret_idx, s, fu["shares_end"], d)
+                price = adj_px = ep[0]
+            else:
+                f = fac.get(s)
+                lc = last_close(px_by_sym, s, ts)
+                if f is None or lc is None:
+                    continue
+                fu = fundamentals_at(series, s, d)
+                if not fu["shares"] or fu["shares"] <= 0:
+                    continue
+                # The share count is on the basis of the day its period ended. A
+                # split between then and now is in the ratio of the two factors.
+                f_then = _factor_near(factors, fu["shares_end"], s)
+                shares = fu["shares"] * (f_then / f if f_then else 1.0)
+                price, adj_px = lc[0] * f, lc[1]
             mcap = price * shares
-            rows[s] = dict(fu, price=price, adj_px=lc[1], shares=shares, mcap=mcap,
+            rows[s] = dict(fu, price=price, adj_px=adj_px, shares=shares, mcap=mcap,
                            pe=mcap / fu["ni"] if fu["ni"] and fu["ni"] > 0 else None,
                            ps=mcap / fu["rev"] if fu["rev"] and fu["rev"] > 0 else None,
                            ev_ebitda=(mcap + fu["net_debt"]) / fu["ebitda"] if fu["ebitda"] and fu["ebitda"] > 0 else None,
@@ -547,15 +679,33 @@ def build(out_dir: str):
         os.makedirs(guided_dir, exist_ok=True)
     gh = open(os.path.join(guided_dir, "inputs.jsonl"), "w") if guidance is not None else None
     n = n_guided = 0
-    wk_sorted = wk.sort_values(["symbol", "wk"])
-    wk_by = {s: (g.wk.values, g.px.values) for s, g in wk_sorted.groupby("symbol")}
+    if not resell:
+        wk_sorted = wk.sort_values(["symbol", "wk"])
+        wk_by = {s: (g.wk.values, g.px.values) for s, g in wk_sorted.groupby("symbol")}
+    guid = load_guidance(ch) if FV_FORWARD == "forecast" else None
+    from src.transform import revenue_forecast as RF
     with open(os.path.join(out_dir, "inputs.jsonl"), "w") as fh, \
          open(os.path.join(out_dir, "universe.jsonl"), "w") as uh:
         for gi, d in enumerate(grid):
             if gi < 4:
                 continue  # a year of history first
             rows = panel[d]
-            beta = betas(wk, d)
+            beta = {} if resell else betas(wk, d)
+            if resell:
+                vol_d = dict(P.price_features(rets, d).select("symbol", "sigma_1y").iter_rows())
+            if FV_FORWARD == "forecast":
+                bands = RF.industry_bands({x: r["growth"] for x, r in rows.items() if r["growth"] is not None},
+                                          {x: sic[x][:2] for x in rows})
+
+                def fwd_of(x, d=d, rows=rows, bands=bands):
+                    rr = rows.get(x)
+                    if rr is None:
+                        return None
+                    gd = guidance_at(series, guid, x, d) if guid else None
+                    if gd:
+                        return max(-0.5, min(1.0, gd["implied_growth"] / 100))
+                    med, lo, hi = bands.get(sic[x][:2], bands[""])
+                    return RF.forecast_growth(rr["growth"], med, lo, hi)
             uni = {s: r for s, r in rows.items() if r["mcap"] >= MIN_MCAP and r["price"] >= MIN_PRICE}
             by_sic: dict[str, list] = defaultdict(list)
             for s, r in rows.items():
@@ -565,7 +715,12 @@ def build(out_dir: str):
                 inp = inputs_for(series, s, d, r, rows, by_sic, sic, beta, panel, grid[:gi])
                 if inp is None:
                     continue
-                inp["volatility_1y"] = weekly_volatility(wk_by, s, d)
+                inp["volatility_1y"] = vol_d.get(s) if resell else weekly_volatility(wk_by, s, d)
+                if FV_FORWARD == "forecast":
+                    inp = with_forward(inp, "forecast", own=fwd_of(s),
+                                       peers=[fwd_of(p) for p in peers_for(s, r, rows, by_sic, sic)])
+                elif FV_FORWARD == "off":
+                    inp = with_forward(inp, "off", own=None, peers=[])
                 key = f"{d}|{s}"
                 fh.write(json.dumps({"key": key, "inputs": inp}) + "\n")
                 guided = guidance_at(series, guidance, s, d) if guidance is not None else None
@@ -741,6 +896,16 @@ def _spearman(a: pd.Series, b: pd.Series) -> float:
     return a.rank().corr(b.rank())
 
 
+def _resellable_returns(out_dir: str):
+    """The build's split-free monthly returns, indexed, when it priced on resellable closes."""
+    cache = os.path.join(out_dir, "load_resellable.pkl")
+    if not os.path.exists(cache):
+        return None
+    import pickle
+    with open(cache, "rb") as fh:
+        return index_returns(pickle.load(fh)[7])
+
+
 def score(out_dir: str):
     ch = _client()
     uni = pd.read_json(os.path.join(out_dir, "universe.jsonl"), lines=True, dtype={"sic": str})
@@ -748,15 +913,20 @@ def score(out_dir: str):
     df = uni.merge(out, on="key")
     df["date"] = pd.to_datetime(df["date"])
 
-    fwd = ch.query_df(
-        "SELECT symbol, dt, adj_close FROM eod_bars FINAL WHERE symbol IN %(s)s AND dt >= %(lo)s",
-        parameters={"s": sorted(set(df.symbol)) + ["SPY"], "lo": str(df.date.min().date())},
-    )
-    fwd["dt"] = pd.to_datetime(fwd["dt"])
-    fwd = fwd.sort_values(["symbol", "dt"])
-    by = {s: (g.dt.values, g.adj_close.values) for s, g in fwd.groupby("symbol")}
+    ret_idx = _resellable_returns(out_dir)
+    if ret_idx is not None:
+        def ret(sym, t0):
+            return fwd_return(ret_idx, sym, pd.Timestamp(t0).date(), 12)
+    else:
+        fwd = ch.query_df(
+            "SELECT symbol, dt, adj_close FROM eod_bars FINAL WHERE symbol IN %(s)s AND dt >= %(lo)s",
+            parameters={"s": sorted(set(df.symbol)) + ["SPY"], "lo": str(df.date.min().date())},
+        )
+        fwd["dt"] = pd.to_datetime(fwd["dt"])
+        fwd = fwd.sort_values(["symbol", "dt"])
+        by = {s: (g.dt.values, g.adj_close.values) for s, g in fwd.groupby("symbol")}
 
-    def ret(sym, t0):
+    def ret_vendor(sym, t0):
         g = by.get(sym)
         if g is None:
             return None
@@ -767,6 +937,8 @@ def score(out_dir: str):
             return None
         return px[i1] / px[i0] - 1
 
+    if ret_idx is None:
+        ret = ret_vendor
     spy = {t: ret("SPY", t) for t in df.date.unique()}
     df["ret"] = [ret(s, t) for s, t in zip(df.symbol, df.date)]
     df["xret"] = df.ret - df.date.map(spy)
@@ -875,16 +1047,18 @@ def track_record(out_dir: str, years: int = 3):
     cols = ["key", "verdict", "fair_value"] + holds
     df = uni.merge(out[cols], on="key").dropna(subset=["verdict"])
     df["date"] = pd.to_datetime(df["date"]).astype("datetime64[ns]")
-    px = ch.query_df(
-        "SELECT symbol, dt, adj_close FROM eod_bars FINAL WHERE symbol IN %(s)s AND dt >= %(lo)s",
-        parameters={"s": sorted(set(df.symbol)), "lo": str(df.date.min().date())},
-    )
-    px["dt"] = pd.to_datetime(px["dt"]).astype("datetime64[ns]")
-    px = px.sort_values(["symbol", "dt"])
-    by = {s: (g.dt.values, g.adj_close.values) for s, g in px.groupby("symbol")}
     days = 365 * years
+    ret_idx = _resellable_returns(out_dir)
+    if ret_idx is None:
+        px = ch.query_df(
+            "SELECT symbol, dt, adj_close FROM eod_bars FINAL WHERE symbol IN %(s)s AND dt >= %(lo)s",
+            parameters={"s": sorted(set(df.symbol)), "lo": str(df.date.min().date())},
+        )
+        px["dt"] = pd.to_datetime(px["dt"]).astype("datetime64[ns]")
+        px = px.sort_values(["symbol", "dt"])
+        by = {s: (g.dt.values, g.adj_close.values) for s, g in px.groupby("symbol")}
 
-    def ret(sym, t0):
+    def ret_vendor(sym, t0):
         g = by.get(sym)
         if g is None:
             return np.nan
@@ -898,6 +1072,12 @@ def track_record(out_dir: str, years: int = 3):
             return np.nan
         return p[i1] / p[i0] - 1
 
+    if ret_idx is not None:
+        def ret(sym, t0):
+            v = fwd_return(ret_idx, sym, pd.Timestamp(t0).date(), 12 * years, require_full=True)
+            return np.nan if v is None else v
+    else:
+        ret = ret_vendor
     df["r"] = [ret(s, t) for s, t in zip(df.symbol, df.date)]
     df = df.dropna(subset=["r"])
     lo, hi = df.r.quantile([0.01, 0.99])
