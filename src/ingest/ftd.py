@@ -169,15 +169,42 @@ def archive_paths(index_html: str, before: str | None = None) -> list[str]:
     Read from the index page rather than generated from the calendar: the
     pre-2009 archives live under a different directory and naming scheme,
     and the occasional re-issued half-month exists only under its new name.
+    Any folder under /files/: Feb-Apr 2020 sit in /files/node/add/
+    data_distribution/ and May 2026 in /files/data/other/, and read from one
+    folder those months were missing.
     """
     import re
 
     out = []
-    for path in dict.fromkeys(re.findall(r'href="(/files/data/[^"]+\.zip)"', index_html)):
+    for path in dict.fromkeys(re.findall(r'href="(/files/[^"]+\.zip)"', index_html)):
         period = archive_period(path.rsplit("/", 1)[1][:-4])
         if period and (before is None or period < before):
             out.append((period, path))
     return [p for _, p in sorted(out)]
+
+
+def paths_for_months(index_html: str, months: list[str]) -> list[str]:
+    """The index's archive paths for the given YYYY-MM months, oldest first."""
+    want = set(months)
+    return [p for p in archive_paths(index_html)
+            if archive_period(p.rsplit("/", 1)[1][:-4]) in want]
+
+
+def ingest_ftd_months(months: list[str], data_dir: str | None = None) -> int:  # pragma: no cover - network
+    """Backfill specific months from wherever the index lists them, as
+    `backfill-` silver partitions (a dated name would make load:all re-load it)."""
+    from datetime import UTC, datetime
+
+    ua = os.environ.get("SEC_USER_AGENT", "findata/0.1 (contact: dev@example.com)")
+    with urllib.request.urlopen(urllib.request.Request(INDEX_URL, headers={"User-Agent": ua}),
+                                timeout=60) as resp:
+        paths = paths_for_months(resp.read().decode("utf-8", "replace"), months)
+    as_of = f"{datetime.now(UTC).date().isoformat()}-backfill-months"
+    scraper = FtdScraper([], data_dir=data_dir, paths=paths)
+    df = scraper.parse(scraper.fetch(as_of))
+    scraper.write_silver(df, as_of)
+    print(f"  {len(paths)} archives: {len(df):,} rows")
+    return len(df)
 
 
 class FtdScraper(BaseScraper):
@@ -265,7 +292,19 @@ def ingest_ftd(months: list[str] | None = None, as_of: str | None = None,
 
     as_of = as_of or datetime.now(UTC).date().isoformat()
     months = months or recent_months(2)
-    scraper = FtdScraper(months, data_dir=data_dir)
+    # The index first: the SEC files some months outside the usual folder
+    # (May 2026 sat in /files/data/other/ and was missed). A month the index
+    # does not list yet is tried under its usual name.
+    paths: list[str] = []
+    try:
+        ua = os.environ.get("SEC_USER_AGENT", "findata/0.1 (contact: dev@example.com)")
+        with urllib.request.urlopen(urllib.request.Request(INDEX_URL, headers={"User-Agent": ua}),
+                                    timeout=60) as resp:
+            paths = paths_for_months(resp.read().decode("utf-8", "replace"), months)
+    except (urllib.error.URLError, TimeoutError):
+        paths = []
+    listed = {archive_period(p.rsplit("/", 1)[1][:-4]) for p in paths}
+    scraper = FtdScraper([m for m in months if m not in listed], data_dir=data_dir, paths=paths)
     df = scraper.parse(scraper.fetch(as_of))
     scraper.write_silver(df, as_of)
     return len(df)
@@ -302,6 +341,10 @@ def backfill_ftd(before: str | None = None, data_dir: str | None = None,
 if __name__ == "__main__":  # pragma: no cover - operator entry point
     import sys
 
+    if sys.argv[1:2] == ["months"]:
+        # python -m src.ingest.ftd months 2020-02 2020-03  — those months, from the index
+        print(f"rows -> silver: {ingest_ftd_months(sys.argv[2:])}")
+        raise SystemExit
     if sys.argv[1:2] == ["backfill"]:
         # python -m src.ingest.ftd backfill 2017-09  — every archive before that month
         print(f"rows -> silver: {backfill_ftd(sys.argv[2] if len(sys.argv) > 2 else None)}")
