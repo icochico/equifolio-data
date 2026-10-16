@@ -334,6 +334,12 @@ def holders(symbol: str, limit: int = 25) -> tuple[str, dict]:
     carrying at least half the filers of its neighbours is the newest one that
     means anything; the order-of-magnitude gap between a settled quarter and an
     in-progress one makes the halfway mark a wide margin rather than a fine one.
+
+    Ranked by shares, not reported value: a filer's value can be off by a unit.
+    Banque Cantonale Vaudoise reported 8,907 CRDO shares at $2.42bn and ranked
+    second, above Vanguard's 8.2M shares. Within one stock and quarter every
+    filer's value per share is the same price, so a value more than 10x off the
+    quarter's median is restated at shares x that median.
     """
     sql = (
         "WITH q AS ("
@@ -343,14 +349,22 @@ def holders(symbol: str, limit: int = 25) -> tuple[str, dict]:
         "), reported AS ("
         "    SELECT max(period_end) FROM q "
         "    WHERE filers >= (SELECT max(filers) FROM q) / 2"
+        "), per_filer AS ("
+        "    SELECT argMax(holder_name, filed) AS holder_name, holder_cik, "
+        "           argMax(shares, filed) AS shares, argMax(value, filed) AS reported_value "
+        "    FROM institutional_holdings "
+        "    WHERE symbol = {symbol:String} "
+        "    AND period_end = (SELECT * FROM reported) "
+        "    GROUP BY holder_cik"
+        "), px AS ("
+        "    SELECT median(reported_value / shares) AS p FROM per_filer WHERE shares > 0"
         ") "
-        "SELECT argMax(holder_name, filed) AS holder_name, holder_cik, "
-        "       argMax(shares, filed) AS shares, argMax(value, filed) AS value "
-        "FROM institutional_holdings "
-        "WHERE symbol = {symbol:String} "
-        "AND period_end = (SELECT * FROM reported) "
-        "GROUP BY holder_cik "
-        "ORDER BY value DESC LIMIT {lim:UInt32}"
+        "SELECT holder_name, holder_cik, shares, "
+        "       if(shares > 0 AND (reported_value / shares > 10 * (SELECT p FROM px) "
+        "                          OR reported_value / shares < (SELECT p FROM px) / 10), "
+        "          shares * (SELECT p FROM px), reported_value) AS value "
+        "FROM per_filer "
+        "ORDER BY shares DESC LIMIT {lim:UInt32}"
     )
     return sql, {"symbol": symbol.upper(), "lim": limit}
 
