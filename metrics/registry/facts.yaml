@@ -79,6 +79,24 @@
   sign: as_reported
   notes: "NetIncomeLoss is attributable-to-parent; ProfitLoss includes NCI."
 
+- id: net_income_to_common
+  name: Net Income Available to Common
+  statement: income
+  unit: currency
+  xbrl: [NetIncomeLossAvailableToCommonStockholdersBasic]
+  ifrs: []
+  sign: as_reported
+  notes: "After preferred dividends; the numerator of ROTE (transform/book_lens.py)."
+
+- id: preferred_dividends
+  name: Preferred Dividends
+  statement: income
+  unit: currency
+  xbrl: [PreferredStockDividendsIncomeStatementImpact, DividendsPreferredStock]
+  ifrs: []
+  sign: abs
+  notes: "Taken off net income when income to common is not tagged."
+
 - id: pretax_income
   name: Pre-tax Income
   statement: income
@@ -340,6 +358,15 @@
   xbrl: [StockholdersEquity, StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest]
   ifrs: [EquityAttributableToOwnersOfParent, Equity]
   sign: as_reported
+
+- id: aoci
+  name: Accumulated Other Comprehensive Income
+  statement: balance
+  unit: currency
+  xbrl: [AccumulatedOtherComprehensiveIncomeLossNetOfTax]
+  ifrs: [AccumulatedOtherComprehensiveIncome]
+  sign: as_reported
+  notes: "Unrealised gains and losses held in equity; life insurers are valued on book excluding it (transform/book_lens.py)."
 
 - id: retained_earnings
   name: Retained Earnings

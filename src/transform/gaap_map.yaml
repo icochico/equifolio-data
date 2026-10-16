@@ -59,6 +59,21 @@
   ifrs_tags:
   - ProfitLossAttributableToOwnersOfParent
   - ProfitLoss
+- field: net_income_to_common
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - NetIncomeLossAvailableToCommonStockholdersBasic
+- field: preferred_dividends
+  statement: income
+  unit: currency
+  sign: abs
+  taxonomy: us-gaap
+  tags:
+  - PreferredStockDividendsIncomeStatementImpact
+  - DividendsPreferredStock
 - field: pretax_income
   statement: income
   unit: currency
@@ -344,6 +359,15 @@
   ifrs_tags:
   - EquityAttributableToOwnersOfParent
   - Equity
+- field: aoci
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - AccumulatedOtherComprehensiveIncomeLossNetOfTax
+  ifrs_tags:
+  - AccumulatedOtherComprehensiveIncome
 - field: retained_earnings
   statement: balance
   unit: currency
