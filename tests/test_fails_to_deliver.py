@@ -88,3 +88,19 @@ def test_backfill_lists_only_archives_before_the_cut_oldest_first():
             '<a href="/files/data/fails-deliver-data/cnsfails200907b.zip">')
     assert [p.rsplit("/", 1)[1] for p in archive_paths(page, before="2017-09")] == [
         "cnsp_sec_fails_2004q2.zip", "cnsfails200907b.zip"]
+
+
+def test_archives_outside_the_usual_folder_are_found():
+    """The SEC published Feb-Apr 2020 under /files/node/add/data_distribution/
+    and May 2026 under /files/data/other/: read from one folder, those four
+    months were missing, and with them the March 2020 month-end close."""
+    from src.ingest.ftd import archive_paths, paths_for_months
+
+    page = ('<a href="/files/node/add/data_distribution/cnsfails202003a.zip">'
+            '<a href="/files/data/other/fails-deliver-data/cnsfails202605b.zip">'
+            '<a href="/files/data/fails-deliver-data/cnsfails202604a.zip">')
+    names = [p.rsplit("/", 1)[1] for p in archive_paths(page)]
+    assert names == ["cnsfails202003a.zip", "cnsfails202604a.zip", "cnsfails202605b.zip"]
+    assert paths_for_months(page, ["2020-03", "2026-05"]) == [
+        "/files/node/add/data_distribution/cnsfails202003a.zip",
+        "/files/data/other/fails-deliver-data/cnsfails202605b.zip"]
