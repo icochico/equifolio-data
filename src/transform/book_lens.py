@@ -8,6 +8,8 @@ Spec: equifolio-api docs/superpowers/specs/2026-10-16-book-value-lens-design.md.
 """
 from __future__ import annotations
 
+from datetime import date
+
 import math
 
 #: A cohort with fewer priced members on the day is not fitted.
@@ -82,3 +84,115 @@ def fit(panel):
         return pl.DataFrame(schema={"symbol": pl.Utf8, "justified_ptb": pl.Float64,
                                     "book_lens_resid_sd": pl.Float64})
     return pl.concat(out)
+
+
+_BALANCE = ("stockholders_equity", "preferred_stock", "goodwill", "intangibles", "aoci")
+_FLOWS = ("net_income", "net_income_to_common", "preferred_dividends",
+          "claims_incurred_net", "premiums_earned_net")
+#: Filed figures older than this describe a balance sheet that has moved on.
+MAX_BALANCE_AGE_DAYS = 200
+MAX_ANNUAL_AGE_DAYS = 550
+
+
+def sic_sql() -> str:
+    """(symbol, sic) for every financial filer (SIC 6000-6411)."""
+    return ("SELECT symbol, argMax(sic, fetched_at) AS sic FROM company_profiles WHERE symbol != '' "
+            "GROUP BY symbol HAVING toUInt32OrZero(sic) BETWEEN 6000 AND 6411")
+
+
+def panel_sql(as_of: str) -> str:
+    """Each financial's filed balance and flow lines, point in time: one row
+    per (symbol, field, pe, period_type), the newest filing's value. `pe`,
+    not `period_end`: an alias of the column's own name shadows it in WHERE."""
+    fields = ", ".join(f"'{f}'" for f in _BALANCE + _FLOWS)
+    return (
+        "SELECT symbol, field, toString(period_end) AS pe, period_type, "
+        "argMax(value, filed) AS value FROM financials_std "
+        f"WHERE filed <= toDate('{as_of}') AND period_end <= toDate('{as_of}') "
+        f"AND period_end > toDate('{as_of}') - INTERVAL 30 MONTH AND field IN ({fields}) "
+        f"AND symbol IN (SELECT symbol FROM ({sic_sql()})) "
+        "GROUP BY symbol, field, pe, period_type"
+    )
+
+
+def _ttm(quarters: list[tuple[date, float]], annual: list[tuple[date, float]], as_of: date) -> float | None:
+    """The last four consecutive filed quarters, else the latest filed year."""
+    q = sorted(quarters)[-4:]
+    if len(q) == 4 and all(60 <= (b[0] - a[0]).days <= 120 for a, b in zip(q, q[1:])) \
+            and (as_of - q[-1][0]).days <= MAX_BALANCE_AGE_DAYS:
+        return sum(v for _, v in q)
+    a = sorted(annual)
+    if a and (as_of - a[-1][0]).days <= MAX_ANNUAL_AGE_DAYS:
+        return a[-1][1]
+    return None
+
+
+def assemble(rows: list[dict], sic: dict[str, str], val, as_of: date):
+    """The six snapshot columns for every financial in `val` (symbol, price,
+    market_cap). The share count is the snapshot's own (market_cap / price):
+    the engine's larger of diluted and cover shares, on the traded (ADS)
+    basis, and NULL while a pending split is unsettled."""
+    import polars as pl
+
+    by: dict[str, dict] = {}
+    for r in rows:
+        d = by.setdefault(r["symbol"], {"bal": {}, "q": {}, "a": {}})
+        pe = date.fromisoformat(str(r["pe"])[:10])
+        if r["field"] in _BALANCE:
+            d["bal"].setdefault(pe, {})[r["field"]] = r["value"]
+        else:
+            d["q" if r["period_type"] == "quarterly" else "a"].setdefault(r["field"], []).append((pe, r["value"]))
+
+    shares = {s: (m / p if m and p and p > 0 else None)
+              for s, p, m in val.select("symbol", "price", "market_cap").iter_rows()}
+    price = dict(val.select("symbol", "price").iter_rows())
+    out = []
+    for s, d in by.items():
+        cohort = cohort_of(sic.get(s))
+        if not cohort or s not in price:
+            continue
+        dates = sorted(pe for pe, b in d["bal"].items() if b.get("stockholders_equity") is not None)
+        if not dates or (as_of - dates[-1]).days > MAX_BALANCE_AGE_DAYS:
+            continue
+        now = d["bal"][dates[-1]]
+        prior = next((d["bal"][pe] for pe in reversed(dates)
+                      if 330 <= (dates[-1] - pe).days <= 400), None)
+
+        def tce_of(b):
+            t = tangible_common(b.get("stockholders_equity"), b.get("preferred_stock"),
+                                b.get("goodwill"), b.get("intangibles"))
+            if cohort == "life":
+                return t - b["aoci"] if t is not None and b.get("aoci") is not None else None
+            return t
+
+        tce, tce_prior = tce_of(now), (tce_of(prior) if prior else None)
+        flow = {f: _ttm(d["q"].get(f, []), d["a"].get(f, []), as_of) for f in _FLOWS}
+        if flow["net_income_to_common"] is not None:
+            ni, basis = flow["net_income_to_common"], "to_common"
+        elif flow["net_income"] is not None and flow["preferred_dividends"] is not None:
+            ni, basis = flow["net_income"] - flow["preferred_dividends"], "less_preferred"
+        else:
+            ni, basis = flow["net_income"], "net_income"
+        sh = shares.get(s)
+        loss = (flow["claims_incurred_net"] / flow["premiums_earned_net"]
+                if flow["claims_incurred_net"] and flow["premiums_earned_net"] and flow["premiums_earned_net"] > 0
+                else None)
+        out.append({"symbol": s, "cohort": cohort, "price": price[s],
+                    "tbvps": tce / sh if tce and sh else None,
+                    "rote": rote(ni, tce, tce_prior), "rote_basis": basis if ni is not None else "",
+                    "loss_ratio": loss})
+    schema = {"symbol": pl.Utf8, "cohort": pl.Utf8, "price": pl.Float64, "tbvps": pl.Float64,
+              "rote": pl.Float64, "rote_basis": pl.Utf8, "loss_ratio": pl.Float64}
+    panel = pl.DataFrame(out, schema=schema)
+    fitted = fit(panel)
+    return (panel.join(fitted, on="symbol", how="left")
+            .select("symbol", pl.col("tbvps").alias("tbvps_common"), "rote", "rote_basis",
+                    pl.col("cohort").alias("book_lens_cohort"), "justified_ptb", "book_lens_resid_sd"))
+
+
+def load(ch, as_of: date, val):  # pragma: no cover - db
+    """`assemble` over the live tables; `val` is the snapshot's valuation frame."""
+    cols = ("symbol", "field", "pe", "period_type", "value")
+    rows = [dict(zip(cols, r)) for r in ch.query(panel_sql(as_of.isoformat())).result_rows]
+    sic = dict(ch.query(sic_sql()).result_rows)
+    return assemble(rows, sic, val, as_of)

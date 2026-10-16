@@ -98,6 +98,11 @@ def valuation_sql(as_of: str) -> str:
             f"p.source AS price_source, {known},\n    {cols}\n{frm}")
 
 
+#: The book lens's columns (DDL 036), appended to every row.
+BOOK_LENS_COLUMNS = ("tbvps_common", "rote", "rote_basis", "book_lens_cohort", "justified_ptb",
+                     "book_lens_resid_sd")
+
+
 #: What a pending split leaves unknown: everything struck on the share count.
 _ON_SHARE_COUNT = ("market_cap", "enterprise_value", "pe", "ps", "pfcf", "ev_ebitda", "ev_revenue",
                    "price_to_book")
@@ -157,6 +162,13 @@ def build(ch, as_of: date) -> int:  # pragma: no cover - db
                         pl.col("price_source").fill_null("")))
     cols = ["symbol", "as_of", "price", "price_date", "price_source"] + [c for c, _ in COLUMNS] + [
         "volatility_1y", "forward_revenue_growth", "forward_revenue_source", "split_factor"]
+    # The book lens for banks, lenders, brokers and insurers (book_lens.py),
+    # on the same price and share count as the multiples above.
+    from src.transform import book_lens
+    lens = book_lens.load(ch, as_of, val.select("symbol", "price", "market_cap"))
+    df = df.join(lens, on="symbol", how="left").with_columns(
+        pl.col("rote_basis").fill_null(""), pl.col("book_lens_cohort").fill_null(""))
+    cols += list(BOOK_LENS_COLUMNS)
     df = df.select(cols)
     ch.insert_arrow("market_snapshot", df.to_arrow())
     return df.height

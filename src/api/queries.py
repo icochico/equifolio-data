@@ -613,7 +613,9 @@ def fund_previous_holdings(symbol: str) -> tuple[str, dict]:
 MARKET_SNAPSHOT_COLUMNS = (
     "symbol", "as_of", "price", "price_date", "price_source", "market_cap", "enterprise_value",
     "pe", "ps", "pfcf", "ev_ebitda", "ev_revenue", "price_to_book", "volatility_1y",
-    "forward_revenue_growth", "forward_revenue_source", "split_factor")
+    "forward_revenue_growth", "forward_revenue_source", "split_factor",
+    # The book lens (transform/book_lens.py, DDL 036).
+    "tbvps_common", "rote", "rote_basis", "book_lens_cohort", "justified_ptb", "book_lens_resid_sd")
 
 
 def market_snapshot(symbols: list[str]) -> tuple[str, dict]:
