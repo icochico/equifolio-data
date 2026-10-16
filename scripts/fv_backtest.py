@@ -469,7 +469,11 @@ def one_off(series, s, d, rev, tax):
         return None
     non_op = now["pretax_income"] - now["operating_income"] + abs(now["interest_expense"] or 0)
     prior = pri["pretax_income"] - pri["operating_income"] + abs(pri["interest_expense"] or 0)
-    delta = non_op - prior
+    # As fair_value::detect_one_off: the prior year is the baseline only on the
+    # side of zero the change points away from (Arm's interest income read as a
+    # gain against a year that carried a one-off loss).
+    baseline = max(prior, 0.0) if non_op >= prior else min(prior, 0.0)
+    delta = non_op - baseline
     floor = max(ONE_OFF_VS_OPERATING * abs(now["operating_income"]), ONE_OFF_VS_REVENUE * abs(rev))
     if not math.isfinite(delta) or abs(delta) <= floor:
         return None
