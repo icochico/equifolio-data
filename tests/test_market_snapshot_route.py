@@ -13,9 +13,10 @@ from src.api import auth, deps, keys  # noqa: E402
 from src.api.main import app  # noqa: E402
 
 SNAP = [("IEXCO", date(2026, 10, 13), 50.0, date(2026, 10, 12), "iex", 5e9, 5.5e9,
-         20.0, 3.0, 25.0, 12.0, 3.2, 4.0, 0.31, 0.12, "forecast", 10.0),
+         20.0, 3.0, 25.0, 12.0, 3.2, 4.0, 0.31, 0.12, "forecast", 10.0,
+         110.0, 0.15, "to_common", "bank", 1.6, 1.02),
         ("NOPX", date(2026, 10, 13), None, None, "", None, None, None, None, None,
-         None, None, None, None, None, "", 1.0)]
+         None, None, None, None, None, "", 1.0, None, None, "", "", None, None)]
 NAV = {"VFIAX": [(date.today().replace(day=1), 25.5, 1e8, "nport", 2.5e9)],
        "OLDFUND": [(date(2024, 6, 30), 9.5, 1e8, "nport", 1e9)]}
 
@@ -83,3 +84,12 @@ def test_the_job_is_scheduled_after_the_iex_load():
     from src import scheduler
     assert scheduler.JOBS["compute:market-snapshot"].hour == 13
     assert scheduler.JOBS["ingest:iex-hist"].hour < 13
+
+
+def test_the_book_lens_columns_are_served():
+    # The text columns must not go through the numeric conversion: a cohort
+    # of '' raised and every symbol's snapshot came back a 500.
+    items = {i["symbol"]: i for i in _get("symbols=IEXCO,NOPX").json()["items"]}
+    assert items["IEXCO"]["book_lens_cohort"] == "bank" and items["IEXCO"]["rote_basis"] == "to_common"
+    assert items["IEXCO"]["justified_ptb"] == 1.6 and items["IEXCO"]["tbvps_common"] == 110.0
+    assert items["NOPX"]["book_lens_cohort"] == "" and items["NOPX"]["justified_ptb"] is None

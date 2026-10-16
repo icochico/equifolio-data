@@ -560,6 +560,10 @@ def flow_benchmark(plan: auth.Plan = Depends(require_plan), client=Depends(get_c
             "membership_source": "Vanguard 500 Index Fund holdings, SEC Form N-PORT"}
 
 
+#: The snapshot's text columns; every other column is a number.
+_SNAPSHOT_TEXT = ("symbol", "price_source", "forward_revenue_source", "rote_basis", "book_lens_cohort")
+
+
 @router.get("/market-snapshot", response_model=models.MarketSnapshotResponse)
 def market_snapshot(symbols: str = Query(..., description="Comma-separated, at most 50"),
                     plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
@@ -575,7 +579,7 @@ def market_snapshot(symbols: str = Query(..., description="Comma-separated, at m
     for row in _rows(client, *queries.market_snapshot(syms)):
         r = dict(zip(queries.MARKET_SNAPSHOT_COLUMNS, row))
         items[r["symbol"]] = {k: (str(v) if k in ("as_of", "price_date") and v is not None
-                                  else v if k in ("symbol", "price_source", "forward_revenue_source")
+                                  else (v or "") if k in _SNAPSHOT_TEXT
                                   else num(v)) for k, v in r.items()}
         if items[r["symbol"]].get("split_factor") is None:
             items[r["symbol"]]["split_factor"] = 1.0

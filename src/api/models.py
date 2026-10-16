@@ -204,6 +204,15 @@ class MarketSnapshotItem(BaseModel):
     #: count (a split or a separation): market value and multiples are
     #: withheld until a filing settles the count. 1 if none.
     split_factor: float = 1.0
+    #: The book lens (transform/book_lens.py): tangible book per common share
+    #: (traded basis), ROTE and its basis, the cohort ("bank" | "life" | "pc"
+    #: | ""), the fitted P/TB and the cohort's residual spread that day.
+    tbvps_common: float | None = None
+    rote: float | None = None
+    rote_basis: str = ""
+    book_lens_cohort: str = ""
+    justified_ptb: float | None = None
+    book_lens_resid_sd: float | None = None
 
 
 class MarketSnapshotResponse(BaseModel):
