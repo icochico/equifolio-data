@@ -137,6 +137,22 @@ def flag_pending_splits(val, jumps):
         *(pl.when(pending).then(None).otherwise(pl.col(c)).alias(c) for c in _ON_SHARE_COUNT))
 
 
+def lens_or_empty(ch, as_of, val):
+    """The book lens's columns, or none at all when building them fails: the
+    lens is one input among many, and a failure in its panel must not cost
+    every stock its price and multiples for the day."""
+    import polars as pl
+
+    from src.transform import book_lens
+    try:
+        return book_lens.load(ch, as_of, val)
+    except Exception as exc:  # noqa: BLE001 - logged; the snapshot stands without the lens
+        print(f"[market-snapshot] book lens failed, written without it: {str(exc)[:200]}", flush=True)
+        return pl.DataFrame(schema={"symbol": pl.Utf8, "tbvps_common": pl.Float64, "rote": pl.Float64,
+                                    "rote_basis": pl.Utf8, "book_lens_cohort": pl.Utf8,
+                                    "justified_ptb": pl.Float64, "book_lens_resid_sd": pl.Float64})
+
+
 def build(ch, as_of: date) -> int:  # pragma: no cover - db
     """Write today's snapshot rows; the number written."""
     import polars as pl
@@ -164,8 +180,7 @@ def build(ch, as_of: date) -> int:  # pragma: no cover - db
         "volatility_1y", "forward_revenue_growth", "forward_revenue_source", "split_factor"]
     # The book lens for banks, lenders, brokers and insurers (book_lens.py),
     # on the same price and share count as the multiples above.
-    from src.transform import book_lens
-    lens = book_lens.load(ch, as_of, val.select("symbol", "price", "market_cap"))
+    lens = lens_or_empty(ch, as_of, val.select("symbol", "price", "market_cap"))
     df = df.join(lens, on="symbol", how="left").with_columns(
         pl.col("rote_basis").fill_null(""), pl.col("book_lens_cohort").fill_null(""))
     cols += list(BOOK_LENS_COLUMNS)

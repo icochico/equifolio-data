@@ -9,7 +9,7 @@ from src.transform import book_lens as B
 def test_cohorts_follow_the_sic_ranges():
     assert B.cohort_of("6022") == "bank" and B.cohort_of("6199") == "bank" and B.cohort_of("6211") == "bank"
     assert B.cohort_of("6311") == "life"
-    assert B.cohort_of("6331") == "pc" and B.cohort_of("6324") == "pc" and B.cohort_of("6411") == "pc"
+    assert B.cohort_of("6331") == "pc" and B.cohort_of("6324") == "pc"
     assert B.cohort_of("6798") == "" and B.cohort_of("3674") == "" and B.cohort_of(None) == ""
 
 
@@ -66,3 +66,25 @@ def test_pc_regresses_on_the_loss_ratio_too():
     df = _cohort(40, cohort="pc").with_columns((0.6 + 0.01 * pl.int_range(0, 40)).alias("loss_ratio"))
     out = B.fit(df)
     assert out.height == 40 and out["justified_ptb"].is_not_null().all()
+
+
+def test_the_fit_is_estimated_on_investable_members_and_applied_to_all():
+    # 40 large members on a steep line, 40 micro-caps flat at 1x book: the
+    # micro-caps must not flatten the slope the large banks are valued on.
+    big = _cohort(40, slope=4.0).with_columns(pl.lit(5e9).alias("market_cap"))
+    small = _cohort(40, slope=0.0, a=0.0).with_columns(
+        (pl.lit("M") + pl.col("symbol")).alias("symbol"), pl.lit(2e8).alias("market_cap"))
+    out = B.fit(pl.concat([big, small]))
+    s0 = out.filter(pl.col("symbol") == "S39").row(0, named=True)
+    assert s0["justified_ptb"] == pytest.approx(math.exp(-0.4 + 4.0 * 0.2), rel=1e-6)
+    assert "MS0" in out["symbol"].to_list(), "small members are still valued"
+
+
+def test_a_non_finite_rote_is_left_out_not_fitted():
+    df = _cohort(40).with_columns(pl.when(pl.col("symbol") == "S2").then(float("nan")).otherwise(pl.col("rote")).alias("rote"))
+    out = B.fit(df)
+    assert "S2" not in out["symbol"].to_list() and out.height == 39
+
+
+def test_insurance_brokers_are_not_insurers():
+    assert B.cohort_of("6411") == "" and B.cohort_of("6399") == "pc"

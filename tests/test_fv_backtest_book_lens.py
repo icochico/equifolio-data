@@ -43,3 +43,11 @@ def test_a_pc_insurer_carries_its_loss_ratio():
 def test_a_non_financial_is_left_out():
     rows = {"X": {"price": 20.0, "mcap": 20e9}}
     assert fvb.lens_rows(_series("X", 0.1e9), {"X": "3674"}, D, rows).height == 0
+
+
+def test_an_ads_listing_is_left_out_of_the_backtest_panel():
+    # The harness's share count is ordinary shares; an ADS price over it puts
+    # tangible book per share hundreds of times too low (Banco de Chile 200:1).
+    series = _series("BCH", 0.1e9)
+    rows = {"BCH": {"price": 20.0, "mcap": 20.0 * 1e9}}
+    assert fvb.lens_rows(series, {"BCH": "6022"}, D, rows, skip={"BCH"}).height == 0

@@ -511,10 +511,12 @@ def _bal_on(series, s, f, d, end):
     return None
 
 
-def lens_rows(series, sic, d, rows):
+def lens_rows(series, sic, d, rows, skip=frozenset()):
     """book_lens.fit's panel at d (symbol, cohort, price, tbvps, rote,
     loss_ratio), as `book_lens.assemble` builds it live: the share count is
-    market cap over price, ROTE on income to common over average TCE."""
+    market cap over price, ROTE on income to common over average TCE.
+    `skip`: ADS listings, whose ordinary-share count the harness cannot put
+    on the traded basis."""
     import polars as pl
 
     from src.transform import book_lens as BL
@@ -522,7 +524,7 @@ def lens_rows(series, sic, d, rows):
     out = []
     for s, r in rows.items():
         cohort = BL.cohort_of(sic.get(s))
-        if not cohort or not r.get("price") or not r.get("mcap"):
+        if not cohort or s in skip or not r.get("price") or not r.get("mcap"):
             continue
         end, eq = _bal_at(series, s, "stockholders_equity", d)
         if eq is None:
@@ -549,12 +551,13 @@ def lens_rows(series, sic, d, rows):
             ni - pref if ni is not None and pref is not None else ni)
         claims, prem = ttm(series, s, "claims_incurred_net", d), ttm(series, s, "premiums_earned_net", d)
         shares = r["mcap"] / r["price"]
-        out.append({"symbol": s, "cohort": cohort, "price": r["price"],
+        out.append({"symbol": s, "cohort": cohort, "price": r["price"], "market_cap": r["mcap"],
                     "tbvps": tce / shares if tce else None,
                     "rote": BL.rote(income, tce, tce_prior),
                     "loss_ratio": claims / prem if claims and prem and prem > 0 else None})
     return pl.DataFrame(out, schema={"symbol": pl.Utf8, "cohort": pl.Utf8, "price": pl.Float64,
-                                     "tbvps": pl.Float64, "rote": pl.Float64, "loss_ratio": pl.Float64})
+                                     "market_cap": pl.Float64, "tbvps": pl.Float64, "rote": pl.Float64,
+                                     "loss_ratio": pl.Float64})
 
 
 def weekly_volatility(wk_by: dict, s, d) -> float | None:
@@ -670,6 +673,8 @@ def fundamentals_at(series, s, d):
 def build(out_dir: str):
     os.makedirs(out_dir, exist_ok=True)
     ch = _client()
+    ads_listed = ({x for (x,) in ch.query("SELECT symbol FROM adr_ratios FINAL WHERE ratio != 1").result_rows}
+                  if FV_BOOK_LENS else set())
     # History starts where the fails-to-deliver file did; scoring starts a
     # year later so the own-history arm has something to look back on.
     # FV_BT_START moves it earlier now that file is backfilled to 2004. The
@@ -786,7 +791,7 @@ def build(out_dir: str):
             lens_d = {}
             if FV_BOOK_LENS:
                 from src.transform import book_lens as BL
-                panel_d = lens_rows(series, sic, d, rows)
+                panel_d = lens_rows(series, sic, d, rows, skip=ads_listed)
                 fitted = BL.fit(panel_d).join(panel_d, on="symbol")
                 lens_d = {x["symbol"]: x for x in fitted.iter_rows(named=True)}
             by_sic: dict[str, list] = defaultdict(list)

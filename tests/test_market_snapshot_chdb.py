@@ -201,3 +201,15 @@ def test_a_crash_that_is_no_split_ratio_is_not_a_split():
     jumps = pl.DataFrame({"symbol": ["SPLT"], "dt": [date(2026, 9, 10)], "ratio": [1.83]})
     out = M.flag_pending_splits(_val(), jumps).row(0, named=True)
     assert out["split_factor"] == 1.0 and out["pe"] == 10.0
+
+
+def test_a_lens_failure_leaves_the_snapshot_standing(monkeypatch):
+    # The lens is one input among many: a ClickHouse error in its panel must
+    # not cost every stock its price and multiples for the day.
+    def boom(*a, **k):
+        raise RuntimeError("panel query failed")
+    from src.transform import book_lens
+    monkeypatch.setattr(book_lens, "load", boom)
+    val = pl.DataFrame({"symbol": ["A"], "price": [10.0], "market_cap": [1e9]})
+    out = M.lens_or_empty(None, AS_OF, val)
+    assert out.height == 0 and set(M.BOOK_LENS_COLUMNS) <= set(out.columns)

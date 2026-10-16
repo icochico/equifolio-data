@@ -12,14 +12,19 @@ from datetime import date
 
 import math
 
-#: A cohort with fewer priced members on the day is not fitted.
+#: A cohort with fewer investable members on the day is not fitted.
 MIN_COHORT = 30
+#: The fit is estimated on members worth at least this, then applied to all:
+#: across every priced filer the micro-caps (trading near book, noisy returns)
+#: flattened the slope from 1.28 to 0.58 and valued JPM at $193 against $331;
+#: in the backtest the lens put banks above $50bn 27% below their price.
+FIT_MIN_MCAP = 2e9
 ROTE_CLIP = (-0.5, 0.8)
 LOSS_CLIP = (0.2, 1.5)
 
 
 def cohort_of(sic: str | None) -> str:
-    """'bank' (SIC 6000-6299), 'life' (6311), 'pc' (6320-6411 bar 6311), or ''."""
+    """'bank' (SIC 6000-6299), 'life' (6311), 'pc' (6320-6399), or ''."""
     try:
         n = int(str(sic).strip())
     except (TypeError, ValueError):
@@ -28,7 +33,7 @@ def cohort_of(sic: str | None) -> str:
         return "bank"
     if n == 6311:
         return "life"
-    if 6320 <= n <= 6411:
+    if 6320 <= n <= 6399:  # 6411 is brokers and agents, not insurers
         return "pc"
     return ""
 
@@ -54,31 +59,40 @@ def rote(ni_ttm, tce_now, tce_prior) -> float | None:
 def fit(panel):
     """(symbol, justified_ptb, book_lens_resid_sd) for every fitted row.
 
-    `panel`: symbol, cohort, price, tbvps, rote, loss_ratio. Per cohort,
-    ordinary least squares of log(price / tbvps) on winsorised ROTE (and the
-    loss ratio for 'pc'); the fitted multiple is exp of the fitted value.
+    `panel`: symbol, cohort, price, tbvps, rote, loss_ratio, and market_cap
+    when known. Per cohort, ordinary least squares of log(price / tbvps) on
+    winsorised ROTE (and the loss ratio for 'pc'), estimated on the members
+    worth FIT_MIN_MCAP or more and applied to every member; the fitted
+    multiple is exp of the fitted value.
     """
     import numpy as np
     import polars as pl
 
     out = []
     base = panel.filter(pl.col("cohort").is_in(["bank", "life", "pc"])
-                        & (pl.col("tbvps") > 0) & (pl.col("price") > 0) & pl.col("rote").is_not_null())
+                        & (pl.col("tbvps") > 0) & (pl.col("price") > 0)
+                        & pl.col("rote").is_not_null() & pl.col("rote").is_finite()
+                        & pl.col("tbvps").is_finite() & pl.col("price").is_finite())
+    sized = "market_cap" in panel.columns
     for key, g in base.group_by("cohort"):
         cohort = key[0] if isinstance(key, tuple) else key
         if cohort == "pc":
-            g = g.filter(pl.col("loss_ratio").is_not_null())
-        if g.height < MIN_COHORT:
+            g = g.filter(pl.col("loss_ratio").is_not_null() & pl.col("loss_ratio").is_finite())
+        est = g.filter(pl.col("market_cap") >= FIT_MIN_MCAP) if sized else g
+        if est.height < MIN_COHORT:
             continue
-        cols = [np.ones(g.height), g["rote"].clip(*ROTE_CLIP).to_numpy()]
-        if cohort == "pc":
-            cols.append(g["loss_ratio"].clip(*LOSS_CLIP).to_numpy())
-        X = np.column_stack(cols)
-        y = np.log((g["price"] / g["tbvps"]).to_numpy())
+
+        def design(f):
+            cols = [np.ones(f.height), f["rote"].clip(*ROTE_CLIP).to_numpy()]
+            if cohort == "pc":
+                cols.append(f["loss_ratio"].clip(*LOSS_CLIP).to_numpy())
+            return np.column_stack(cols)
+
+        X = design(est)
+        y = np.log((est["price"] / est["tbvps"]).to_numpy())
         beta, *_ = np.linalg.lstsq(X, y, rcond=None)
-        fitted = X @ beta
-        sd = float(np.std(y - fitted, ddof=X.shape[1])) if g.height > X.shape[1] else math.nan
-        out.append(pl.DataFrame({"symbol": g["symbol"], "justified_ptb": np.exp(fitted),
+        sd = float(np.std(y - X @ beta, ddof=X.shape[1])) if est.height > X.shape[1] else math.nan
+        out.append(pl.DataFrame({"symbol": g["symbol"], "justified_ptb": np.exp(design(g) @ beta),
                                  "book_lens_resid_sd": [sd] * g.height}))
     if not out:
         return pl.DataFrame(schema={"symbol": pl.Utf8, "justified_ptb": pl.Float64,
@@ -146,6 +160,7 @@ def assemble(rows: list[dict], sic: dict[str, str], val, as_of: date):
     shares = {s: (m / p if m and p and p > 0 else None)
               for s, p, m in val.select("symbol", "price", "market_cap").iter_rows()}
     price = dict(val.select("symbol", "price").iter_rows())
+    mcap = dict(val.select("symbol", "market_cap").iter_rows())
     out = []
     for s, d in by.items():
         cohort = cohort_of(sic.get(s))
@@ -177,11 +192,12 @@ def assemble(rows: list[dict], sic: dict[str, str], val, as_of: date):
         loss = (flow["claims_incurred_net"] / flow["premiums_earned_net"]
                 if flow["claims_incurred_net"] and flow["premiums_earned_net"] and flow["premiums_earned_net"] > 0
                 else None)
-        out.append({"symbol": s, "cohort": cohort, "price": price[s],
+        out.append({"symbol": s, "cohort": cohort, "price": price[s], "market_cap": mcap.get(s),
                     "tbvps": tce / sh if tce and sh else None,
                     "rote": rote(ni, tce, tce_prior), "rote_basis": basis if ni is not None else "",
                     "loss_ratio": loss})
-    schema = {"symbol": pl.Utf8, "cohort": pl.Utf8, "price": pl.Float64, "tbvps": pl.Float64,
+    schema = {"symbol": pl.Utf8, "cohort": pl.Utf8, "price": pl.Float64, "market_cap": pl.Float64,
+              "tbvps": pl.Float64,
               "rote": pl.Float64, "rote_basis": pl.Utf8, "loss_ratio": pl.Float64}
     panel = pl.DataFrame(out, schema=schema)
     fitted = fit(panel)
