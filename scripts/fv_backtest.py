@@ -66,12 +66,17 @@ FLOW_Q = ["revenue", "gross_profit", "cost_of_revenue", "operating_income", "net
           "operating_cash_flow", "capex", "sbc", "depreciation_amortization"]
 FLOW_A = ["revenue", "operating_cash_flow", "capex", "sbc", "interest_expense",
           "income_tax_expense", "pretax_income"]
+#: The book lens's flows (transform/book_lens.py), quarterly and annual.
+FLOW_LENS = ["net_income", "net_income_to_common", "preferred_dividends", "claims_incurred_net",
+             "premiums_earned_net"]
 BAL = ["stockholders_equity", "cash_and_equivalents", "short_term_investments", "total_assets",
        "total_liabilities", "current_assets", "receivables", "inventory", "goodwill",
        "intangibles", "debt_current", "debt_noncurrent", "debt_total",
        # The DCF's other claims (equifolio-api `OtherClaims`).
        "minority_interest", "preferred_stock", "pension_liability", "long_term_investments",
-       "equity_method_investments"]
+       "equity_method_investments",
+       # The book lens: life insurers on book excluding AOCI.
+       "aoci"]
 
 
 def _client():
@@ -101,7 +106,7 @@ def quarter_ends(start: date, end: date) -> list[date]:
 
 def load(ch, grid: list[date], prices: bool = True):
     lo = (grid[0] - timedelta(days=6 * 365)).isoformat()
-    fields = sorted(set(FLOW_Q) | set(FLOW_A) | set(BAL) | {"shares_diluted"})
+    fields = sorted(set(FLOW_Q) | set(FLOW_A) | set(FLOW_LENS) | set(BAL) | {"shares_diluted"})
     # One row per period: the latest restated value, visible from the first
     # filing of any version. The table keeps a row per filing date, so an
     # ungrouped read returns some periods twice and a "last four quarters"
@@ -487,6 +492,71 @@ def one_off(series, s, d, rev, tax):
     return after_tax, cash
 
 
+# ---------------------------------------------------------------- book lens
+
+FV_BOOK_LENS = os.environ.get("FV_BOOK_LENS", "0") != "0"
+
+
+def _bal_at(series, s, f, d, max_age=200):
+    """(end, value) of the newest known balance line at d, both period types."""
+    k = sorted(_known(series.get((s, "quarterly", f), []), d) + _known(series.get((s, "annual", f), []), d),
+               reverse=True)
+    return k[0] if k and (d - k[0][0]).days <= max_age else (None, None)
+
+
+def _bal_on(series, s, f, d, end):
+    for e, v in _known(series.get((s, "quarterly", f), []), d) + _known(series.get((s, "annual", f), []), d):
+        if e == end:
+            return v
+    return None
+
+
+def lens_rows(series, sic, d, rows):
+    """book_lens.fit's panel at d (symbol, cohort, price, tbvps, rote,
+    loss_ratio), as `book_lens.assemble` builds it live: the share count is
+    market cap over price, ROTE on income to common over average TCE."""
+    import polars as pl
+
+    from src.transform import book_lens as BL
+
+    out = []
+    for s, r in rows.items():
+        cohort = BL.cohort_of(sic.get(s))
+        if not cohort or not r.get("price") or not r.get("mcap"):
+            continue
+        end, eq = _bal_at(series, s, "stockholders_equity", d)
+        if eq is None:
+            continue
+        line = lambda f, e: _bal_on(series, s, f, d, e)  # noqa: E731
+
+        def tce_at(e):
+            t = BL.tangible_common(line("stockholders_equity", e), line("preferred_stock", e),
+                                   line("goodwill", e), line("intangibles", e))
+            if cohort == "life":
+                a = line("aoci", e)
+                return t - a if t is not None and a is not None else None
+            return t
+
+        tce = tce_at(end)
+        prior_end = next((e for e, _ in sorted(
+            _known(series.get((s, "quarterly", "stockholders_equity"), []), d)
+            + _known(series.get((s, "annual", "stockholders_equity"), []), d), reverse=True)
+            if 330 <= (end - e).days <= 400), None)
+        tce_prior = tce_at(prior_end) if prior_end else None
+        to_common, ni, pref = (ttm(series, s, f, d) for f in
+                               ("net_income_to_common", "net_income", "preferred_dividends"))
+        income = to_common if to_common is not None else (
+            ni - pref if ni is not None and pref is not None else ni)
+        claims, prem = ttm(series, s, "claims_incurred_net", d), ttm(series, s, "premiums_earned_net", d)
+        shares = r["mcap"] / r["price"]
+        out.append({"symbol": s, "cohort": cohort, "price": r["price"],
+                    "tbvps": tce / shares if tce else None,
+                    "rote": BL.rote(income, tce, tce_prior),
+                    "loss_ratio": claims / prem if claims and prem and prem > 0 else None})
+    return pl.DataFrame(out, schema={"symbol": pl.Utf8, "cohort": pl.Utf8, "price": pl.Float64,
+                                     "tbvps": pl.Float64, "rote": pl.Float64, "loss_ratio": pl.Float64})
+
+
 def weekly_volatility(wk_by: dict, s, d) -> float | None:
     """Annualised volatility of the year of weekly closes before d, as
     `fair_value::weekly_volatility` measures it live. None under 40 weeks."""
@@ -713,6 +783,12 @@ def build(out_dir: str):
                     med, lo, hi = bands.get(sic[x][:2], bands[""])
                     return RF.forecast_growth(rr["growth"], med, lo, hi)
             uni = {s: r for s, r in rows.items() if r["mcap"] >= MIN_MCAP and r["price"] >= MIN_PRICE}
+            lens_d = {}
+            if FV_BOOK_LENS:
+                from src.transform import book_lens as BL
+                panel_d = lens_rows(series, sic, d, rows)
+                fitted = BL.fit(panel_d).join(panel_d, on="symbol")
+                lens_d = {x["symbol"]: x for x in fitted.iter_rows(named=True)}
             by_sic: dict[str, list] = defaultdict(list)
             for s, r in rows.items():
                 if r["mcap"] >= 100e6:
@@ -727,6 +803,10 @@ def build(out_dir: str):
                                        peers=[fwd_of(p) for p in peers_for(s, r, rows, by_sic, sic)])
                 elif FV_FORWARD == "off":
                     inp = with_forward(inp, "off", own=None, peers=[])
+                if s in lens_d:
+                    lx = lens_d[s]
+                    inp["book_lens"] = {"cohort": lx["cohort"], "justified_ptb": lx["justified_ptb"],
+                                        "tbvps_common": lx["tbvps"], "resid_sd": lx["book_lens_resid_sd"]}
                 key = f"{d}|{s}"
                 fh.write(json.dumps({"key": key, "inputs": inp}) + "\n")
                 guided = guidance_at(series, guidance, s, d) if guidance is not None else None
@@ -1031,6 +1111,9 @@ def score(out_dir: str):
     rep["ic_sector_neutral"] = {c: sector_neutral(c) for c in
                                 ["upside", "up_dcf", "up_own_multiples", "up_peer_multiples",
                                  "up_asset", "yield_pe", "yield_ps"]}
+    from src.transform import book_lens as BL
+    df["cohort"] = df.sic.astype(str).map(BL.cohort_of)
+    rep["ic_by_cohort"] = {c: ic_table("upside", g) for c, g in df.groupby("cohort") if c}
     rep["ic_by_sic2_top"] = dict(sorted(((k, ic_table("upside", g)) for k, g in df.groupby("sic1") if len(g) >= 1500),
                                         key=lambda kv: -kv[1]["obs"] if kv[1] else 0)[:12])
     df.to_parquet(os.path.join(out_dir, "scored.parquet"))
