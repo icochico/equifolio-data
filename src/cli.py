@@ -24,6 +24,10 @@ def _ch_client():
         username=os.environ.get("CLICKHOUSE_USER", "default"),
         password=os.environ.get("CLICKHOUSE_PASSWORD", ""),
         database=os.environ.get("CLICKHOUSE_DB", "findata"),
+        # The pipeline's work is background work: capped, it leaves cores for
+        # the API's queries. Uncapped, the metrics compute took all ten and
+        # the app's pages waited 30s+ behind it.
+        settings={"max_threads": int(os.environ.get("CLICKHOUSE_BACKGROUND_MAX_THREADS", "6"))},
     )
 
 
