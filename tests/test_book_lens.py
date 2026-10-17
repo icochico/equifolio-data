@@ -63,7 +63,9 @@ def test_negative_or_missing_tangible_book_gets_no_lens():
 
 
 def test_pc_regresses_on_the_loss_ratio_too():
-    df = _cohort(40, cohort="pc").with_columns((0.6 + 0.01 * pl.int_range(0, 40)).alias("loss_ratio"))
+    # A loss ratio that does not move in step with ROTE (collinear regressors
+    # are a degenerate cohort, not a fit).
+    df = _cohort(40, cohort="pc").with_columns((0.6 + 0.05 * (pl.int_range(0, 40) % 7)).alias("loss_ratio"))
     out = B.fit(df)
     assert out.height == 40 and out["justified_ptb"].is_not_null().all()
 
@@ -88,3 +90,24 @@ def test_a_non_finite_rote_is_left_out_not_fitted():
 
 def test_insurance_brokers_are_not_insurers():
     assert B.cohort_of("6411") == "" and B.cohort_of("6399") == "pc"
+
+
+def test_the_fit_runs_without_numpy(monkeypatch):
+    # The scheduler image has no numpy: importing it made every lens build
+    # fail, and the snapshot of 17 Oct carried no lens for any bank.
+    import builtins
+    real = builtins.__import__
+
+    def no_numpy(name, *a, **k):
+        if name == "numpy" or name.startswith("numpy."):
+            raise ModuleNotFoundError("No module named 'numpy'")
+        return real(name, *a, **k)
+    monkeypatch.setattr(builtins, "__import__", no_numpy)
+    out = B.fit(_cohort(40))
+    assert out.height == 40
+
+
+def test_a_degenerate_cohort_is_not_fitted():
+    # Every member with the same ROTE: the slope is unknowable.
+    df = _cohort(40).with_columns(pl.lit(0.1).alias("rote"))
+    assert B.fit(df).height == 0
