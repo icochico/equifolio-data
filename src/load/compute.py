@@ -472,8 +472,15 @@ def _fundamentals_snapshot_sql() -> str:
     """Quarterly filers from their four-quarter window; everyone whose quarters
     never yield a TTM, from their filed years. Disjoint by construction."""
     quarterly = _quarterly_snapshot_sql()
+    # A filer whose quarters come only from 6-K releases (ingest/sixk_results)
+    # has quarterly revenue but its balance sheet and share count only in the
+    # 20-F: on the quarterly path its market value, P/E and net debt were all
+    # NULL. Quarters count here only when some come from a filing's XBRL.
+    xbrl_quarters = ("SELECT DISTINCT symbol FROM financials_std WHERE period_type = 'quarterly' "
+                     "AND field = 'revenue' AND NOT startsWith(tag, '6-K:')")
     capable = (f"SELECT DISTINCT symbol FROM ({quarterly}) "
-               "WHERE ttm_revenue IS NOT NULL OR ttm_eps IS NOT NULL")
+               "WHERE (ttm_revenue IS NOT NULL OR ttm_eps IS NOT NULL) "
+               f"AND symbol IN ({xbrl_quarters})")
     has_annual = ("SELECT DISTINCT symbol FROM financials_std WHERE period_type = 'annual' "
                   "AND field IN ('revenue', 'operating_income', 'pretax_income')")
     # A filer leaves the quarterly path ONLY if the annual path takes it — its

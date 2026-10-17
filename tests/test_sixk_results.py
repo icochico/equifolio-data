@@ -237,7 +237,7 @@ class _FX:
 
 def test_rows_are_usd_at_the_quarter_rate_and_tagged_with_the_6k():
     proven = {date(2026, 3, 31): {"revenue": 8767e6, "net_income": 2757e6}}
-    source = {date(2026, 3, 31): ("0001628280-26-025147", date(2026, 4, 15))}
+    source = {(date(2026, 3, 31), f): ("0001628280-26-025147", date(2026, 4, 15)) for f in ("revenue", "net_income")}
     rows = S.rows(proven, "EUR", source, _FX(), ["ASML"], 937966, date(2025, 12, 31))
     rev = next(r for r in rows if r["field"] == "revenue")
     assert rev["value"] == pytest.approx(8767e6 * 1.10)
@@ -248,7 +248,7 @@ def test_rows_are_usd_at_the_quarter_rate_and_tagged_with_the_6k():
 
 def test_a_quarter_the_filings_already_carry_is_not_rewritten():
     proven = {date(2025, 3, 31): {"revenue": 1.0}, date(2026, 3, 31): {"revenue": 2.0}}
-    source = {q: ("acc", date(2026, 4, 15)) for q in proven}
+    source = {(q, "revenue"): ("acc", date(2026, 4, 15)) for q in proven}
     rows = S.rows(proven, "USD", source, _FX(), ["X"], 1, date(2025, 12, 31),
                   already={(date(2025, 3, 31), "revenue")})
     assert [r["period_end"] for r in rows] == ["2026-03-31"]
@@ -297,3 +297,48 @@ def test_a_table_with_no_period_headed_columns_gives_nothing():
     html = ("<table><tr><td>Three months ended June 30, 2026 and 2025</td></tr>"
             "<tr><td>Revenue</td><td>582.3</td><td>105.1</td></tr><tr><td>Net loss</td><td>1</td><td>1</td></tr></table>")
     assert S.quarter_candidates(S.tables_of(html), date(2026, 6, 30), "revenue") == set()
+
+
+def test_a_52_53_week_year_is_not_given_month_end_quarters():
+    # CRDO-style year end on 1 Aug: the quarters fall on Saturdays the
+    # filings name; month-end dates would not match the annual row's.
+    assert S.quarter_ends(date(2026, 8, 1)) is None
+
+
+def test_a_29_february_year_end_does_not_crash():
+    assert S.reported_period(date(2026, 5, 12), date(2024, 2, 29)) == date(2026, 2, 28)
+
+
+def test_a_value_is_stamped_with_the_earliest_document_that_printed_it():
+    # Q1 2025 restated to 50.9 is printed first in the Q1 2026 release, a year
+    # after the quarter: its row must carry that release's date, not the
+    # quarter's own 6-K.
+    origin = {50.9 * M: ("acc-2026", date(2026, 5, 13)), 55.3 * M: ("acc-2025", date(2025, 5, 20))}
+    assert S.origin_of(50.9 * M, origin) == ("acc-2026", date(2026, 5, 13))
+    assert S.origin_of(50.9004 * M, origin) == ("acc-2026", date(2026, 5, 13))
+
+
+def test_classified_accessions_are_not_fetched_again(tmp_path, monkeypatch):
+    # Shell or HSBC file a buyback 6-K most days: each must be classified once,
+    # not re-downloaded with every daily run.
+    calls = []
+    subs = {"filings": {"recent": {"form": ["6-K", "6-K"], "filingDate": ["2026-10-15", "2026-10-01"],
+                                   "accessionNumber": ["0001-26-000002", "0001-26-000001"]}}}
+    index = {"directory": {"item": [{"name": "buyback.htm"}]}}
+
+    def fake_json(url):
+        calls.append(url)
+        return subs if "submissions" in url else index
+
+    def fake_html(url):
+        calls.append(url)
+        return "<html><table><tr><td>Shares repurchased</td></tr></table></html>"
+
+    monkeypatch.setattr(S, "_json", fake_json)
+    monkeypatch.setattr(S, "_html", fake_html)
+    assert S.results_documents(1, date(2026, 9, 1), str(tmp_path)) == []
+    first = len(calls)
+    calls.clear()
+    assert S.results_documents(1, date(2026, 9, 1), str(tmp_path)) == []
+    assert calls == ["https://data.sec.gov/submissions/CIK0000000001.json"], calls
+    assert first > len(calls)

@@ -366,24 +366,38 @@ def aligned_quarter(tables_list, period_end: date, fld: str, fye: date, proven: 
     return picks_[0][0] if len(picks_) == 1 else None
 
 
-def quarter_ends(fiscal_year_end: date, n: int = 4) -> list[date]:
-    """The `n` quarter ends of the fiscal year ending `fiscal_year_end`."""
+def _month_end(y: int, m: int) -> date:
+    return date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1)
+
+
+def quarter_ends(fiscal_year_end: date, n: int = 4) -> list[date] | None:
+    """The `n` quarter ends of the fiscal year ending `fiscal_year_end`, or
+    None for a 52/53-week year (one not ending on a month's last day): its
+    quarters fall on the weekdays its filings name, and month-end dates would
+    match neither them nor the annual row."""
+    if fiscal_year_end != _month_end(fiscal_year_end.year, fiscal_year_end.month):
+        return None
     out = []
     for k in range(n, 0, -1):
         m = fiscal_year_end.month - 3 * (k - 1)
-        y = fiscal_year_end.year + (m - 1) // 12 if m > 0 else fiscal_year_end.year - 1
-        m = (m - 1) % 12 + 1
-        nxt = date(y + (m == 12), m % 12 + 1, 1)
-        out.append(nxt - timedelta(days=1))
+        y = fiscal_year_end.year if m > 0 else fiscal_year_end.year - 1
+        out.append(_month_end(y, (m - 1) % 12 + 1))
     return out
+
+
+def origin_of(value: float, origin: dict[float, tuple[str, date]], rel_tol: float = 0.0015) -> tuple[str, date] | None:
+    """The (accession, filed) of the earliest document that printed `value`:
+    when the figure became public, which is what `first_filed` must say."""
+    near = [(k, o) for k, o in origin.items() if abs(k - value) <= max(rel_tol * abs(value), 1e-6)]
+    return min((o for _, o in near), key=lambda o: o[1]) if near else None
 
 
 def reported_period(filed: date, fiscal_year_end: date) -> date:
     """The quarter a results 6-K filed on `filed` reports: the last quarter
     end, on the company's fiscal calendar, at least ten days before it."""
     ends = []
-    for y in range(filed.year - 1, filed.year + 1):
-        ends += quarter_ends(fiscal_year_end.replace(year=y))
+    for y in range(filed.year - 1, filed.year + 2):
+        ends += quarter_ends(_month_end(y, fiscal_year_end.month)) or []
     return max(e for e in ends if e <= filed - timedelta(days=10))
 
 
@@ -411,21 +425,46 @@ def _html(url: str) -> str:  # pragma: no cover - network
     return _get(url).decode("utf-8", "replace")
 
 
-def results_documents(cik: int, since: date) -> list[dict]:  # pragma: no cover - network
-    """[{accession, filed, url, html}] for every 6-K results document since `since`."""
+def results_documents(cik: int, since: date, data_dir: str | None = None) -> list[dict]:
+    """[{accession, filed, url, html}] for every 6-K results document since
+    `since`. With `data_dir`, each accession is classified once: its results
+    documents are kept under bronze and the rest remembered as none, so a
+    daily run fetches only the accessions it has not seen (Shell files a
+    buyback 6-K most days)."""
+    import json
+    from pathlib import Path
+
+    cache_dir = Path(data_dir) / "bronze" / "edgar" / "sixk" / str(cik) if data_dir else None
+    seen: dict[str, list[str]] = {}
+    if cache_dir and (cache_dir / "seen.json").exists():
+        seen = json.loads((cache_dir / "seen.json").read_text())
     sub = _json(f"https://data.sec.gov/submissions/CIK{cik:010d}.json")["filings"]["recent"]
     out = []
     for form, filed, acc in zip(sub["form"], sub["filingDate"], sub["accessionNumber"]):
         if form != "6-K" or date.fromisoformat(filed) < since:
             continue
         base = f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace('-', '')}"
+        if acc in seen:
+            for name in seen[acc]:
+                out.append({"accession": acc, "filed": date.fromisoformat(filed), "url": f"{base}/{name}",
+                            "html": (cache_dir / acc / name).read_text(errors="ignore")})
+            continue
         names = [i["name"] for i in _json(f"{base}/index.json")["directory"]["item"]
                  if i["name"].lower().endswith((".htm", ".html")) and "index" not in i["name"].lower()]
+        kept = []
         for name in names[:DOCS_PER_FILING]:
             html = _html(f"{base}/{name}")
             if is_results_document(html):
+                kept.append(name)
                 out.append({"accession": acc, "filed": date.fromisoformat(filed), "url": f"{base}/{name}",
                             "html": html})
+                if cache_dir:
+                    (cache_dir / acc).mkdir(parents=True, exist_ok=True)
+                    (cache_dir / acc / name).write_text(html)
+        seen[acc] = kept
+    if cache_dir:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        (cache_dir / "seen.json").write_text(json.dumps(seen))
     return out
 
 
@@ -444,67 +483,81 @@ def _local_annual(ch, symbol: str, fx, ccy: str) -> dict[str, dict[date, float]]
     return out
 
 
-def company(ch, fx, symbol: str, cik: int, today: date | None = None):  # pragma: no cover - network
+def company(ch, fx, symbol: str, cik: int, today: date | None = None, data_dir: str | None = None):  # pragma: no cover - network
     """Every quarter the company's 6-Ks prove: ({period_end: {field: local}},
-    currency, {period_end: (accession, filed)})."""
+    currency, {(period_end, field): (accession, filed)})."""
     today = today or date.today()
-    docs = results_documents(cik, today - timedelta(days=LOOKBACK_DAYS))
+    docs = results_documents(cik, today - timedelta(days=LOOKBACK_DAYS), data_dir)
     if not docs:
         return {}, None, {}
     ccys = [c for c in (currency_of(re.sub(r"<[^>]+>", " ", d["html"])) for d in docs) if c]
-    ccy = max(set(ccys), key=ccys.count) if ccys else "USD"
-    annual = _local_annual(ch, symbol, fx, ccy)
-    if not annual and ccy != "USD":
-        # A currency the rates do not cover (the ECB publishes no New Taiwan
-        # dollar): try the releases' US-dollar figures; a wrong guess fails
-        # the proof rather than passing it.
-        ccy, annual = "USD", _local_annual(ch, symbol, fx, "USD")
-    fyes = sorted({pe for by in annual.values() for pe in by})
-    if not fyes:
-        return {}, ccy, {}
-    fye = fyes[-1]
+    detected = max(set(ccys), key=ccys.count) if ccys else "USD"
     parsed = [tables_of(d["html"]) for d in docs]
-    by_q: dict[date, list[dict]] = {}
-    for d in docs:
-        by_q.setdefault(reported_period(d["filed"], fye), []).append(d)
+    # The detected currency first, then US dollars: a USD reporter whose
+    # releases mention a sterling dividend reads as GBP, and a currency the
+    # rates do not cover (no New Taiwan dollar at the ECB) cannot be proven
+    # in. A wrong currency fails the proof; it never passes it.
+    for ccy in dict.fromkeys([detected, "USD"]):
+        proven, source = _prove(ch, fx, symbol, docs, parsed, ccy)
+        if proven:
+            return proven, ccy, source
+    return {}, detected, {}
+
+
+def _prove(ch, fx, symbol, docs, parsed, ccy):  # pragma: no cover - db
+    annual = _local_annual(ch, symbol, fx, ccy)
+    fyes = sorted({pe for by in annual.values() for pe in by})
+    if not fyes or quarter_ends(fyes[-1]) is None:
+        return {}, {}
+    fye = fyes[-1]
+    by_q: dict[date, list[int]] = {}
+    for i, d in enumerate(docs):
+        by_q.setdefault(reported_period(d["filed"], fye), []).append(i)
     proven: dict[date, dict[str, float]] = {}
-    source: dict[date, tuple[str, date]] = {}
-    # 1. Years the 20-F covers: one reading per quarter that sums to it.
+    source: dict[tuple[date, str], tuple[str, date]] = {}
+
+    def origins(q: date, fld: str) -> dict[float, tuple[str, date]]:
+        out: dict[float, tuple[str, date]] = {}
+        for i, d in enumerate(docs):
+            for v in quarter_candidates(parsed[i], q, fld, fye):
+                if v not in out or d["filed"] < out[v][1]:
+                    out[v] = (d["accession"], d["filed"])
+        return out
+
+    def keep(q: date, fld: str, v: float, origin: dict) -> None:
+        proven.setdefault(q, {})[fld] = v
+        first = origin_of(v, origin)
+        source[(q, fld)] = first or (docs[by_q[q][0]]["accession"], docs[by_q[q][0]]["filed"])
+
+    # 1. Years the 20-F covers, proven from it.
     for y_end in fyes:
         qs = quarter_ends(y_end)
-        if not all(q in by_q for q in qs):
+        if qs is None or not all(q in by_q for q in qs):
             continue
         for fld in YEAR_FIELDS:
             if y_end not in annual.get(fld, {}):
                 continue
-            cands = {q: set().union(*(quarter_candidates(parsed[i], q, fld, fye) for i in range(len(docs))))
-                     for q in qs}
-            picked = prove_year(cands, annual[fld][y_end])
+            orig = {q: origins(q, fld) for q in qs}
+            picked = prove_year({q: set(orig[q]) for q in qs}, annual[fld][y_end])
             for q, v in (picked or {}).items():
-                proven.setdefault(q, {})[fld] = v
-                source[q] = (by_q[q][0]["accession"], by_q[q][0]["filed"])
-    # 2. Quarters after the last 20-F, in order: each beside its proven
-    #    year-ago quarter, confirmed by the year to date (`current_quarter`).
-    after = sorted(q for q in by_q if q > fye)
+                keep(q, fld, v, orig[q])
+    # 2. Quarters after the last 20-F, in order.
+    after = sorted(q for q in by_q if q > fye)[:4]
     for i, q in enumerate(after):
-        k = i + 1 if i < 4 else None
-        if k is None:
-            break
+        k = i + 1
         for fld in YEAR_FIELDS:
             ago = next((v[fld] for d, v in proven.items() if fld in v and abs((q - d).days - 365) <= 20), None)
             ytd = sum(proven[p][fld] for p in after[:i] if fld in proven.get(p, {}))
             gapped = k > 1 and any(fld not in proven.get(p, {}) for p in after[:i])
             v = current_quarter(parsed, q, fld, ago, ytd, k) if ago is not None and not gapped else None
             if v is None:
-                v = aligned_quarter(parsed, q, fld, fye,
-                                    {d: x[fld] for d, x in proven.items() if fld in x})
+                v = aligned_quarter(parsed, q, fld, fye, {d: x[fld] for d, x in proven.items() if fld in x})
             if v is not None:
-                proven.setdefault(q, {})[fld] = v
-                source[q] = (by_q[q][0]["accession"], by_q[q][0]["filed"])
-    return proven, ccy, source
+                keep(q, fld, v, origins(q, fld))
+    return proven, source
 
 
-def rows(proven: dict[date, dict[str, float]], ccy: str, source: dict[date, tuple[str, date]], fx,
+def rows(proven: dict[date, dict[str, float]], ccy: str, source: dict[tuple[date, str], tuple[str, date]], fx,
          symbols: list[str], cik: int, fye: date, already: set | None = None) -> list[dict]:
     """financials_std rows in USD, a flow at its quarter's average rate, under
     every ticker; a (quarter, field) the filings already carry (`already`) is
@@ -512,12 +565,12 @@ def rows(proven: dict[date, dict[str, float]], ccy: str, source: dict[date, tupl
     already = already or set()
     out = []
     for q, vals in sorted(proven.items()):
-        acc, filed = source[q]
         fq, fy = fiscal_quarter(q, fye)
         start = (q - timedelta(days=91)).isoformat()
         for fld, v in vals.items():
             if (q, fld) in already:
                 continue
+            acc, filed = source[(q, fld)]
             conv = fx.to_usd(v, ccy, q.isoformat(), start)
             if not conv:
                 continue
@@ -537,24 +590,26 @@ def ingest(ch, fx, symbol: str, cik: int, data_dir: str, as_of: str) -> int:  # 
 
     from src.load import clickhouse
 
-    proven, ccy, source = company(ch, fx, symbol, cik)
+    proven, ccy, source = company(ch, fx, symbol, cik, data_dir=data_dir)
     if not proven:
         return 0
     already = {(pe, f) for f, pe in ch.query(
         "SELECT field, period_end FROM financials_std WHERE symbol = {s:String} AND period_type = 'quarterly' "
         "AND NOT startsWith(tag, '6-K:') GROUP BY field, period_end", parameters={"s": symbol}).result_rows}
-    fye = max(pe for pe in source) if source else None
-    fyes = [pe for f, pe in ch.query(
-        "SELECT field, max(period_end) FROM financials_std WHERE symbol = {s:String} AND period_type = 'annual' "
-        "GROUP BY field", parameters={"s": symbol}).result_rows]
-    fye = max(fyes) if fyes else fye
-    out = rows(proven, ccy, source, fx, [symbol], cik, fye, already)
+    fyes = [pe for (pe,) in ch.query(
+        "SELECT max(period_end) FROM financials_std WHERE symbol = {s:String} AND period_type = 'annual'",
+        parameters={"s": symbol}).result_rows if pe]
+    if not fyes:
+        return 0
+    out = rows(proven, ccy, source, fx, [symbol], cik, fyes[0], already)
     if not out:
         return 0
-    part = f"{as_of}-sixk"
+    # One partition per company, loaded on its own: a shared one reloaded
+    # every earlier company's rows with each new one.
+    part = f"{as_of}-sixk-{cik}"
     d = Path(data_dir) / "silver" / "financials_std" / f"dt={part}"
     d.mkdir(parents=True, exist_ok=True)
-    pl.DataFrame(out).write_parquet(d / f"part-{cik}.parquet")
+    pl.DataFrame(out).write_parquet(d / "part-0.parquet")
     clickhouse.load(ch, "financials_std", part)
     return len(out)
 

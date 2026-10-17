@@ -30,7 +30,7 @@ FACTS = {
 
 _DDL = [
     "CREATE TABLE financials_std (symbol String, period_end Date, period_type String, "
-    "field String, value Float64, filed Date, first_filed Date DEFAULT filed) "
+    "field String, value Float64, filed Date, first_filed Date DEFAULT filed, tag String DEFAULT '') "
     "ENGINE=MergeTree ORDER BY (symbol, period_end, field, filed)",
     "CREATE TABLE eod_bars (symbol String, dt Date, close Float64, adj_close Float64, "
     "high Float64, low Float64, volume Float64) ENGINE=MergeTree ORDER BY (symbol, dt)",
@@ -415,7 +415,7 @@ def test_paths_are_disjoint_and_routed_by_whether_quarters_yield_a_ttm():
     from src.load import compute
     sql = compute._fundamentals_snapshot_sql()
     assert "UNION ALL" in sql
-    assert "WHERE ttm_revenue IS NOT NULL OR ttm_eps IS NOT NULL" in sql
+    assert "WHERE (ttm_revenue IS NOT NULL OR ttm_eps IS NOT NULL)" in sql
     assert "OR symbol NOT IN (" in sql, "non-rerouted filers must stay on the quarterly path"
 
 
@@ -514,3 +514,26 @@ def test_a_metric_the_registry_declares_ttm_is_trailing_twelve_months():
     assert float(q("SELECT round(value,2) FROM metric_values WHERE metric='fcf_margin' AND symbol='TTM' "
                    "AND dt='2026-03-31' AND period_type='ttm'")) == 22.22
     sess.close()
+
+
+
+def test_a_filer_whose_quarters_come_only_from_6k_releases_keeps_its_annual_snapshot():
+    """6-K releases prove a foreign filer's quarterly revenue, but its balance
+    sheet and share count stay in the 20-F: on the quarterly path its market
+    value, P/E and net debt would all be NULL. It keeps the annual path."""
+    from chdb import session as chs
+
+    sess = chs.Session()
+    for ddl in _DDL:
+        sess.query(ddl)
+    vals = []
+    for field, v in (("revenue", 5000), ("net_income", 400), ("stockholders_equity", 9000),
+                     ("shares_diluted", 100), ("total_assets", 20000)):
+        vals.append(f"('FPI','2025-12-31','annual','{field}',{v},'2026-03-01','2026-03-01','us-gaap')")
+    for q in ("2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30"):
+        vals.append(f"('FPI','{q}','quarterly','revenue',1500,'2026-08-01','2026-08-01','6-K:0001-26-1')")
+    sess.query("INSERT INTO financials_std VALUES " + ",".join(vals))
+    out = str(sess.query(f"SELECT stockholders_equity, shares_outstanding FROM ({compute._fundamentals_snapshot_sql()}) "
+                         "WHERE symbol = 'FPI' ORDER BY filed DESC LIMIT 1", "CSV")).strip()
+    sess.close()
+    assert out.split(",") == ["9000", "100"], out
