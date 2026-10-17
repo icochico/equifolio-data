@@ -123,6 +123,10 @@ JOBS: dict[str, Schedule] = {
     # has read them, for anything filed while the scheduler was down.
     "ingest:earnings-flash": Schedule(hour=10, every_minutes=2, until_hour=24, weekdays=WEEKDAYS),
     "ingest:earnings-sweep": Schedule(hour=3, minute=30),
+    # A foreign private issuer's quarters, off its 6-K results exhibits and
+    # proven against its 20-F (ingest/sixk_results.py): daily, for the filers
+    # that furnished a 6-K in the last three days.
+    "ingest:sixk-results": Schedule(hour=4, minute=30),
     # Earnings dates. The companies due to report are refreshed each weekday
     # evening (23:30 UTC, after the after-close releases), so a quarter moves
     # from projected to reported the night it comes out; the whole history is
