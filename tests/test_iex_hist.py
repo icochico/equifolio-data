@@ -44,3 +44,10 @@ def test_the_nightly_job_is_scheduled():
     from src.scheduler import JOBS
 
     assert "ingest:iex-hist" in JOBS
+
+
+def test_every_missed_session_of_the_week_is_fetched_oldest_first():
+    # 14 October 2026 was skipped when the scheduler restarted on the 16th.
+    have = {"2026-10-09", "2026-10-12", "2026-10-13", "2026-10-15"}
+    assert iex_hist.missing_sessions(date(2026, 10, 17), have) == ["2026-10-14", "2026-10-16"]
+    assert iex_hist.missing_sessions(date(2026, 10, 17), have | {"2026-10-14", "2026-10-16"}) == []

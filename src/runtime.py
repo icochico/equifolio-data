@@ -232,12 +232,15 @@ def _earnings_flash(ch_client, pg_conn, as_of: str, *, sweep: bool = False) -> i
 
 
 def _ingest_iex_hist(as_of: str) -> int:
-    """The previous session's IEX bars, built and loaded (ingest/iex_hist.py)."""
+    """IEX bars for every recent session not yet in silver, oldest first:
+    the previous one on a normal day, more after a day the job did not run
+    (ingest/iex_hist.py). A holiday has no file and stays missing, cheaply."""
     from datetime import date
 
     from src.ingest import iex_hist
 
-    return iex_hist.ingest_and_load(iex_hist.previous_session(date.fromisoformat(as_of)))
+    days = iex_hist.missing_sessions(date.fromisoformat(as_of), iex_hist.ingested())
+    return sum(iex_hist.ingest_and_load(d) for d in days)
 
 
 def _ingest_eod(pg_conn, as_of: str) -> int:

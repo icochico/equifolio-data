@@ -189,6 +189,28 @@ def previous_session(today: date) -> str:
     return d.isoformat()
 
 
+def missing_sessions(today: date, have: set[str], days: int = 7) -> list[str]:
+    """Weekdays of the last `days` before `today` with no silver partition,
+    oldest first. Pure.
+
+    The job used to fetch only the previous session, so a day it did not run
+    on was never fetched: on 16 October 2026 the scheduler restarted and its
+    catch-up asked for the 15th, and 14 October's bars were missing for every
+    symbol, the fair value's resellable price a session further behind."""
+    out = []
+    for n in range(days, 0, -1):
+        d = today - timedelta(days=n)
+        if d.weekday() < 5 and d.isoformat() not in have:
+            out.append(d.isoformat())
+    return out
+
+
+def ingested(data_dir: str | None = None) -> set[str]:  # pragma: no cover - filesystem
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+    return {p.parent.name.removeprefix("dt=")
+            for p in (root / "silver" / DATASET).glob("dt=*/data.parquet")}
+
+
 def backfill(start: str, end: str) -> dict[str, int]:
     out: dict[str, int] = {}
     d, last = date.fromisoformat(start), date.fromisoformat(end)
