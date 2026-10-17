@@ -11,6 +11,8 @@ Read-only; surfaced via /v1/admin/quality and the dashboard.
 """
 from __future__ import annotations
 
+from src.api import queries
+
 # metric -> (low, high) plausible band for a latest value. Margins/ratios are in
 # percent (matching the registry unit fix). Absent metrics are not range-checked.
 BANDS: dict[str, tuple[float, float]] = {
@@ -68,8 +70,8 @@ def build_report(client, today: str | None = None) -> dict:
 
     metrics = ", ".join(f"'{m}'" for m in BANDS)
     latest = _rows(
-        "SELECT symbol, metric, argMax(value, dt) AS v FROM metric_values "
-        f"WHERE metric IN ({metrics}) AND symbol != '' GROUP BY symbol, metric")
+        f"SELECT symbol, metric, argMax(value, {queries.LATEST}) AS v FROM metric_values "
+        f"WHERE metric IN ({metrics}) AND symbol != '' AND {queries._latest_grid()} GROUP BY symbol, metric")
     findings = range_findings(latest)
 
     row = _rows("SELECT toString(max(dt)) FROM metric_values")

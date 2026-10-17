@@ -39,7 +39,7 @@ _DDL = [
     "CREATE TABLE price_marks (symbol String, dt Date, close Float64, filers UInt32, "
     "spread Float64, source String) ENGINE=MergeTree ORDER BY (symbol, dt)",
     "CREATE TABLE metric_values (symbol String, metric String, dt Date, period_type String, "
-    "value Float64) ENGINE=MergeTree ORDER BY (metric, symbol, dt)",
+    "value Float64) ENGINE=MergeTree ORDER BY (metric, symbol, period_type, dt)",
     "CREATE TABLE shares_outstanding (symbol String, period_end Date, basic Float64, "
     "diluted Float64, filed Date) ENGINE=MergeTree ORDER BY (symbol, period_end)",
     # ownership gold tables (executors read these; empty except the 13F fixture)
@@ -206,7 +206,7 @@ def test_missing_fact_is_null_not_zero():
 
     # gross_profit is absent -> the coalesce must fall through to revenue - cost
     assert float(q("SELECT round(value,1) FROM metric_values WHERE metric='gross_profit_calc' "
-                   "AND symbol='ZZZ' ORDER BY dt DESC LIMIT 1")) == 600.0
+                   "AND symbol='ZZZ' AND period_type='quarterly' ORDER BY dt DESC LIMIT 1")) == 600.0
     assert float(q("SELECT round(value,1) FROM metric_values WHERE metric='gross_margin' "
                    "AND symbol='ZZZ' ORDER BY dt DESC LIMIT 1")) == 60.0
 
@@ -227,7 +227,7 @@ def test_batching_and_incremental_refresh():
     def nm(sym: str) -> float:
         return float(str(sess.query(
             f"SELECT round(value,2) FROM metric_values WHERE metric='net_margin' "
-            f"AND symbol='{sym}' ORDER BY dt DESC LIMIT 1", "CSV")).strip())
+            f"AND symbol='{sym}' AND period_type='quarterly' ORDER BY dt DESC LIMIT 1", "CSV")).strip())
 
     # one symbol per batch must give the same answer as a full pass
     compute.materialize(c, batch_size=1)
@@ -473,3 +473,44 @@ def test_a_metric_scoped_run_inserts_before_it_deletes():
     inserts = [i for i, c in enumerate(client.commands) if c.startswith("INSERT")]
     assert inserts and deletes and min(deletes) > max(inserts)
     assert "ingested_at < toDateTime('2026-10-14 00:45:00')" in client.commands[deletes[-1]]
+
+
+def test_a_metric_the_registry_declares_ttm_is_trailing_twelve_months():
+    """free_cash_flow, fcf_margin and the margins are declared TTM, but the
+    engine evaluated each quarter alone: CRDO's free cash flow read $82.9M, its
+    latest quarter, against a filed trailing year of $438.6M. At each quarter
+    end such a metric is the four consecutive quarters ending there; a ratio is
+    built from those sums, not averaged; the year's own row is unchanged."""
+    from chdb import session as chs
+
+    sess = chs.Session()
+    for ddl in _DDL:
+        sess.query(ddl)
+    ocf = {"2025-03-31": 100, "2025-06-30": 200, "2025-09-30": 300, "2025-12-31": 400, "2026-03-31": 500}
+    vals = []
+    for q, o in ocf.items():
+        for field, v in (("revenue", 1000 + o), ("operating_cash_flow", o), ("capex", 50),
+                         ("net_income", 100), ("total_assets", 5000), ("stockholders_equity", 2000)):
+            vals.append(f"('TTM','{q}','quarterly','{field}',{v},'{q}')")
+    for field, v in (("revenue", 5000), ("operating_cash_flow", 1000), ("capex", 200), ("net_income", 400)):
+        vals.append(f"('TTM','2025-12-31','annual','{field}',{v},'2025-12-31')")
+    sess.query("INSERT INTO financials_std (symbol, period_end, period_type, field, value, filed) VALUES "
+               + ",".join(vals))
+    compute.materialize(_Client(sess))
+
+    def q(sql: str) -> str:
+        return str(sess.query(sql, "CSV")).strip()
+
+    fcf = lambda d, pt: q(f"SELECT round(value,2) FROM metric_values WHERE metric='free_cash_flow' "  # noqa: E731
+                          f"AND symbol='TTM' AND dt='{d}' AND period_type='{pt}'")
+    # 2026-03-31: (200+300+400+500) - 4*50 = 1200; the quarter itself stays 450.
+    assert float(fcf("2026-03-31", "ttm")) == 1200.0
+    assert float(fcf("2026-03-31", "quarterly")) == 450.0
+    # Three quarters are no trailing year: no row, rather than a part-year sum.
+    assert fcf("2025-09-30", "ttm") == ""
+    # The annual row is the year's own filing.
+    assert float(fcf("2025-12-31", "annual")) == 800.0
+    # A ratio of sums: 1200 / (4*1000 + 1400) = 22.22%.
+    assert float(q("SELECT round(value,2) FROM metric_values WHERE metric='fcf_margin' AND symbol='TTM' "
+                   "AND dt='2026-03-31' AND period_type='ttm'")) == 22.22
+    sess.close()
