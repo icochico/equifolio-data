@@ -102,16 +102,26 @@ def _cagr(metric_id: str, col: str, n: int) -> str:
 
 
 def _yoy_ttm(metric_id: str, flow: str) -> str:
-    """YoY growth of the TTM flow (this trailing year vs the prior), in percent."""
+    """YoY growth of the TTM flow (this trailing year vs the prior), in percent.
+
+    Each trailing year is four reported, consecutive quarters of the flow
+    itself, and the prior one sits a year back. Counting rows let quarters that
+    carried other fields but not this one into the sum: Nebius, whose 2024
+    quarters held only net income, read 768% revenue growth.
+    """
+    contiguous = "dateDiff('day', min(period_end) OVER w4, period_end) <= 300"
     return (
         f"-- {metric_id}: YoY growth of TTM {flow}\n"
         f"SELECT symbol, period_end,\n"
-        f"    if(full AND prev > 0, (cur / prev - 1) * 100, NULL) AS {metric_id}\n"
+        f"    if(cur IS NOT NULL AND prev > 0 AND dateDiff('day', prev_end, period_end) BETWEEN 350 AND 380,\n"
+        f"       (cur / prev - 1) * 100, NULL) AS {metric_id}\n"
         f"FROM (\n"
-        f"    SELECT symbol, period_end, cur, full,\n"
-        f"        lagInFrame(cur, 4) OVER ({_ORD}) AS prev\n"
+        f"    SELECT symbol, period_end, cur,\n"
+        f"        lagInFrame(cur, 4) OVER ({_ORD}) AS prev,\n"
+        f"        lagInFrame(period_end, 4) OVER ({_ORD}) AS prev_end\n"
         f"    FROM (\n"
-        f"        SELECT symbol, period_end, {ttm(flow)} AS cur, ({ENOUGH}) AS full\n"
+        f"        SELECT symbol, period_end,\n"
+        f"            if(count({flow}) OVER w4 = 4 AND {contiguous}, sum({flow}) OVER w4, NULL) AS cur\n"
         f"        FROM financials_q WINDOW w4 AS ({W4})\n"
         f"    )\n"
         f") t\n"

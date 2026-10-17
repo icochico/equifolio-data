@@ -15,7 +15,8 @@ def test_yoy_ttm_lags_the_trailing_year() -> None:
     sql = E.render("revenue_growth_yoy")
     assert "sum(revenue) OVER w4" in sql       # TTM flow
     assert "lagInFrame(cur, 4)" in sql          # vs a year ago
-    assert "count(*) OVER w4 = 4" in sql        # full trailing year guard
+    assert "count(revenue) OVER w4 = 4" in sql  # four quarters of revenue itself
+    assert "BETWEEN 350 AND 380" in sql          # the prior year a year back
 
 
 def test_share_count_growth_is_yoy_point() -> None:

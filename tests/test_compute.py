@@ -537,3 +537,33 @@ def test_a_filer_whose_quarters_come_only_from_6k_releases_keeps_its_annual_snap
                          "WHERE symbol = 'FPI' ORDER BY filed DESC LIMIT 1", "CSV")).strip()
     sess.close()
     assert out.split(",") == ["9000", "100"], out
+
+
+def test_revenue_growth_needs_two_full_trailing_years_of_revenue():
+    """Quarters with other fields but no revenue counted toward the trailing
+    year: Nebius, with 2024 quarters carrying only net income from its 6-Ks,
+    read 768% revenue growth. Each trailing year needs four reported,
+    consecutive quarters of revenue itself, a year apart."""
+    from chdb import session as chs
+
+    sess = chs.Session()
+    for ddl in _DDL:
+        sess.query(ddl)
+    vals = []
+    qs = ["2024-09-30", "2024-12-31", "2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30"]
+    for i, q in enumerate(qs):
+        vals.append(f"('GAP','{q}','quarterly','net_income',10,'{q}','{q}','')")
+        if i >= 2:  # revenue only from 2025 Q1
+            vals.append(f"('GAP','{q}','quarterly','revenue',{100 * (i + 1)},'{q}','{q}','')")
+        vals.append(f"('FULL','{q}','quarterly','revenue',{100 + 10 * i},'{q}','{q}','')")
+    sess.query("INSERT INTO financials_std VALUES " + ",".join(vals))
+    compute.materialize(_Client(sess))
+
+    def g(sym):
+        return str(sess.query(f"SELECT round(value,2) FROM metric_values WHERE metric='revenue_growth_yoy' "
+                              f"AND symbol='{sym}' AND dt='2026-06-30'", "CSV")).strip()
+    gap, full = g("GAP"), g("FULL")
+    sess.close()
+    assert gap == "", f"a partial prior year gave {gap}%"
+    # (140+150+160+170) / (100+110+120+130) - 1 = 34.78%
+    assert full == "34.78", full
