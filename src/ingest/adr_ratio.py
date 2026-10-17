@@ -67,6 +67,10 @@ _UNITS = {
     "one hundred": 100, "a hundred": 100, "two hundred": 200, "one thousand": 1000,
     "a thousand": 1000,
 }
+#: "twenty-five Series A Shares" (Televisa's CPO).
+for _tens, _t in (("twenty", 20), ("thirty", 30), ("forty", 40), ("fifty", 50)):
+    for _one in ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine"):
+        _UNITS[f"{_tens}-{_one}"] = _t + _UNITS[_one]
 _FRACTIONS = {
     "one-half": 0.5, "one half": 0.5, "a half": 0.5, "one-third": 1 / 3,
     "one-quarter": 0.25, "one-fourth": 0.25, "one-fifth": 0.2, "one-tenth": 0.1,
@@ -84,7 +88,7 @@ _WORDS = sorted({*_UNITS, *_FRACTIONS}, key=len, reverse=True)
 _NUM = (r"(?P<num>\d[\d,]*(?:\.\d+)?|\d+\s*/\s*\d+|"
         + "|".join(re.escape(w) for w in _WORDS) + r")\b")
 
-_ANCHOR = (r"(?:American\s+Depositary\s+(?:Shares?|Receipts?)|ADSs?|ADRs?"
+_ANCHOR = (r"(?:(?:American|Global)\s+Depositary\s+(?:Shares?|Receipts?)|ADSs?|ADRs?|GDSs?"
            r"|depositary\s+shares?)")
 _VERB = r"(?:represent(?:s|ing|ed)?|evidenc(?:es|ing)|equal(?:s|ing)?(?:\s+to)?)"
 #: What sits between the count and "share(s)": "ordinary", "fully paid Class A",
@@ -99,15 +103,51 @@ _REVERSE = re.compile(
     rf"{_NUM}{_BETWEEN}\s+shares?\s+(?:per|for\s+each|for\s+every)\s+"
     r"(?:one\s+)?(?:ADS|ADR|American\s+Depositary\s+Share)\b",
     re.I)
+#: A depositary share over an intermediate instrument rather than shares:
+#: Coca-Cola FEMSA's ADS is "10 units", Televisa's GDS "five Ordinary
+#: Participation Certificates ... (“CPOs”)". The instrument's own definition
+#: ("Units, each consisting of 3 Series B shares and 5 Series L shares") is then
+#: looked up and its share counts summed; without one, nothing is read.
+_TO_UNIT = re.compile(
+    rf"{_ANCHOR}[^.;]{{0,80}}?\b{_VERB}\s+{_NUM}\s+(?P<unit>(?:[A-Z][\w-]*\s+){{0,3}}?"
+    r"(?:units?|CPOs?|Certificates?))\b(?:\s*\([^()]{0,80}\))?(?:\s*\(\W*(?P<alias>[A-Z]{2,6})s?\W*\))?",
+    re.I)
+_HOLDS = (r"(?:each\s+)?(?:consisting\s+of|comprised\s+of|composed\s+of|representing|represented\s+by"
+          r"|each\s+of\s+which\s+(?:is|was)\s+represented\s+by)")
+_SERIES_SHARES = re.compile(rf"{_NUM}(?:\s+[\w“”\"'’.-]+){{0,3}}?\s+shares?\b", re.I)
+
+
+def _unit_shares(text: str, unit: str, alias: str | None) -> float | None:
+    """Shares in one intermediate unit, from its definition in `text`."""
+    heads = [re.escape(unit.split()[-1].rstrip("sS"))]
+    if alias:
+        heads.append(re.escape(alias.rstrip("sS")))  # "CPOs" is defined as "CPO s, each ..."
+    pat = re.compile(rf"\b(?:{'|'.join(heads)})\s?s?\b,?\s*{_HOLDS}\s+", re.I)
+    for d in pat.finditer(text):
+        total, pos, n = 0.0, d.end(), 0
+        while (m := _SERIES_SHARES.match(text, pos)) and (v := _value(m.group("num"))):
+            total, n, pos = total + v, n + 1, m.end()
+            nxt = re.match(r"(?:,\s*(?:no|without)\s+par\s+value)?\s*(?:,\s*(?:and\s+)?|and\s+)", text[pos:], re.I)
+            if not nxt:
+                break
+            pos += nxt.end()
+        if n:
+            return total
+    return None
+
+
 #: Depositary instruments over debt are not the listed equity. Preferred shares
 #: stay in: Itaú's and Petrobras's listed ADSs are preferred-share ADSs.
 _EXCLUDE = re.compile(r"warrant|\bnotes?\b|debenture", re.I)
-_MENTIONS_DEPOSITARY = re.compile(r"\bADSs?\b|American\s+Depositary", re.I)
+#: "Global Depositary" only over shares or receipts: Credicorp's 20-F speaks
+#: of Peru's Global Depositary Notes, which are debt.
+_GLOBAL = r"Global\s+Depositary\s+(?:Shares?|Receipts?)"
+_MENTIONS_DEPOSITARY = re.compile(rf"\b[AG]DSs?\b|American\s+Depositary|{_GLOBAL}", re.I)
 #: Whether a filing speaks of a depositary programme at all. "ADS"
 #: counts only in capitals: the case-insensitive match above also hits "ads",
 #: and MercadoLibre, Wix, Fiverr and Taboola — advertising businesses listed
 #: directly — read as unparsed ADRs.
-_NAMES_DEPOSITARY = re.compile(r"(?i:American\s+Depositary)|\bADSs?\b")
+_NAMES_DEPOSITARY = re.compile(rf"(?i:American\s+Depositary|{_GLOBAL})|\b[AG]DSs?\b")
 #: A filing that says it has no depositary shares: Item 12.D answered "Not
 #: applicable" (Bitdeer), or a programme ended in favour of a direct listing
 #: (AstraZeneca, 2026).
@@ -199,6 +239,13 @@ def candidates(text: str) -> list[tuple[float, int, str]]:
                 if v is None or not 0.001 <= v <= _MAX_COVER_RATIO:
                     continue
                 out[start] = (v, start, m.group(0)[:240])
+        for m in _TO_UNIT.finditer(window):
+            start = lo + m.start()
+            if start in out or _EXCLUDE.search(m.group(0)):
+                continue
+            k, per = _value(m.group("num")), _unit_shares(text, m.group("unit"), m.group("alias"))
+            if k and per and 0.001 <= k * per <= _MAX_COVER_RATIO:
+                out[start] = (k * per, start, m.group(0)[:240])
     return sorted(out.values(), key=lambda c: c[1])
 
 

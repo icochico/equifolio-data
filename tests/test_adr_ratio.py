@@ -170,3 +170,45 @@ def test_a_ratio_that_held_before_a_change_is_not_the_current_one():
                       "ordinary shares (defined below) before the mandatory exchange of the ADSs for Class A "
                       "ordinary shares and removal of the ADS program effective July 11, 2025")
     assert r[:2] == (1.0, "direct")
+
+
+# Coca-Cola FEMSA: the ADS bundles units, and a unit bundles shares of two series.
+KOF_COVER = ("Securities registered or to be registered pursuant to Section 12(b) of the Act: "
+             "American Depositary Shares, each representing 10 units KOF New York Stock Exchange , Inc. "
+             "Units, each consisting of 3 Series B shares and 5 Series L shares, without par value - "
+             "New York Stock Exchange, Inc. (not for trading, for listing purposes only)")
+# Televisa: Global Depositary Shares over CPOs, a CPO over four series.
+TV_COVER = ("Section 12(b) of the Act: Global Depositary Shares (“GDSs”), each representing five Ordinary "
+            "Participation Certificates (Certificados de Participación Ordinarios) (“CPOs”)  TV  New York "
+            "Stock Exchange CPO s, each representing twenty-five Series “A” Shares, twenty-two Series “B” "
+            "Shares, thirty-five Series “D” Shares and thirty-five Series “L” Shares, without par value")
+
+
+def test_a_depositary_share_over_units_counts_the_shares_in_each_unit():
+    assert extract_ratio(KOF_COVER)[:2] == (80, "cover")
+
+
+def test_global_depositary_shares_over_cpos_count_every_series():
+    assert extract_ratio(TV_COVER)[:2] == (585, "cover")
+
+
+def test_global_depositary_shares_are_not_a_direct_listing():
+    # Televisa read as "direct" (ratio 1): a $770bn market cap for a $1.3bn company.
+    assert extract_ratio("holders of Global Depositary Shares, or GDSs, may vote") is None
+
+
+def test_a_unit_whose_contents_are_not_stated_is_silence():
+    assert extract_ratio("American Depositary Shares, each representing 10 units KOF New York") is None
+
+
+def test_global_depositary_notes_are_debt_not_a_depositary_programme():
+    # Credicorp lists its common shares directly; its 20-F mentions Peru's bonds.
+    assert extract_ratio("including Global Depositary Notes for the new 2039 sovereign bond")[:2] == (1.0, "direct")
+
+
+def test_par_value_qualifiers_do_not_end_a_units_share_list():
+    # BR Partners: 4 units x (1 common + 2 preferred).
+    text = ("Section 12(b) of the Act: Units, each composed of one common share, no par value, and two "
+            "preferred shares, no par value -- Nasdaq Stock Market LLC American Depositary Shares, each "
+            "representing four units (or a right to receive four units)")
+    assert extract_ratio(text)[:2] == (12, "cover")
