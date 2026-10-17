@@ -130,7 +130,7 @@ def parse_tables(html_text: str) -> list[list[list[str]]]:
     return p.tables
 
 
-_NUM = re.compile(r"^\(?-?\$?\s*\(?([\d,]+(?:\.\d+)?)\)?%?$")
+_NUM = re.compile(r"^\(?-?\$?\s*\(?(\d[\d,]*(?:\.\d+)?)\)?%?$")
 
 
 def parse_number(cell: str) -> float | None:

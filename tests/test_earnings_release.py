@@ -33,6 +33,13 @@ def test_numbers_parse_with_signs_and_dashes():
     assert parse_number("21 %") is None
 
 
+def test_a_cell_of_bare_commas_is_not_a_number():
+    # Barclays' 6-K tables carry separator cells holding only ","; one
+    # aborted the whole company.
+    assert parse_number(",") is None
+    assert parse_number("(,)") is None
+
+
 def test_filed_fourth_quarter_is_extracted_when_both_gates_pass():
     """ServiceNow's release: 'Total revenues of $3,568 million in Q4 2025'."""
     got = reconcile(candidates(parse_tables(RELEASE), "revenue"), _gap())
