@@ -69,3 +69,13 @@ def test_only_metrics_that_get_ttm_rows_are_preferred_so():
     ttm = queries.ttm_metrics()
     assert "free_cash_flow" in ttm and "fcf_margin" in ttm and "gross_margin" in ttm
     assert "pe_ratio" not in ttm and "roe" not in ttm
+
+
+def test_a_years_old_filed_year_is_no_latest_value(s):
+    # Without a trailing-year row (a gap in the quarters, or before the first
+    # compute), CRDO read its 2023 fiscal year as its free cash flow.
+    s.query("INSERT INTO metric_values (symbol, metric, dt, period_type, value) VALUES "
+            "('OLD','free_cash_flow','2023-04-29','annual',-46.3),"
+            "('OLD','free_cash_flow','2026-08-01','quarterly',82.9)")
+    rows = {(r["symbol"], r["metric"]): r["v"] for r in _run(s, *queries.compare(["OLD"], ["free_cash_flow"]))}
+    assert ("OLD", "free_cash_flow") not in rows

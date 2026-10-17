@@ -38,8 +38,14 @@ def _latest_grid() -> str:
     its filed year), never its single quarter. CRDO's free cash flow read its
     latest quarter, $82.9M, against a filed trailing year of $438.6M."""
     names = ", ".join(f"'{m}'" for m in ttm_metrics())
-    return f"(period_type != 'quarterly' OR metric NOT IN ({names}))"
+    # A filed year stands in for the trailing year only while it is recent:
+    # without a TTM row CRDO's free cash flow read its 2023 fiscal year.
+    return (f"(metric NOT IN ({names}) OR period_type = 'ttm' "
+            f"OR (period_type = 'annual' AND dt >= today() - {ANNUAL_MAX_AGE_DAYS}))")
 
+
+#: How old a filed year may be and still stand in for a TTM metric's latest value.
+ANNUAL_MAX_AGE_DAYS = 550
 
 #: The order "latest" means: the newest date, and at one date the trailing
 #: year before the filed year (a year end carries both).
