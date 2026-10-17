@@ -308,7 +308,8 @@ def _fit_model(name: str, rating: dict, fit_part: pl.DataFrame, val_part: pl.Dat
 
 
 def fit(out: str):
-    spec = M.load_spec()
+    # RATINGS_FIT_SPEC fits a candidate spec without touching the shipped one.
+    spec = M.load_spec(os.environ.get("RATINGS_FIT_SPEC") or None)
     panel = pl.read_parquet(os.path.join(out, "panel.parquet"))
     report, fitted, oos_all = {}, copy.deepcopy(spec), []
     for name, rating in spec["ratings"].items():
