@@ -145,7 +145,7 @@ def _column_headers(t: list[list[str]]) -> list[str]:
     width = max(len(r) for r in t[:_HEADER_ROWS])
     heads = [" ".join(r[j] for r in t[:_HEADER_ROWS] if j < len(r) and not _matches_any(r[0])).strip()
              for j in range(width)]
-    for j in range(1, width):
+    for j in range(2, width):  # never from column 0, the row labels
         if not heads[j]:
             heads[j] = heads[j - 1]
     return heads
@@ -165,25 +165,39 @@ def quarter_candidates(tables, period_end: date, fld: str, fye: date | None = No
     fq, fy = fiscal_quarter(period_end, fye) if fye else (None, None)
     out: set[float] = set()
     for t in tables:
+        if not _income_statement(t):
+            continue
         heads = _column_headers(t)
         named_cols = [j for j, h in enumerate(heads) if j > 0 and names_period(h, period_end, fq, fy)]
-        periodic = sum(1 for j, h in enumerate(heads) if j > 0 and re.search(r"\b(q[1-4]|fy|20\d\d)\b", h, re.I))
-        aligned = periodic >= 2
-        if aligned and not named_cols:
+        # Only columns whose own header names the quarter (or its year to
+        # date) are read: a table that does not head its columns with periods
+        # gives nothing. Reading whole rows let other years' and full-year
+        # columns in, and with the quarter's own figure absent a wrong
+        # combination could be the only one that summed.
+        if not named_cols:
             continue
-        if not aligned and not names_period(" ".join(" ".join(r) for r in t[:_HEADER_ROWS]), period_end, fq, fy):
-            continue
+        aligned = True
         for row in t:
             if not _matches(fld, _label(row)):
                 continue
             cells = [row[j] for j in named_cols if j < len(row)] if aligned else row[1:]
+            # The first matching row only: the consolidated total comes first,
+            # and a "Revenue" line in a segment block below it is not the total.
             for c in cells:
                 v = number(c)
                 if v is None:
                     continue
                 for s in (1.0,) if per_share else SCALES:
                     out.add(round(v * s, 4))
+            break
     return out
+
+
+def _income_statement(t: list[list[str]]) -> bool:
+    """A table holding both a revenue and a net income row. A segment
+    breakdown, whose rows may also be labelled "Revenue", holds no net income."""
+    labels = [_label(r) for r in t]
+    return any(_matches("revenue", lb) for lb in labels) and any(_matches("net_income", lb) for lb in labels)
 
 
 #: A reading below this share of the figure it must sum to is no part of it
@@ -200,8 +214,19 @@ def _pair(a: set[float], b: set[float], target: float, rel_tol: float) -> tuple[
     def part(v: float) -> bool:
         return abs(v) >= MIN_PART * abs(target) and abs(v - target) > tol
 
-    hits = {(x, y) for x in a for y in b if part(x) and part(y) and abs(x + y - target) <= tol}
-    return next(iter(hits)) if len(hits) == 1 else None
+    hits = [(x, y) for x in a for y in b if part(x) and part(y) and abs(x + y - target) <= tol]
+    hits = _distinct(hits, tol)
+    return hits[0] if len(hits) == 1 else None
+
+
+def _distinct(hits: list[tuple], tol: float) -> list[tuple]:
+    """Answers within tolerance of one another are one answer: the same figure
+    printed in millions and in thousands is not two."""
+    out: list[tuple] = []
+    for h in hits:
+        if not any(all(abs(a - b) <= tol for a, b in zip(h, o)) for o in out):
+            out.append(h)
+    return out
 
 
 def chain_year(cands: dict[date, set[float]], annual: float, rel_tol: float = 0.0015) -> dict[date, float] | None:
@@ -252,9 +277,8 @@ def sum_year(cands: dict[date, set[float]], annual: float, rel_tol: float = 0.00
                     for a, b in pairs:
                         if all(abs(v) >= MIN_PART * abs(annual) for v in (a, b, c, d)):
                             found.add((a, b, c, d))
-                            if len(found) > 1:
-                                return None
-    return dict(zip((q1, q2, q3, q4), next(iter(found)))) if len(found) == 1 else None
+    found = _distinct(sorted(found), tol)
+    return dict(zip((q1, q2, q3, q4), found[0])) if len(found) == 1 else None
 
 
 def prove_year(cands: dict[date, set[float]], annual: float) -> dict[date, float] | None:
@@ -300,7 +324,8 @@ def current_quarter(tables_list, period_end: date, fld: str, year_ago: float, yt
                     for c in others:
                         if any(y != c and abs(ytd_before + c - y) <= max(rel_tol * abs(y), 2 * s) for y in others):
                             picks.add(round(c, 4))
-    return next(iter(picks)) if len(picks) == 1 else None
+    picks_ = _distinct([(p,) for p in sorted(picks)], max(rel_tol * abs(year_ago), 1e-6))
+    return picks_[0][0] if len(picks_) == 1 else None
 
 
 def _aligned(heads: list[str]) -> bool:
@@ -336,7 +361,9 @@ def aligned_quarter(tables_list, period_end: date, fld: str, fye: date, proven: 
                     vals = {round(number(row[j]) * s, 4) for j in target if j < len(row) and number(row[j]) is not None}
                     if len(vals) == 1:
                         picks |= vals
-    return next(iter(picks)) if len(picks) == 1 else None
+    tol = max((rel_tol * abs(v) for v in proven.values()), default=1e-6)
+    picks_ = _distinct([(p,) for p in sorted(picks)], tol)
+    return picks_[0][0] if len(picks_) == 1 else None
 
 
 def quarter_ends(fiscal_year_end: date, n: int = 4) -> list[date]:

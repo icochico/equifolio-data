@@ -14,7 +14,10 @@ from src.ingest import sixk_results as S
 def _release(q_label: str, rows: dict[str, tuple[float, float]], unit: str = "(In millions of U.S. dollars)") -> str:
     """A minimal results exhibit: a header naming the quarter, the year-ago
     column beside it, and one row per line item."""
-    body = "".join(f"<tr><td>{k}</td><td>{a:,.1f}</td><td>{b:,.1f}</td></tr>" for k, (a, b) in rows.items())
+    # An income statement has both a revenue and a net income row; fillers go
+    # after the rows under test, which stay the first match.
+    rows = {**rows, "Revenue ": (1.0, 1.0), "Net income ": (2.0, 2.0)}
+    body = "".join(f"<tr><td>{k.strip()}</td><td>{a:,.1f}</td><td>{b:,.1f}</td></tr>" for k, (a, b) in rows.items())
     return (f"<html><body><p>{unit}</p><table><tr><td></td><td>Three months ended {q_label}</td></tr>"
             f"<tr><td></td><td>2026</td><td>2025</td></tr>{body}</table>"
             "<table><tr><td>Total assets</td><td>100</td></tr></table></body></html>")
@@ -131,6 +134,7 @@ def test_ifrs_and_loss_wordings_are_read(label, fld):
 
 
 def _rows_release(header: str, rows: dict[str, list[float]]) -> list:
+    rows = {**rows, "Net income": [2.0] * len(next(iter(rows.values())))}
     body = "".join(f"<tr><td>{k}</td>" + "".join(f"<td>{v:,.1f}</td>" for v in vs) + "</tr>" for k, vs in rows.items())
     return S.tables_of(f"<table><tr><td></td><td>{header}</td></tr>{body}</table>")
 
@@ -163,7 +167,8 @@ def _asml_table():
     # ASML's layout: one table across periods, a spacer cell after each figure.
     return [["(Figures in millions of euros)", "Q3 2025", "", "Q4 2025", "", "FY 2024", "", "FY 2025", ""],
             ["Total net sales", "7,516", "", "9,718", "", "28,263", "", "32,667", ""],
-            ["Gross profit", "3,880", "", "5,068", "", "14,492", "", "17,258", ""]]
+            ["Gross profit", "3,880", "", "5,068", "", "14,492", "", "17,258", ""],
+            ["Net income", "2,125", "", "2,840", "", "7,572", "", "9,600", ""]]
 
 
 def test_a_multi_period_table_gives_each_quarter_its_own_column():
@@ -197,7 +202,8 @@ def test_a_spanning_header_reaches_every_column_under_it():
     html = ("<table><tr><td></td><td colspan=2>Three months ended March 31,</td>"
             "<td colspan=2>Six months ended March 31,</td></tr>"
             "<tr><td></td><td>2026</td><td>2025</td><td>2026</td><td>2025</td></tr>"
-            "<tr><td>Revenue</td><td>399.0</td><td>50.9</td><td>700.0</td><td>90.0</td></tr></table>")
+            "<tr><td>Revenue</td><td>399.0</td><td>50.9</td><td>700.0</td><td>90.0</td></tr>"
+            "<tr><td>Net income</td><td>1</td><td>1</td><td>1</td><td>1</td></tr></table>")
     c = S.quarter_candidates(S.tables_of(html), date(2025, 3, 31), "revenue")
     assert 50.9 in c and 90.0 in c and 399.0 not in c
 
@@ -206,14 +212,14 @@ def test_an_aligned_quarter_is_read_beside_any_proven_column():
     # ASML Q1 2026: "Q4 2025 | Q1 2026"; Q4 2025 (9,718) is proven, which
     # proves the row and the scale; Q1 2026 is its own column.
     t = [["(Figures in millions of euros)", "Q4 2025", "", "Q1 2026", ""],
-         ["Total net sales", "9,718", "", "7,742", ""]]
+         ["Total net sales", "9,718", "", "7,742", ""], ["Net income", "2,840", "", "2,757", ""]]
     proven = {date(2025, 12, 31): 9718 * M}
     assert S.aligned_quarter([[t]], date(2026, 3, 31), "revenue", date(2025, 12, 31), proven) == 7742 * M
 
 
 def test_an_aligned_quarter_with_no_proven_column_is_refused():
     t = [["(Figures in millions of euros)", "Q4 2025", "", "Q1 2026", ""],
-         ["Total net sales", "9,718", "", "7,742", ""]]
+         ["Total net sales", "9,718", "", "7,742", ""], ["Net income", "2,840", "", "2,757", ""]]
     proven = {date(2025, 12, 31): 9000 * M}
     assert S.aligned_quarter([[t]], date(2026, 3, 31), "revenue", date(2025, 12, 31), proven) is None
 
@@ -257,3 +263,37 @@ def test_a_company_is_read_again_only_after_a_new_6k():
 def test_the_job_is_scheduled_daily_after_the_8k_feed():
     from src import scheduler
     assert scheduler.JOBS["ingest:sixk-results"].hour == 4
+
+
+def test_segment_rows_never_become_candidates():
+    # A segment table (no net income row) and a segment line below the
+    # consolidated total, both labelled "Revenue": only the total is read.
+    html = ("<table><tr><td></td><td>Three months ended June 30, 2026</td></tr>"
+            "<tr><td>Revenue</td><td>582.3</td></tr><tr><td>Net loss</td><td>(10.0)</td></tr>"
+            "<tr><td>Revenue</td><td>349.4</td></tr></table>"
+            "<table><tr><td>Segment</td><td>Three months ended June 30, 2026</td></tr>"
+            "<tr><td>Revenue</td><td>232.9</td></tr></table>")
+    c = S.quarter_candidates(S.tables_of(html), date(2026, 6, 30), "revenue")
+    assert {round(x / 1e6, 1) for x in c if x > 1e6} == {582.3}
+
+
+def test_only_columns_that_name_the_quarter_are_read():
+    # A two-year table whose header names the quarter only once at the top:
+    # no column of its own names it, so nothing is read rather than every cell.
+    html = ("<table><tr><td>For the year ended December 31, 2025</td><td>2025</td><td>2024</td></tr>"
+            "<tr><td>Revenue</td><td>529.8</td><td>91.5</td></tr><tr><td>Net income</td><td>82.5</td><td>(641.4)</td></tr></table>")
+    assert S.quarter_candidates(S.tables_of(html), date(2025, 12, 31), "revenue") == set()
+
+
+def test_one_figure_printed_twice_is_one_answer():
+    # The release in millions, the statements in thousands: 105.1M and
+    # 105,100K are the same Q2, not two answers.
+    c = _nebius_2025()
+    c[Q2] |= {105.1004 * M}
+    assert S.chain_year(c, 529.8 * M)[Q2] == pytest.approx(105.1 * M, rel=1e-5)
+
+
+def test_a_table_with_no_period_headed_columns_gives_nothing():
+    html = ("<table><tr><td>Three months ended June 30, 2026 and 2025</td></tr>"
+            "<tr><td>Revenue</td><td>582.3</td><td>105.1</td></tr><tr><td>Net loss</td><td>1</td><td>1</td></tr></table>")
+    assert S.quarter_candidates(S.tables_of(html), date(2026, 6, 30), "revenue") == set()
