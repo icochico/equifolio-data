@@ -35,7 +35,8 @@ def _iso(ymd: str) -> str:
 _OWNERSHIP = {
     "insider_transactions": ({"4", "4/A"}, False),
     "institutional_holdings": ({"13F-HR", "13F-HR/A"}, True),
-    "activist_positions": ({"SC 13D", "SC 13D/A", "SC 13G", "SC 13G/A"}, True),
+    "activist_positions": ({"SC 13D", "SC 13D/A", "SC 13G", "SC 13G/A", "SCHEDULE 13D",
+                            "SCHEDULE 13D/A", "SCHEDULE 13G", "SCHEDULE 13G/A"}, True),
 }
 
 

@@ -114,3 +114,9 @@ def test_paging_stops_at_a_short_page_and_at_the_cap():
         return [{"accession": f"C{start + i}", "form": "4"} for i in range(count)]
 
     assert len(realtime.fetch_since_seen("4", set(), count=10, max_pages=3, fetch=endless)) == 30
+
+
+def test_schedule_13_forms_route_as_the_old_names_did():
+    from src.ingest import realtime
+    got = realtime.route([{"form": "SCHEDULE 13G/A"}, {"form": "SCHEDULE 13D"}, {"form": "SC 13G"}])
+    assert len(got["activist_positions"]) == 3

@@ -134,7 +134,8 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
     from src.load import clickhouse, compute
 
     forms = [f.strip() for f in os.environ.get(
-        "REALTIME_FORMS", "10-Q,10-K,4,13F-HR,SC 13D").split(",") if f.strip()]
+        "REALTIME_FORMS", "10-Q,10-K,4,13F-HR,SC 13D,SCHEDULE 13D,SCHEDULE 13G").split(",")
+        if f.strip()]
     count = int(os.environ.get("REALTIME_COUNT", "100"))
 
     seen = pg.seen_accessions(pg_conn)

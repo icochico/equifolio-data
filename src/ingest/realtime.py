@@ -118,6 +118,7 @@ def route(filings: list[dict]) -> dict[str, list[dict]]:
             buckets["insider_transactions"].append(f)
         elif form.startswith("13F-HR"):
             buckets["institutional_holdings"].append(f)
-        elif form.startswith("SC 13"):
+        # EDGAR has named them SCHEDULE 13D / 13G since December 2024.
+        elif form.startswith(("SC 13", "SCHEDULE 13")):
             buckets["activist_positions"].append(f)
     return buckets
