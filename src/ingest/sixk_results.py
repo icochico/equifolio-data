@@ -593,9 +593,12 @@ def ingest(ch, fx, symbol: str, cik: int, data_dir: str, as_of: str) -> int:  # 
     proven, ccy, source = company(ch, fx, symbol, cik, data_dir=data_dir)
     if not proven:
         return 0
+    # Every quarter already on file, from XBRL or an earlier run: financials_std
+    # is a plain MergeTree, so writing a proven quarter again each time the
+    # company files a 6-K would pile up copies.
     already = {(pe, f) for f, pe in ch.query(
         "SELECT field, period_end FROM financials_std WHERE symbol = {s:String} AND period_type = 'quarterly' "
-        "AND NOT startsWith(tag, '6-K:') GROUP BY field, period_end", parameters={"s": symbol}).result_rows}
+        "GROUP BY field, period_end", parameters={"s": symbol}).result_rows}
     fyes = [pe for (pe,) in ch.query(
         "SELECT max(period_end) FROM financials_std WHERE symbol = {s:String} AND period_type = 'annual'",
         parameters={"s": symbol}).result_rows if pe]
