@@ -669,8 +669,14 @@ def peers(symbol: str, limit: int = Query(10, le=50),
                     for r in _rows(client, *queries.business_peers(sym))]
     except Exception:  # noqa: BLE001 - before the first build the table is absent
         biz_rows = []
+    try:
+        named_rows = [dict(zip((*cols, "named", "mentions"), r))
+                      for r in _rows(client, *queries.named_competitors(sym))]
+    except Exception:  # noqa: BLE001 - before the first build the table is absent
+        named_rows = []
     own_cap = _own_cap(client, sym)
-    merged = merge_peers(own_sic, sic_rows, biz_rows, limit, own_cap=own_cap)
+    merged = merge_peers(own_sic, sic_rows, biz_rows, limit, own_cap=own_cap,
+                         named_rows=named_rows)
     return {
         "symbol": sym,
         "sic": own_sic,

@@ -764,6 +764,9 @@ def build(out_dir: str):
         wk_sorted = wk.sort_values(["symbol", "wk"])
         wk_by = {s: (g.wk.values, g.px.values) for s, g in wk_sorted.groupby("symbol")}
     guid = load_guidance(ch) if FV_FORWARD == "forecast" else None
+    if FV_BT_PEERS == "named":
+        NAMED.update(load_named(ch))
+        print(f"named competitors for {len(NAMED):,} companies", file=sys.stderr)
     from src.transform import revenue_forecast as RF
     with open(os.path.join(out_dir, "inputs.jsonl"), "w") as fh, \
          open(os.path.join(out_dir, "universe.jsonl"), "w") as uh:
@@ -843,7 +846,44 @@ def _factor_near(factors: dict, when, sym: str):
     return factors[best].get(sym)
 
 
+#: FV_BT_PEERS=named puts the competitors each company's 10-K names first, as
+#: /v1/peers does (src/transform/named_competitors.py), within SIZE_RATIO of
+#: its size; the SIC ranking fills the rest. The lists are read from the
+#: newest 10-Ks, so earlier dates see a later list: rivals change slowly, but
+#: it is a lookahead, and a gain has to clear it.
+FV_BT_PEERS = os.environ.get("FV_BT_PEERS", "sic")
+NAMED: dict[str, list[str]] = {}
+
+
+def load_named(ch) -> dict[str, list[str]]:  # pragma: no cover - db
+    """{symbol: [named competitor symbols, most named first]}, one ticker per issuer."""
+    tick = dict(ch.query(
+        "SELECT cik, argMax(symbol, mcap) FROM (SELECT p.cik AS cik, p.symbol AS symbol, "
+        "argMax(m.value, m.dt) AS mcap FROM company_profiles AS p FINAL INNER JOIN metric_values AS m "
+        "ON m.symbol = p.symbol AND m.metric = 'market_cap' WHERE p.cik > 0 "
+        "GROUP BY p.cik, p.symbol) GROUP BY cik").result_rows)
+    out: dict[str, list[str]] = defaultdict(list)
+    for cik, other, _ in ch.query(
+            "SELECT cik, competitor_cik, mentions FROM named_competitors FINAL "
+            "WHERE computed_at = (SELECT max(computed_at) FROM named_competitors) "
+            "ORDER BY cik, mentions DESC").result_rows:
+        if cik in tick and other in tick:
+            out[tick[cik]].append(tick[other])
+    return dict(out)
+
+
 def peers_for(s, r, rows, by_sic, sic):
+    if FV_BT_PEERS == "named" and NAMED.get(s):
+        from src.transform.business_peers import SIZE_RATIO
+        named = [p for p in NAMED[s] if p in rows and rows[p]["mcap"] > 0
+                 and max(rows[p]["mcap"], r["mcap"]) / min(rows[p]["mcap"], r["mcap"]) <= SIZE_RATIO]
+        if named:
+            rest = [p for p in _sic_peers(s, r, rows, by_sic, sic) if p not in named]
+            return (named + rest)[:N_PEERS]
+    return _sic_peers(s, r, rows, by_sic, sic)
+
+
+def _sic_peers(s, r, rows, by_sic, sic):
     code = sic[s]
     for width in (4, 3, 2):
         pool = [p for c, ss in by_sic.items() if c[:width] == code[:width] for p in ss if p != s]

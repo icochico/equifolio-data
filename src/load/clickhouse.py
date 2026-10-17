@@ -58,6 +58,7 @@ DATASET_TABLE = {
     "earnings_releases": "earnings_releases",
     "earnings_projections": "earnings_projections",
     "business_peers": "business_peers",
+    "named_competitors": "named_competitors",
     "short_interest": "short_interest",
     "price_marks": "price_marks",
     "etf_holdings": "etf_holdings",

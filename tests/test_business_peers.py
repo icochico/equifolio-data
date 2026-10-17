@@ -96,3 +96,19 @@ def test_a_confirmed_code_puts_described_companies_first():
     got = [r["symbol"] for r in merge_peers("3690", sic_rows, biz, 10, own_cap=1.4e9)]
     assert got[:4] == ["EOSE", "CWEN", "SPB", "ENR"]
     assert got.index("GLD") > got.index("ENR")  # a commodity trust is never promoted
+
+
+def test_competitors_the_filing_names_lead_whatever_their_code():
+    """Viavi files under 3674, so its code ranked semiconductor makers by size;
+    its 10-K names Keysight and NetScout. A named giant far off its size
+    (SIZE_RATIO) is no comparable."""
+    from src.transform.business_peers import merge_peers
+
+    sic = [{"symbol": s, "cik": i, "sic": "3674", "market_cap": 8e9} for i, s in
+           enumerate(["QRVO", "SWKS", "SLAB", "RMBS", "CRUS", "SMTC"], start=10)]
+    named = [{"symbol": "KEYS", "cik": 1, "sic": "3823", "market_cap": 30e9, "named": 1},
+             {"symbol": "NTCT", "cik": 2, "sic": "7373", "market_cap": 1.8e9, "named": 1},
+             {"symbol": "HUGE", "cik": 3, "sic": "3823", "market_cap": 900e9, "named": 1}]
+    got = merge_peers("3674", sic, [], 5, own_cap=8e9, named_rows=named)
+    assert [r["symbol"] for r in got] == ["KEYS", "NTCT", "QRVO", "SWKS", "SLAB"]
+    assert [r["basis"] for r in got[:2]] == ["named", "named"]

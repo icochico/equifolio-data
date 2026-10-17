@@ -192,12 +192,22 @@ def code_disagrees(own_sic: str, own_cap: float | None, biz_rows: list[dict]) ->
 
 
 def merge_peers(own_sic: str, sic_rows: list[dict], biz_rows: list[dict],
-                limit: int, own_cap: float | None = None) -> list[dict]:
+                limit: int, own_cap: float | None = None,
+                named_rows: list[dict] | None = None) -> list[dict]:
     """One peer list from the SIC ranking and the business-description matches.
 
     `sic_rows` come ranked by the SIC query (industry, then sector filler);
-    `biz_rows` carry `similarity`, ranked highest first. Each row gets a
-    `basis`: "business", "industry" or "sector".
+    `biz_rows` carry `similarity`, ranked highest first; `named_rows` are the
+    competitors the company's 10-K names (`named` 1) and those naming it (0),
+    ranked. Each row gets a `basis`: "named", "business", "industry" or
+    "sector".
+
+    A competitor the filing names leads, whatever its code: management's own
+    list under oath is the closest thing to a comparable set the filings
+    hold. Viavi's (Keysight, NetScout, Coherent) replaced ten semiconductor
+    makers its legacy 3674 code ranked by size. Only of comparable size
+    (SIZE_RATIO): a $1bn biotech "competes" with Pfizer, which does not price
+    like it.
 
     When the filer's code misdescribes its business (`code_disagrees`), the
     description leads. Otherwise the code is trusted: same-industry companies
@@ -205,6 +215,12 @@ def merge_peers(own_sic: str, sic_rows: list[dict], biz_rows: list[dict],
     used to match on size across a whole sector.
     """
     own3 = own_sic[:3]
+
+    def near(r: dict) -> bool:
+        cap = r.get("market_cap") or 0
+        return bool(own_cap and cap) and max(cap, own_cap) / min(cap, own_cap) <= SIZE_RATIO
+
+    named = [dict(r, basis="named") for r in (named_rows or []) if near(r)]
     mismatch = code_disagrees(own_sic, own_cap, biz_rows)
     biz = [dict(b, basis="business") for b in biz_rows
            if b["similarity"] >= (LISTED if mismatch else STRONG)]
@@ -221,7 +237,7 @@ def merge_peers(own_sic: str, sic_rows: list[dict], biz_rows: list[dict],
     # The sector filler only tops up a thin list. With five real peers a
     # shorter list beats a padded one: Rocket Lab's tenth slot went to
     # BeiGene, a biotech that shares its broad "Manufacturing" sector.
-    if len({r.get("cik") or r["symbol"] for r in biz + industry}) >= MIN_REAL_PEERS:
+    if len({r.get("cik") or r["symbol"] for r in named + biz + industry}) >= MIN_REAL_PEERS:
         sector = []
     if mismatch:
         order = biz + industry + sector
@@ -254,7 +270,7 @@ def merge_peers(own_sic: str, sic_rows: list[dict], biz_rows: list[dict],
                     and (b.get("sic") or "") not in CATCH_ALL | {"6221"}]
         order = both + decisive + rest + biz + sector
     out, seen = [], set()
-    for r in order:
+    for r in named + order:
         key = r.get("cik") or r["symbol"]
         if key in seen:
             continue

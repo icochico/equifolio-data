@@ -712,6 +712,13 @@ def _business_peers(ch_client, as_of: str) -> int:
     return business_peers.build(ch_client, as_of)
 
 
+def _named_competitors(ch_client, as_of: str) -> int:
+    """The competitors each company names in its newest 10-K."""
+    from src.transform import named_competitors
+
+    return named_competitors.build(ch_client, as_of)
+
+
 def _ingest_narrative(as_of: str, data_dir: str | None = None) -> int:
     """Business description and headcount from each company's latest 10-K.
 
@@ -1059,6 +1066,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
     if ch_client is not None:
         runners["ingest:options-sentiment"] = lambda: _ingest_options_sentiment(as_of())
         runners["derive:business-peers"] = lambda: _business_peers(ch_client, as_of())
+        runners["derive:named-competitors"] = lambda: _named_competitors(ch_client, as_of())
         runners["repair:13f-units"] = lambda: _repair_13f_units(ch_client)
         runners["ingest:deals"] = lambda: _deals(ch_client, as_of())
         runners["classify:8k"] = lambda: _classify_eightk(ch_client, as_of())

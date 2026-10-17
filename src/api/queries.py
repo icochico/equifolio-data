@@ -1539,6 +1539,37 @@ def business_peers(symbol: str, limit: int = 30) -> tuple[str, dict]:
     return sql, {"symbol": symbol.upper(), "lim": limit, "floor": float(BUSINESS_MIN_CAP)}
 
 
+def named_competitors(symbol: str, limit: int = 30) -> tuple[str, dict]:
+    """The listed companies this one names as competitors in its newest 10-K
+    (`named` = 1), then those whose 10-K names it (0), one ticker per issuer
+    (the largest), most often named first."""
+    sql = (
+        "WITH me AS (SELECT cik FROM company_profiles WHERE symbol = {symbol:String} LIMIT 1), "
+        "caps AS (SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
+        "         WHERE metric = 'market_cap' GROUP BY symbol), "
+        # The newest build only, as for business_peers: a competitor dropped
+        # from this year's 10-K keeps its row from an earlier build.
+        "latest AS (SELECT max(computed_at) FROM named_competitors), "
+        "n AS (SELECT competitor_cik AS other, 1 AS named, mentions FROM named_competitors FINAL "
+        "      WHERE cik = (SELECT cik FROM me) AND computed_at = (SELECT * FROM latest) "
+        "      UNION ALL "
+        "      SELECT cik AS other, 0 AS named, mentions FROM named_competitors FINAL "
+        "      WHERE competitor_cik = (SELECT cik FROM me) AND computed_at = (SELECT * FROM latest)), "
+        "nn AS (SELECT other, max(named) AS named, sum(mentions) AS mentions FROM n GROUP BY other) "
+        "SELECT symbol, name, sic, industry, sector, mcap, cik, named, mentions FROM ("
+        "  SELECT p.symbol AS symbol, p.name AS name, p.sic AS sic, p.industry AS industry, "
+        "         p.sector AS sector, c.mcap AS mcap, p.cik AS cik, nn.named AS named, "
+        "         nn.mentions AS mentions, "
+        "         row_number() OVER (PARTITION BY p.cik ORDER BY c.mcap DESC, "
+        "                            length(p.symbol) ASC) AS rn "
+        "  FROM nn INNER JOIN company_profiles AS p ON p.cik = nn.other "
+        "  INNER JOIN caps AS c ON c.symbol = p.symbol "
+        "  WHERE c.mcap >= {floor:Float64} AND p.cik != (SELECT cik FROM me)"
+        ") WHERE rn = 1 ORDER BY named DESC, mentions DESC, mcap DESC LIMIT {lim:UInt32}"
+    )
+    return sql, {"symbol": symbol.upper(), "lim": limit, "floor": float(BUSINESS_MIN_CAP)}
+
+
 def public_closes(symbol: str, interval: str = "day",
                   since: str | None = None) -> tuple[str, dict]:
     """Closing prices from the SEC's fails-to-deliver files, dated by trading day.
