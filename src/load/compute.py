@@ -256,6 +256,34 @@ def _prices_sql(symbols=None, years: int | None = None, frequency: str | None = 
     return f"SELECT {cols} FROM eod_bars{outer_where}"
 
 
+#: Fact statements summed over a trailing year; every other fact (balance
+#: sheet, cover page) is an instant, read at the quarter end.
+_FLOW_STATEMENTS = ("income", "cashflow")
+
+
+def _facts_ttm_sql(reg: R.Registry) -> str:
+    """facts_wide's quarterly rows with every flow fact replaced by its trailing
+    twelve months: four quarters that all report it, consecutive (the oldest at
+    most ~three quarters back), else NULL. The rule `_quarterly_snapshot_sql`
+    applies to the valuation inputs."""
+    contiguous = "dateDiff('day', min(period_end) OVER w4, period_end) <= 300"
+    cols = []
+    for f in reg.facts:
+        if reg.facts[f].raw.get("statement") in _FLOW_STATEMENTS:
+            cols.append(f"    if(count({f}) OVER w4 = 4 AND {contiguous}, sum({f}) OVER w4, NULL) AS {f}")
+        else:
+            cols.append(f"    {f}")
+    return ("SELECT symbol, period_end, 'ttm' AS period_type,\n" + ",\n".join(cols) + "\n"
+            "FROM financials_q\n"
+            "WINDOW w4 AS (PARTITION BY symbol ORDER BY period_end ROWS BETWEEN 3 PRECEDING AND CURRENT ROW)")
+
+
+def _is_ttm(reg: R.Registry, mid: str) -> bool:
+    """The registry declares a trailing-twelve-month form of the metric."""
+    m = reg.metrics[mid].raw
+    return bool(m.get("ttm_default")) or "ttm" in (m.get("period_types") or [])
+
+
 def build_views(client, reg: R.Registry, symbols=None) -> None:
     """Base relations, optionally scoped to a symbol batch (bounded-memory compute)."""
     client.command(f"CREATE OR REPLACE VIEW facts_wide AS {_facts_wide_sql(reg, symbols)}")
@@ -263,6 +291,7 @@ def build_views(client, reg: R.Registry, symbols=None) -> None:
                    "SELECT * FROM facts_wide WHERE period_type = 'quarterly'")
     client.command("CREATE OR REPLACE VIEW financials_a AS "
                    "SELECT * FROM facts_wide WHERE period_type = 'annual'")
+    client.command(f"CREATE OR REPLACE VIEW facts_ttm AS {_facts_ttm_sql(reg)}")
     client.command(f"CREATE OR REPLACE VIEW prices AS {_prices_sql(symbols)}")
 
 
@@ -550,8 +579,14 @@ def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str,
             date = "period_end"
             ptype = "'annual'" if "financials_a" in sql else "'quarterly'"
     elif producer == "auto":
-        sql = (f"SELECT symbol, period_end, period_type, "
-               f"round({C.inline(mid, reg)}, 4) AS {mid} FROM facts_wide AS f")
+        expr = f"round({C.inline(mid, reg)}, 4) AS {mid}"
+        sql = f"SELECT symbol, period_end, period_type, {expr} FROM facts_wide AS f"
+        if _is_ttm(reg, mid):
+            # Declared TTM: each quarter end also carries the trailing year,
+            # as its own `ttm` row. Evaluated each quarter alone, CRDO's free
+            # cash flow read $82.9M, its latest quarter, against a filed
+            # trailing year of $438.6M. A ratio is taken of the sums.
+            sql += f"\nUNION ALL\nSELECT symbol, period_end, period_type, {expr} FROM facts_ttm AS f"
         date, ptype = "period_end", "period_type"
     else:
         return None

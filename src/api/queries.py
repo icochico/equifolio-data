@@ -6,7 +6,44 @@ handlers pass these to the client.
 """
 from __future__ import annotations
 
+import functools
+
 import re
+
+
+@functools.lru_cache(maxsize=1)
+def ttm_metrics() -> tuple[str, ...]:
+    """Metrics the engine writes a trailing-year (`ttm`) row for: auto-compiled
+    and declared TTM by the registry (`compute._is_ttm`). Their latest value is
+    read at the trailing year; a window executor's (ROE) quarterly row already
+    is one and is read as it stands."""
+    import os
+    import sys
+
+    eng = os.path.join(os.path.dirname(__file__), "..", "..", "metrics", "engine")
+    if eng not in sys.path:
+        sys.path.insert(0, eng)
+    import compile_sql as C
+    import registry as R
+
+    from src.load.compute import _is_ttm
+
+    reg = R.load()
+    cache: dict = {}
+    return tuple(sorted(m for m in reg.metrics if C.is_compilable(m, reg, cache) and _is_ttm(reg, m)))
+
+
+def _latest_grid() -> str:
+    """Rows a "latest value" reader may take: a TTM metric's trailing year (or
+    its filed year), never its single quarter. CRDO's free cash flow read its
+    latest quarter, $82.9M, against a filed trailing year of $438.6M."""
+    names = ", ".join(f"'{m}'" for m in ttm_metrics())
+    return f"(period_type != 'quarterly' OR metric NOT IN ({names}))"
+
+
+#: The order "latest" means: the newest date, and at one date the trailing
+#: year before the filed year (a year end carries both).
+LATEST = "(dt, period_type = 'ttm')"
 
 
 def metric_series(symbol: str, metric: str, since: str | None = None,
@@ -195,7 +232,7 @@ def latest_metric_value(symbol: str, metric: str) -> tuple[str, dict]:
     sql = (
         "SELECT dt, value, period_type FROM metric_values "
         "WHERE symbol = {symbol:String} AND metric = {metric:String} "
-        "ORDER BY dt DESC LIMIT 1"
+        f"AND {_latest_grid()} ORDER BY dt DESC, period_type = 'ttm' DESC LIMIT 1"
     )
     return sql, {"symbol": symbol.upper(), "metric": metric}
 
@@ -248,8 +285,8 @@ def rank(metric: str, limit: int = 50, offset: int = 0, desc: bool = True) -> tu
     """Symbols ranked by a metric's latest value (argMax over dt)."""
     order = "DESC" if desc else "ASC"
     sql = (
-        "SELECT symbol, argMax(value, dt) AS v FROM metric_values "
-        "WHERE metric = {metric:String} GROUP BY symbol HAVING isFinite(v) "
+        f"SELECT symbol, argMax(value, {LATEST}) AS v FROM metric_values "
+        f"WHERE metric = {{metric:String}} AND {_latest_grid()} GROUP BY symbol HAVING isFinite(v) "
         f"ORDER BY v {order} LIMIT {{lim:UInt32}} OFFSET {{off:UInt32}}"
     )
     return sql, {"metric": metric, "lim": limit, "off": offset}
@@ -258,9 +295,9 @@ def rank(metric: str, limit: int = 50, offset: int = 0, desc: bool = True) -> tu
 def compare(symbols: list[str], metrics: list[str]) -> tuple[str, dict]:
     """Latest value of each metric for each symbol (a symbol x metric matrix)."""
     sql = (
-        "SELECT symbol, metric, argMax(value, dt) AS v FROM metric_values "
+        f"SELECT symbol, metric, argMax(value, {LATEST}) AS v FROM metric_values "
         "WHERE symbol IN {syms:Array(String)} AND metric IN {mets:Array(String)} "
-        "GROUP BY symbol, metric"
+        f"AND {_latest_grid()} GROUP BY symbol, metric"
     )
     return sql, {"syms": [s.upper() for s in symbols], "mets": metrics}
 
@@ -286,7 +323,7 @@ def screen(filters: list[tuple[str, str, float]], order_by: str | None = None,
     select_pivot = []
     for i, m in enumerate(metrics):
         params[f"m{i}"] = m
-        select_pivot.append(f"argMaxIf(value, dt, metric = {{m{i}:String}}) AS c{i}")
+        select_pivot.append(f"argMaxIf(value, {LATEST}, metric = {{m{i}:String}}) AS c{i}")
 
     conds = []
     for j, (m, op, val) in enumerate(filters):
@@ -301,7 +338,7 @@ def screen(filters: list[tuple[str, str, float]], order_by: str | None = None,
     sql = (
         f"SELECT symbol, {out_cols} FROM ("
         f"SELECT symbol, {', '.join(select_pivot)} FROM metric_values "
-        f"WHERE metric IN ({in_list}) GROUP BY symbol) "
+        f"WHERE metric IN ({in_list}) AND {_latest_grid()} GROUP BY symbol) "
         f"WHERE {' AND '.join(conds)} "
         f"ORDER BY {order_col} {'DESC' if desc else 'ASC'} "
         f"LIMIT {{lim:UInt32}} OFFSET {{off:UInt32}}"

@@ -45,7 +45,7 @@ def test_build_explanation_handles_missing_value():
 
 def test_query_builders_are_parameterized():
     sql, p = queries.latest_metric_value("aapl", "roe")
-    assert "ORDER BY dt DESC LIMIT 1" in sql and p["symbol"] == "AAPL"
+    assert "ORDER BY dt DESC, period_type = 'ttm' DESC LIMIT 1" in sql and p["symbol"] == "AAPL"
 
     sql, p = queries.fact_provenance("aapl", ["revenue", "net_income"], "2026-03-28")
     assert "argMax(tag, filed)" in sql and "field IN {fields:Array(String)}" in sql

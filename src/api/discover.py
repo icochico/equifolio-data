@@ -25,6 +25,8 @@ the answer without it:
 """
 from __future__ import annotations
 
+from src.api import queries
+
 import re
 
 # The newest two 13F quarters that are complete enough to compare. A quarter's
@@ -274,7 +276,7 @@ def screen(filters: list[tuple[str, str, float]], columns: list[str], order_by: 
     pivot = []
     for i, m in enumerate(metrics):
         params[f"m{i}"] = m
-        pivot.append(f"argMaxIf(value, dt, metric = {{m{i}:String}}) AS c{i}")
+        pivot.append(f"argMaxIf(value, {queries.LATEST}, metric = {{m{i}:String}}) AS c{i}")
     conds = [f"{col['market_cap']} >= {{min_cap:Float64}}"]
     for j, (m, op, val) in enumerate(filters):
         params[f"v{j}"] = val
@@ -289,7 +291,7 @@ def screen(filters: list[tuple[str, str, float]], columns: list[str], order_by: 
         "      GROUP BY symbol HAVING max(dt) >= today() - {stale:UInt16}) "
         f"SELECT l.symbol, l.name, l.sector, count() OVER () AS total, {out_cols} "
         f"FROM (SELECT symbol, {', '.join(pivot)} FROM metric_values "
-        f"      WHERE metric IN ({in_list}) "
+        f"      WHERE metric IN ({in_list}) AND {queries._latest_grid()} "
         "        AND symbol IN (SELECT symbol FROM listing) "
         "        AND symbol IN (SELECT symbol FROM fresh) "
         "      GROUP BY symbol) AS v "

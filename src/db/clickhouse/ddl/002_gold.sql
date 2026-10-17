@@ -66,5 +66,8 @@ CREATE TABLE IF NOT EXISTS metric_values (
     map_version LowCardinality(String),
     ingested_at DateTime DEFAULT now()
 ) ENGINE = ReplacingMergeTree(ingested_at)
-ORDER BY (metric, symbol, dt);
+-- period_type is in the key: a TTM row, a quarterly row and an annual row can
+-- share a date, and without it one replaced the other on merge (an existing
+-- table is rekeyed by scripts/rekey_metric_values.py).
+ORDER BY (metric, symbol, period_type, dt);
 -- No partition key, for the same reason as financials_std.
