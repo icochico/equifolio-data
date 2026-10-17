@@ -1,0 +1,588 @@
+"""Quarterly results from a foreign private issuer's 6-K, validated against its 20-F.
+
+A foreign private issuer files one 20-F a year, with XBRL, and furnishes its
+quarters on 6-K as press releases or interim statements without it. findata
+read only the 20-F, so 1,341 filers (TSMC, ASML, Alibaba, Shell, AstraZeneca,
+Nebius) carried no quarter newer than their last fiscal year: Nebius's newest
+figures were its 2025 year, $530M of revenue against $1.36bn over the latest
+twelve months.
+
+The exhibits are untagged HTML, and their names follow no rule (TSMC:
+`a3q26e_withguidancexfinal.htm`, ASML: `financialstatementsusgaa.htm`), so a
+document is chosen by its content: tables that hold an income statement.
+Nothing is taken on the strength of the parse:
+
+1. **A fiscal year the 20-F covers.** Proven down its year-to-date columns
+   from the 20-F's figure, in the currency the release prints: nine months +
+   Q4 = the year, half year + Q3 = nine months, Q1 + Q2 = half year, each with
+   exactly one answer (`chain_year`). The identities prove the rows, the
+   columns and the scale together.
+2. **A quarter after the last 20-F.** The release's year-ago column must equal
+   a proven quarter, and for a later quarter its year-to-date column the
+   proven quarters plus the new one (`current_quarter`).
+
+Values are translated to USD at the quarter's average rate (`transform/fx`, as
+every flow), tagged `6-K:<accession>` with the 6-K's date as `filed`, so a
+later XBRL figure for the same period supersedes them.
+"""
+from __future__ import annotations
+
+import re
+from datetime import date, timedelta
+
+from src.ingest.earnings_release import SCALES, _label, _Tables, parse_number
+from src.ingest.flash_results import FIELDS, PER_SHARE, _HEADER_ROWS, names_period
+
+#: Currency markers in a table's unit line, most specific first.
+_CURRENCIES = [
+    ("TWD", r"\bNT\$|\bNTD\b|new\s+taiwan\s+dollars?"),
+    ("CNY", r"\bRMB\b|renminbi|\bCNY\b"),
+    ("HKD", r"\bHK\$|\bHKD\b|hong\s+kong\s+dollars?"),
+    ("EUR", r"€|\bEUR\b|\beuros?\b"),
+    ("GBP", r"£|\bGBP\b|pounds?\s+sterling"),
+    ("JPY", r"¥|\bJPY\b|\byen\b"),
+    ("KRW", r"₩|\bKRW\b|korean\s+won"),
+    ("DKK", r"\bDKK\b|danish\s+kron"),
+    ("SEK", r"\bSEK\b|swedish\s+kron"),
+    ("CHF", r"\bCHF\b|swiss\s+francs?"),
+    ("INR", r"₹|\bINR\b|\brupees?\b"),
+    ("BRL", r"R\$|\bBRL\b|\breais\b"),
+    ("MXN", r"\bMXN\b|mexican\s+pesos?|\bPs\.\s"),
+    ("CAD", r"\bC\$|\bCAD\b|canadian\s+dollars?"),
+    ("AUD", r"\bA\$|\bAUD\b|australian\s+dollars?"),
+    ("ILS", r"₪|\bNIS\b|\bILS\b|new\s+israeli\s+shekels?"),
+    ("USD", r"\bUS\$|\bU\.S\.\s*\$|\bUSD\b|u\.s\.\s+dollars?|united\s+states\s+dollars?"),
+]
+_CCY_SYMBOLS = re.compile(r"NT\$|US\$|HK\$|R\$|C\$|A\$|RMB|€|£|¥|₩|₹|₪")
+
+
+def currency_of(text: str) -> str | None:
+    """The currency a document's unit line names, or None."""
+    best = None
+    for ccy, pat in _CURRENCIES:
+        n = len(re.findall(pat, text, re.I))
+        if n and (best is None or n > best[1]):
+            best = (ccy, n)
+    return best[0] if best else None
+
+
+def number(cell: str) -> float | None:
+    """A printed figure, with any currency symbol beside it."""
+    return parse_number(_CCY_SYMBOLS.sub("", cell).strip())
+
+
+class _SpanTables(_Tables):
+    """`earnings_release`'s table parser, with a spanning cell repeated across
+    its span: "Three months ended March 31," over "2026 | 2025" must reach both
+    columns, or the year-ago one — where a restated quarter is read — is lost."""
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("td", "th"):
+            try:
+                self._span = max(1, min(int(dict(attrs).get("colspan") or 1), 20))
+            except ValueError:
+                self._span = 1
+        super().handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        span = getattr(self, "_span", 1)
+        had_cell = tag in ("td", "th") and self._cell is not None and self._row is not None
+        super().handle_endtag(tag)
+        if had_cell and span > 1:
+            self._row.extend([self._row[-1]] * (span - 1))
+        if tag in ("td", "th"):
+            self._span = 1
+
+
+def tables_of(html: str) -> list[list[list[str]]]:
+    from html import unescape
+
+    p = _SpanTables()
+    p.feed(unescape(html))
+    return p.tables
+
+
+def is_results_document(html: str) -> bool:
+    """Tables carrying an income statement: a revenue and a net income row."""
+    tables = tables_of(html)
+    if len(tables) < 2:
+        return False
+    labels = {_label(r) for t in tables for r in t}
+    return (any(_matches("revenue", lb) for lb in labels)
+            and any(_matches("net_income", lb) for lb in labels))
+
+
+#: Wordings a 6-K uses that the 8-K patterns do not: IFRS ("operating
+#: profit", "profit for the period") and a loss-maker's "loss from operations".
+EXTRA: dict[str, re.Pattern] = {
+    "operating_income": re.compile(
+        r"^(operating\s+(profit|loss|income)(\s*/?\s*\((loss|profit)\))?|(loss|profit)\s+from\s+operations)$"),
+    "net_income": re.compile(
+        r"^(net\s+)?(profit|loss)(\s*/?\s*\((loss|profit)\))?\s+for\s+the\s+(period|year|quarter)$"
+        r"|^(net\s+)?(profit|income|earnings)\s+attributable\s+to\s+(owners|shareholders|equity\s+holders)"
+        r"\s+of\s+the\s+(parent|company)$"),
+    "revenue": re.compile(r"^total\s+(net\s+)?revenues?$|^net\s+sales$|^revenues?\s+from\s+contracts\s+with\s+customers$"),
+}
+
+
+def _matches(fld: str, label: str) -> bool:
+    return bool(FIELDS[fld].match(label) or (fld in EXTRA and EXTRA[fld].match(label)))
+
+
+def fiscal_quarter(period_end: date, fye: date) -> tuple[int, int]:
+    """(quarter, fiscal year) of `period_end` on a calendar whose years end in
+    `fye`'s month: a March year end's June quarter is Q1 of the next year."""
+    y = period_end.year if period_end.month <= fye.month else period_end.year + 1
+    months = (y - period_end.year) * 12 + fye.month - period_end.month
+    return 4 - months // 3, y
+
+
+def _column_headers(t: list[list[str]]) -> list[str]:
+    """Per cell index, the header text above it (the first rows joined); a
+    spacer cell takes the header to its left."""
+    if not t:
+        return []
+    width = max(len(r) for r in t[:_HEADER_ROWS])
+    heads = [" ".join(r[j] for r in t[:_HEADER_ROWS] if j < len(r) and not _matches_any(r[0])).strip()
+             for j in range(width)]
+    for j in range(1, width):
+        if not heads[j]:
+            heads[j] = heads[j - 1]
+    return heads
+
+
+def _matches_any(label: str) -> bool:
+    lb = _label([label])
+    return any(_matches(f, lb) for f in FIELDS)
+
+
+def quarter_candidates(tables, period_end: date, fld: str, fye: date | None = None) -> set[float]:
+    """Every reading of `fld` for `period_end`, at every scale: the gates
+    choose among them. Where a table heads its columns with periods (ASML:
+    "Q3 2025 | Q4 2025 | FY 2024 | FY 2025"), only the column naming the
+    quarter is read; otherwise a table whose header names it gives its rows."""
+    per_share = fld in PER_SHARE
+    fq, fy = fiscal_quarter(period_end, fye) if fye else (None, None)
+    out: set[float] = set()
+    for t in tables:
+        heads = _column_headers(t)
+        named_cols = [j for j, h in enumerate(heads) if j > 0 and names_period(h, period_end, fq, fy)]
+        periodic = sum(1 for j, h in enumerate(heads) if j > 0 and re.search(r"\b(q[1-4]|fy|20\d\d)\b", h, re.I))
+        aligned = periodic >= 2
+        if aligned and not named_cols:
+            continue
+        if not aligned and not names_period(" ".join(" ".join(r) for r in t[:_HEADER_ROWS]), period_end, fq, fy):
+            continue
+        for row in t:
+            if not _matches(fld, _label(row)):
+                continue
+            cells = [row[j] for j in named_cols if j < len(row)] if aligned else row[1:]
+            for c in cells:
+                v = number(c)
+                if v is None:
+                    continue
+                for s in (1.0,) if per_share else SCALES:
+                    out.add(round(v * s, 4))
+    return out
+
+
+#: A reading below this share of the figure it must sum to is no part of it
+#: (a percentage, an unscaled cell), and one equal to it is that figure's own
+#: column: Q4's candidates hold the full-year column, which "summed" to the
+#: year with a stray 0.4.
+MIN_PART = 0.005
+
+
+def _pair(a: set[float], b: set[float], target: float, rel_tol: float) -> tuple[float, float] | None:
+    """The one (x, y), x from `a` and y from `b`, with x + y = target."""
+    tol = max(rel_tol * abs(target), 1e-6)
+
+    def part(v: float) -> bool:
+        return abs(v) >= MIN_PART * abs(target) and abs(v - target) > tol
+
+    hits = {(x, y) for x in a for y in b if part(x) and part(y) and abs(x + y - target) <= tol}
+    return next(iter(hits)) if len(hits) == 1 else None
+
+
+def chain_year(cands: dict[date, set[float]], annual: float, rel_tol: float = 0.0015) -> dict[date, float] | None:
+    """The four quarters of a fiscal year, proven down its year-to-date columns
+    from the 20-F's `annual`: nine months + Q4 = the year, half year + Q3 =
+    nine months, Q1 + Q2 = half year. Each step must have exactly one answer.
+
+    Not the sum of the quarters as first printed: releases restate. Nebius's
+    first three 2025 quarters were printed 55.3 + 105.1 + 146.1 = 306.5; its
+    nine-month column reads 302.1, and Q1 2025 reappears as 50.9 a year later.
+    A quarter's candidates come from every release naming its date, the
+    restated year-ago columns among them.
+    """
+    if len(cands) != 4 or any(not c for c in cands.values()):
+        return None
+    q1, q2, q3, q4 = sorted(cands)
+    step = _pair(cands[q3], cands[q4], annual, rel_tol)  # nine months, Q4
+    if step is None:
+        return None
+    nine, v4 = step
+    step = _pair(cands[q2], cands[q3], nine, rel_tol)  # half year, Q3
+    if step is None:
+        return None
+    half, v3 = step
+    step = _pair(cands[q1], cands[q2], half, rel_tol)  # Q1, Q2
+    if step is None:
+        return None
+    v1, v2 = step
+    return {q1: v1, q2: v2, q3: v3, q4: v4}
+
+
+def sum_year(cands: dict[date, set[float]], annual: float, rel_tol: float = 0.0015) -> dict[date, float] | None:
+    """For an issuer that prints quarters and years but no year-to-date
+    columns (ASML): the one pick per quarter whose four sum to `annual`."""
+    if len(cands) != 4 or any(not c for c in cands.values()):
+        return None
+    q1, q2, q3, q4 = sorted(cands)
+    tol = max(rel_tol * abs(annual), 1e-6)
+    first = {}
+    for a in cands[q1]:
+        for b in cands[q2]:
+            first.setdefault(round(a + b, 2), set()).add((a, b))
+    found = set()
+    for c in cands[q3]:
+        for d in cands[q4]:
+            for key, pairs in first.items():
+                if abs(key + c + d - annual) <= tol:
+                    for a, b in pairs:
+                        if all(abs(v) >= MIN_PART * abs(annual) for v in (a, b, c, d)):
+                            found.add((a, b, c, d))
+                            if len(found) > 1:
+                                return None
+    return dict(zip((q1, q2, q3, q4), next(iter(found)))) if len(found) == 1 else None
+
+
+def prove_year(cands: dict[date, set[float]], annual: float) -> dict[date, float] | None:
+    """A fiscal year's quarters by whichever identity the releases support:
+    their year-to-date columns (`chain_year`) or their quarters alone
+    (`sum_year`). Two answers that disagree prove nothing."""
+    a, b = chain_year(cands, annual), sum_year(cands, annual)
+    if a and b and a != b:
+        return None
+    return a or b
+
+
+def current_quarter(tables_list, period_end: date, fld: str, year_ago: float, ytd_before: float,
+                    k: int, rel_tol: float = 0.0015) -> float | None:
+    """A quarter after the last 20-F: in a row whose figures include the
+    proven `year_ago` quarter (that proves the row and the scale), the one
+    other figure for a first quarter (`k` = 1), or for a later one the figure
+    `c` with `ytd_before` + c equal to another figure in the row (its
+    year-to-date column). One answer, or none.
+
+    Not `flash_results.extract`, whose unconfirmed pick must be the size of a
+    recent quarter: Nebius's first 2026 quarter, $399.0M, is eight times its
+    first 2025 one."""
+    picks: set[float] = set()
+    for tables in tables_list:
+        for t in tables:
+            if not names_period(" ".join(" ".join(r) for r in t[:_HEADER_ROWS]), period_end):
+                continue
+            for row in t:
+                if not _matches(fld, _label(row)):
+                    continue
+                nums = [v for v in (number(c) for c in row[1:]) if v is not None]
+                for s in SCALES:
+                    vals = [v * s for v in nums]
+                    tol = max(rel_tol * abs(year_ago), 0.6 * s)
+                    if not any(abs(v - year_ago) <= tol for v in vals):
+                        continue
+                    others = [v for v in vals if abs(v - year_ago) > tol]
+                    if k == 1:
+                        if len(set(others)) == 1:
+                            picks.add(round(others[0], 4))
+                        continue
+                    for c in others:
+                        if any(y != c and abs(ytd_before + c - y) <= max(rel_tol * abs(y), 2 * s) for y in others):
+                            picks.add(round(c, 4))
+    return next(iter(picks)) if len(picks) == 1 else None
+
+
+def _aligned(heads: list[str]) -> bool:
+    return sum(1 for j, h in enumerate(heads) if j > 0 and re.search(r"\b(q[1-4]|fy|20\d\d)\b", h, re.I)) >= 2
+
+
+def aligned_quarter(tables_list, period_end: date, fld: str, fye: date, proven: dict[date, float],
+                    rel_tol: float = 0.0015) -> float | None:
+    """A quarter after the last 20-F, from a table that heads its columns with
+    periods (ASML: "Q4 2025 | Q1 2026"): the figure in the column naming it,
+    in a row where another column names a proven quarter and carries its
+    proven figure — which proves the row and the scale. One answer, or none."""
+    fq, fy = fiscal_quarter(period_end, fye)
+    picks: set[float] = set()
+    for tables in tables_list:
+        for t in tables:
+            heads = _column_headers(t)
+            if not _aligned(heads):
+                continue
+            target = [j for j, h in enumerate(heads) if j > 0 and names_period(h, period_end, fq, fy)]
+            anchors = [(j, p) for p in proven for j, h in enumerate(heads)
+                       if j > 0 and j not in target and names_period(h, p, *fiscal_quarter(p, fye))]
+            if not target or not anchors:
+                continue
+            for row in t:
+                if not _matches(fld, _label(row)):
+                    continue
+                for s in SCALES:
+                    if not any(j < len(row) and number(row[j]) is not None
+                               and abs(number(row[j]) * s - proven[p]) <= max(rel_tol * abs(proven[p]), 0.6 * s)
+                               for j, p in anchors):
+                        continue
+                    vals = {round(number(row[j]) * s, 4) for j in target if j < len(row) and number(row[j]) is not None}
+                    if len(vals) == 1:
+                        picks |= vals
+    return next(iter(picks)) if len(picks) == 1 else None
+
+
+def quarter_ends(fiscal_year_end: date, n: int = 4) -> list[date]:
+    """The `n` quarter ends of the fiscal year ending `fiscal_year_end`."""
+    out = []
+    for k in range(n, 0, -1):
+        m = fiscal_year_end.month - 3 * (k - 1)
+        y = fiscal_year_end.year + (m - 1) // 12 if m > 0 else fiscal_year_end.year - 1
+        m = (m - 1) % 12 + 1
+        nxt = date(y + (m == 12), m % 12 + 1, 1)
+        out.append(nxt - timedelta(days=1))
+    return out
+
+
+def reported_period(filed: date, fiscal_year_end: date) -> date:
+    """The quarter a results 6-K filed on `filed` reports: the last quarter
+    end, on the company's fiscal calendar, at least ten days before it."""
+    ends = []
+    for y in range(filed.year - 1, filed.year + 1):
+        ends += quarter_ends(fiscal_year_end.replace(year=y))
+    return max(e for e in ends if e <= filed - timedelta(days=10))
+
+
+# ---------------------------------------------------------------- network / db
+
+#: Income-statement fields proven against the 20-F (per-share figures are left
+#: to the filing that tags them: no share count is filed between 20-Fs).
+YEAR_FIELDS = ("revenue", "operating_income", "net_income", "gross_profit", "cost_of_revenue")
+#: How far back a company's 6-Ks are read: two proven years plus the current one.
+LOOKBACK_DAYS = 3 * 365 + 120
+#: Documents read per 6-K at most: results come with a cover page, a
+#: presentation and, at most, a release and interim statements.
+DOCS_PER_FILING = 4
+
+
+def _json(url: str):  # pragma: no cover - network
+    import json
+
+    from src.ingest.sec import _get
+    return json.loads(_get(url))
+
+
+def _html(url: str) -> str:  # pragma: no cover - network
+    from src.ingest.sec import _get
+    return _get(url).decode("utf-8", "replace")
+
+
+def results_documents(cik: int, since: date) -> list[dict]:  # pragma: no cover - network
+    """[{accession, filed, url, html}] for every 6-K results document since `since`."""
+    sub = _json(f"https://data.sec.gov/submissions/CIK{cik:010d}.json")["filings"]["recent"]
+    out = []
+    for form, filed, acc in zip(sub["form"], sub["filingDate"], sub["accessionNumber"]):
+        if form != "6-K" or date.fromisoformat(filed) < since:
+            continue
+        base = f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace('-', '')}"
+        names = [i["name"] for i in _json(f"{base}/index.json")["directory"]["item"]
+                 if i["name"].lower().endswith((".htm", ".html")) and "index" not in i["name"].lower()]
+        for name in names[:DOCS_PER_FILING]:
+            html = _html(f"{base}/{name}")
+            if is_results_document(html):
+                out.append({"accession": acc, "filed": date.fromisoformat(filed), "url": f"{base}/{name}",
+                            "html": html})
+    return out
+
+
+def _local_annual(ch, symbol: str, fx, ccy: str) -> dict[str, dict[date, float]]:  # pragma: no cover - db
+    """The 20-F's flows in the release's currency: financials_std holds them in
+    USD at the year's average rate (`normalize`), which is reversed here."""
+    rows = ch.query(
+        "SELECT field, period_end, argMax(value, filed) FROM financials_std "
+        "WHERE symbol = {s:String} AND period_type = 'annual' AND field IN {f:Array(String)} "
+        "GROUP BY field, period_end", parameters={"s": symbol, "f": list(YEAR_FIELDS)}).result_rows
+    out: dict[str, dict[date, float]] = {}
+    for fld, pe, usd in rows:
+        conv = fx.to_usd(1.0, ccy, pe.isoformat(), (pe - timedelta(days=364)).isoformat())
+        if conv and conv[1]:
+            out.setdefault(fld, {})[pe] = usd / conv[1]
+    return out
+
+
+def company(ch, fx, symbol: str, cik: int, today: date | None = None):  # pragma: no cover - network
+    """Every quarter the company's 6-Ks prove: ({period_end: {field: local}},
+    currency, {period_end: (accession, filed)})."""
+    today = today or date.today()
+    docs = results_documents(cik, today - timedelta(days=LOOKBACK_DAYS))
+    if not docs:
+        return {}, None, {}
+    ccys = [c for c in (currency_of(re.sub(r"<[^>]+>", " ", d["html"])) for d in docs) if c]
+    ccy = max(set(ccys), key=ccys.count) if ccys else "USD"
+    annual = _local_annual(ch, symbol, fx, ccy)
+    if not annual and ccy != "USD":
+        # A currency the rates do not cover (the ECB publishes no New Taiwan
+        # dollar): try the releases' US-dollar figures; a wrong guess fails
+        # the proof rather than passing it.
+        ccy, annual = "USD", _local_annual(ch, symbol, fx, "USD")
+    fyes = sorted({pe for by in annual.values() for pe in by})
+    if not fyes:
+        return {}, ccy, {}
+    fye = fyes[-1]
+    parsed = [tables_of(d["html"]) for d in docs]
+    by_q: dict[date, list[dict]] = {}
+    for d in docs:
+        by_q.setdefault(reported_period(d["filed"], fye), []).append(d)
+    proven: dict[date, dict[str, float]] = {}
+    source: dict[date, tuple[str, date]] = {}
+    # 1. Years the 20-F covers: one reading per quarter that sums to it.
+    for y_end in fyes:
+        qs = quarter_ends(y_end)
+        if not all(q in by_q for q in qs):
+            continue
+        for fld in YEAR_FIELDS:
+            if y_end not in annual.get(fld, {}):
+                continue
+            cands = {q: set().union(*(quarter_candidates(parsed[i], q, fld, fye) for i in range(len(docs))))
+                     for q in qs}
+            picked = prove_year(cands, annual[fld][y_end])
+            for q, v in (picked or {}).items():
+                proven.setdefault(q, {})[fld] = v
+                source[q] = (by_q[q][0]["accession"], by_q[q][0]["filed"])
+    # 2. Quarters after the last 20-F, in order: each beside its proven
+    #    year-ago quarter, confirmed by the year to date (`current_quarter`).
+    after = sorted(q for q in by_q if q > fye)
+    for i, q in enumerate(after):
+        k = i + 1 if i < 4 else None
+        if k is None:
+            break
+        for fld in YEAR_FIELDS:
+            ago = next((v[fld] for d, v in proven.items() if fld in v and abs((q - d).days - 365) <= 20), None)
+            ytd = sum(proven[p][fld] for p in after[:i] if fld in proven.get(p, {}))
+            gapped = k > 1 and any(fld not in proven.get(p, {}) for p in after[:i])
+            v = current_quarter(parsed, q, fld, ago, ytd, k) if ago is not None and not gapped else None
+            if v is None:
+                v = aligned_quarter(parsed, q, fld, fye,
+                                    {d: x[fld] for d, x in proven.items() if fld in x})
+            if v is not None:
+                proven.setdefault(q, {})[fld] = v
+                source[q] = (by_q[q][0]["accession"], by_q[q][0]["filed"])
+    return proven, ccy, source
+
+
+def rows(proven: dict[date, dict[str, float]], ccy: str, source: dict[date, tuple[str, date]], fx,
+         symbols: list[str], cik: int, fye: date, already: set | None = None) -> list[dict]:
+    """financials_std rows in USD, a flow at its quarter's average rate, under
+    every ticker; a (quarter, field) the filings already carry (`already`) is
+    left alone, as XBRL outranks a release."""
+    already = already or set()
+    out = []
+    for q, vals in sorted(proven.items()):
+        acc, filed = source[q]
+        fq, fy = fiscal_quarter(q, fye)
+        start = (q - timedelta(days=91)).isoformat()
+        for fld, v in vals.items():
+            if (q, fld) in already:
+                continue
+            conv = fx.to_usd(v, ccy, q.isoformat(), start)
+            if not conv:
+                continue
+            for sym in symbols:
+                out.append({"cik": cik, "symbol": sym, "field": fld, "statement": "income",
+                            "period_end": q.isoformat(), "period_type": "quarterly", "fy": fy, "fp": f"Q{fq}",
+                            "filed": filed.isoformat(), "first_filed": filed.isoformat(),
+                            "value": float(conv[0]), "tag": f"6-K:{acc}", "tag_rank": 0})
+    return out
+
+
+def ingest(ch, fx, symbol: str, cik: int, data_dir: str, as_of: str) -> int:  # pragma: no cover - network
+    """Prove a company's 6-K quarters, write the new ones, load them."""
+    from pathlib import Path
+
+    import polars as pl
+
+    from src.load import clickhouse
+
+    proven, ccy, source = company(ch, fx, symbol, cik)
+    if not proven:
+        return 0
+    already = {(pe, f) for f, pe in ch.query(
+        "SELECT field, period_end FROM financials_std WHERE symbol = {s:String} AND period_type = 'quarterly' "
+        "AND NOT startsWith(tag, '6-K:') GROUP BY field, period_end", parameters={"s": symbol}).result_rows}
+    fye = max(pe for pe in source) if source else None
+    fyes = [pe for f, pe in ch.query(
+        "SELECT field, max(period_end) FROM financials_std WHERE symbol = {s:String} AND period_type = 'annual' "
+        "GROUP BY field", parameters={"s": symbol}).result_rows]
+    fye = max(fyes) if fyes else fye
+    out = rows(proven, ccy, source, fx, [symbol], cik, fye, already)
+    if not out:
+        return 0
+    part = f"{as_of}-sixk"
+    d = Path(data_dir) / "silver" / "financials_std" / f"dt={part}"
+    d.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(out).write_parquet(d / f"part-{cik}.parquet")
+    clickhouse.load(ch, "financials_std", part)
+    return len(out)
+
+
+def filed_6k_since(subs: dict, since: date) -> bool:
+    """Whether a submissions listing holds a 6-K filed on or after `since`."""
+    return any(f == "6-K" and date.fromisoformat(d) >= since for f, d in zip(subs["form"], subs["filingDate"]))
+
+
+#: Filers whose newest quarter is older than their newest year: foreign
+#: private issuers on 20-F (1,341 in October 2026).
+TARGETS_SQL = (
+    "WITH a AS (SELECT symbol FROM financials_std WHERE field = 'revenue' AND period_type = 'annual' "
+    "           AND period_end >= today() - 550 GROUP BY symbol), "
+    "q AS (SELECT symbol FROM financials_std WHERE field = 'revenue' AND period_type = 'quarterly' "
+    "      AND period_end >= today() - 300 AND NOT startsWith(tag, '6-K:') GROUP BY symbol) "
+    "SELECT symbol FROM a WHERE symbol NOT IN (SELECT symbol FROM q) ORDER BY symbol")
+
+
+def _ciks() -> dict[str, int]:  # pragma: no cover - network
+    return {v["ticker"]: int(v["cik_str"]) for v in _json("https://www.sec.gov/files/company_tickers.json").values()}
+
+
+def run(ch, fx, as_of: str, data_dir: str, *, days: int | None = 3) -> int:  # pragma: no cover - network
+    """Every target with a 6-K in the last `days` (all of them when None)."""
+    ciks, written = _ciks(), 0
+    since = date.fromisoformat(as_of) - timedelta(days=days) if days is not None else None
+    for (sym,) in ch.query(TARGETS_SQL).result_rows:
+        cik = ciks.get(sym)
+        if cik is None:
+            continue
+        try:
+            if since is not None:
+                subs = _json(f"https://data.sec.gov/submissions/CIK{cik:010d}.json")["filings"]["recent"]
+                if not filed_6k_since(subs, since):
+                    continue
+            n = ingest(ch, fx, sym, cik, data_dir, as_of)
+        except Exception as exc:  # noqa: BLE001 - one company is not the run
+            print(f"[sixk] {sym}: {str(exc)[:120]}", flush=True)
+            continue
+        if n:
+            print(f"[sixk] {sym}: {n} rows", flush=True)
+        written += n
+    return written
+
+
+if __name__ == "__main__":  # pragma: no cover - operator entry point
+    import os
+    import sys
+    from datetime import UTC, datetime
+
+    from src.cli import _ch_client
+    from src.transform.fx import load_from_clickhouse
+
+    ch = _ch_client()
+    today = datetime.now(UTC).date().isoformat()
+    full = sys.argv[1:2] == ["backfill"]
+    print(f"rows: {run(ch, load_from_clickhouse(ch), today, os.environ.get('DATA_DIR', './data'), days=None if full else 3)}")

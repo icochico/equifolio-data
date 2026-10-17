@@ -232,6 +232,16 @@ def _earnings_flash(ch_client, pg_conn, as_of: str, *, sweep: bool = False) -> i
     return earnings_flash.poll(ch_client, pg_conn, as_of)
 
 
+def _sixk_results(ch_client, as_of: str) -> int:
+    """Foreign filers' quarters from their 6-Ks (ingest/sixk_results.py)."""
+    import os
+
+    from src.ingest import sixk_results
+    from src.transform.fx import load_from_clickhouse
+
+    return sixk_results.run(ch_client, load_from_clickhouse(ch_client), as_of, os.environ.get("DATA_DIR", "./data"))
+
+
 def _ingest_iex_hist(as_of: str) -> int:
     """IEX bars for every recent session not yet in silver, oldest first:
     the previous one on a normal day, more after a day the job did not run
@@ -1042,6 +1052,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
             runners["ingest:earnings-sweep"] = lambda: _earnings_flash(
                 ch_client, pg_conn, as_of(), sweep=True)
             runners["ingest:private-funds"] = lambda: _private_funds(pg_conn, ch_client, as_of())
+            runners["ingest:sixk-results"] = lambda: _sixk_results(ch_client, as_of())
         runners["ingest:13f-bulk"] = lambda: _ingest_13f_bulk(pg_conn, as_of())
         runners["ingest:nport"] = lambda: _ingest_nport(pg_conn, as_of())
         runners["ingest:activist"] = lambda: _ingest_activist(pg_conn, as_of())
