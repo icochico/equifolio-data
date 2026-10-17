@@ -117,12 +117,16 @@ _HOLDS = (r"(?:each\s+)?(?:consisting\s+of|comprised\s+of|composed\s+of|represen
 _SERIES_SHARES = re.compile(rf"{_NUM}(?:\s+[\w“”\"'’.-]+){{0,3}}?\s+shares?\b", re.I)
 
 
-def _unit_shares(text: str, unit: str, alias: str | None) -> float | None:
-    """Shares in one intermediate unit, from its definition in `text`."""
+def _unit_heads(unit: str, alias: str | None) -> str:
     heads = [re.escape(unit.split()[-1].rstrip("sS"))]
     if alias:
         heads.append(re.escape(alias.rstrip("sS")))  # "CPOs" is defined as "CPO s, each ..."
-    pat = re.compile(rf"\b(?:{'|'.join(heads)})\s?s?\b,?\s*{_HOLDS}\s+", re.I)
+    return "|".join(heads)
+
+
+def _unit_shares(text: str, unit: str, alias: str | None) -> float | None:
+    """Shares in one intermediate unit, from its definition in `text`."""
+    pat = re.compile(rf"\b(?:{_unit_heads(unit, alias)})\s?s?\b,?\s*{_HOLDS}\s+", re.I)
     for d in pat.finditer(text):
         total, pos, n = 0.0, d.end(), 0
         while (m := _SERIES_SHARES.match(text, pos)) and (v := _value(m.group("num"))):
@@ -134,6 +138,41 @@ def _unit_shares(text: str, unit: str, alias: str | None) -> float | None:
         if n:
             return total
     return None
+
+
+_OUTSTANDING = re.compile(r"number\s+of\s+outstanding\s+shares", re.I)
+
+
+def unit_basis(text: str) -> tuple[float, float | None] | None:
+    """(units per depositary share, units outstanding per the cover) for an
+    ADS over units, or None. The count is None when the cover states it in
+    shares only."""
+    text = _clean(text)
+    lo, hi = _cover_span(text)
+    m = next(_TO_UNIT.finditer(text[lo:hi]), None)
+    k = _value(m.group("num")) if m else None
+    if not k:
+        return None
+    o = _OUTSTANDING.search(text)
+    if not o:
+        return k, None
+    para = text[o.end():o.end() + 2000].split("Indicate by check mark")[0]
+    counts = re.findall(rf"(\d[\d,]{{6,}})\s+(?:[A-Z][\w-]{{0,3}}\s+)?(?:{_unit_heads(m.group('unit'), m.group('alias'))})"
+                        r"\s?s?\b", para, re.I)
+    total = sum(float(c.replace(",", "")) for c in counts)
+    return k, (total or None)
+
+
+def settle(ratio: float, basis: tuple[float, float | None] | None, filed: float | None) -> float:
+    """The ratio on the basis the company's own share count is filed in.
+
+    A ratio divides the filed count, so it must count what that count counts:
+    FEMSA files its capital and its earnings per share in units (3.43bn), and
+    against them its ADS is 10 units, not the 50 shares inside them. A filed
+    count within 2% of the cover's units outstanding is a count of units."""
+    if basis and basis[1] and filed and abs(filed / basis[1] - 1) <= 0.02:
+        return float(basis[0])
+    return ratio
 
 
 #: Depositary instruments over debt are not the listed equity. Preferred shares
@@ -376,7 +415,9 @@ class AdrRatioScraper(BaseScraper):
         _write(out, f"{','.join(tickers)}\t{accession}\t{r['filingDate'][idx]}\n{strip_html(raw)}")
         return True
 
-    def parse(self, bronze_dir: Path) -> object:
+    def parse(self, bronze_dir: Path, filed_counts: dict[str, float] | None = None) -> object:
+        """`filed_counts` ({symbol: the share count its valuation is struck
+        on}) settles a ratio over units on the basis that count is in."""
         from datetime import UTC, datetime
 
         import polars as pl
@@ -395,8 +436,10 @@ class AdrRatioScraper(BaseScraper):
                 self.unparsed.append(tickers)
                 continue
             ratio, basis, evidence = got
+            units = unit_basis(body) if basis != "direct" else None
             for t in filter(None, tickers.split(",")):
-                rows.append({"symbol": t, "cik": int(f.stem), "ratio": ratio, "basis": basis,
+                rows.append({"symbol": t, "cik": int(f.stem),
+                             "ratio": settle(ratio, units, (filed_counts or {}).get(t)), "basis": basis,
                              "evidence": evidence, "accession": accession, "filed": filed,
                              "fetched_at": ts})
         schema = {"symbol": pl.Utf8, "cik": pl.Int64, "ratio": pl.Float64, "basis": pl.Utf8,
@@ -429,6 +472,26 @@ def foreign_filers(data_dir: str | None = None) -> dict[int, list[str]]:
     return out
 
 
+#: The count market value is struck on (executors._SH): the larger of the
+#: latest diluted count and the latest cover count.
+FILED_COUNTS_SQL = (
+    "SELECT symbol, greatest(argMaxIf(value, period_end, field = 'shares_diluted'), "
+    "argMaxIf(value, period_end, field = 'shares_outstanding')) "
+    "FROM financials_std WHERE field IN ('shares_diluted', 'shares_outstanding') "
+    "AND period_end >= today() - 800 GROUP BY symbol")
+
+
+def _filed_counts() -> dict[str, float]:  # pragma: no cover - db
+    """{symbol: filed share count}, or {} when ClickHouse is unreachable (a
+    ratio over units then stays on shares, as before)."""
+    try:
+        from src.cli import _ch_client
+        return {s: float(v) for s, v in _ch_client().query(FILED_COUNTS_SQL).result_rows if v}
+    except Exception as exc:  # noqa: BLE001 - the ratios stand without it
+        print(f"[adr] filed share counts unavailable: {str(exc)[:120]}", flush=True)
+        return {}
+
+
 def ingest_adr_ratios(filers: dict[int, list[str]] | None = None, as_of: str | None = None,
                       data_dir: str | None = None) -> int:  # pragma: no cover - network
     from datetime import UTC, datetime
@@ -436,7 +499,7 @@ def ingest_adr_ratios(filers: dict[int, list[str]] | None = None, as_of: str | N
     as_of = as_of or datetime.now(UTC).date().isoformat()
     filers = foreign_filers(data_dir) if filers is None else filers
     scraper = AdrRatioScraper(filers, data_dir=data_dir)
-    df = scraper.parse(scraper.fetch(as_of))
+    df = scraper.parse(scraper.fetch(as_of), filed_counts=_filed_counts())
     scraper.write_silver(df, as_of)
     if scraper.unparsed:
         print(f"[adr] {len(scraper.unparsed)} filer(s) mention depositary shares without a "

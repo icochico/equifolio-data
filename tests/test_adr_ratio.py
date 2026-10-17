@@ -212,3 +212,34 @@ def test_par_value_qualifiers_do_not_end_a_units_share_list():
             "preferred shares, no par value -- Nasdaq Stock Market LLC American Depositary Shares, each "
             "representing four units (or a right to receive four units)")
     assert extract_ratio(text)[:2] == (12, "cover")
+
+
+# FEMSA counts its capital, and earns per share, in units: its ratio is units.
+FMX_COVER = ("Section 12(b) of the Act: American Depositary Shares, each representing 10 BD Units, and each "
+             "BD Unit consisting of one Series B Share, two Series D-B Shares and two Series D-L Shares "
+             "FMX New York Stock Exchange. number of outstanding shares of each of the issuer’s classes of "
+             "capital or common stock as of the close of the period covered by the annual report: "
+             "2,015,185,015 BD Units, each consisting of one Series B Share, two Series D-B Shares and two "
+             "Series D-L Shares, without par value. The BD Units represent a total of 2,015,185,015 Series B "
+             "Shares, 4,030,370,030 Series D-B Shares and 4,030,370,030 Series D-L Shares. 1,417,048,500 "
+             "B Units, each consisting of five Series B Shares without par value. Indicate by check mark")
+
+
+def test_unit_basis_reads_units_per_depositary_share_and_units_outstanding():
+    assert adr_ratio.unit_basis(FMX_COVER) == (10, 3_432_233_515)
+    assert adr_ratio.unit_basis(KOF_COVER) == (10, None)
+
+
+def test_a_count_filed_in_units_takes_the_unit_ratio():
+    assert adr_ratio.settle(50, (10, 3_432_233_515), 3_432_233_515) == 10
+    # Cemex's cover tags its CPOs but its EPS is per share (44bn): shares.
+    assert adr_ratio.settle(30, (10, 14_507_429_244), 44_000_000_000) == 30
+    assert adr_ratio.settle(80, (10, None), 16_806_658_096) == 80
+    assert adr_ratio.settle(80, None, None) == 80
+
+
+def test_parse_settles_a_unit_ratio_on_the_filed_count(tmp_path):
+    (tmp_path / "1061736.txt").write_text(f"FMX\t0001\t2026-04-24\n{FMX_COVER}", encoding="utf-8")
+    s = adr_ratio.AdrRatioScraper({}, data_dir=tmp_path)
+    assert s.parse(tmp_path)["ratio"].to_list() == [50]
+    assert s.parse(tmp_path, filed_counts={"FMX": 3_432_233_515})["ratio"].to_list() == [10]
