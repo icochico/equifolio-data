@@ -150,6 +150,10 @@ _SOLD = re.compile(r"complet\w+\s+(?:its|the)\s+(?:[\w-]+\s+){0,3}"
                    r"|\bagreements?\s+for\s+the\s+sale\s+of\b|\bto\s+sell\s+(?:certain|all|substantially)\b"
                    r"|\bthe\s+(?:recent\s+)?divestiture\s+of\b|\(\s*the\s+[“\"]\s*Purchaser\s*[”\"]\s*\)",
                    re.I)
+_ANNOUNCED = re.compile(r"previously\s+announced|Closing\s+Date", re.I)
+#: A completion stated outside Item 2.01 counts only in an item's opening:
+#: later, "completed its acquisition of" is history, not this filing's event.
+_COMPLETION_LEAD = 800
 #: "WDT will merge with and into Merger Sub" — the filer's own subsidiary
 #: absorbs the other party.
 _INTO_OUR_SUB = re.compile(r"merge\s+with\s+and\s+into\s+(?:the\s+)?Merger\s+Sub\b", re.I)
@@ -261,12 +265,23 @@ def parse_deal(text: str, filer: str = "") -> dict | None:
             continue
         item, body = k, full
         break
+    completed = item == "2.01"
+    if item is None:
+        # A closing reported only beside the loan that paid for it: Viavi's
+        # purchase of Spirent's test business closed under Item 1.01 with the
+        # term loan, and no Item 2.01, so it was read as a financing.
+        for k in ("intro", "1.01"):
+            lead = sec.get(k, "")[:_COMPLETION_LEAD]
+            if (m := _BOUGHT.search(lead) or _SOLD.search(lead)) and _ANNOUNCED.search(
+                    lead[max(0, m.start() - 120):m.end()]):
+                item, body, completed = "1.01", sec[k], True
+                break
     if item is None:
         return None
     agreement = _AGREEMENT.search(body)
     # A Securities Purchase Agreement under which the filer sells its own
     # stock is a financing, however it is titled.
-    if item != "2.01" and _FINANCING.search(body[:1500]) and not re.search(
+    if not completed and _FINANCING.search(body[:1500]) and not re.search(
             r"Plan\s+of\s+Merger|Merger\s+Agreement", body[:1500], re.I):
         return None
     # Most specific first: the filer is acquired; then a subsidiary of the
@@ -288,10 +303,29 @@ def parse_deal(text: str, filer: str = "") -> dict | None:
     else:
         return None  # a deal is not read without knowing which side the filer is on
 
+    def named_in_completion() -> str | None:
+        """The party named in the completion sentence itself, when no defined
+        term introduces it: "acquisition of Spirent Communications plc’s
+        high-speed ethernet ... business from Keysight"."""
+        if not (m := _BOUGHT.search(body[:_COMPLETION_LEAD])):
+            return None
+        m2 = re.match(r"\s*([A-Z][A-Za-z0-9&.\-]*(?:\s+[A-Z][A-Za-z0-9&.\-]*){0,5})",
+                      body[m.end():])
+        if not m2:
+            return None
+        name = re.sub(r"[’']s$", "", re.split(r"\.\s", m2.group(1))[0]).strip(" ,.")
+        own = [n for n in names if n not in ("we", "us")]
+        if _NOT_A_PARTY.fullmatch(name) or any(
+                name.lower().startswith(n) or n.startswith(name.lower()) for n in own):
+            return None  # the filer itself, as the subject of a sale
+        return name
+
     names_raw = [n for n in self_names(text, filer) if n not in ("we", "us")]
     names = {n.lower() for n in self_names(text, filer)}
-    party = None
-    for m in _PARTY.finditer(body[:3000]):
+    # A closing told beside its financing defines the deal, not the party:
+    # "... from Keysight Technologies, Inc. (the “Transaction”)" is the seller.
+    party = named_in_completion() if completed and item != "2.01" else None
+    for m in ([] if party else _PARTY.finditer(body[:3000])):
         term = m.group(2).strip()
         if _NOT_A_PARTY.fullmatch(term) or re.search(r"merger\s*sub|\bsub\b", term, re.I) \
                 or term.lower() in names \
@@ -310,6 +344,8 @@ def parse_deal(text: str, filer: str = "") -> dict | None:
             continue
         party = name
         break
+    if party is None and completed:
+        party = named_in_completion()
 
     head = _HEADLINE.search(body)
     consideration = _total(_amount(head.group(2), head.group(3))) if head else None
@@ -333,7 +369,7 @@ def parse_deal(text: str, filer: str = "") -> dict | None:
     anchor = head or agreement or _ACQUIRE.search(body)
     at = anchor.start() if anchor else 0
     evidence = body[max(0, at - 300):at + 500].strip()
-    return {"item": item, "status": "completed" if item == "2.01" else "announced",
+    return {"item": item, "status": "completed" if completed else "announced",
             "role": role, "counterparty": party or "",
             "agreement": agreement.group(0) if agreement else "",
             "consideration": consideration,

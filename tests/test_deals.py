@@ -96,3 +96,28 @@ def test_financings_and_cross_references_are_not_deals():
                  "under which the Company agrees to sell to the investors 21,520,803 shares in a "
                  "private placement for an aggregate purchase price of approximately $30 million.")
     assert parse_deal(placement, "Singularity Future Technology Ltd.") is None
+
+
+def test_a_closing_reported_beside_its_loan_is_a_completed_deal():
+    """Viavi closed Spirent's test business under Item 1.01 with the term loan
+    that paid for it, and filed no Item 2.01. The seller named in the closing
+    sentence ("from Keysight") is not the business bought."""
+    text = ("Item 1.01 Entry into a Material Definitive Agreement. On October 16, 2025 (the "
+            "“Closing Date”), Viavi Solutions Inc. (the “Company”) completed its previously "
+            "announced acquisition of Spirent Communications plc’s high-speed ethernet, network "
+            "security and channel emulation testing business from Keysight Technologies, Inc. "
+            "(the “Transaction”). In connection with the closing of the Transaction on the Closing "
+            "Date, the Company entered into a term loan credit agreement (the “Term Loan Credit "
+            "Agreement”) with Wells Fargo Bank, National Association (“Wells Fargo”), as agent, "
+            "and the lenders party thereto, in an aggregate principal amount of $600 million.")
+    deal = parse_deal(text, "VIAVI SOLUTIONS INC.")
+    assert (deal["status"], deal["role"], deal["counterparty"]) == (
+        "completed", "acquirer", "Spirent Communications")
+
+
+def test_a_past_acquisition_mentioned_in_a_loan_is_not_this_filings_deal():
+    text = ("Item 1.01 Entry into a Material Definitive Agreement. On March 2, 2026, the Company "
+            "entered into a credit agreement with Bank of America, N.A., as agent, providing a "
+            "$500 million revolving facility for general corporate purposes. " * 6
+            + "In 2023 the Company completed its acquisition of Acme Widgets, Inc.")
+    assert parse_deal(text, "Example Corp") is None
