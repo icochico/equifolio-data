@@ -433,6 +433,21 @@ def test_the_fourth_quarter_comes_out_of_the_annual_figure():
     assert q4["start"] == "2025-11-02", "the derived point spans one quarter"
 
 
+def test_a_fourth_quarter_is_known_when_its_10k_was_filed():
+    """Every later 10-K repeats the year and its nine months as comparatives,
+    and the latest version wins the value. The quarter was public once both
+    were first filed: Viavi's FY2024 fourth quarter on 16 August 2024, not on
+    13 August 2026 when the FY2026 10-K last repeated it."""
+    out = norm._ytd_to_quarters([
+        _pt("2023-07-02", "2024-03-30", 748.4e6, "Q3", filed="2024-05-03"),
+        _pt("2023-07-02", "2024-03-30", 748.4e6, "Q3", filed="2025-05-02"),
+        _pt("2023-07-02", "2024-06-29", 1000.4e6, "FY", filed="2024-08-16"),
+        _pt("2023-07-02", "2024-06-29", 1000.4e6, "FY", filed="2026-08-13"),
+    ])
+    q4 = next(r for r in out if r["end"] == "2024-06-29")
+    assert (q4["filed"], q4["known"]) == ("2026-08-13", "2024-08-16")
+
+
 def test_a_quarter_of_cash_outflow_is_reported_as_negative():
     """P's Q2 fiscal 2027: cumulative operating cash flow *fell* from $180m to
     $44m, so the quarter itself consumed $136m. A full-year figure hides this

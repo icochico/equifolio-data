@@ -156,6 +156,8 @@ def _ytd_to_quarters(points: list[dict]) -> list[dict]:
     does tag discrete quarters, its own numbers win.
     """
     by_start: dict[str, dict[str, dict]] = {}
+    #: When each cumulative figure was first filed, whichever version wins.
+    earliest: dict[tuple[str, str], str] = {}
     for p in points:
         start, end = p.get("start"), p.get("end")
         if not start or not end:
@@ -165,6 +167,9 @@ def _ytd_to_quarters(points: list[dict]) -> list[dict]:
         prior = by_start.setdefault(start, {}).get(end)
         if prior is None or (p.get("filed") or "") >= (prior.get("filed") or ""):
             by_start[start][end] = p
+        f = p.get("filed") or ""
+        if f and (not earliest.get((start, end)) or f < earliest[(start, end)]):
+            earliest[(start, end)] = f
 
     out: list[dict] = []
     for series in by_start.values():
@@ -177,8 +182,16 @@ def _ytd_to_quarters(points: list[dict]) -> list[dict]:
             if not 45 <= gap <= 120:
                 continue
             prev, cur = series[prev_end], series[end]
+            start = cur["start"]
             out.append({
                 **cur,
+                # Known once both figures were: the 10-K that first filed the
+                # year, not the latest one repeating it as a comparative.
+                # Stamped with the winner's date, Viavi's FY2024 fourth
+                # quarter became known in August 2026, and 72% of fourth
+                # quarters read as unknown for a year after they were public.
+                "known": max(earliest.get((start, prev_end), prev.get("filed") or ""),
+                             earliest.get((start, end), cur.get("filed") or "")),
                 # The derived point spans the gap, which is what makes
                 # `_period_type` and `_duration_ok` read it as a quarter.
                 "start": prev_end,
@@ -459,6 +472,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 "fy": p.get("fy"),
                 "fp": p.get("fp"),
                 "filed": p.get("filed", ""),
+                **({"known": p["known"]} if p.get("known") else {}),
                 "value": float(val),
                 "tag": tag,
                 # Position in the field's fallback list. Carried through so the
@@ -543,8 +557,9 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     first: dict[tuple, str] = {}
     for r in raw + derived_rows:
         key = (r["field"], r["period_end"], r["period_type"])
-        if r["filed"] and (key not in first or r["filed"] < first[key]):
-            first[key] = r["filed"]
+        known = r.get("known") or r["filed"]
+        if known and (key not in first or known < first[key]):
+            first[key] = known
     # The fourth quarter where the year-to-date route found none: the year
     # less its three reported quarters (see `_fourth_quarters_from_quarters`).
     flows = {f["field"] for f in gmap
@@ -559,7 +574,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         best[key] = r
         first[key] = first.get(src_key) or r["filed"]
     for key, r in best.items():
-        best[key] = {**r, "first_filed": first.get(key) or r["filed"]}
+        best[key] = {**{k: v for k, v in r.items() if k != "known"},
+                     "first_filed": first.get(key) or r["filed"]}
 
     dei_fields = {f["field"] for f in gmap if f.get("taxonomy") == "dei"}
     rows = _rescale_share_counts(_rescale_cover_counts(list(best.values())))
