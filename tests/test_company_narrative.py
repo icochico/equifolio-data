@@ -42,6 +42,19 @@ def test_a_filing_with_only_a_contents_entry_yields_nothing():
     assert extract_business(text) == ""
 
 
+def test_a_heading_split_inside_a_word_is_still_the_section():
+    """Styled spans leave a space inside a word: NetScout's heading reads
+    "Ite m 1. Business", and only its contents entry matched."""
+    body = "Overview NetScout is an industry leader in network observability. " * 30
+    text = strip_html(
+        "<p>Table of Contents PART I Item 1. Business 4 Item 1A. Risk Factors 16 </p>"
+        f"<p>PA RT I Ite m 1. Busi ness</p><p>{body}</p>"
+        "<p>Ite m 1A. Risk Fac tors</p><p>Many risks apply.</p>")
+    out = extract_business(text, limit=5_000)
+    assert out.startswith("Overview NetScout")
+    assert "Many risks" not in out
+
+
 def test_a_heading_without_the_word_business_still_works():
     """Microsoft's section is headed 'PART I Item 1' and opens on
     forward-looking statements."""

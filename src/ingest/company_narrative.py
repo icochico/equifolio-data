@@ -37,14 +37,25 @@ SILVER_COLUMNS = ("symbol", "cik", "description", "employees", "accession",
 #: cross-references itself ("see Item 1. Business"). The real one is the first
 #: whose body is substantial — a contents entry is followed immediately by the
 #: next contents line, and a cross-reference sits inside a later section.
-_ITEM_1 = re.compile(r"Item\s*1\.?\s*[-–—:]?\s*Business", re.I)
-_ITEM_1A = re.compile(r"Item\s*1A\.?\s*[-–—:]?\s*Risk\s*Factors", re.I)
+#:
+#: A heading set in styled spans can come out of the HTML with a space inside a
+#: word — NetScout's reads "Ite m 1. Business" and "PA RT I" — so each letter
+#: may be followed by one stray space. 678 of 7,796 annual reports had one;
+#: NetScout's matched only its contents entry and it had no description.
+def _spaced(word: str) -> str:
+    return " ?".join(re.escape(c) for c in word)
+
+
+_ITEM = _spaced("Item")
+_ITEM_1 = re.compile(rf"{_ITEM}\s*1\.?\s*[-–—:]?\s*{_spaced('Business')}", re.I)
+_ITEM_1A = re.compile(
+    rf"{_ITEM}\s*1 ?A\.?\s*[-–—:]?\s*{_spaced('Risk')}\s*{_spaced('Factors')}", re.I)
 
 #: Not every filer writes "Business" in the heading — Microsoft's section is
 #: headed "PART I Item 1" and opens on forward-looking statements. Tried only
 #: when the explicit form finds nothing, because a bare "Item 1" also matches
 #: page furniture.
-_ITEM_1_BARE = re.compile(r"Item\s*1\b(?!\s*[A-C]\b)", re.I)
+_ITEM_1_BARE = re.compile(rf"{_ITEM}\s*1\b(?!\s*[A-C]\b)", re.I)
 
 #: Filers do not agree on the noun. Walmart has associates, Exxon a workforce,
 #: banks have colleagues. Matching only "employees" silently loses them.
@@ -93,7 +104,7 @@ def strip_html(raw: str) -> str:
     return re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip()
 
 
-_ITEM_HEADING = re.compile(r"\bItem\s*\d+[A-C]?\s*\.", re.I)
+_ITEM_HEADING = re.compile(rf"\b{_ITEM}\s*\d+[A-C]?\s*\.", re.I)
 
 
 def extract_business(text: str, limit: int = MAX_DESCRIPTION) -> str:
