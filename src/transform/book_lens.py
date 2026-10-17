@@ -56,6 +56,24 @@ def rote(ni_ttm, tce_now, tce_prior) -> float | None:
     return ni_ttm / avg
 
 
+def _ols(X: list[list[float]], y: list[float]) -> list[float] | None:
+    """Least squares by the normal equations: two or three regressors over at
+    most ~1,500 rows, in plain Python (the scheduler image carries no numpy)."""
+    k = len(X[0])
+    a = [[sum(r[i] * r[j] for r in X) for j in range(k)] + [sum(r[i] * yi for r, yi in zip(X, y))]
+         for i in range(k)]
+    for c in range(k):  # Gauss-Jordan with partial pivoting
+        p = max(range(c, k), key=lambda r: abs(a[r][c]))
+        a[c], a[p] = a[p], a[c]
+        if abs(a[c][c]) < 1e-12:
+            return None  # degenerate (every member alike): no fit, not a P/TB of 1
+        for r in range(k):
+            if r != c:
+                f = a[r][c] / a[c][c]
+                a[r] = [v - f * w for v, w in zip(a[r], a[c])]
+    return [a[i][k] / a[i][i] for i in range(k)]
+
+
 def fit(panel):
     """(symbol, justified_ptb, book_lens_resid_sd) for every fitted row.
 
@@ -65,7 +83,6 @@ def fit(panel):
     worth FIT_MIN_MCAP or more and applied to every member; the fitted
     multiple is exp of the fitted value.
     """
-    import numpy as np
     import polars as pl
 
     out = []
@@ -82,17 +99,23 @@ def fit(panel):
         if est.height < MIN_COHORT:
             continue
 
-        def design(f):
-            cols = [np.ones(f.height), f["rote"].clip(*ROTE_CLIP).to_numpy()]
-            if cohort == "pc":
-                cols.append(f["loss_ratio"].clip(*LOSS_CLIP).to_numpy())
-            return np.column_stack(cols)
+        def design(f) -> list[list[float]]:
+            rote = [min(max(r, ROTE_CLIP[0]), ROTE_CLIP[1]) for r in f["rote"].to_list()]
+            if cohort != "pc":
+                return [[1.0, r] for r in rote]
+            loss = [min(max(x, LOSS_CLIP[0]), LOSS_CLIP[1]) for x in f["loss_ratio"].to_list()]
+            return [[1.0, r, x] for r, x in zip(rote, loss)]
 
         X = design(est)
-        y = np.log((est["price"] / est["tbvps"]).to_numpy())
-        beta, *_ = np.linalg.lstsq(X, y, rcond=None)
-        sd = float(np.std(y - X @ beta, ddof=X.shape[1])) if est.height > X.shape[1] else math.nan
-        out.append(pl.DataFrame({"symbol": g["symbol"], "justified_ptb": np.exp(design(g) @ beta),
+        y = [math.log(p / t) for p, t in zip(est["price"].to_list(), est["tbvps"].to_list())]
+        beta = _ols(X, y)
+        if beta is None:
+            continue
+        resid = [yi - sum(b * x for b, x in zip(beta, xi)) for xi, yi in zip(X, y)]
+        k = len(beta)
+        sd = math.sqrt(sum(e * e for e in resid) / (len(resid) - k)) if len(resid) > k else math.nan
+        fitted = [math.exp(sum(b * x for b, x in zip(beta, xi))) for xi in design(g)]
+        out.append(pl.DataFrame({"symbol": g["symbol"], "justified_ptb": fitted,
                                  "book_lens_resid_sd": [sd] * g.height}))
     if not out:
         return pl.DataFrame(schema={"symbol": pl.Utf8, "justified_ptb": pl.Float64,
