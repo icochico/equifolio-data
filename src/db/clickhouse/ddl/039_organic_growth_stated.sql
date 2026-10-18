@@ -16,4 +16,7 @@ CREATE TABLE IF NOT EXISTS organic_growth_stated (
     url          String,
     ingested_at  DateTime DEFAULT now()
 ) ENGINE = ReplacingMergeTree(ingested_at)
-ORDER BY (symbol, period_type, period_end, filed, accession);
+-- period_end is not in the key: it is derived from the latest filed period end,
+-- so a re-run after the 10-Q lands dates the same release differently; the
+-- latest ingest's date must replace the earlier row, not sit beside it.
+ORDER BY (symbol, period_type, accession);

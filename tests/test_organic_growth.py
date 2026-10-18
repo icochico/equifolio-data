@@ -345,3 +345,13 @@ def test_the_dataset_and_jobs_are_registered():
     from src.scheduler import JOBS
     assert DATASET_TABLE["organic_growth_stated"] == "organic_growth_stated"
     assert "ingest:organic-growth" in JOBS and "ingest:organic-growth-all" in JOBS
+
+
+def test_a_release_is_one_row_per_period_type_whatever_end_it_is_dated_to():
+    # The end is derived from the latest filed period end, so a re-run after the
+    # 10-Q lands dates the same release differently; the key must not include it.
+    import re
+    from pathlib import Path
+    ddl = Path("src/db/clickhouse/ddl/039_organic_growth_stated.sql").read_text()
+    key = re.search(r"ORDER BY\s*\(([^)]*)\)", ddl).group(1)
+    assert [c.strip() for c in key.split(",")] == ["symbol", "period_type", "accession"]

@@ -174,14 +174,14 @@ JOBS: dict[str, Schedule] = {
     # the 8-K feed has caught up, and the whole universe on Sunday night so a
     # company missing from the feed is not missed for good.
     "ingest:company-guidance": Schedule(hour=7, minute=15),
-    # After the guidance job has cached the same releases' text.
-    "ingest:organic-growth": Schedule(hour=7, minute=40),
     # The catch-all 8-Ks (Items 8.01/7.01 only) classified by Jev, once
     # load:all has brought in the night's 8-K events; filings carrying guidance
     # go on to the guidance parser. See transform/eightk_classify.py.
     "classify:8k": Schedule(hour=7, minute=30),
     # After load:all has brought in the night's 8-K events.
     "ingest:deals": Schedule(hour=7, minute=45),
+    # After the guidance job has cached the same releases' text.
+    "ingest:organic-growth": Schedule(hour=7, minute=40),
     "ingest:company-guidance-all": Schedule(hour=19, minute=0, weekdays=frozenset({6})),
     "ingest:organic-growth-all": Schedule(hour=21, minute=0, weekdays=frozenset({6})),
     "bootstrap:cusip": Schedule(hour=7, minute=30, weekdays=frozenset({6})),
