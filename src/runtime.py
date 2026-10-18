@@ -766,6 +766,21 @@ def _company_guidance(ch_client, as_of: str, *, recent_days: int | None) -> int:
     return n
 
 
+def _organic_growth(ch_client, as_of: str, *, recent_days: int | None) -> int:
+    """Organic growth as companies state it in their earnings releases: daily
+    for the week's reporters, weekly for everyone. Runs after the guidance job,
+    which has already cached the same releases' text."""
+    from src.ingest import company_guidance, organic_growth
+    from src.load.clickhouse import load
+
+    symbols = company_guidance.recent_reporters(ch_client, recent_days) if recent_days else None
+    if symbols == {}:
+        return 0
+    n = organic_growth.ingest(symbols, ch=ch_client, as_of=as_of)
+    load(ch_client, "organic_growth_stated", as_of)
+    return n
+
+
 def _compute_ratings(ch_client) -> int:
     """The Overview ratings for every symbol, from today's inputs and the
     fitted models in metrics/config/ratings.yaml (transform/ratings/run.py)."""
@@ -1078,6 +1093,8 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["classify:8k"] = lambda: _classify_eightk(ch_client, as_of())
         runners["ingest:company-guidance"] = lambda: _company_guidance(ch_client, as_of(), recent_days=4)
         runners["ingest:company-guidance-all"] = lambda: _company_guidance(ch_client, as_of(), recent_days=None)
+        runners["ingest:organic-growth"] = lambda: _organic_growth(ch_client, as_of(), recent_days=4)
+        runners["ingest:organic-growth-all"] = lambda: _organic_growth(ch_client, as_of(), recent_days=None)
         runners["ingest:earnings-due"] = lambda: _ingest_earnings(ch_client, as_of(), bulk=False)
         runners["ingest:earnings-bulk"] = lambda: _ingest_earnings(ch_client, as_of(), bulk=True)
         runners["load:all"] = lambda: _load_all(ch_client, as_of())

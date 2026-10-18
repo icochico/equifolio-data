@@ -315,3 +315,33 @@ def test_a_plain_two_column_row_under_quarter_and_year_headings_is_the_quarter_m
     got = _one("Three Months Ended March 31, 2025 Year Ended March 31, 2025 Total revenues growth 2.6 % 3.4 % "
                "Impact of acquisitions -- % -- % Organic revenues growth (non-GAAP) 2.6 % 3.4 % Currency translation (3.2 )% (2.2 )%")
     assert (got["scope"], got["value_pct"]) == ("quarterly", 2.6)
+
+
+def test_ingest_filings_writes_silver_from_the_cached_release(tmp_path):
+    import pytest
+    pl = pytest.importorskip("polars")
+    from src.ingest import organic_growth
+
+    cache = tmp_path / "bronze" / "release_text"
+    cache.mkdir(parents=True)
+    (cache / "0001783180-26-000030.txt").write_text(
+        "Carrier's second-quarter sales of $6.4 billion increased 4% compared to the prior year. "
+        "Organic sales increased 3% and foreign currency translation was a tailwind of 1%.")
+    ends = {"CARR": {"quarterly": [date(2026, 3, 31)], "annual": [date(2025, 12, 31)]}}
+    n = organic_growth.ingest_filings(
+        [{"symbol": "CARR", "cik": 1783180, "accession": "0001783180-26-000030", "filed": "2026-07-29"}],
+        as_of="2026-10-17", data_dir=str(tmp_path), ends=ends)
+    assert n == 1
+    df = pl.read_parquet(tmp_path / "silver" / "organic_growth_stated" / "dt=2026-10-17" / "data.parquet")
+    row = df.row(0, named=True)
+    assert (row["symbol"], row["period_end"], row["period_type"], row["value_pct"]) == \
+        ("CARR", "2026-06-30", "quarterly", 3.0)
+    assert row["url"] == ("https://www.sec.gov/Archives/edgar/data/1783180/"
+                          "000178318026000030/0001783180-26-000030-index.htm")
+
+
+def test_the_dataset_and_jobs_are_registered():
+    from src.load.clickhouse import DATASET_TABLE
+    from src.scheduler import JOBS
+    assert DATASET_TABLE["organic_growth_stated"] == "organic_growth_stated"
+    assert "ingest:organic-growth" in JOBS and "ingest:organic-growth-all" in JOBS

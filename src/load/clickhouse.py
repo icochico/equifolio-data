@@ -62,6 +62,7 @@ DATASET_TABLE = {
     # Pro forma revenue pairs read beside each company's companyfacts (see
     # transform/proforma_revenue.py), for the Growth card's like-for-like line.
     "proforma_revenue": "proforma_revenue",
+    "organic_growth_stated": "organic_growth_stated",
     "short_interest": "short_interest",
     "price_marks": "price_marks",
     "etf_holdings": "etf_holdings",

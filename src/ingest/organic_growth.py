@@ -242,3 +242,116 @@ def extract(text: str, *, filed: date, quarter_ends: list[date],
         rows.append({"period_end": end.isoformat(), "period_type": f["scope"],
                      "value_pct": f["value_pct"], "words": f["words"]})
     return rows, refused
+
+
+# ── Ingest ───────────────────────────────────────────────────────────────────
+
+_RELEASES = 8
+
+
+def period_ends(ch, symbols: list[str]) -> dict[str, dict[str, list[date]]]:  # pragma: no cover - db
+    """Each company's filed revenue period ends, by period type, oldest first."""
+    rows = ch.query(
+        "SELECT symbol, period_type, groupArray(period_end) FROM ("
+        " SELECT DISTINCT symbol, period_type, period_end FROM financials_std FINAL"
+        " WHERE field = 'revenue' AND period_type IN ('quarterly', 'annual')"
+        " AND symbol IN {s:Array(String)} ORDER BY period_end)"
+        " GROUP BY symbol, period_type", parameters={"s": symbols}).result_rows
+    out: dict[str, dict[str, list[date]]] = {}
+    for sym, ptype, ends in rows:
+        out.setdefault(sym, {})[ptype] = sorted(ends)
+    return out
+
+
+def ingest_filings(filings: list[dict], *, ch=None, as_of: str | None = None,
+                   data_dir: str | None = None, companies: int | None = None,
+                   ends: dict[str, dict[str, list[date]]] | None = None) -> int:
+    """Stated organic growth from specific releases: dicts of symbol, cik,
+    accession, filed. `ends` (tests) stands in for the period ends read from ClickHouse."""
+    import os
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    import polars as pl
+
+    from src.ingest.company_guidance import release_text
+    from src.ingest.eightk import filing_url
+
+    as_of = as_of or datetime.now(UTC).date().isoformat()
+    ts = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds")
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+    tickers = sorted({f["symbol"] for f in filings})
+    if ends is None:
+        ends = period_ends(ch, tickers) if ch is not None and tickers else {}
+
+    rows: list[dict] = []
+    refused = {"no_period": 0, "implausible": 0}
+    stated: set[str] = set()
+    for f in filings:
+        ticker, cik = f["symbol"], int(f["cik"])
+        text = release_text(cik, f["accession"], root / "bronze" / "release_text")
+        if not text:
+            continue
+        own = ends.get(ticker, {})
+        got, why = extract(text, filed=date.fromisoformat(str(f["filed"])),
+                           quarter_ends=own.get("quarterly", []), annual_ends=own.get("annual", []))
+        for k, v in why.items():
+            refused[k] += v
+        for g in got:
+            stated.add(ticker)
+            rows.append({"symbol": ticker, "cik": cik, "accession": f["accession"],
+                         "filed": str(f["filed"]), **g,
+                         "url": filing_url(str(cik), f["accession"]), "ingested_at": ts})
+
+    out = root / "silver" / "organic_growth_stated" / f"dt={as_of}"
+    out.mkdir(parents=True, exist_ok=True)
+    schema = {c: pl.Utf8 for c in SILVER_COLUMNS}
+    schema.update({"cik": pl.Int64, "value_pct": pl.Float64})
+    pl.DataFrame(rows, schema=schema).write_parquet(out / "data.parquet")
+    of = companies if companies is not None else len(tickers)
+    print(f"[organic-growth] {len(rows)} figure(s) from {len(stated)} of {of} companies; "
+          f"refused: {refused}", flush=True)
+    return len(rows)
+
+
+def ingest(symbols: dict[str, int] | None = None, *, ch=None, as_of: str | None = None,
+           data_dir: str | None = None, limit: int = _RELEASES) -> int:  # pragma: no cover - network
+    """Stated organic growth from each company's recent releases (the same
+    filings `company_guidance` reads; their text is already cached in bronze)."""
+    from src.ingest import company_guidance
+
+    if symbols is None:
+        from src.ingest.symbols import fetch_symbols
+
+        symbols = {r["ticker"].upper(): int(r["cik"])
+                   for r in fetch_symbols() if r.get("ticker") and r.get("cik")}
+    filings: list[dict] = []
+    skipped: list[str] = []
+    for ticker, cik in sorted(symbols.items()):
+        try:
+            found, _ = company_guidance.releases(cik, limit)
+        except Exception:  # noqa: BLE001 - one company must not stop the run
+            skipped.append(ticker)
+            continue
+        filings += [{"symbol": ticker, "cik": cik, **f} for f in found]
+    if skipped:
+        print(f"[organic-growth] {len(skipped)} of {len(symbols)} companies skipped "
+              f"(submissions unreadable): {', '.join(skipped[:20])}", flush=True)
+    return ingest_filings(filings, ch=ch, as_of=as_of, data_dir=data_dir, companies=len(symbols))
+
+
+if __name__ == "__main__":  # pragma: no cover - operator entry point
+    import argparse
+
+    from src.cli import _ch_client
+    from src.ingest.symbols import fetch_symbols
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("symbols", nargs="*")
+    ap.add_argument("--as-of")
+    a = ap.parse_args()
+    every = {r["ticker"].upper(): int(r["cik"]) for r in fetch_symbols()
+             if r.get("ticker") and r.get("cik")}
+    wanted = {s.upper() for s in a.symbols}
+    print(ingest({k: v for k, v in every.items() if not wanted or k in wanted},
+                 ch=_ch_client(), as_of=a.as_of))
