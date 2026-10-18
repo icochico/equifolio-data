@@ -120,6 +120,10 @@ def _ingest_edgar(pg_conn, as_of: str) -> int:
     return rows
 
 
+#: Silver datasets the real-time poller writes for a company's own filings.
+FUNDAMENTALS_DATASETS = frozenset({"financials_std", "proforma_revenue"})
+
+
 def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
     """Poll EDGAR's live feed and ingest anything new since the last poll, then —
     when a ClickHouse client is available — load the fresh partitions and recompute
@@ -162,7 +166,7 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
         if syms:
             _, changed, _ = ingest_fundamentals(syms, as_of, state={}, fx=_fx())  # force refresh
             dirty.update(changed)
-            datasets.append("financials_std")
+            datasets += ["financials_std", "proforma_revenue"]
         ingested += buckets["fundamentals"]
 
     for dataset, fn in (("insider_transactions", ingest_insider_filings),
@@ -205,7 +209,9 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
         # this runs every 5 minutes, and the full path truncates metric_values,
         # leaving the serving table empty for the length of each rebuild. Refresh
         # just the ownership metric ids instead; fundamentals stay per-symbol.
-        ownership_touched = any(d != "financials_std" for d in datasets)
+        # Fundamentals and their pro forma pairs are per-company; anything else
+        # this poll wrote is ownership data, whose metrics are universe-wide.
+        ownership_touched = any(d not in FUNDAMENTALS_DATASETS for d in datasets)
         try:
             if ownership_touched:
                 compute.materialize(ch_client, as_of=as_of,

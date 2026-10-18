@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from src.ingest.base import BaseScraper
-from src.transform import normalize
+from src.transform import normalize, proforma_revenue
 
 if TYPE_CHECKING:
     import polars as pl
@@ -191,6 +191,7 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
     rows: list[dict] = []
     changed: list[str] = []
     new_state: dict[str, str] = {}
+    pf_rows: list[dict] = []
     total = 0
     parts = 0
 
@@ -241,6 +242,10 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
         # already existed; it simply ran one step too late.
         if keep_bronze and not unchanged:
             (bronze / f"CIK{cik}.json").write_text(json.dumps(cf))
+        if not unchanged:
+            # Read from the raw payload: normalisation keeps one filing per
+            # period, and a pro forma pair must come from a single filing.
+            pf_rows += [{"symbol": tkr, "cik": int(cik), **p} for p in proforma_revenue.pairs(cf)]
         del cf                                  # release the (large) raw payload
         if unchanged:
             continue  # nothing filed since we last ingested this company
@@ -254,6 +259,7 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
             flush()
 
     flush()
+    proforma_revenue.write_silver(pf_rows, root, as_of, tag=run_tag)
     if parts == 0 and full_rebuild:
         # a full rebuild with nothing to emit still needs an (empty) partition
         pl.DataFrame(rows).write_parquet(outdir / "part-full-0000.parquet")

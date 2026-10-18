@@ -98,7 +98,7 @@ def test_realtime_closes_loop_incrementally_for_fundamentals(monkeypatch):
     n = runtime._ingest_realtime(object(), "2026-07-31", ch_client=object())
 
     assert n == 1
-    assert rec["loaded"] == ["financials_std"]          # fresh partition loaded
+    assert rec["loaded"] == ["financials_std", "proforma_revenue"]  # fresh partitions loaded
     assert rec["materialize"] == [["AAPL"]]             # incremental: only the filer
 
 

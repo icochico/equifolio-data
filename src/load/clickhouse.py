@@ -59,6 +59,9 @@ DATASET_TABLE = {
     "earnings_projections": "earnings_projections",
     "business_peers": "business_peers",
     "named_competitors": "named_competitors",
+    # Pro forma revenue pairs read beside each company's companyfacts (see
+    # transform/proforma_revenue.py), for the Growth card's like-for-like line.
+    "proforma_revenue": "proforma_revenue",
     "short_interest": "short_interest",
     "price_marks": "price_marks",
     "etf_holdings": "etf_holdings",
