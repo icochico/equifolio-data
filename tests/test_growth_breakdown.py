@@ -5,7 +5,20 @@ from datetime import date
 
 import pytest
 
-from src.api.growth_breakdown import assemble
+from src.api import growth_breakdown as gb
+from src.api.growth_breakdown import assemble as _assemble
+
+#: The clock every test runs on, so the suite does not age out.
+TODAY = date(2026, 10, 18)
+
+
+def assemble(*args, today=TODAY):
+    return _assemble(*args, today=today)
+
+
+@pytest.fixture(autouse=True)
+def _frozen_clock(monkeypatch):
+    monkeypatch.setattr(gb, "_today", lambda: TODAY)
 
 VIAV_ANNUAL = [("revenue", date(2024, 6, 29), 1_000_400_000.0, 912093),
                ("revenue", date(2025, 6, 28), 1_084_300_000.0, 912093),
@@ -160,13 +173,13 @@ def test_the_new_tables_are_unrestricted():
 
 def test_a_stale_annual_series_is_not_served():
     old = [("revenue", date(2016, 12, 31), 100.0, 1), ("revenue", date(2017, 12, 31), 120.0, 1)]
-    b = assemble("SAP", old, [], [], today=date(2026, 10, 18))
+    b = assemble("SAP", old, [], [], today=TODAY)
     assert b["fy_end"] is None and b["reported_growth"] is None and b["revenue"] is None
 
 
 def test_an_annual_series_ending_twelve_months_ago_still_serves():
     annual = [("revenue", date(2024, 10, 18), 100.0, 1), ("revenue", date(2025, 10, 18), 120.0, 1)]
-    b = assemble("X", annual, [], [], today=date(2026, 10, 18))
+    b = assemble("X", annual, [], [], today=TODAY)
     assert b["fy_end"] == "2025-10-18" and b["reported_growth"] == pytest.approx(0.2)
 
 

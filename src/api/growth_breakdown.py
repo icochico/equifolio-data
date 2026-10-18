@@ -21,6 +21,11 @@ ORGANIC_MAX_AGE = timedelta(days=365)
 STALE_DAYS = 548
 
 
+def _today() -> date:
+    """The clock, a seam so tests can freeze it."""
+    return date.today()
+
+
 def _d(x) -> date:
     return x if isinstance(x, date) else date.fromisoformat(str(x))
 
@@ -42,7 +47,7 @@ def assemble(symbol: str, annual: list[tuple], pro_forma: list[tuple], organic: 
     if not rev:
         return out
     fy = max(rev)
-    if (today or date.today()) - fy > timedelta(days=STALE_DAYS):
+    if (today or _today()) - fy > timedelta(days=STALE_DAYS):
         return out
     out["fy_end"], out["revenue"] = fy.isoformat(), rev[fy]
     priors = [e for e in rev if PRIOR_DAYS[0] <= (fy - e).days <= PRIOR_DAYS[1]]
