@@ -44,7 +44,7 @@ _SUBJECT = (r"\borganic\s+(?:net\s+)?"
 _GAP_WORD = (r"(?:increas(?:e|es|ed|ing)|grew|grow|grows|growth|rose|rise|rises|up|down|declin(?:e|es|ed)|"
              r"decl\s?ined|decreas(?:e|es|ed)|fell|fall|of|was|were|is|by|at|in|coming|rate|change|"
              r"approximately|about|nearly|roughly|around|negative|positive|flat|"
-             r"\(\s*(?:non-gaap|decline|decrease)\s*\)|\(\s*[\da-z]\s*\)|\d(?:,\d)*(?![\d.,%])|\*|"
+             r"\(\s*(?:non-gaap|decline|decrease)\s*\)|\(\s*(?:see|non-gaap)\b[^()]{0,60}\)|\(\s*[\da-z]\s*\)|\d(?:,\d)*(?![\d.,%])|\*|"
              r"for\s+the\s+(?:fiscal\s+)?(?:full\s+)?(?:first\s+|second\s+|third\s+|fourth\s+)?(?:quarter|year))")
 _FIGURE = re.compile(
     _SUBJECT
@@ -52,14 +52,16 @@ _FIGURE = re.compile(
     + r"\s*(?P<open>\()?\s*(?P<sign>[+\-−])?\s*(?<![\d.,])(?P<num>\d{1,3}(?:\.\d+)?)\s*\)?\s*(?:%|percent\b)",
     re.I)
 #: "negative organic sales growth of 2.2%", "lower core organic sales of 8.8%".
-_NEGATIVE_BEFORE = re.compile(r"\b(?:negative|lower|weaker|reduced)\s+(?:core\s+|net\s+)*$", re.I)
+_NEGATIVE_BEFORE = re.compile(
+    r"\b(?:(?:negative|lower|weaker|reduced)|(?:declin\w*|decreas\w*|drop\w*|fall\w*|reduction)\s+in(?:\s+the)?)"
+    r"\s+(?:core\s+|net\s+)*$", re.I)
 #: A table broken out by region or segment: its rows are not the company's.
 _BREAKOUT = re.compile(r"\bby\s+(?:region|segment|business|geograph\w*|reportable)", re.I)
 _BREAKOUT_SPAN = 3000
 #: A reconciliation printed for the outlook, not the result.
 _FORWARD_TABLE = re.compile(r"reconciliation\s+of\s+forward[\s-]+looking", re.I)
 #: Growth of something that is not revenue.
-_NOT_REVENUE = re.compile(r"\bAUM\b|net\s+flows|annuali[sz]ed|\bsubscription|\bARR\b|annual\s+recurring|\bbacklog|\bbookings?\b|\borders\b|\bACV\b", re.I)
+_NOT_REVENUE = re.compile(r"\bAUM\b|net\s+flows|annuali[sz]ed|\bsubscription|\bARR\b|annual\s+recurring|\bbacklog|\bbookings?\b|\borders\b|\bACV\b|case\s+volume|\bproduction\b|recurring\s+fee", re.I)
 #: "...48% for our commercial aerospace parts": the figure is for a part of the company.
 _PART_AFTER = re.compile(r"\s*(?:%|percent)?\s*,?\s*(?:for|in|from|within)\s+(?:our|its|the|their)\s+"
                         r"(?!(?:quarter|year|full|first|second|third|fourth|period|month|prior|"
@@ -70,12 +72,26 @@ _COLUMN_HEADER = re.compile(r"\bconsolidated\b|\btotal\s+company\b", re.I)
 #: Four or more figures in a row: several entities or periods side by side.
 _WIDE_ROW = re.compile(r"(?:\s*\(?\s*[+\-−]?\s*\d[\d.,]*\s*\)?\s*%\)?){3,}", re.I)
 #: Another figure in the same row.
-_NEXT_FIGURE = re.compile(r"\s*\(?\s*[+\-−]?\s*\d[\d.,]*\s*\)?\s*%")
+_NEXT_FIGURE = re.compile(r"\s*\)?\s*\(?\s*[+\-−]?\s*\d[\d.,]*\s*\)?\s*%")
+#: A second figure that is a gloss in prose: "8% (16% reported)".
+_NEXT_PROSE = re.compile(r"\s*\(\s*[+\-−]?\d[\d.,]*\s*(?:%|percent)\s*(?:reported|organic|constant|as)\b", re.I)
 #: "United States based organic net sales": a geography, not the company.
-_BASED_BEFORE = re.compile(r"\bbased\s+$|\btotal\s+and\s+$|\breported\s+and\s+$", re.I)
+_BASED_BEFORE = re.compile(r"\bbased\s+$|\btotal\s+and\s+$|\breported\s+and\s+$|\bpro\s+forma\s+$|\brecurring\s+$|\bROW\s*\d?\s*$", re.I)
 #: A sentence about one segment or group, just before or around the figure.
 _SEGMENT_WORDS = re.compile(r"\bsegments?\b|\bdivisions?\b|\bGroup['’]s\b", re.I)
 _SEGMENT_ONE = re.compile(r"\bsegment(?!s)|\bdivision(?!s)|\bGroup['’]s\b", re.I)
+#: Words that make a figure the company's even after segments have been introduced.
+_COMPANY_MARKER = re.compile(r"\btotal\b|\bconsolidated\b|\bcompany\b|\boverall\b|\bworldwide\b|\bhighlights\b", re.I)
+_SEGMENT_MENTION = re.compile(r"\bsegments?\b", re.I)
+_ACROSS_SEGMENTS = re.compile(r"\bacross\s+(?:all|both|each\s+of|our|the|its)\s+(?:\w+\s+)?segments?\b", re.I)
+#: "Federal Solutions growth of 13%, including organic growth of 11%": the organic part of a named part's growth.
+_PART_GROWTH_BEFORE = re.compile(
+    r"(?P<name>(?-i:\b(?!Total\b|Revenues?\b|Net\b|Company\b|Overall\b|Reported\b|Record\b|Sales\b)[A-Z][A-Za-z&]+"
+    r"(?:\s+[A-Za-z&]+){0,2}))\s+(?:(?:revenues?|sales)\s+)?"
+    r"(?:growth\s+of|(?:increased|grew|rose|up)\s+(?:by\s+)?)\s*[\d.]+\s*%,?\s+(?:including|with|of\s+which)\s+(?:an?\s+)?$", re.I)
+#: A "name" that is really a period or a basis: those sentences are the company's.
+_NOT_A_PART = re.compile(r"\b(?:quarter|fiscal|year|first|second|third|fourth|full|half|q[1-4]|fy\d*|month|months|"
+                         r"period|reported|adjusted|consolidated)\b", re.I)
 #: The period named right after the figure ("8% for the fourth quarter and 7% for the full year").
 _PERIOD_AFTER = re.compile(
     r"\s*(?:%|percent)?\s*(?:\(\s*\d+\s*\)\s*)?(?:for|in|during|over)?\s*(?:the\s+)?"
@@ -87,13 +103,13 @@ _TARGET_GAP = re.compile(r"\bto\s*$", re.I)
 _FORWARD = re.compile(r"expect|guidance|outlook|anticipat|forecast|project|\bsees\b|"
                       r"\bestimat|\btarget|\bassum|\bindication", re.I)
 _FORWARD_HEADING = re.compile(r"(?:guidance|outlook)\s*:", re.I)
-_DOWN = re.compile(r"declin|decl\s?ined|decreas|\bdown\b|\bfell\b", re.I)
+_DOWN = re.compile(r"declin|decl\s?ined|decreas|\bnegative\b|\bdown\b|\bfell\b", re.I)
 _HEADER_PAREN = re.compile(r"\(\s*(?:decline|decrease)\s*\)", re.I)
 #: A sentence or bullet break: a full stop that is not a decimal point, or a bullet.
 _BREAK = re.compile(r"(?<!\d)[.!?](?!\d)|[;•◦▪●◾\n]")
 _YEAR_WORDS = re.compile(r"full[\s-]+(?:fiscal\s+)?year|fiscal\s+year|\byear\s+ended|"
                          r"for\s+the\s+year|twelve\s+months", re.I)
-_QUARTER_WORDS = re.compile(r"quarter|three\s+months|\bq[1-4]\b", re.I)
+_QUARTER_WORDS = re.compile(r"quarter|three\s+months|\bq[1-4]\b|\b[1-4]q\b", re.I)
 _SCOPE_SPAN = 300
 
 
@@ -120,9 +136,26 @@ def _scope(text: str, at: int, end: int | None = None) -> str:
     q = qs[-1].end() if qs else -1
     if end is not None and ys and qs and _NEXT_FIGURE.match(text, end):
         first, second = sorted((ys[-1], qs[-1]), key=lambda m: m.start())
-        if window[first.end():second.start()].strip() == "":
+        # Side-by-side headings, or a plain two-column row (not prose like "8% (16% reported)"):
+        # the first column is the earlier heading.
+        if window[first.end():second.start()].strip() == "" or not _NEXT_PROSE.match(text, end):
             return "annual" if first is ys[-1] else "quarterly"
     return "annual" if y > q else "quarterly"
+
+
+def _part_growth(before: str) -> bool:
+    pm = _PART_GROWTH_BEFORE.search(before)
+    return bool(pm) and not _NOT_A_PART.search(pm.group("name"))
+
+
+def _quote(text: str, lo: int, hi: int, m: re.Match) -> str:
+    """The clause as the evidence for a figure, at most 400 characters and
+    always holding the figure: a long sentence is cut around the match."""
+    seg = text[lo:hi]
+    if len(seg) > 400:
+        start = max(0, min(m.start() - lo - 150, len(seg) - 400))
+        seg = seg[start:start + 400]
+    return " ".join(seg.split())
 
 
 def parse(text: str) -> list[dict]:
@@ -146,7 +179,15 @@ def parse(text: str) -> list[dict]:
         words = " ".join(text[lo:hi].split())
         if (_FORWARD.search(words) or _NOT_REVENUE.search(words)
                 or _SEGMENT_WORDS.search(text[lo:hi]) or _SEGMENT_ONE.search(text[_clause(text, max(0, lo - 1), lo)[0]:lo])
-                or _FORWARD_HEADING.search(text[max(0, lo - 200):lo])):
+                or _FORWARD_HEADING.search(text[max(0, lo - 200):lo])
+                or _part_growth(text[lo:m.start()])
+                or re.search(r"\bmargins?\b", text[lo:m.start()], re.I)):
+            continue
+        # Once segments have been introduced, a figure is the company's only when
+        # it says so ("total", "consolidated", ...). "growth across all segments"
+        # is a statement about the whole company and does not count as an introduction.
+        if (_SEGMENT_MENTION.search(_ACROSS_SEGMENTS.sub("", text[:lo]))
+                and not _COMPANY_MARKER.search(text[lo:hi])):
             continue
         value = float(m.group("num"))
         lead = _HEADER_PAREN.sub("", m.group(0)[: m.start("gap") - m.start()] + gap)
@@ -156,7 +197,7 @@ def parse(text: str) -> list[dict]:
         if m.group("num") not in words:
             continue
         out.append({"value_pct": value, "scope": _scope(text, m.start(), m.end()),
-                    "words": words[:400], "at": m.start()})
+                    "words": _quote(text, lo, hi, m), "at": m.start()})
     return out
 
 

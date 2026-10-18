@@ -184,3 +184,107 @@ def test_footnote_letters_and_a_period_phrase_may_sit_before_the_figure():
 def test_total_and_organic_growth_of_one_figure_is_not_read():
     # 0001564590-22-006025: "total and organic growth of 9% and 7%" -- the 9% is the total.
     assert parse("representing total and organic growth of 9% and 7% over the first half of 2021, respectively") == []
+
+
+# Fix round 1.
+def test_a_decline_in_organic_sales_is_negative():
+    # Pool 0000950170-23-057113
+    assert _one("a 21.3% decrease driven by a decline in core organic net sales of 13.5%, commodity deflation")["value_pct"] == -13.5
+    assert _one("driven by a decline in organic sales of 4%, with lower volume")["value_pct"] == -4.0
+    assert _one("reflecting a decrease in organic revenue of 3% for the quarter")["value_pct"] == -3.0
+    assert _one("Organic revenue was negative 2% for the quarter")["value_pct"] == -2.0
+    assert _one("a drop in organic sales of 5% year over year")["value_pct"] == -5.0
+
+
+def _release(name):
+    return open("/Users/enrico/claude-projects/equifolio/equifolio-data/data/bronze/release_text/" + name + ".txt",
+                errors="ignore").read()
+
+
+def test_a_parenthetical_reference_may_sit_in_the_gap():
+    # STERIS 0001757898-20-000008: the total is 8%, the segment 11%.
+    got = _one("Constant currency organic revenue (see Non-GAAP Financial Measures) growth was 8% for the fourth quarter of fiscal 2020.")
+    assert got["value_pct"] == 8.0
+    values = [g["value_pct"] for g in parse(STERIS)]
+    assert values[:1] == [8.0] and 11.0 not in values
+
+
+STERIS = (
+    "Revenue increased 7% to $823.0 million compared with $768.2 million in the fourth quarter of fiscal 2019, "
+    "with growth across all segments. Constant currency organic revenue (see Non-GAAP Financial Measures) growth "
+    "was 8% for the fourth quarter of fiscal 2020. “We are pleased to end fiscal year 2020 well. Segment results follow. "
+    "Healthcare Specialty Services as reported revenue grew 10% in the quarter to $148.8 million compared with "
+    "$135.5 million in the fourth quarter of fiscal 2019. Constant currency organic revenue growth was 11% . "
+    "Healthcare Specialty Services operating income was $16.0 million.")
+
+
+def test_a_figure_after_the_first_segment_mention_needs_a_company_marker():
+    # Hain 0000950170-25-016681: North America is -9%, the company's total is not stated.
+    hain = ("The Company operates under two reportable segments: North America and International. "
+            "North America The fiscal second quarter organic net sales decrease was 9% year-over-year, driven by lower sales. "
+            "International The fiscal second quarter organic net sales decline was 4% year-over-year.")
+    assert parse(hain) == []
+    # The same wording with a company marker is the company's.
+    assert _one("The Company operates under two reportable segments: North America and International. "
+                "Total company organic net sales decreased 6% in the quarter.")["value_pct"] == -6.0
+
+
+def test_organic_growth_inside_a_named_part_s_growth_is_not_the_company_s():
+    # Parsons 0001564590-20-021525
+    assert parse("Financial Highlights: • Revenue increases 7% year-over-year to $971 million • Strong revenue growth "
+                 "driven by Federal Solutions growth of 13%, including organic growth of 11% • Net income increases 33%") == []
+    # A total's own growth with an organic part is still the company's.
+    assert _one("Total revenue growth of 8%, including organic growth of 6% • Net income")["value_pct"] == 6.0
+
+
+def test_the_real_releases_do_not_serve_a_segment_figure():
+    steris = parse(_release("0001757898-20-000008"))
+    assert [g["value_pct"] for g in steris if g["scope"] == "quarterly"][:1] == [8.0]
+    assert not any(g["value_pct"] in (11.0, 3.0, 15.0) for g in steris)
+    assert parse(_release("0000950170-25-016681")) == []
+    assert not any(g["value_pct"] == 11.0 for g in parse(_release("0001564590-20-021525")))
+
+
+def test_the_quote_always_holds_the_figure():
+    # Aon 0001628280-19-000769: a long sentence before the figure must not cut it from the quote.
+    text = ("Our results for the quarter " + "reflect strong operational and financial performance across the firm " * 12
+            + "highlighted by organic revenue growth of 6%, with growth across every solution line")
+    got = _one(text)
+    assert "organic revenue growth of 6%" in got["words"] and len(got["words"]) <= 400
+    real = _one(_release("0001628280-19-000769"))
+    assert "6%" in real["words"]
+
+
+def test_fix_round_one_corpus_followups():
+    # Caleres 0000014707-26-000080; Illumina 0001110803-26-000087; Sysco 0001193125-18-156749;
+    # an E&P 0001104659-18-026638; Broadridge 0001383312-17-000048; Pro Forma table 0000082811-23-000150
+    assert parse("Reported first quarter net sales of $667 million, up 8.5%. o Brand Portfolio sales increased 20.6%, "
+                 "with organic sales up 5.8%.") == []
+    assert _one("Second quarter sales increased 10%, with organic sales up 6%.")["value_pct"] == 6.0
+    assert parse("up 4.8% from Q1 2025 (ROW 1 organic revenue growth of 3.5%)") == []
+    assert parse("Total case volume increased 0.8% in the third quarter, with underlying organic growth of 0.1%.") == []
+    assert parse("net daily natural gas equivalent production averaged 2,376 MMcfe/d, representing an organic growth rate of 11% versus the prior year period") == []
+    assert parse("Recurring fee revenues rose 24% to $806 million. The increase in recurring fee revenues "
+                 "reflected organic growth of 8%, including 4% from internal growth") == []
+    assert parse("Six Months Ended Jun 30, 2023 Pro Forma Organic Sales Growth 1.5 % (b) (19.1) % 7.8 %") == []
+
+
+def test_a_unit_s_margin_sentence_is_not_the_company_s_growth():
+    # Avery Dennison 0001104659-18-046627
+    assert parse("Retail Branding and Information Solutions expanded its margin significantly on organic growth "
+                 "of nearly 10 percent, driven by strength in both RFID and the base business") == []
+
+
+def test_a_two_column_table_under_quarter_and_year_headings_is_the_quarter():
+    # IDEX 0000832101-24-000004: "(6 %) (1 %)" under "For the Quarter Ended ... For the Year Ended".
+    got = _one("Consolidated Results For the Quarter Ended December 31, For the Year Ended December 31, "
+               "(Dollars in millions) 2023 2022 Increase (Decrease) 2023 2022 Increase (Decrease) "
+               "Net sales $ 788.9 $ 810.7 $ (21.8) Organic net sales growth* (6 %) (1 %) Gross profit")
+    assert (got["scope"], got["value_pct"]) == ("quarterly", -6.0)
+
+
+def test_idexx_part_and_4q_quarter_tokens():
+    # IDEXX 0001144204-18-005002; 0000093556-19-000002 ("4Q'18")
+    assert parse("supported by CAG Diagnostics recurring organic revenue growth of 13%, with") == []
+    got = _one("4Q’18 Revenues Totaled $3.6 Billion, Up 5% Versus Prior Year, Including Robust Organic Growth Of 6%")
+    assert (got["scope"], got["value_pct"]) == ("quarterly", 6.0)
