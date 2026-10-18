@@ -1,0 +1,186 @@
+"""Organic revenue growth as companies state it in their earnings releases."""
+from __future__ import annotations
+
+from datetime import date
+
+from src.ingest.organic_growth import extract, parse, release_period_end
+
+
+def _one(text):
+    got = parse(text)
+    assert got, f"nothing read from: {text}"
+    return got[0]
+
+
+def test_prose_increases():
+    # Roper 0000882835-24-000002; ITW 0000049826-18-000003; Carrier 0001783180-26-000030
+    assert _one("• Revenue increased 13% to $1.61 billion; organic revenue increased 8% • GAAP DEPS")["value_pct"] == 8.0
+    assert _one("Fourth-quarter revenue grew 7% to $3.6 billion as organic revenue increased 4% and "
+                "foreign currency translation increased revenue by 3%.")["value_pct"] == 4.0
+    assert _one("Organic sales increased 3% and foreign currency translation was a tailwind of 1%.")["value_pct"] == 3.0
+
+
+def test_growth_of_and_was():
+    # AMETEK 0001193125-19-206563; Haemonetics 0000313143-26-000118; Parsons 0001564590-22-036204
+    assert _one("up 7% over the second quarter of 2018, with organic sales growth of 3%. Operating")["value_pct"] == 3.0
+    assert _one("First quarter organic revenue growth was 5.9% compared with the same period of fiscal 2026.")["value_pct"] == 5.9
+    assert _one("Revenue increases 19% year-over-year to $1,134 million, includes organic growth of 11% ▪")["value_pct"] == 11.0
+
+
+def test_footnote_markers_and_table_rows():
+    # The Baldwin Group 0001781755-26-000047; Colgate 0000021665-26-000041
+    assert _one("• Organic revenue growth (4) of 2% year-over-year • CAC Group")["value_pct"] == 2.0
+    assert _one("2026 2025 Change Organic Sales Growth +2.4 % Base Business EPS")["value_pct"] == 2.4
+
+
+def test_declines_are_negative():
+    # Snap-on 0000105770-23-000043; Estee Lauder 0001001250-24-000112
+    assert _one("• Net sales of $753.8 million declined 2.3%; organic net sales declined 2.5%. •")["value_pct"] == -2.5
+    assert _one("Organic net sales decreased 2%, primarily reflecting ongoing softness")["value_pct"] == -2.0
+    assert _one("Components of Net Sales: Organic Sales Growth (6.1)% (2.0)%")["value_pct"] == -6.1
+
+
+def test_a_growth_decline_header_does_not_flip_a_positive_figure():
+    assert _one("Organic net sales growth (decline) 4.0 % (16.2)%")["value_pct"] == 4.0
+    assert _one("Organic net sales growth (decline) (16.2)% 4.0 %")["value_pct"] == -16.2
+
+
+def test_targets_and_ranges_are_outlooks_not_results():
+    # 0001628280-25-047661; 0001764046-25-000010; 0001024478-22-000036
+    assert parse("• Raising full-year sales and EPS guidance: ◦ Reported sales growth to 27% to 28%; "
+                 "Organic sales growth to 10% to 11% ◦ Reported EPS") == []
+    assert parse("2025 Outlook Organic ACV 1.0% to 2.0% Recurring Organic Revenue Growth (1) 3% to 5%") == []
+    assert parse("We now expect organic revenue growth of 4% for the full year.") == []
+    assert parse("Updates fiscal 2022 reported sales growth guidance to 11% - 15%; organic sales growth to 10% - 14%") == []
+
+
+def test_unrelated_figures_far_from_the_words_are_not_read():
+    # Otis 0001781335-25-000046: the 4% belongs to the maintenance portfolio.
+    assert parse("Our Service flywheel generated our highest organic sales growth and operating profit "
+                 "margin expansion this year with our industry leading maintenance portfolio growing 4%") == []
+    assert parse("We define organic revenue growth as total revenue growth excluding acquisitions.") == []
+
+
+def test_the_scope_is_the_period_named_last_before_the_figure():
+    # Lincoln Electric 0000059527-26-000003: the headline names both, the bullet is the quarter.
+    q = _one("REPORTS FOURTH QUARTER AND FULL YEAR 2025 RESULTS Fourth Quarter 2025 Highlights "
+             "◾ Net sales increase 5.5% to $1,079 million; organic sales increase 2.5%")
+    assert (q["scope"], q["value_pct"]) == ("quarterly", 2.5)
+    y = _one("reported net sales of $15.61 billion for its fiscal year ended June 30, 2024, a decrease "
+             "of 2% from $15.91 billion in the prior year. Organic net sales decreased 2%, primarily")
+    assert y["scope"] == "annual"
+
+
+def test_the_words_hold_the_printed_number():
+    got = _one("Organic sales increased 3% and foreign currency translation was a tailwind of 1%.")
+    assert "Organic sales increased 3%" in got["words"]
+
+
+def test_release_period_end_is_the_quarter_just_ended():
+    ends = [date(2026, 3, 31), date(2026, 6, 30)]
+    assert release_period_end("quarterly", ends, date(2026, 7, 28)) == date(2026, 6, 30)
+
+
+def test_a_fourth_quarter_release_is_dated_past_the_last_filed_quarter():
+    # Filed 10 February, before the 10-K: the last filed quarter is September.
+    ends = [date(2025, 6, 30), date(2025, 9, 30)]
+    assert release_period_end("quarterly", ends, date(2026, 2, 10)) == date(2025, 12, 31)
+    assert release_period_end("annual", [date(2024, 12, 31)], date(2026, 2, 10)) == date(2025, 12, 31)
+
+
+def test_release_period_end_needs_a_filed_period():
+    assert release_period_end("quarterly", [], date(2026, 2, 10)) is None
+
+
+def test_extract_keeps_the_first_figure_per_scope_and_drops_implausible_ones():
+    text = ("Fourth quarter organic revenue increased 4% ... "
+            "For the full year, organic revenue increased 6% ... Segment A organic revenue increased 9%")
+    rows, refused = extract(text, filed=date(2026, 2, 10), quarter_ends=[date(2025, 9, 30)],
+                            annual_ends=[date(2024, 12, 31)])
+    assert {(r["period_type"], r["value_pct"], r["period_end"]) for r in rows} == {
+        ("quarterly", 4.0, "2025-12-31"), ("annual", 6.0, "2025-12-31")}
+    rows, refused = extract("organic revenue increased 250%", filed=date(2026, 2, 10),
+                            quarter_ends=[date(2025, 9, 30)], annual_ends=[])
+    assert rows == [] and refused["implausible"] == 1
+
+
+def test_extract_refuses_a_figure_it_cannot_date():
+    rows, refused = extract("organic revenue increased 4%", filed=date(2026, 2, 10),
+                            quarter_ends=[], annual_ends=[])
+    assert rows == [] and refused["no_period"] == 1
+
+
+# Defects the corpus check found (accession in each comment).
+def test_lower_and_negative_are_declines():
+    # 0000950170-25-023731; 0000082811-19-000097
+    assert _one("driven by lower core organic sales of 8.8% and commodity deflation of 3.1%")["value_pct"] == -8.8
+    assert _one("The result was a negative organic sales growth rate of 2.2%")["value_pct"] == -2.2
+    assert _one("organic revenue decl ined 23.8% (organic revenue defined as")["value_pct"] == -23.8
+
+
+def test_a_range_in_a_table_is_not_a_negative_figure():
+    # 0000031791-26-000003: "6-8%" read as -8.
+    assert parse("5-year avg. organic growth Reproductive Health 6-8% 9-11% 9-11% 2-4% ~20%") == []
+
+
+def test_another_figure_or_a_name_between_words_and_number_is_not_read():
+    # 0001193125-26-285420; 0001193125-26-053039; 0001740332-25-000017; 0001289419-24-000012
+    assert parse("We delivered 20% sales growth, 9% of that was organic growth, and 12% adjusted EBITDA growth.") == []
+    assert parse("a 14.0% decline in core organic net sales as well as commodity deflation of 1.9%, partially") == []
+    assert parse("Organic growth in the e-commerce channel was 15% in the first quarter 2025") == []
+    assert parse("Full-Year 2023 Organic Revenue Drivers Morningstar Data (+10.3%) and Morningstar Direct (+9.2%)") == []
+    assert parse("Organic Revenue (1) $ 71,289 $ 70,774 0.7 % $ 294,145 $ 279,268 5.3 %") == []
+
+
+def test_a_table_broken_out_by_region_is_not_the_company():
+    # 0001579241-20-000059 (Allegion): the first row is the Americas.
+    assert parse("RECONCILIATION OF GAAP TO NON-GAAP REVENUE BY REGION (In millions) Americas Revenue growth (GAAP) (12.0) % "
+                 "Organic growth (non-GAAP) (18.1) % 3.3 %") == []
+
+
+def test_a_part_of_the_company_is_not_the_company():
+    # HEICO 0000046619-22-000006; PAR 0000708821-25-000065; SPX 0000088205-25-000035;
+    # TE 0001558370-23-006746 (a forward-looking reconciliation)
+    assert parse("strong quarterly organic net sales growth of 48% for our commercial aerospace parts and services.") == []
+    assert parse("Annual Recurring Revenue (ARR) (1) grew to $282.1 million - total growth of 52% inclusive of organic growth of 18% from $185.7 million reported in Q1") == []
+    assert parse("HVAC Detection & Measurement Consolidated Net Revenue Growth (Decline) 6.8 % (2.0) % 3.7 % "
+                 "Organic Revenue Growth (Decline) 4.4 % (6.9) % 0.4 %") == []
+    assert parse("Reconciliation of Forward-Looking Non-GAAP Financial Measures 28 Net sales growth (decline) (2.4) % "
+                 "Organic net sales growth (decline) (2) (2.0) % Effective tax rate") == []
+    assert _one("Organic sales increased 3% for the quarter and 4% in the prior year")["value_pct"] == 3.0
+
+
+def test_corpus_round_two():
+    # Cboe 0001558370-18-000549; PepsiCo 0000077476-24-000010; IDEX 0000832101-18-000007;
+    # Omnicom-style 0000310764-18-000006; Marsh 0001193125-23-264115; Hain/Cannae 0000950170-25-030848
+    assert _one("Organic Net Revenue up 8 Percent for the Quarter and 9 Percent for the Year")["scope"] == "quarterly"
+    assert _one("strong organic sales growth of 8% for the fourth quarter and 7% for the full year")["scope"] == "quarterly"
+    assert _one("Fourth Quarter Full-Year Organic revenue growth 4.5% 9.5%")["scope"] == "quarterly"
+    assert parse("Change in organic net sales 7 % 11 % 12 % 9 % 6 % 8 % 4 % 6 %") == []
+    assert parse("core brokerage and risk management segments combined posted 22% reported revenue growth, "
+                 "10.5% organic revenue growth, a 15.5% reported net earnings margin") == []
+    assert parse("Q4 2024 Consumer Payments Business Payments Total Company Revenue Growth (7%) 76% 3% "
+                 "Organic Revenue Growth (7%) 76% 3%") == []
+    assert parse("United States based organic net sales decreased by 6% year - to - date") == []
+    assert parse("Full Year Indication Organic sales growth Around 1% Tax rate Around 28%") == []
+    assert parse("Annualized long-term organic growth rate (1) (3.1 %) (10.1 %) 0.2 %") == []
+    assert parse("Electrical Solutions segment net sales increased 11% to $612 million. "
+                 "Organic sales increased 9% in the quarter") == []
+
+
+def test_a_snapshot_heading_naming_both_periods_does_not_hide_the_bullet_scope():
+    # Bio-Techne 0001437749-17-013974
+    got = _one("Fourth Quarter and Full Year FY2017 Snapshot ● Fourth quarter organic revenue increased by 8% (16% reported) to $156.6 million.")
+    assert (got["scope"], got["value_pct"]) == ("quarterly", 8.0)
+
+
+def test_footnote_letters_and_a_period_phrase_may_sit_before_the_figure():
+    # APi 0001628280-25-036849; GE 0000040545-23-000017; Honeywell-style 0000885590-19-000023
+    assert _one("Organic net revenue growth (a) 8.3 % GAAP Gross Profit")["value_pct"] == 8.3
+    assert _one("Organic revenue growth* for the quarter was approximately 12% year over year")["value_pct"] == 12.0
+    assert _one("Organic Revenue Growth 1,2 of 3% Compared to Second Quarter of 2018")["value_pct"] == 3.0
+
+
+def test_total_and_organic_growth_of_one_figure_is_not_read():
+    # 0001564590-22-006025: "total and organic growth of 9% and 7%" -- the 9% is the total.
+    assert parse("representing total and organic growth of 9% and 7% over the first half of 2021, respectively") == []
