@@ -288,3 +288,30 @@ def test_idexx_part_and_4q_quarter_tokens():
     assert parse("supported by CAG Diagnostics recurring organic revenue growth of 13%, with") == []
     got = _one("4Q’18 Revenues Totaled $3.6 Billion, Up 5% Versus Prior Year, Including Robust Organic Growth Of 6%")
     assert (got["scope"], got["value_pct"]) == ("quarterly", 6.0)
+
+
+# Fix round 2: a prose gloss in parentheses is not a second table column.
+def test_a_parenthetical_gloss_does_not_make_a_row_of_columns():
+    # LKQ 0001065696-24-000005
+    q = _one("For the fourth quarter of 2023, parts and services organic revenue increased 2.8% (3.4% on a per day basis), "
+             "foreign exchange rates increased revenue by 2.7%")
+    assert (q["scope"], q["value_pct"]) == ("quarterly", 2.8)
+    y = _one("For the full year of 2023, parts and services organic revenue increased 4.7% (5.1% on a per day basis), "
+             "foreign exchange rates increased revenue by 0.9%")
+    assert (y["scope"], y["value_pct"]) == ("annual", 4.7)
+    both = parse("For the full year, organic sales grew 4%. In the fourth quarter, organic sales grew 6% (8% excluding Russia).")
+    assert [(g["scope"], g["value_pct"]) for g in both] == [("annual", 4.0), ("quarterly", 6.0)]
+
+
+def test_the_lkq_releases_keep_their_quarter_and_year():
+    a = {(g["scope"], g["value_pct"]) for g in parse(_release("0001065696-24-000005"))}
+    assert ("quarterly", 2.8) in a and ("annual", 4.7) in a
+    b = {(g["scope"], g["value_pct"]) for g in parse(_release("0001065696-25-000012"))}
+    assert ("quarterly", -3.6) in b
+
+
+def test_a_plain_two_column_row_under_quarter_and_year_headings_is_the_quarter_moodys_shape():
+    # 0000724004-26-000039: "Three Months Ended ... Year Ended ... Organic revenues growth (non-GAAP) 2.6 % 3.4 %"
+    got = _one("Three Months Ended March 31, 2025 Year Ended March 31, 2025 Total revenues growth 2.6 % 3.4 % "
+               "Impact of acquisitions -- % -- % Organic revenues growth (non-GAAP) 2.6 % 3.4 % Currency translation (3.2 )% (2.2 )%")
+    assert (got["scope"], got["value_pct"]) == ("quarterly", 2.6)

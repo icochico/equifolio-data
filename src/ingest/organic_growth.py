@@ -71,10 +71,9 @@ _PART_AFTER = re.compile(r"\s*(?:%|percent)?\s*,?\s*(?:for|in|from|within)\s+(?:
 _COLUMN_HEADER = re.compile(r"\bconsolidated\b|\btotal\s+company\b", re.I)
 #: Four or more figures in a row: several entities or periods side by side.
 _WIDE_ROW = re.compile(r"(?:\s*\(?\s*[+\-−]?\s*\d[\d.,]*\s*\)?\s*%\)?){3,}", re.I)
-#: Another figure in the same row.
-_NEXT_FIGURE = re.compile(r"\s*\)?\s*\(?\s*[+\-−]?\s*\d[\d.,]*\s*\)?\s*%")
-#: A second figure that is a gloss in prose: "8% (16% reported)".
-_NEXT_PROSE = re.compile(r"\s*\(\s*[+\-−]?\d[\d.,]*\s*(?:%|percent)\s*(?:reported|organic|constant|as)\b", re.I)
+#: The next column of a table row: a bare figure or one whose parentheses close right
+#: after the sign ("3.4 %", "(1 %)"), never a prose gloss with words in it ("(3.4% on a per day basis)").
+_NEXT_FIGURE = re.compile(r"\s*\)?\s*(?:\(\s*[+\-−]?\d[\d.,]*\s*(?:%|percent)\s*\)|[+\-−]?\d[\d.,]*\s*(?:%|percent))")
 #: "United States based organic net sales": a geography, not the company.
 _BASED_BEFORE = re.compile(r"\bbased\s+$|\btotal\s+and\s+$|\breported\s+and\s+$|\bpro\s+forma\s+$|\brecurring\s+$|\bROW\s*\d?\s*$", re.I)
 #: A sentence about one segment or group, just before or around the figure.
@@ -136,10 +135,9 @@ def _scope(text: str, at: int, end: int | None = None) -> str:
     q = qs[-1].end() if qs else -1
     if end is not None and ys and qs and _NEXT_FIGURE.match(text, end):
         first, second = sorted((ys[-1], qs[-1]), key=lambda m: m.start())
-        # Side-by-side headings, or a plain two-column row (not prose like "8% (16% reported)"):
-        # the first column is the earlier heading.
-        if window[first.end():second.start()].strip() == "" or not _NEXT_PROSE.match(text, end):
-            return "annual" if first is ys[-1] else "quarterly"
+        # A table row with a next column under both headings: the first column is the earlier heading.
+        first = min((ys[-1], qs[-1]), key=lambda m: m.start())
+        return "annual" if first is ys[-1] else "quarterly"
     return "annual" if y > q else "quarterly"
 
 
