@@ -154,3 +154,49 @@ def test_the_new_tables_are_unrestricted():
     from src.api import inventory
     assert inventory._licence_for("proforma_revenue") is None
     assert inventory._licence_for("organic_growth_stated") is None
+
+
+# ── Fix round 1 ──────────────────────────────────────────────────────────────
+
+def test_a_stale_annual_series_is_not_served():
+    old = [("revenue", date(2016, 12, 31), 100.0, 1), ("revenue", date(2017, 12, 31), 120.0, 1)]
+    b = assemble("SAP", old, [], [], today=date(2026, 10, 18))
+    assert b["fy_end"] is None and b["reported_growth"] is None and b["revenue"] is None
+
+
+def test_an_annual_series_ending_twelve_months_ago_still_serves():
+    annual = [("revenue", date(2024, 10, 18), 100.0, 1), ("revenue", date(2025, 10, 18), 120.0, 1)]
+    b = assemble("X", annual, [], [], today=date(2026, 10, 18))
+    assert b["fy_end"] == "2025-10-18" and b["reported_growth"] == pytest.approx(0.2)
+
+
+def test_the_cik_of_the_latest_revenue_row_drives_the_pro_forma_lookup():
+    annual = [("revenue", date(2024, 12, 31), 100.0, 111), ("revenue", date(2025, 12, 31), 110.0, 222),
+              ("acquisitions", date(2025, 12, 31), 5.0, 333)]
+    fake = _FakeCH({"financials_std": annual})
+    app.dependency_overrides[deps.get_client] = lambda: fake
+    try:
+        TestClient(app).get("/v1/growth-breakdown/x", headers=_key("pro"))
+    finally:
+        app.dependency_overrides.pop(deps.get_client, None)
+    assert next(p for s, p in fake.calls if "FROM proforma_revenue" in s)["cik"] == 222
+
+
+class _MissingTablesCH(_FakeCH):
+    def query(self, sql, parameters=None):
+        if "FROM proforma_revenue" in sql or "FROM organic_growth_stated" in sql:
+            raise RuntimeError("UNKNOWN_TABLE")
+        return super().query(sql, parameters)
+
+
+def test_missing_new_tables_do_not_lose_the_revenue_lines():
+    fake = _MissingTablesCH({"financials_std": VIAV_ANNUAL})
+    app.dependency_overrides[deps.get_client] = lambda: fake
+    try:
+        r = TestClient(app).get("/v1/growth-breakdown/viav", headers=_key("pro"))
+    finally:
+        app.dependency_overrides.pop(deps.get_client, None)
+    assert r.status_code == 200
+    b = r.json()
+    assert b["revenue"] == 1_518_300_000.0 and b["acquisitions"] == 399_300_000.0
+    assert b["pro_forma"] is None and b["stated_organic"] is None

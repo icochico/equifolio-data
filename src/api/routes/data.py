@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from datetime import date, timedelta
@@ -1310,9 +1311,20 @@ def growth_breakdown(symbol: str, plan: auth.Plan = Depends(require_plan),
 
     sym = symbol.strip().upper()
     annual = _rows(client, *queries.growth_annual(sym))
-    ciks = [r[3] for r in annual if r[3]]
-    pro_forma = _rows(client, *queries.proforma_revenue(ciks[0])) if ciks else []
-    organic = _rows(client, *queries.organic_growth_stated(sym))
+    revenue_rows = [r for r in annual if r[0] == "revenue" and r[3]]
+    cik = max(revenue_rows, key=lambda r: r[1])[3] if revenue_rows else None
+    # The two newer tables may be absent (DDL not applied) or fail: the revenue
+    # and acquisitions lines must still be served, so each degrades to "none".
+    pro_forma, organic = [], []
+    if cik:
+        try:
+            pro_forma = _rows(client, *queries.proforma_revenue(cik))
+        except Exception:
+            logging.getLogger(__name__).warning("growth-breakdown: proforma_revenue read failed", exc_info=True)
+    try:
+        organic = _rows(client, *queries.organic_growth_stated(sym))
+    except Exception:
+        logging.getLogger(__name__).warning("growth-breakdown: organic_growth_stated read failed", exc_info=True)
     return gb.assemble(sym, annual, pro_forma, organic)
 
 

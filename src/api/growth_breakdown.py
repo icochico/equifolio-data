@@ -17,6 +17,8 @@ PF_BAND = 3.0
 SAME_YEAR_DAYS = 10
 #: A stated organic figure filed more than this long before the fiscal year end is stale.
 ORGANIC_MAX_AGE = timedelta(days=365)
+#: A newest annual revenue older than this (18 months) describes a lapsed year, not the latest.
+STALE_DAYS = 548
 
 
 def _d(x) -> date:
@@ -29,7 +31,8 @@ def _empty(symbol: str) -> dict:
             "acquisition_intensity": None, "pro_forma": None, "stated_organic": None}
 
 
-def assemble(symbol: str, annual: list[tuple], pro_forma: list[tuple], organic: list[tuple]) -> dict:
+def assemble(symbol: str, annual: list[tuple], pro_forma: list[tuple], organic: list[tuple],
+             today: date | None = None) -> dict:
     """annual: (field, period_end, value, cik) for revenue and acquisitions;
     pro_forma: (accession, filed, fy_end, pf_current, pf_prior), newest first;
     organic: (accession, filed, period_end, period_type, value_pct, words, url), newest first."""
@@ -39,6 +42,8 @@ def assemble(symbol: str, annual: list[tuple], pro_forma: list[tuple], organic: 
     if not rev:
         return out
     fy = max(rev)
+    if (today or date.today()) - fy > timedelta(days=STALE_DAYS):
+        return out
     out["fy_end"], out["revenue"] = fy.isoformat(), rev[fy]
     priors = [e for e in rev if PRIOR_DAYS[0] <= (fy - e).days <= PRIOR_DAYS[1]]
     py = max(priors) if priors else None
