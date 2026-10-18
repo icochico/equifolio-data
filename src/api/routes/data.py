@@ -1298,6 +1298,24 @@ def ratings(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends
     return {"symbol": sym, "ratings": out, "attribution": ATTRIBUTION}
 
 
+@router.get("/growth-breakdown/{symbol}", response_model=models.GrowthBreakdownResponse)
+def growth_breakdown(symbol: str, plan: auth.Plan = Depends(require_plan),
+                     client=Depends(get_client)):
+    """What kind of growth a company has: revenue growth in its latest fiscal
+    year, the spend on acquisitions against the prior year's revenue, and
+    organic growth where a filing states it, either the company's own figure
+    from its earnings release or like-for-like growth from its pro forma
+    disclosure. All from filings; a figure no filing gives is null."""
+    from src.api import growth_breakdown as gb
+
+    sym = symbol.strip().upper()
+    annual = _rows(client, *queries.growth_annual(sym))
+    ciks = [r[3] for r in annual if r[3]]
+    pro_forma = _rows(client, *queries.proforma_revenue(ciks[0])) if ciks else []
+    organic = _rows(client, *queries.organic_growth_stated(sym))
+    return gb.assemble(sym, annual, pro_forma, organic)
+
+
 @router.get("/price-marks/{symbol}", response_model=models.PriceMarksResponse)
 def price_marks(symbol: str, plan: auth.Plan = Depends(require_plan),
                 client=Depends(get_client)):

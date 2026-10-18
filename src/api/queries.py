@@ -1364,6 +1364,33 @@ def company_guidance(symbol: str, limit: int = 400) -> tuple[str, dict]:
     ), {"symbol": symbol.upper(), "lim": limit}
 
 
+def growth_annual(symbol: str) -> tuple[str, dict]:
+    """A company's filed annual revenue and acquisitions spend, last five years."""
+    return (
+        "SELECT field, period_end, argMax(value, filed), any(cik) FROM financials_std FINAL "
+        "WHERE symbol = {symbol:String} AND period_type = 'annual' "
+        "AND field IN ('revenue', 'acquisitions') AND period_end >= today() - 1900 "
+        "GROUP BY field, period_end ORDER BY period_end"
+    ), {"symbol": symbol.upper()}
+
+
+def proforma_revenue(cik: int) -> tuple[str, dict]:
+    """A company's pro forma revenue pairs, newest year and filing first."""
+    return (
+        "SELECT accession, filed, fy_end, pf_current, pf_prior FROM proforma_revenue FINAL "
+        "WHERE cik = {cik:UInt64} ORDER BY fy_end DESC, filed DESC LIMIT 10"
+    ), {"cik": int(cik)}
+
+
+def organic_growth_stated(symbol: str) -> tuple[str, dict]:
+    """The organic growth figures a company stated, newest release first."""
+    return (
+        "SELECT accession, filed, period_end, period_type, value_pct, words, url "
+        "FROM organic_growth_stated FINAL WHERE symbol = {symbol:String} "
+        "ORDER BY filed DESC, period_end DESC LIMIT 10"
+    ), {"symbol": symbol.upper()}
+
+
 def dilution_filings(symbol: str, since: str) -> tuple[str, dict]:
     """A company's 8-Ks that sell, or set up the sale of, dilutive securities,
     as classified (eightk_classifications); matched by CIK so a filing listed

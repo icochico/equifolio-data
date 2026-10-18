@@ -305,6 +305,40 @@ class RatingsResponse(BaseModel):
     attribution: str = ""
 
 
+class ProFormaGrowth(BaseModel):
+    growth: float
+    current: float
+    prior: float
+    accession: str
+    filed: str
+
+
+class StatedOrganic(BaseModel):
+    #: a fraction; value_pct is the figure as printed, in percent
+    growth: float
+    value_pct: float
+    period_end: str
+    period_type: str
+    words: str
+    accession: str
+    filed: str
+    url: str = ""
+
+
+class GrowthBreakdownResponse(BaseModel):
+    symbol: str
+    fy_end: str | None = None
+    prior_fy_end: str | None = None
+    revenue: float | None = None
+    prior_revenue: float | None = None
+    #: fractions
+    reported_growth: float | None = None
+    acquisitions: float | None = None
+    acquisition_intensity: float | None = None
+    pro_forma: ProFormaGrowth | None = None
+    stated_organic: StatedOrganic | None = None
+
+
 class PriceMarksResponse(BaseModel):
     symbol: str
     marks: list[PriceMark]
