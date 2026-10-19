@@ -355,3 +355,131 @@ def test_a_release_is_one_row_per_period_type_whatever_end_it_is_dated_to():
     ddl = Path("src/db/clickhouse/ddl/039_organic_growth_stated.sql").read_text()
     key = re.search(r"ORDER BY\s*\(([^)]*)\)", ddl).group(1)
     assert [c.strip() for c in key.split(",")] == ["symbol", "period_type", "accession"]
+
+
+# Final review: an outlook is never a result; a quarter of a fiscal year is a quarter.
+def test_a_bullet_hanging_from_a_guidance_lead_in_is_an_outlook():
+    # Conagra 0000023217-25-000011: the fiscal 2025 guidance bullet was served as the quarter's -2%.
+    text = ("● Reported diluted earnings per share (EPS) was $0.30, a 53.1% decrease. Adjusted EPS was $0.51, a 26.1% decrease. "
+            "● The company’s fiscal 2025 guidance remains unchanged, reflecting: ● Organic net sales of approximately (2)% "
+            "compared to fiscal 2024 ● Adjusted operating margin of approximately 13.4%")
+    assert parse(text) == []
+    assert parse("Outlook for fiscal 2026, as updated today: • Organic sales growth of 3% • Adjusted EPS of $4.10") == []
+    got = parse(_release("0000023217-25-000011"))
+    assert (-2.0) not in [g["value_pct"] for g in got]
+    assert [(g["scope"], g["value_pct"]) for g in got][:1] == [("quarterly", -5.2)]
+
+
+def test_prose_outlooks_are_not_results():
+    filed = date(2026, 2, 10)
+    assert parse("Looking ahead, we now see organic growth of approximately 4%.", filed=filed) == []
+    assert parse("We will deliver organic revenue growth of 5% in 2026.", filed=filed) == []
+    assert parse("Fiscal 2027 organic revenue growth of 4% and adjusted EPS of $3.00.", filed=filed) == []
+    assert parse("The company plans organic growth of 3% next year.", filed=filed) == []
+    assert parse("Our long-term framework calls for organic revenue growth of 5% annually.", filed=filed) == []
+
+
+def test_a_later_fiscal_year_named_with_its_quarter_is_still_a_result():
+    # A June fiscal-year company reports Q1 fiscal 2027 in October 2026.
+    got = parse("First quarter fiscal 2027 organic sales increased 2%.", filed=date(2026, 10, 20))
+    assert [(g["scope"], g["value_pct"]) for g in got] == [("quarterly", 2.0)]
+    # A figure compared with a parenthetical "see" reference is not an outlook.
+    assert _one("Organic revenue (see Non-GAAP Financial Measures) growth was 8% for the quarter.")["value_pct"] == 8.0
+
+
+def test_a_quarter_of_the_fiscal_year_is_a_quarter():
+    # Clorox 0000021076-25-000035 (Q4 FY25): "fourth quarter of fiscal year 2024" before the bullet.
+    got = _one("All comparisons are with the fourth quarter of fiscal year 2024 unless otherwise stated. "
+               "• Net sales increased 4% to $2.0 billion. Organic sales 1 increased 8%.")
+    assert (got["scope"], got["value_pct"]) == ("quarterly", 8.0)
+    clx = [(g["scope"], g["value_pct"]) for g in parse(_release("0000021076-25-000035"))]
+    assert clx[:1] == [("quarterly", 8.0)]
+    # Conagra 0000023217-25-000011: "the third quarter of fiscal year 2025" scopes the headline bullet.
+    assert [(g["scope"], g["value_pct"]) for g in parse(_release("0000023217-25-000011"))][:1] == [("quarterly", -5.2)]
+
+
+def test_a_fourth_quarter_release_scopes_its_quarter_and_its_year():
+    # Conagra 0000023217-25-000039: "● Fourth quarter: ... ● Full year fiscal 2025: ..."
+    got = {(g["scope"], g["value_pct"]) for g in parse(_release("0000023217-25-000039"))}
+    assert ("quarterly", -3.5) in got and ("annual", -2.9) in got
+    first = {}
+    for g in parse(_release("0000023217-25-000039")):
+        first.setdefault(g["scope"], g["value_pct"])
+    assert first == {"quarterly": -3.5, "annual": -2.9}
+
+
+def test_outlook_rules_found_by_the_corpus_check_keep_real_results():
+    # Stryker 0000310764-25-000005: "(NYSE:SYK)" after "2025 OUTLOOK" is not a lead-in colon.
+    syk = parse(_release("0000310764-25-000005"))
+    assert syk[0]["words"] == "Organic net sales increased 10.2%"
+    # Church & Dwight 0000950170-25-011420: a results heading after "2025 OUTLOOK:" owns the bullets.
+    assert parse(_release("0000950170-25-011420"))[0]["value_pct"] == 4.2
+    # Campbell's 0000016732-25-000063: "planned" price realization is a result's cause, not a plan.
+    assert _one("Organic net sales increased 1% to $2.3 billion primarily driven by 2% favorable volume/mix, "
+                "partially offset by planned unfavorable net price realization")["value_pct"] == 1.0
+    # Azenta 0001437749-25-002824: a CEO's "we see" a page below the table row does not refuse it.
+    az = parse(_release("0001437749-25-002824"))
+    assert (az[0]["scope"], az[0]["value_pct"]) == ("quarterly", 4.0)
+    # 0001628280-25-049219: "Fiscal 2026 First Quarter" filed in 2025 is the quarter just reported.
+    got = parse("Fiscal 2026 First Quarter Financial Highlights Sales of $498 million increased 3 percent, "
+                "reflecting organic sales growth of 3 percent and a favorable currency effect of 1 percent",
+                filed=date(2025, 11, 5))
+    assert [g["value_pct"] for g in got] == [3.0]
+    # Estee Lauder 0001001250-26-000017: "its fiscal 2026 full-year outlook now assumes:" heads the bullet.
+    assert 3.0 not in [g["value_pct"] for g in parse(_release("0001001250-26-000017")) if g["scope"] == "annual"]
+
+
+def test_a_total_column_after_two_businesses_is_not_the_first_column():
+    # Global Payments 0001193125-26-342425: 4% is Consumer Payments, the total is 6%.
+    assert parse("Consumer Payments Business Payments Total Total Revenue growth 33 % 32 % 33 % "
+                 "Organic revenue growth (m) 4 % 32 % 6 % Less: Growth from contributions") == []
+
+
+def test_hand_check_of_the_2025_26_corpus():
+    # 0001193125-25-245901: "compared to our last fiscal year" is the year.
+    assert _one("Fourth quarter revenue rose 9%. Fiscal 2025 has been a dynamic year of growth for our company, "
+                "growing organic revenue by 8.4 percent compared to our last fiscal year")["scope"] == "annual"
+    # Dycom 0000067215-26-000004: "compared to the prior year quarter" is the quarter.
+    assert _one("Excluding acquired revenues and the extra week in our 53-week fiscal year, organic revenues increased "
+                "16.6% compared to the prior year quarter, as our customers continued")["scope"] == "quarterly"
+    # Tennant 0000097134-25-000024: a "full-year guidance" mention does not make the quarter's figure annual.
+    assert _one("Tennant delivered solid second quarter results that keep us on track to achieve our full-year guidance,\" "
+                "said the CEO. \"The organic sales decline of 4.5% is driven by the lapping of")["scope"] == "quarterly"
+    # EVI 0001174947-25-001195: a three-year CAGR is not a period's growth.
+    assert parse("§ The three-year compounded annual growth rate (CAGR) in organic revenue was 7%. Fourth Quarter") == []
+    # Veracyte 0001193125-26-010114: a product line's revenue sentence.
+    assert parse("Lung Diagnostics revenue excluding claims older than one year was $24.2 million, with core organic "
+                 "growth of 41% over the prior year comparable period;") == []
+    # Perrigo 0001585364-25-000054: "Organic 1 net sales" (a footnote mark) is the company's figure, read first.
+    assert _one("• Organic 1 net sales decreased 0.4% as higher net sales in the Nutrition category were more than offset. "
+                "• Excluding previously disclosed net lost distribution, organic net sales grew 1.8%.")["value_pct"] == -0.4
+    # 0001833197-26-000033: a six-month figure is neither the quarter nor the year.
+    assert parse("Second quarter net sales rose 9%. Six Months 2026 Results Compared to the Prior-Year Period Net sales "
+                 "increased 10.8% to $314.8 million, primarily due to organic growth of 7.5% with the acquisition") == []
+    # Under "Three Months Ended ... Six Months Ended" headings, a two-column row's first column is the quarter.
+    got = _one("Three Months Ended June 30, Six Months Ended June 30, 2026 2025 2026 2025 Organic sales growth 3 % 4 % Other")
+    assert (got["scope"], got["value_pct"]) == ("quarterly", 3.0)
+
+
+def test_hand_check_second_pass():
+    # PepsiCo 0000077476-26-000037: "Second-Quarter and Year-to-Date Results ... 2.4% and 2.5%, respectively".
+    got = _one("PepsiCo Reports Second-Quarter 2026 Results Second-Quarter and Year-to-Date Results 1 "
+               "• Net revenue increased 6.4% and 7.3%, respectively • Organic revenue 2 increased 2.4% and 2.5%, respectively •")
+    assert (got["scope"], got["value_pct"]) == ("quarterly", 2.4)
+    # Simply Good Foods 0001702744-25-000018: a "Year-to-Date Second Quarter" paragraph is not the quarter.
+    assert parse("Year-to-Date Second Quarter 2025 Highlights vs. Year-to-Date Second Quarter 2024 • Net sales were $700.9 million "
+                 "Net sales increased $80.0 million, or 12.9%, to $700.9 million. OWYN contributed $66.1 million, or 10.6%, "
+                 "to reported net sales growth, while organic net sales grew 2.3%, driven by Quest.") == []
+    # 0000703604-25-000071: acquisitions "closed in the second half of 2024" do not make a half-year figure.
+    got = _one("Revenue increased $49.9 million, or 10.7%, to $518.0 million, driven by $23.3 million of incremental "
+               "revenue from three acquisitions closed in the second half of 2024. Organic sales grew 6.0% over a year ago")
+    assert (got["scope"], got["value_pct"]) == ("quarterly", 6.0)
+    # "three and six months ended": the first column is the quarter.
+    got = _one("Reconciliation for the three and six months ended June 30, 2026 Total revenue change 1 % (6) % "
+               "Organic revenue change (non-GAAP) 2 % (4) % ____")
+    assert (got["scope"], got["value_pct"]) == ("quarterly", 2.0)
+    # "in both the quarter and year to date" names the quarter right after the figure.
+    assert _one("Organic revenue growth of 8% in both the quarter and year to date")["scope"] == "quarterly"
+    # A. O. Smith 0000091142-26-000096: "North America Rest of World Total": 3% is North America.
+    assert parse("Three Months Ended June 30, 2026 North America Rest of World Total Sales Growth (Decline) 5 % (19) % (1) % "
+                 "Organic Sales Growth (Decline) (non-GAAP) 3 % (22) % (3) % Six Months Ended") == []

@@ -213,3 +213,25 @@ def test_missing_new_tables_do_not_lose_the_revenue_lines():
     b = r.json()
     assert b["revenue"] == 1_518_300_000.0 and b["acquisitions"] == 399_300_000.0
     assert b["pro_forma"] is None and b["stated_organic"] is None
+
+
+def test_a_release_describing_the_prior_year_s_fourth_quarter_is_not_served():
+    # Filed within a year of the fiscal year end, but the period is the prior year's.
+    org = [_organic(date(2025, 2, 10), date(2024, 12, 31), "quarterly", 4.0),
+           _organic(date(2025, 2, 10), date(2024, 12, 31), "annual", 6.0)]
+    assert assemble("AWI", AWI_ANNUAL, [], org)["stated_organic"] is None
+
+
+def test_a_release_inside_the_fiscal_year_is_served():
+    org = [_organic(date(2025, 4, 28), date(2025, 3, 31), "quarterly", 5.0),
+           _organic(date(2025, 2, 10), date(2024, 12, 31), "annual", 6.0)]
+    got = assemble("AWI", AWI_ANNUAL, [], org)["stated_organic"]
+    assert (got["period_end"], got["value_pct"]) == ("2025-03-31", 5.0)
+
+
+def test_without_a_prior_year_the_period_must_end_inside_the_last_365_days():
+    annual = [("revenue", date(2025, 12, 31), 1_600_000_000.0, 7431)]
+    stale = [_organic(date(2025, 2, 10), date(2024, 12, 31), "annual", 6.0)]
+    assert assemble("AWI", annual, [], stale)["stated_organic"] is None
+    inside = [_organic(date(2025, 7, 28), date(2025, 6, 30), "quarterly", 3.0)]
+    assert assemble("AWI", annual, [], inside)["stated_organic"]["value_pct"] == 3.0

@@ -73,7 +73,10 @@ def assemble(symbol: str, annual: list[tuple], pro_forma: list[tuple], organic: 
                             "accession": acc, "filed": str(filed)}
         break
 
-    fresh = [r for r in organic if _d(r[1]) >= fy - ORGANIC_MAX_AGE]
+    # The figure must describe a period inside the card's fiscal year: a release
+    # filed early in the year about the prior year's fourth quarter is not one.
+    floor = py if py is not None else fy - ORGANIC_MAX_AGE
+    fresh = [r for r in organic if _d(r[1]) >= fy - ORGANIC_MAX_AGE and _d(r[2]) > floor]
     if fresh:
         newest = max(_d(r[1]) for r in fresh)
         same = [r for r in fresh if _d(r[1]) == newest]

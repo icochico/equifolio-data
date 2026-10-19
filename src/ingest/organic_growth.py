@@ -10,13 +10,19 @@ the rules follow `company_guidance`:
   "organic sales growth of 3%", a table's "Organic Sales Growth +2.4 %"), with
   no sentence break between them;
 * an outlook is never a result. A clause that expects, guides, targets or
-  states a range is skipped, and so is "growth to 10%";
+  states a range is skipped, and so is "growth to 10%"; so is a bullet hanging
+  from a guidance or outlook lead-in ("guidance remains unchanged, reflecting:"),
+  prose that will, sees, plans or names next year or a long-term framework, and
+  a clause naming a year after the filing's (bar a quarter's fiscal year);
 * only plain connectives may sit between the words and the figure, so a
   segment's name, a dollar amount or another figure in between rejects it, as
   do segment sentences, region tables, wide multi-column rows and ARR/AUM;
 * a decline is negative: "declined", "decreased", or the figure in
   parentheses. The header "growth (decline)" does not flip the sign;
-* the period is the last one named before the figure (quarter or year), dated
+* the period is the last one named before the figure (quarter or year; "the
+  fourth quarter of fiscal year 2025" is a quarter, a "full-year guidance"
+  mention is no period, and a half, six or nine months or year-to-date is
+  refused), dated
   from the company's own filed period ends, so a Q4 release filed before the
   10-K is still dated to December;
 * a figure outside -60% to +200% is a misread and is dropped;
@@ -35,7 +41,7 @@ SILVER_COLUMNS = ("symbol", "cik", "accession", "filed", "period_end", "period_t
                   "value_pct", "words", "url", "ingested_at")
 PLAUSIBLE = (-60.0, 200.0)
 
-_SUBJECT = (r"\borganic\s+(?:net\s+)?"
+_SUBJECT = (r"\borganic\s+(?:\d\s+)?(?:net\s+)?"
             r"(?:(?:revenues?|sales)(?:\s+(?:growth|change|increase|decline|decrease))?|growth)\b")
 #: What may sit between the words and the figure: the verbs and connectives of
 #: "increased 8%", "growth of nearly 10 percent", "growth was", a footnote mark
@@ -61,14 +67,15 @@ _BREAKOUT_SPAN = 3000
 #: A reconciliation printed for the outlook, not the result.
 _FORWARD_TABLE = re.compile(r"reconciliation\s+of\s+forward[\s-]+looking", re.I)
 #: Growth of something that is not revenue.
-_NOT_REVENUE = re.compile(r"\bAUM\b|net\s+flows|annuali[sz]ed|\bsubscription|\bARR\b|annual\s+recurring|\bbacklog|\bbookings?\b|\borders\b|\bACV\b|case\s+volume|\bproduction\b|recurring\s+fee", re.I)
+_NOT_REVENUE = re.compile(r"\bAUM\b|net\s+flows|annuali[sz]ed|\bsubscription|\bARR\b|annual\s+recurring|\bbacklog|\bbookings?\b|\borders\b|\bACV\b|case\s+volume|\bproduction\b|recurring\s+fee|"
+                         r"\bCAGR\b|compound(?:ed)?\s+annual", re.I)
 #: "...48% for our commercial aerospace parts": the figure is for a part of the company.
 _PART_AFTER = re.compile(r"\s*(?:%|percent)?\s*,?\s*(?:for|in|from|within)\s+(?:our|its|the|their)\s+"
                         r"(?!(?:quarter|year|full|first|second|third|fourth|period|month|prior|"
                         r"comparable|same|previous|last|current|fiscal|three|six|nine|twelve|"
                         r"company|total|consolidated|aggregate)\b)", re.I)
 #: A table whose first column may be one of several entities (the last is "Consolidated").
-_COLUMN_HEADER = re.compile(r"\bconsolidated\b|\btotal\s+company\b", re.I)
+_COLUMN_HEADER = re.compile(r"\bconsolidated\b|\btotal\s+company\b|\bpayments\s+total\b|\bworld\s+total\b|\btotal\s+total\b", re.I)
 #: Four or more figures in a row: several entities or periods side by side.
 _WIDE_ROW = re.compile(r"(?:\s*\(?\s*[+\-−]?\s*\d[\d.,]*\s*\)?\s*%\)?){3,}", re.I)
 #: The next column of a table row: a bare figure or one whose parentheses close right
@@ -88,27 +95,65 @@ _PART_GROWTH_BEFORE = re.compile(
     r"(?P<name>(?-i:\b(?!Total\b|Revenues?\b|Net\b|Company\b|Overall\b|Reported\b|Record\b|Sales\b)[A-Z][A-Za-z&]+"
     r"(?:\s+[A-Za-z&]+){0,2}))\s+(?:(?:revenues?|sales)\s+)?"
     r"(?:growth\s+of|(?:increased|grew|rose|up)\s+(?:by\s+)?)\s*[\d.]+\s*%,?\s+(?:including|with|of\s+which)\s+(?:an?\s+)?$", re.I)
+#: "Lung Diagnostics revenue ... was $24.2 million, with core organic growth of 41%": a named line's sentence.
+_PART_REVENUE_LEAD = re.compile(
+    r"^\W*(?:o\s+)?(?P<name>(?-i:(?!(?:Total|Net|Revenues?|Sales|Company|Consolidated|Overall|Reported|GAAP|Record|"
+    r"Organic|The|Our|Its|This|In|For|During|Excluding|Including)\b)[A-Z][A-Za-z&]+(?:\s+[A-Z][A-Za-z&]+){0,2}))"
+    r"\s+(?:net\s+)?(?:revenues?|sales)\b.*\b(?:with|including)\s+(?:an?\s+)?(?:core\s+)?$", re.I | re.S)
 #: A "name" that is really a period or a basis: those sentences are the company's.
 _NOT_A_PART = re.compile(r"\b(?:quarter|fiscal|year|first|second|third|fourth|full|half|q[1-4]|fy\d*|month|months|"
                          r"period|reported|adjusted|consolidated)\b", re.I)
 #: The period named right after the figure ("8% for the fourth quarter and 7% for the full year").
 _PERIOD_AFTER = re.compile(
-    r"\s*(?:%|percent)?\s*(?:\(\s*\d+\s*\)\s*)?(?:for|in|during|over)?\s*(?:the\s+)?"
+    r"\s*(?:%|percent)?\s*(?:\(\s*\d+\s*\)\s*)?(?:for|in|during|over)?\s*(?:both\s+)?(?:the\s+)?"
     r"(?:(?:fiscal|full|first|second|third|fourth|calendar)[\s-]+)*"
     r"(?P<p>quarter|three\s+months|year|twelve\s+months)(?![\s-]*(?:over|ago|to)\b)", re.I)
+#: "...16.6% compared to the prior year quarter", "...8.4 percent compared to our last fiscal year".
+_COMPARED_AFTER = re.compile(
+    r"\s*(?:%|percent)?\s*,?\s*(?:compared\s+(?:to|with)|versus|vs\.?|over|from)\s+(?:the\s+|our\s+)?"
+    r"(?:prior|previous|last|same)[\s-]+(?:(?P<q>(?:fiscal[\s-]+)?year(?:['’]s)?[\s-]+(?:fiscal\s+)?quarter|quarter)|"
+    r"(?P<y>fiscal\s+year)\b(?![\s-]*(?:quarter|period)))", re.I)
 #: A second figure joined by "to" or a dash: a range, which is an outlook.
+#: "increased 2.4% and 2.5%, respectively": the first figure is the first period named.
+_RESPECTIVELY = re.compile(r"\s*(?:%|percent)?\s*(?:,|and|,\s*and)\s*\(?[+\-−]?\d[\d.]*\s*\)?\s*(?:%|percent)\s*,?\s*respectively", re.I)
 _RANGE_AFTER = re.compile(r"\s*(?:to|-|–|—)\s*\(?[+\-−]?\d", re.I)
 _TARGET_GAP = re.compile(r"\bto\s*$", re.I)
 _FORWARD = re.compile(r"expect|guidance|outlook|anticipat|forecast|project|\bsees\b|"
                       r"\bestimat|\btarget|\bassum|\bindication", re.I)
+#: Prose outlooks ("we now see", "we will deliver", "plans ... next year", a long-term
+#: framework), read only near the figure: a table with no full stop runs on for
+#: a page, and a CEO's "we see momentum" far below must not refuse its first row.
+_FORWARD_NEAR = re.compile(r"\bwill\b|\b(?:we|now|still|to)\s+(?:now\s+|continue\s+to\s+)?see\b|"
+                           r"\bnext\s+(?:fiscal\s+)?year\b|\bplans?\b|\bplanning\s+(?:for|to|on)\b|"
+                           r"long[\s-]+term|\bframework\b", re.I)
+_NEAR_BEFORE, _NEAR_AFTER = 200, 120
 _FORWARD_HEADING = re.compile(r"(?:guidance|outlook)\s*:", re.I)
+#: A lead-in a bullet list hangs from: "fiscal 2025 guidance remains unchanged, reflecting:".
+_FORWARD_LEAD_IN = re.compile(r"\b(?:guidance|outlook)\b[^.:]{0,80}:(?=\s|$)", re.I)
+#: A results heading after the lead-in: the list hangs from that instead.
+_RESULTS_HEADING = re.compile(r"\bresults\b|\bhighlights\b", re.I)
+_FULL_STOP = re.compile(r"(?<!\d)[.!?](?!\d)")
+_LEAD_IN_SPAN = 250
+#: A year named in the clause, with the quarter words that may precede it
+#: ("first quarter fiscal 2027" is a result of a fiscal year named for its end).
+_NAMED_YEAR = re.compile(r"(?<![\d$.,])(?:fy\s?|fiscal\s+(?:year\s+)?)?(20\d\d)(?![\d,.%]\d|\s*%)", re.I)
+_QUARTER_BEFORE_YEAR = re.compile(r"(?:quarter|q[1-4]|[1-4]q|half|months)\W+(?:(?:of|the|ended|in)\s+)*$", re.I)
+_QUARTER_AFTER_YEAR = re.compile(r"\W*(?:first|second|third|fourth|1st|2nd|3rd|4th)\s+(?:fiscal\s+)?quarter|\W*q[1-4]\b", re.I)
 _DOWN = re.compile(r"declin|decl\s?ined|decreas|\bnegative\b|\bdown\b|\bfell\b", re.I)
 _HEADER_PAREN = re.compile(r"\(\s*(?:decline|decrease)\s*\)", re.I)
 #: A sentence or bullet break: a full stop that is not a decimal point, or a bullet.
 _BREAK = re.compile(r"(?<!\d)[.!?](?!\d)|[;•◦▪●◾\n]")
 _YEAR_WORDS = re.compile(r"full[\s-]+(?:fiscal\s+)?year|fiscal\s+year|\byear\s+ended|"
                          r"for\s+the\s+year|twelve\s+months", re.I)
-_QUARTER_WORDS = re.compile(r"quarter|three\s+months|\bq[1-4]\b|\b[1-4]q\b", re.I)
+#: "the fourth quarter of fiscal year 2025" is a quarter: the year word belongs to the quarter.
+#: A period that is neither: a half, six or nine months, the year to date.
+_OTHER_WORDS = re.compile(r"\b(?:six|nine)\s+months|\b(?:twenty[\s-]*six|thirty[\s-]*nine|26|39)\s+weeks|"
+                          r"\bfirst\s+half\b|\bH1\b|\bhalf[\s-]+year|"
+                          r"(?:year[\s-]+to[\s-]+date|\bytd\b)(?:\s+(?:first|second|third|fourth)\s+quarter)?", re.I)
+#: "full-year guidance": a year named for an outlook is not the period of a result.
+_OUTLOOK_AFTER = re.compile(r"[\s-]*(?:20\d\d\s+)?(?:guidance|outlook|expectations?|forecast|targets?)\b", re.I)
+_QUARTER_WORDS = re.compile(r"quarter(?:\s+of\s+(?:the\s+)?fiscal\s+year)?|three\s+(?:and\s+(?:six|nine)\s+)?months|"
+                            r"\b(?:thirteen|13)\s+weeks|\bq[1-4]\b|\b[1-4]q\b", re.I)
 _SCOPE_SPAN = 300
 
 
@@ -128,17 +173,22 @@ def _scope(text: str, at: int, end: int | None = None) -> str:
     quarter, so two headings side by side resolve to the earlier."""
     if end is not None and (a := _PERIOD_AFTER.match(text, end)):
         return "quarterly" if a.group("p").lower().startswith(("quarter", "three")) else "annual"
+    if end is not None and (c := _COMPARED_AFTER.match(text, end)):
+        return "quarterly" if c.group("q") else "annual"
     window = text[max(0, at - _SCOPE_SPAN):at]
-    ys = list(_YEAR_WORDS.finditer(window))
-    qs = list(_QUARTER_WORDS.finditer(window))
-    y = ys[-1].end() if ys else -1
-    q = qs[-1].end() if qs else -1
-    if end is not None and ys and qs and _NEXT_FIGURE.match(text, end):
-        first, second = sorted((ys[-1], qs[-1]), key=lambda m: m.start())
-        # A table row with a next column under both headings: the first column is the earlier heading.
-        first = min((ys[-1], qs[-1]), key=lambda m: m.start())
-        return "annual" if first is ys[-1] else "quarterly"
-    return "annual" if y > q else "quarterly"
+    named = {"annual": [y for y in _YEAR_WORDS.finditer(window) if not _OUTLOOK_AFTER.match(window, y.end())],
+             "quarterly": list(_QUARTER_WORDS.finditer(window)),
+             "other": list(_OTHER_WORDS.finditer(window))}
+    last = {k: v[-1] for k, v in named.items() if v}
+    if not last:
+        return "quarterly"
+    if end is not None and len(last) > 1 and (_NEXT_FIGURE.match(text, end) or _RESPECTIVELY.match(text, end)):
+        # A table row with a next column under two headings, or "X% and Y%, respectively":
+        # the first figure is the earlier heading's.
+        return min(last, key=lambda k: last[k].start())
+    # Two names ending together ("quarter of fiscal year", "year-to-date second quarter"):
+    # the longer one, which starts first, is the period.
+    return max(last, key=lambda k: (last[k].end(), -last[k].start()))
 
 
 def _part_growth(before: str) -> bool:
@@ -156,8 +206,38 @@ def _quote(text: str, lo: int, hi: int, m: re.Match) -> str:
     return " ".join(seg.split())
 
 
-def parse(text: str) -> list[dict]:
-    """Every stated organic growth figure in a release, in reading order."""
+def _lead_in(text: str, lo: int) -> bool:
+    """A forward heading or lead-in the clause hangs from, back to the previous full stop."""
+    window = text[max(0, lo - _LEAD_IN_SPAN):lo]
+    stops = list(_FULL_STOP.finditer(window))
+    if stops:
+        window = window[stops[-1].end():]
+    m = None
+    for m in _FORWARD_LEAD_IN.finditer(window):
+        pass
+    return bool(m) and not _RESULTS_HEADING.search(window[m.end():])
+
+
+def _later_year(words: str, filed: date | None) -> bool:
+    """A year after the filing's, other than a quarter's fiscal year: an outlook.
+    A fiscal year named for its end may run one past the filing year when a
+    quarter is named with it ("first quarter fiscal 2027", filed October 2026)."""
+    if filed is None:
+        return False
+    for y in _NAMED_YEAR.finditer(words):
+        year = int(y.group(1))
+        if year <= filed.year:
+            continue
+        if year == filed.year + 1 and (_QUARTER_BEFORE_YEAR.search(words[:y.start()])
+                                       or _QUARTER_AFTER_YEAR.match(words, y.end())):
+            continue
+        return True
+    return False
+
+
+def parse(text: str, filed: date | None = None) -> list[dict]:
+    """Every stated organic growth figure in a release, in reading order.
+    `filed` lets a year after the filing's mark a clause as an outlook."""
     out: list[dict] = []
     for m in _FIGURE.finditer(text):
         gap = m.group("gap")
@@ -175,9 +255,12 @@ def parse(text: str) -> list[dict]:
             continue
         lo, hi = _clause(text, m.start(), m.end())
         words = " ".join(text[lo:hi].split())
+        near = text[max(lo, m.start() - _NEAR_BEFORE):min(hi, m.end() + _NEAR_AFTER)]
         if (_FORWARD.search(words) or _NOT_REVENUE.search(words)
+                or ((pr := _PART_REVENUE_LEAD.search(text[lo:m.start()])) and not _NOT_A_PART.search(pr.group("name")))
                 or _SEGMENT_WORDS.search(text[lo:hi]) or _SEGMENT_ONE.search(text[_clause(text, max(0, lo - 1), lo)[0]:lo])
                 or _FORWARD_HEADING.search(text[max(0, lo - 200):lo])
+                or _lead_in(text, lo) or _FORWARD_NEAR.search(near) or _later_year(near, filed)
                 or _part_growth(text[lo:m.start()])
                 or re.search(r"\bmargins?\b", text[lo:m.start()], re.I)):
             continue
@@ -194,7 +277,10 @@ def parse(text: str) -> list[dict]:
             value = -value
         if m.group("num") not in words:
             continue
-        out.append({"value_pct": value, "scope": _scope(text, m.start(), m.end()),
+        scope = _scope(text, m.start(), m.end())
+        if scope == "other":
+            continue
+        out.append({"value_pct": value, "scope": scope,
                     "words": _quote(text, lo, hi, m), "at": m.start()})
     return out
 
@@ -227,7 +313,7 @@ def extract(text: str, *, filed: date, quarter_ends: list[date],
     refused = {"no_period": 0, "implausible": 0}
     rows: list[dict] = []
     taken: set[str] = set()
-    for f in parse(text):
+    for f in parse(text, filed=filed):
         if f["scope"] in taken:
             continue
         if not PLAUSIBLE[0] <= f["value_pct"] <= PLAUSIBLE[1]:
