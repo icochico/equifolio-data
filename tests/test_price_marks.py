@@ -163,3 +163,21 @@ def test_a_fails_to_deliver_price_is_the_prior_trading_days_close():
     assert out["dt"].cast(pl.Utf8).to_list() == ["2026-07-31", "2026-08-04"]
     assert out["close"].to_list()[0] == 15.49
     assert set(out["source"]) == {SOURCE_FTD}
+
+
+def test_a_silver_partition_with_a_new_column_does_not_stop_the_build(tmp_path):
+    """etf_holdings gained asset_cat in October 2026, and the scan over old
+    and new partitions failed: no marks were built from 11 October."""
+    from src.transform.price_marks import build
+
+    root = tmp_path / "silver" / "etf_holdings"
+    old = _holdings("ACME", "2026-08-31", 10.0, 3)
+    new = [dict(r, period_end="2026-09-30", value=1100.0, asset_cat="EC")
+           for r in _holdings("ACME", "2026-09-30", 11.0, 3)]
+    for dt, rows in (("2026-09-05", old), ("2026-10-10", new)):
+        (root / f"dt={dt}").mkdir(parents=True)
+        pl.DataFrame([dict(r, holding_ticker=r.pop("symbol")) for r in rows]).with_columns(
+            pl.col("period_end").str.to_date()).write_parquet(root / f"dt={dt}" / "data.parquet")
+    n = build(data_dir=str(tmp_path), as_of="2026-10-20", min_filers=1)
+    marks = pl.read_parquet(tmp_path / "silver" / "price_marks" / "dt=2026-10-20" / "data.parquet")
+    assert n == 2 and sorted(marks["close"].to_list()) == [10.0, 11.0]

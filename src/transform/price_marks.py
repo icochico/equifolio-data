@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import glob
 import os
+from functools import partial
 
 #: Minimum filers before a median is trusted. Below this the estimator is still
 #: usually right but its tail is not: at 1-2 filers one mistaken filing is the
@@ -149,12 +150,18 @@ def build(data_dir: str | None = None, as_of: str | None = None,
     as_of = as_of or datetime.now(UTC).date().isoformat()
 
     frames = []
+    # Silver gains columns over time (etf_holdings' asset_cat, October 2026),
+    # and a scan over old and new partitions fails on the first file with one
+    # it did not expect: every weekly build failed from 11 October, and every
+    # price-derived metric stopped at the last marks, 28 August. Only the
+    # columns selected below are read.
+    scan = partial(pl.scan_parquet, extra_columns="ignore", missing_columns="insert")
 
     holdings = sorted(glob.glob(
         os.path.join(data_dir, "silver", "institutional_holdings", "dt=*", "*.parquet")))
     if holdings:
         frames.append(derive_marks(
-            pl.scan_parquet(holdings)
+            scan(holdings)
               .select(["symbol", "period_end", "shares", "value"]).collect(),
             min_filers=min_filers, source=SOURCE_13F))
 
@@ -162,7 +169,7 @@ def build(data_dir: str | None = None, as_of: str | None = None,
         os.path.join(data_dir, "silver", "etf_holdings", "dt=*", "*.parquet")))
     if funds:
         frames.append(derive_marks(
-            pl.scan_parquet(funds)
+            scan(funds)
               .select([pl.col("holding_ticker").alias("symbol"), "period_end",
                        "shares", "value"])
               .filter(pl.col("symbol") != "").collect(),
@@ -171,7 +178,7 @@ def build(data_dir: str | None = None, as_of: str | None = None,
     fails = sorted(glob.glob(os.path.join(data_dir, "silver", "ftd", "dt=*", "*.parquet")))
     if fails:
         frames.append(ftd_marks(
-            pl.scan_parquet(fails).select(["symbol", "settlement_date", "price"]).collect()))
+            scan(fails).select(["symbol", "settlement_date", "price"]).collect()))
 
     if not frames:
         return 0
