@@ -123,6 +123,8 @@ def load(ch, grid: list[date], prices: bool = True):
     series: dict = defaultdict(list)  # (symbol, period_type, field) -> [(end, value, known)]
     for s, pt, pe, f, v, k in fin.itertuples(index=False):
         series[(s, pt, f)].append((pe, v, k))
+    if FV_BT_IPO:
+        add_prospectus(ch, series, fields)
     for k in series:
         series[k].sort()
     print(f"statements: {len(fin):,} rows, {fin.symbol.nunique():,} filers", file=sys.stderr)
@@ -185,8 +187,9 @@ def _year_ago(series, s, scope, end, known_by):
     """Filed revenue a year before `end`, as it was known on `known_by`."""
     pts = series.get((s, "quarterly" if scope == "quarter" else "annual", "revenue"), [])
     target = end - timedelta(days=365)
-    near = [(abs((pe - target).days), v) for pe, v, k in pts
-            if k <= known_by and abs((pe - target).days) <= 24 and v and v > 0]
+    near = [(abs((pe - target).days), v) for pe, v, k, *until in pts
+            if k <= known_by and (not until or known_by < until[0])
+            and abs((pe - target).days) <= 24 and v and v > 0]
     return min(near)[1] if near else None
 
 
@@ -399,9 +402,45 @@ def betas(wk: pd.DataFrame, d: date) -> dict[str, float]:
 
 
 def _known(rows, d: date):
-    """(end, value) for periods first filed on or before d, newest first."""
+    """(end, value) for periods first filed on or before d, newest first. A row
+    may carry a fourth element, the date it stops counting (a prospectus
+    figure: when the XBRL version is filed, or a year after the IPO)."""
     i = bisect.bisect_right(rows, (d, math.inf, date.max))
-    return [(e, v) for e, v, k in reversed(rows[:i]) if k <= d]
+    return [(e, v) for e, v, k, *until in reversed(rows[:i]) if k <= d and (not until or d < until[0])]
+
+
+#: FV_BT_IPO=1 lets a company that listed by IPO less than a year before the
+#: as-of date use its prospectus's statements and its 10-Qs' year-to-date
+#: flows where its XBRL has none (src/transform/prospectus_financials.py), as
+#: /v1/fundamentals does.
+FV_BT_IPO = os.environ.get("FV_BT_IPO", "0") != "0"
+
+
+def add_prospectus(ch, series, fields) -> None:  # pragma: no cover - db
+    """Merge prospectus rows into `series`, each visible from its filing and
+    until the earlier of the XBRL figure for the same period being filed and
+    the end of the listing's first year."""
+    from src.transform.listings import IPO_WINDOW_DAYS
+
+    df = ch.query_df(
+        "SELECT symbol, period_type, period_end, field, argMax(value, filed) AS value, "
+        "min(first_filed) AS known, any(ipo_date) AS ipo FROM prospectus_financials FINAL "
+        "WHERE field IN %(f)s GROUP BY symbol, period_type, period_end, field",
+        parameters={"f": fields})
+    n = 0
+    for sym, pt, pe, f, v, k, ipo in df.itertuples(index=False):
+        pe, k, ipo = pd.Timestamp(pe).date(), pd.Timestamp(k).date(), pd.Timestamp(ipo).date()
+        key_pt = "quarterly" if pt == "instant" else pt
+        until = ipo + timedelta(days=IPO_WINDOW_DAYS)
+        filed = [kk for e, _, kk, *_ in series.get((sym, key_pt, f), []) if e == pe]
+        if pt == "instant":
+            filed += [kk for e, _, kk, *_ in series.get((sym, "annual", f), []) if e == pe]
+        if filed:
+            until = min(until, min(filed))
+        if k < until:
+            series[(sym, key_pt, f)].append((pe, v, k, until))
+            n += 1
+    print(f"prospectus: {n:,} rows", file=sys.stderr)
 
 
 def ttm(series, s, f, d):
@@ -421,14 +460,28 @@ def ttm(series, s, f, d):
     if not a or (d - a[0][0]).days > 460:
         return None
     fy_end, fy_val = a[0]
+    rolled = None
     since = [(e, v) for e, v in q if (e - fy_end).days > 20]
     prior = []
     for e, _ in since:
         match = [v for pe, v in q if abs((e - pe).days - 364) <= 20]
         if not match:
-            return fy_val
+            break
         prior.append(match[0])
-    return fy_val + sum(v for _, v in since) - sum(prior)
+    else:
+        if since:
+            rolled = (since[0][0], fy_val + sum(v for _, v in since) - sum(prior))
+    # The same from year-to-date figures (src/api/ttm.py): FY + YTD - YTD a
+    # year earlier, where a new filer's quarters cannot be had.
+    for months in (6, 9):
+        y = _known(series.get((s, f"ytd{months}", f), []), d)
+        for e, v in y:
+            if not (fy_end < e and abs((e - fy_end).days - months * 30.44) <= 20):
+                continue
+            p = [pv for pe, pv in y if abs((e - pe).days - 364) <= 20]
+            if p and (rolled is None or e > rolled[0]):
+                rolled = (e, fy_val + v - p[0])
+    return rolled[1] if rolled else fy_val
 
 
 def ttm_prior(series, s, f, d):

@@ -60,6 +60,8 @@ DATASET_TABLE = {
     "business_peers": "business_peers",
     "named_competitors": "named_competitors",
     "ticker_epochs": "ticker_epochs",
+    "listings": "listings",
+    "prospectus_financials": "prospectus_financials",
     # Pro forma revenue pairs read beside each company's companyfacts (see
     # transform/proforma_revenue.py), for the Growth card's like-for-like line.
     "proforma_revenue": "proforma_revenue",
@@ -196,3 +198,19 @@ def load(client, dataset: str, date: str, data_dir: str | None = None) -> int:
         total += len(rows)
         del rows
     return total
+
+
+def replace_older(ch, table: str, started, n: int, symbols: list[str] | None = None) -> None:  # pragma: no cover - db
+    """After a load of `n` rows, delete the table's rows from before `started`
+    (all, or `symbols`'), so a symbol a rebuild no longer yields does not
+    linger: `load` only inserts. An empty load deletes nothing."""
+    if n <= 0:
+        return
+    where = "ingested_at < %(t)s"
+    params = {"t": started}
+    if symbols is not None:
+        if not symbols:
+            return
+        where += " AND symbol IN %(s)s"
+        params["s"] = symbols
+    ch.command(f"DELETE FROM {table} WHERE {where}", parameters=params)

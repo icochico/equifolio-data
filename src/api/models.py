@@ -901,6 +901,13 @@ class TtmFigure(BaseModel):
     basis: str | None = None
 
 
+class Listing(BaseModel):
+    ipo_date: str
+    accession: str
+    #: The prospectus supplied at least one figure in this item.
+    from_prospectus: bool = False
+
+
 class FundamentalsItem(BaseModel):
     symbol: str
     flows: dict[str, TtmFigure] = {}
@@ -909,6 +916,9 @@ class FundamentalsItem(BaseModel):
     balance: dict[str, TtmFigure] = {}
     shares: dict[str, TtmFigure] = {}
     latest_filed: str | None = None
+    #: Set for a company that listed by IPO less than a year ago: when, and the
+    #: prospectus whose statements fill the trailing year its XBRL cannot form.
+    listing: Listing | None = None
 
 
 class FundamentalsResponse(BaseModel):

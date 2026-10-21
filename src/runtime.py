@@ -732,6 +732,20 @@ def _ticker_epochs(ch_client, as_of: str) -> int:
     return ticker_epochs.build(ch_client, as_of)
 
 
+def _listings(ch_client, as_of: str) -> int:
+    """Companies that listed by IPO, from the bulk submissions archive."""
+    from src.transform import listings
+
+    return listings.build(ch_client, as_of)
+
+
+def _prospectus_financials(ch_client, as_of: str) -> int:
+    """The statements in the prospectuses of the past year's IPOs."""
+    from src.transform import prospectus_financials
+
+    return prospectus_financials.build(ch_client, as_of)
+
+
 def _ingest_narrative(as_of: str, data_dir: str | None = None) -> int:
     """Business description and headcount from each company's latest 10-K.
 
@@ -1096,6 +1110,8 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["derive:business-peers"] = lambda: _business_peers(ch_client, as_of())
         runners["derive:named-competitors"] = lambda: _named_competitors(ch_client, as_of())
         runners["derive:ticker-epochs"] = lambda: _ticker_epochs(ch_client, as_of())
+        runners["derive:listings"] = lambda: _listings(ch_client, as_of())
+        runners["derive:prospectus-financials"] = lambda: _prospectus_financials(ch_client, as_of())
         runners["repair:13f-units"] = lambda: _repair_13f_units(ch_client)
         runners["ingest:deals"] = lambda: _deals(ch_client, as_of())
         runners["classify:8k"] = lambda: _classify_eightk(ch_client, as_of())

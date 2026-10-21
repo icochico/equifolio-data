@@ -324,16 +324,51 @@ def fundamentals(symbols: str = Query(..., description="Comma-separated, at most
     for sym, *rest in rows:
         by.setdefault(sym, []).append(tuple(rest))
     today = _date.today()
+    listed, extra = _prospectus_rows(client, syms)
     items = []
     for sym in syms:
-        t = ttm.trailing(by.get(sym, []), today)
+        filed = by.get(sym, [])
+        # A new listing's prospectus fills only what its XBRL lacks, for a
+        # year after the IPO (src/transform/listings.py).
+        have = {(f, pt, pe) for f, pt, pe, *_ in filed}
+        fill = [r for r in extra.get(sym, []) if (r[0], r[1], r[2]) not in have]
+        t = ttm.trailing(filed + fill, today)
 
         def fig(d):
             return {k: {**v, "period_end": str(v["period_end"])} for k, v in d.items()}
+        listing = None
+        if sym in listed:
+            ipo_date, accession = listed[sym]
+            listing = {"ipo_date": str(ipo_date), "accession": accession, "from_prospectus": bool(fill)}
         items.append({"symbol": sym, "flows": fig(t["flows"]), "prior_flows": fig(t["prior_flows"]),
                       "balance": fig(t["balance"]), "shares": fig(t["shares"]),
-                      "latest_filed": str(t["latest_filed"]) if t["latest_filed"] else None})
+                      "latest_filed": str(t["latest_filed"]) if t["latest_filed"] else None,
+                      "listing": listing})
     return {"items": items}
+
+
+def _prospectus_rows(client, syms: list[str]) -> tuple[dict, dict]:
+    """({symbol: (ipo_date, accession)}, {symbol: rows}) for the symbols that
+    listed by IPO within the last year, rows shaped like the fundamentals
+    query's. Empty where the tables are not there yet."""
+    from src.transform.listings import IPO_WINDOW_DAYS
+
+    try:
+        listed = {s: (d, a) for s, d, a in _rows(
+            client, "SELECT symbol, argMax(ipo_date, as_of), argMax(accession, as_of) FROM listings "
+            "WHERE symbol IN %(syms)s GROUP BY symbol "
+            f"HAVING today() < argMax(ipo_date, as_of) + {IPO_WINDOW_DAYS}", {"syms": syms})}
+        if not listed:
+            return {}, {}
+        rows = _rows(client, "SELECT symbol, field, period_type, period_end, argMax(value, filed), "
+                     "min(first_filed) FROM prospectus_financials FINAL WHERE symbol IN %(syms)s "
+                     "GROUP BY symbol, field, period_type, period_end", {"syms": list(listed)})
+    except Exception:  # noqa: BLE001 - tables not built yet
+        return {}, {}
+    extra: dict[str, list[tuple]] = {}
+    for sym, *rest in rows:
+        extra.setdefault(sym, []).append(tuple(rest))
+    return listed, extra
 
 
 @router.get("/earnings/{symbol}", response_model=models.EarningsResponse)

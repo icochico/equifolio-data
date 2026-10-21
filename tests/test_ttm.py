@@ -38,3 +38,29 @@ def test_growth_compares_like_with_like_a_year_apart():
     t = trailing(rows, date(2026, 9, 25))
     assert t["flows"]["revenue"]["value"] == 100
     assert t["prior_flows"]["revenue"]["value"] == 20
+
+
+def test_a_new_filers_year_to_date_rolls_the_prospectus_year_forward():
+    """SpaceX: FY2025 from the prospectus, and the 10-Q's operating cash flow
+    for the six months only, this year and last. No quarter is needed."""
+    years = q(("2025-12-31", 6785))
+    ytds = {6: q(("2026-06-30", 3466), ("2025-06-30", 351))}
+    r = trailing_flow(q(("2026-03-31", 1047), ("2025-03-31", 727)), years, date(2026, 10, 20), ytds)
+    assert r == {"value": 6785 + 3466 - 351, "period_end": date(2026, 6, 30), "basis": "rollforward"}
+
+
+def test_quarters_still_win_when_they_reach_as_far():
+    quarters = q(("2026-06-30", 30), ("2026-03-31", 25), ("2025-06-30", 20), ("2025-03-31", 18))
+    ytds = {6: q(("2026-06-30", 54), ("2025-06-30", 37))}
+    r = trailing_flow(quarters, q(("2025-12-31", 85)), date(2026, 9, 25), ytds)
+    assert r["value"] == 85 + 30 + 25 - 20 - 18
+
+
+def test_year_to_date_rows_reach_the_trailing_year():
+    rows = [("operating_cash_flow", pt, date.fromisoformat(d), v, date(2026, 8, 4))
+            for pt, d, v in [("annual", "2025-12-31", 6785), ("ytd6", "2026-06-30", 3466),
+                             ("ytd6", "2025-06-30", 351), ("instant", "2026-06-30", 0)]]
+    rows.append(("cash_and_equivalents", "instant", date(2025, 12, 31), 24747, date(2026, 6, 12)))
+    t = trailing(rows, date(2026, 10, 20))
+    assert t["flows"]["operating_cash_flow"]["value"] == 9900
+    assert t["balance"]["cash_and_equivalents"]["value"] == 24747
