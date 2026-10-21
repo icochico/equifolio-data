@@ -221,3 +221,61 @@ def test_a_prior_restated_for_the_next_metric_does_not_make_a_result_guidance():
         "compares to net sales of $3.18 billion for fiscal 2025. Net income is expected to be "
         "between $122 million and $132 million (previously $112 million to $122 million).",
         "2025-12-09", fye="0131", last_q=988e6) if r["low"] == 3.18e9] == []
+
+
+from pathlib import Path
+
+AEHR_JULY = (Path(__file__).parent / "fixtures" / "aehr_2026-07-14_ex991.txt").read_text()
+
+
+def test_aehr_fiscal_2027_outlook_is_one_year_row():
+    got, refused = extract(AEHR_JULY, filed=date(2026, 7, 14), fye="0529")
+    rev = [r for r in got if r["metric"] == "revenue"]
+    assert len(rev) == 1, got
+    r = rev[0]
+    assert (r["scope"], r["fiscal_year"], r["period_end"]) == ("year", 2027, "2027-06-30")
+    assert (r["low"], r["high"]) == (130e6, 150e6)
+
+
+def test_a_stated_year_end_beats_the_edgar_fiscal_year_end():
+    # EDGAR says "1231" for Aehr; the company named the date.
+    r = one("Financial Guidance: For the fiscal year ending June 25, 2027, Aehr expects total "
+            "company revenue to be between $130 million and $150 million, representing "
+            "approximately 160%-200% year-over-year growth.", "2026-07-14", fye="1231")
+    assert (r["fiscal_year"], r["period_end"]) == (2027, "2027-06-30")
+
+
+def test_a_january_year_end_in_its_first_week_closes_the_month_before():
+    r = one("For the fiscal year ending February 1, 2027, the Company expects net sales of "
+            "$105 billion to $107 billion.", "2026-08-20", fye="0201", offset=-1)
+    assert (r["scope"], r["fiscal_year"], r["period_end"]) == ("year", 2026, "2027-01-31")
+
+
+def test_a_stated_year_end_already_past_is_refused():
+    got, refused = extract("For the fiscal year ending May 30, 2025, the Company expects revenue "
+                           "of $60 million to $65 million.", filed=date(2026, 7, 14), fye="0529")
+    assert got == [] and refused["no_period"] == 1
+
+
+def test_a_half_year_outlook_is_refused_not_stored_as_a_year():
+    # Aehr, 8 January 2026: the second half of fiscal 2026, which ends 29 May 2026.
+    got, refused = extract(
+        "Financial Guidance: For the second half of fiscal year 2026 that began November 29, "
+        "2025 and ends May 29, 2026, Aehr expects revenue between $25 million and $30 million "
+        "and non-GAAP net loss per diluted share between $(0.09) and $(0.05).",
+        filed=date(2026, 1, 8), fye="0529")
+    assert [r for r in got if r["metric"] == "revenue"] == []
+    assert refused["half_year"] == 1
+
+
+def test_h2_shorthand_is_a_half_year():
+    got, refused = extract("Outlook: For H2 2026 the Company expects revenue of $400 million to "
+                           "$420 million.", filed=date(2026, 8, 1), fye="1231")
+    assert got == [] and refused["half_year"] == 1
+
+
+def test_a_result_with_representing_under_an_outlook_heading_is_not_guidance():
+    # The heading says outlook; the sentence is last quarter's result.
+    text = ("Business Outlook and Fourth Quarter Highlights. Fourth quarter revenue of $18.5 "
+            "million to $19.0 million, representing 83% growth over the prior year quarter.")
+    assert parse_release(text) == []

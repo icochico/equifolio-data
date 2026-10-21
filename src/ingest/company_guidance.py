@@ -130,7 +130,21 @@ _GAP = 70
 
 _ORD = {"first": 1, "second": 2, "third": 3, "fourth": 4, "1st": 1, "2nd": 2, "3rd": 3, "4th": 4}
 _YEAR = r"'?(20\d\d|\d\d)\b"
+_MONTHS = {m.lower(): i for i, m in enumerate(calendar.month_name) if m}
+#: "for the fiscal year ending June 25, 2027", "the year that ends January 31, 2027".
+_STATED_END = re.compile(
+    r"\b(?:fiscal\s+)?year\s+(?:ending|that\s+ends|ends)\s+(?:on\s+)?("
+    + "|".join(_MONTHS) + r")\s+(\d{1,2}),?\s+(20\d\d)\b", re.I)
+#: "the second half of fiscal year 2026", "H2 2026", "2H26". A half is not a
+#: year: storing it as one made Aehr's $25-30M second half read as its fiscal
+#: 2026 outlook. The whole phrase is one span, so its "fiscal year 2026" is not
+#: read again as a year.
+_HALF = re.compile(
+    r"\b(?:(?:first|second)\s+half|[12]h|h[12])\b(?:\s+of)?(?:\s+(?:the\s+)?(?:fiscal|fy))?"
+    r"(?:\s+year)?\s*(?:" + _YEAR + r")?", re.I)
 _PERIODS = (
+    ("d", _STATED_END),
+    ("h", _HALF),
     # "third quarter of fiscal 2027", "fourth quarter 2026", "second fiscal quarter of 2026"
     ("q", re.compile(r"\b(first|second|third|fourth|1st|2nd|3rd|4th)[\s-]+(?:fiscal\s+)?quarter"
                      r"(?:\s+of)?(?:\s+(?:fiscal|fy))?(?:\s+year)?\s*(?:" + _YEAR + r")?", re.I)),
@@ -170,10 +184,13 @@ _PRIOR_LEAD = re.compile(
 
 @dataclass(frozen=True)
 class Period:
-    scope: str           # 'quarter' | 'year'
+    scope: str           # 'quarter' | 'year' | 'half'
     fiscal_year: int
-    quarter: int         # 0 for a year
+    quarter: int         # 0 for a year or a half
     at: int              # where it was named in the text
+    #: The end date the release states ("for the fiscal year ending June 25,
+    #: 2027"); it beats any inference from the fiscal year end.
+    stated: date | None = None
 
 
 def _year(tok: str | None) -> int | None:
@@ -196,8 +213,18 @@ def periods_in(text: str, offset: int = 0) -> list[Period]:
         for m in pat.finditer(text):
             if any(a < m.end() and m.start() < b for a, b in spans):
                 continue
+            if kind == "d":
+                try:
+                    stated = date(int(m.group(3)), _MONTHS[m.group(1).lower()], int(m.group(2)))
+                except ValueError:
+                    continue  # "February 30": not a date, and so not a period
+                spans.append((m.start(), m.end()))
+                found.append(Period("year", 0, 0, offset + m.start(), stated=stated))
+                continue
             spans.append((m.start(), m.end()))
-            if kind == "q":
+            if kind == "h":
+                found.append(Period("half", _year(m.group(1)) or 0, 0, offset + m.start()))
+            elif kind == "q":
                 g1 = m.group(1).lower()
                 q = _ORD.get(g1) or int(g1)
                 fy = _year(m.group(2) if m.lastindex and m.lastindex >= 2 else None) or 0
@@ -226,6 +253,18 @@ def period_end(p: Period, fye: str, filed: date, fy_offset: int = 0) -> tuple[da
     year in progress, or at most the next year — so an end before the filing or
     more than fifteen months after it is not guidance, whatever the words say.
     """
+    if p.stated is not None:
+        # The company named the date. Dated to its month end like every other
+        # period (a year ending in its first week closes the month before),
+        # and labelled by the calendar year it ends in, adjusted the same way,
+        # plus the company's naming offset.
+        y, m = p.stated.year, p.stated.month
+        if p.stated.day <= 7:
+            y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+        end = _month_end(y, m)
+        if not (filed - timedelta(days=5) <= end <= filed + timedelta(days=460)):
+            return None
+        return end, (p.stated - timedelta(days=7)).year + fy_offset
     try:
         fm, fd = int(fye[:2]), int(fye[2:4])
     except (TypeError, ValueError):
@@ -370,8 +409,14 @@ _REPORTED_AFTER = re.compile(
     r"^[\s,]*(?:(?:was|were)\b|up\b|down\b|an?\s+(?:\d+(?:\.\d+)?%\s+)?"
     r"(?:increase|decrease|decline|improvement)|increas|decreas|"
     r"(?:compared\s+(?:to|with)|versus|vs\.?)\s+(?!(?:the\s+|our\s+|its\s+)?"
-    r"(?:prior|previous|previously|earlier|original|(?:fiscal\s+)?20\d\d\b))|representing|which\s+represent|"
+    r"(?:prior|previous|previously|earlier|original|(?:fiscal\s+)?20\d\d\b))|"
     r"[+−]\s?\d|in\s+the\s+\w+\s+quarter\s+(?:were|was))", re.I)
+#: "…, representing 83% growth" after a figure: a result's usual tail, but
+#: also how an outlook states its implied growth ("Aehr expects total company
+#: revenue to be between $130 million and $150 million, representing
+#: approximately 160%-200% year-over-year growth"). A result only when the
+#: figure's own clause says nothing forward-looking.
+_REPRESENTING = re.compile(r"^[\s,]*(?:representing|which\s+represents?)\b", re.I)
 #: A heading that introduces a list of expectations: "Rocket Lab expects:",
 #: "Business Outlook", "Q3 FY27 Guidance".
 _FORWARD_HEADING = re.compile(r"guidance|outlook|expects?\s*:|as\s+follows", re.I)
@@ -457,6 +502,8 @@ def parse_release(text: str) -> list[dict]:
             if _REPORTED_BEFORE.search(text[max(lo, lm.start() - 60):start]):
                 continue
             if _REPORTED_AFTER.match(text[end:hi]):
+                continue
+            if _REPRESENTING.match(text[end:hi]) and not _FORWARD.search(text[lo:start]):
                 continue
             # The guidance this figure replaces, when the release restates it.
             tail = text[end:end + 260]
@@ -606,10 +653,15 @@ def _verbatim(row: dict) -> bool:
 def extract(text: str, *, filed: date, fye: str, fy_offset: int = 0,
             last_quarter_revenue: float | None = None) -> tuple[list[dict], dict[str, int]]:
     """Dated, checked guidance rows from one release, and why others were refused."""
-    refused = {"no_period": 0, "implausible": 0, "not_verbatim": 0}
+    refused = {"no_period": 0, "half_year": 0, "implausible": 0, "not_verbatim": 0}
     rows: list[dict] = []
     seen: set[tuple] = set()
+    stated_at: dict[tuple, int] = {}
+    stated_row: list[bool] = []
     for r in parse_release(text):
+        if r["periods"] and r["periods"][0].scope == "half":
+            refused["half_year"] += 1
+            continue
         # The nearest period named is the figure's period. When that one is
         # already over, the figure is a result or a base ("based on the
         # following Q3 FY26 figures"), and a later period further up the page
@@ -637,8 +689,19 @@ def extract(text: str, *, filed: date, fye: str, fy_offset: int = 0,
         key = (row["metric"], row["basis"], row["period_end"])
         figure = ("fig", row["metric"], row["low"], row["high"])
         if key in seen or figure in seen:
-            continue  # the same outlook, restated in the CFO commentary exhibit
+            # The same outlook, restated in the CFO commentary exhibit. When
+            # the restatement names its year end ("for the fiscal year ending
+            # June 25, 2027") and the first mention only said "fiscal 2027",
+            # the stated date is the better one.
+            at = stated_at.get(figure)
+            if p.stated is not None and at is not None and not stated_row[at]:
+                rows[at] = row
+                stated_row[at] = True
+                seen.add(key)
+            continue
         seen.update((key, figure))
+        stated_at[figure] = len(rows)
+        stated_row.append(p.stated is not None)
         rows.append(row)
     return rows, refused
 
@@ -807,7 +870,7 @@ def ingest_filings(filings: list[dict], *, ch=None, as_of: str | None = None,
     offsets = fiscal_year_offsets(ch, tickers) if ch is not None and tickers else {}
 
     rows: list[dict] = []
-    refused = {"no_period": 0, "implausible": 0, "not_verbatim": 0}
+    refused = {"no_period": 0, "half_year": 0, "implausible": 0, "not_verbatim": 0}
     guided: set[str] = set()
     fyes: dict[int, str] = {}
     for f in filings:
