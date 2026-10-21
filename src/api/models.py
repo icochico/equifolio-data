@@ -921,6 +921,40 @@ class FundamentalsItem(BaseModel):
     listing: Listing | None = None
 
 
+class SegmentPeer(BaseModel):
+    symbol: str
+    similarity: float
+    #: named: the company names it as a competitor; business: the description.
+    basis: str
+
+
+class Segment(BaseModel):
+    name: str
+    period_end: str
+    #: Length of the period the figures cover: 3, 6, 9 or 12 months.
+    months: int
+    revenue: float
+    #: Of the segments' revenue in that period.
+    revenue_share: float | None = None
+    #: Against the same months a year earlier.
+    revenue_growth: float | None = None
+    operating_margin: float | None = None
+    gross_margin: float | None = None
+    peers: list[SegmentPeer] = []
+
+
+class SegmentsItem(BaseModel):
+    symbol: str
+    ipo_date: str
+    segments: list[Segment]
+
+
+class SegmentsResponse(BaseModel):
+    """A new listing's reportable segments and each one's peers."""
+
+    items: list[SegmentsItem]
+
+
 class FundamentalsResponse(BaseModel):
     """Trailing-twelve-month fundamentals from filed statements."""
 

@@ -746,6 +746,13 @@ def _prospectus_financials(ch_client, as_of: str) -> int:
     return prospectus_financials.build(ch_client, as_of)
 
 
+def _segment_financials(ch_client, as_of: str) -> int:
+    """The past year's IPOs' reportable segments and each segment's peers."""
+    from src.transform import segment_financials
+
+    return segment_financials.build(ch_client, as_of)
+
+
 def _ingest_narrative(as_of: str, data_dir: str | None = None) -> int:
     """Business description and headcount from each company's latest 10-K.
 
@@ -1112,6 +1119,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["derive:ticker-epochs"] = lambda: _ticker_epochs(ch_client, as_of())
         runners["derive:listings"] = lambda: _listings(ch_client, as_of())
         runners["derive:prospectus-financials"] = lambda: _prospectus_financials(ch_client, as_of())
+        runners["derive:segment-financials"] = lambda: _segment_financials(ch_client, as_of())
         runners["repair:13f-units"] = lambda: _repair_13f_units(ch_client)
         runners["ingest:deals"] = lambda: _deals(ch_client, as_of())
         runners["classify:8k"] = lambda: _classify_eightk(ch_client, as_of())

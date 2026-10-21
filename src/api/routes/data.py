@@ -371,6 +371,58 @@ def _prospectus_rows(client, syms: list[str]) -> tuple[dict, dict]:
     return listed, extra
 
 
+@router.get("/segments", response_model=models.SegmentsResponse)
+def segments(symbols: str = Query(..., description="Comma-separated, at most 60"),
+             plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """The reportable segments of companies that listed by IPO in the past
+    year: each segment's share of revenue, growth, margins, and the listed
+    companies in its business, so a company that is several businesses can be
+    valued as the sum of them. Symbols outside the window, or reporting one
+    segment, are left out.
+
+    See `src/transform/segment_financials.py`.
+    """
+    from src.transform.listings import IPO_WINDOW_DAYS
+    from src.transform.segment_financials import summary
+
+    syms = [s.strip().upper() for s in symbols.split(",") if s.strip()][:60]
+    if not syms:
+        return {"items": []}
+    try:
+        listed = dict(_rows(client, "SELECT symbol, argMax(ipo_date, as_of) FROM listings "
+                            "WHERE symbol IN %(syms)s GROUP BY symbol "
+                            f"HAVING today() < argMax(ipo_date, as_of) + {IPO_WINDOW_DAYS}", {"syms": syms}))
+        if not listed:
+            return {"items": []}
+        figs = _rows(client, "SELECT symbol, segment, field, period_end, months, argMax(value, filed), "
+                     "min(filed) FROM segment_financials FINAL WHERE symbol IN %(syms)s "
+                     "GROUP BY symbol, segment, field, period_end, months", {"syms": list(listed)})
+        peers = _rows(client, "SELECT symbol, segment, peer, similarity, basis FROM segment_peers FINAL "
+                      "WHERE symbol IN %(syms)s ORDER BY similarity DESC", {"syms": list(listed)})
+    except Exception:  # noqa: BLE001 - tables not built yet
+        return {"items": []}
+    by: dict[str, list[tuple]] = {}
+    for sym, *rest in figs:
+        by.setdefault(sym, []).append(tuple(rest))
+    peer_by: dict[tuple[str, str], list[dict]] = {}
+    for sym, seg, peer, sim, basis in peers:
+        peer_by.setdefault((sym, seg), []).append({"symbol": peer, "similarity": sim, "basis": basis})
+    items = []
+    for sym in syms:
+        if sym not in listed:
+            continue
+        segs = summary(by.get(sym, []))
+        if not segs:
+            continue
+        items.append({"symbol": sym, "ipo_date": str(listed[sym]), "segments": [
+            {"name": x["segment"], "period_end": str(x["period_end"]), "months": x["months"],
+             "revenue": x["revenue"], "revenue_share": x["revenue_share"],
+             "revenue_growth": x["revenue_growth"], "operating_margin": x["operating_margin"],
+             "gross_margin": x["gross_margin"], "peers": peer_by.get((sym, x["segment"]), [])}
+            for x in segs]})
+    return {"items": items}
+
+
 @router.get("/earnings/{symbol}", response_model=models.EarningsResponse)
 def earnings(symbol: str, limit: int = Query(24, le=60),
              plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):

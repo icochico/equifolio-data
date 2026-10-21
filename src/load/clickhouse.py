@@ -62,6 +62,8 @@ DATASET_TABLE = {
     "ticker_epochs": "ticker_epochs",
     "listings": "listings",
     "prospectus_financials": "prospectus_financials",
+    "segment_financials": "segment_financials",
+    "segment_peers": "segment_peers",
     # Pro forma revenue pairs read beside each company's companyfacts (see
     # transform/proforma_revenue.py), for the Growth card's like-for-like line.
     "proforma_revenue": "proforma_revenue",
