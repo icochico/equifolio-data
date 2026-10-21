@@ -274,6 +274,25 @@ def test_h2_shorthand_is_a_half_year():
     assert got == [] and refused["half_year"] == 1
 
 
+@pytest.mark.parametrize("text", [
+    "For the second-half of fiscal 2026, the Company expects revenue of $25 million to "
+    "$30 million.",
+    "Second-half fiscal 2026 revenue is expected to be $25 million to $30 million.",
+    "For the back half of fiscal 2026, the Company expects revenue of $25 million to "
+    "$30 million.",
+    "For the front half of fiscal 2027, the Company expects revenue of $25 million to "
+    "$30 million.",
+    "For 2H26 the Company expects revenue of $25 million to $30 million.",
+    "For 1H27 the Company expects revenue of $25 million to $30 million.",
+    "For the back half of the fiscal year ending May 29, 2026, the Company expects revenue "
+    "of $25 million to $30 million.",
+])
+def test_hyphenated_back_front_and_compact_halves_are_halves(text):
+    got, refused = extract(text, filed=date(2026, 1, 8), fye="0529")
+    assert [r for r in got if r["metric"] == "revenue"] == []
+    assert refused["half_year"] == 1
+
+
 def test_a_result_with_representing_under_an_outlook_heading_is_not_guidance():
     # The heading says outlook; the sentence is last quarter's result.
     text = ("Business Outlook and Fourth Quarter Highlights. Fourth quarter revenue of $18.5 "

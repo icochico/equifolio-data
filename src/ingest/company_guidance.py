@@ -135,14 +135,16 @@ _MONTHS = {m.lower(): i for i, m in enumerate(calendar.month_name) if m}
 _STATED_END = re.compile(
     r"\b(?:fiscal\s+)?year\s+(?:ending|that\s+ends|ends)\s+(?:on\s+)?("
     + "|".join(_MONTHS) + r")\s+(\d{1,2}),?\s+(20\d\d)\b", re.I)
-#: "the second half of fiscal year 2026", "H2 2026", "2H26". A half is not a
-#: year: storing it as one made Aehr's $25-30M second half read as its fiscal
-#: 2026 outlook. The whole phrase is one span, so its "fiscal year 2026" is not
-#: read again as a year.
+#: "the second half of fiscal year 2026", "second-half fiscal 2026", "back half
+#: of fiscal 2026", "H2 2026", "2H26". A half is not a year: storing it as one
+#: made Aehr's $25-30M second half read as its fiscal 2026 outlook. The whole
+#: phrase is one span, so its "fiscal year 2026" is not read again as a year.
+#: No \b after the shorthand: "2H26" runs letter into digit.
+_HALF_WORD = r"(?:first|second|back|front)[\s-]+half"
 _HALF = re.compile(
-    r"\b(?:(?:first|second)\s+half|[12]h|h[12])\b(?:\s+of)?(?:\s+(?:the\s+)?(?:fiscal|fy))?"
-    r"(?:\s+year)?\s*(?:" + _YEAR + r")?", re.I)
-_HALF_OF = re.compile(r"(?:first|second)\s+half\s+of\s+(?:the\s+)?$", re.I)
+    r"\b(?:" + _HALF_WORD + r"\b|[12]h|h[12])(?![a-z])(?:\s+of)?"
+    r"(?:\s+(?:the\s+)?(?:fiscal|fy))?(?:\s+year)?\s*(?:" + _YEAR + r")?", re.I)
+_HALF_OF = re.compile(_HALF_WORD + r"\s+of\s+(?:the\s+)?$", re.I)
 _QUARTER_OF = re.compile(r"quarter\s+of\s+(?:the\s+)?$", re.I)
 _PERIODS = (
     ("d", _STATED_END),
