@@ -139,10 +139,11 @@ _STATED_END = re.compile(
 #: of fiscal 2026", "H2 2026", "2H26". A half is not a year: storing it as one
 #: made Aehr's $25-30M second half read as its fiscal 2026 outlook. The whole
 #: phrase is one span, so its "fiscal year 2026" is not read again as a year.
-#: No \b after the shorthand: "2H26" runs letter into digit.
+#: No \b after the shorthand: "2H26" runs letter into digit. "H1"/"H2" must not
+#: be followed by a digit either, or H100, H200 and H20 (products) read as halves.
 _HALF_WORD = r"(?:first|second|back|front)[\s-]+half"
 _HALF = re.compile(
-    r"\b(?:" + _HALF_WORD + r"\b|[12]h|h[12])(?![a-z])(?:\s+of)?"
+    r"\b(?:" + _HALF_WORD + r"\b|[12]h(?![a-z])|h[12](?![a-z\d]))(?:\s+of)?"
     r"(?:\s+(?:the\s+)?(?:fiscal|fy))?(?:\s+year)?\s*(?:" + _YEAR + r")?", re.I)
 _HALF_OF = re.compile(_HALF_WORD + r"\s+of\s+(?:the\s+)?$", re.I)
 _QUARTER_OF = re.compile(r"quarter\s+of\s+(?:the\s+)?$", re.I)

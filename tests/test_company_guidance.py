@@ -340,3 +340,21 @@ def test_aehr_third_quarter_is_dated_by_its_own_year_end():
     text = ("For the third quarter of fiscal 2026, the Company expects revenue of $10 million "
             "to $12 million.")
     assert one(text, "2025-12-20", fye="0529")["period_end"] == "2026-02-28"
+
+
+# Fiscal 2027 is more than a year out for a December filer in August, so those two
+# sentences are refused as no_period for an unrelated reason; the half_year count is
+# what this pins. The fiscal 2026 twin proves the year row is read past "H100".
+@pytest.mark.parametrize("text, year", [
+    ("For fiscal 2027, the Company expects H100 revenue of $130 million to $150 million.", None),
+    ("Fiscal 2027 outlook: H100 and H200 demand; revenue of $130 million to $150 million "
+     "is expected.", None),
+    ("For fiscal 2026, the Company expects H100 revenue of $130 million to $150 million.", 2026),
+])
+def test_a_product_name_is_not_a_half_year(text, year):
+    got, refused = extract(text, filed=date(2026, 8, 1), fye="1231")
+    assert refused["half_year"] == 0, (got, refused)
+    if year:
+        rev = [r for r in got if r["metric"] == "revenue"]
+        assert len(rev) == 1, got
+        assert (rev[0]["scope"], rev[0]["fiscal_year"]) == ("year", year)
