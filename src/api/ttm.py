@@ -14,6 +14,10 @@ A trailing year is formed, in order of preference:
 * a roll-forward — the latest fiscal year, plus the quarters filed since it,
   less the same quarters a year earlier — for filers with a quarter missing,
   usually the fourth, which a 10-K does not report separately;
+* the same roll-forward from year-to-date figures — the fiscal year, plus the
+  six or nine months since, less the same months a year earlier — where the
+  quarters cannot be had: a new filer's 10-Q gives its cash flows only year to
+  date, and a prospectus often only six months (`ytd6`, `ytd9` rows);
 * the latest fiscal year itself, when it ended within fifteen months.
 
 Each figure says which (`basis`) and to what date (`period_end`), so a reader
@@ -44,12 +48,27 @@ def _contiguous(q: list[tuple[date, float]]) -> bool:
     return all(_QUARTER_GAP[0] <= (a[0] - b[0]).days <= _QUARTER_GAP[1] for a, b in zip(q, q[1:]))
 
 
+def _ytd_rollforward(ytds: dict[int, list[tuple[date, float]]], fy_end: date, fy_value: float,
+                     as_of: date) -> dict | None:
+    """FY + YTD - the same YTD a year earlier, from the latest YTD after the year."""
+    best = None
+    for months, pts in ytds.items():
+        cur = [p for p in pts if fy_end < p[0] <= as_of
+               and abs((p[0] - fy_end).days - months * 30.44) <= 20]
+        for end, value in cur:
+            prior = [v for pe, v in pts if abs((end - pe).days - 364) <= 20]
+            if prior and (best is None or end > best["period_end"]):
+                best = {"value": fy_value + value - prior[0], "period_end": end, "basis": "rollforward"}
+    return best
+
+
 def trailing_flow(quarters: list[tuple[date, float]], years: list[tuple[date, float]],
-                  as_of: date) -> dict | None:
+                  as_of: date, ytds: dict[int, list[tuple[date, float]]] | None = None) -> dict | None:
     """One flow's trailing year at `as_of`: {value, period_end, basis} or None.
 
     `quarters` and `years` are (period_end, value), any order; only periods
-    ending on or before `as_of` count.
+    ending on or before `as_of` count. `ytds` maps a length in months (6, 9)
+    to year-to-date (period_end, value) pairs.
     """
     q = sorted((p for p in quarters if p[0] <= as_of), reverse=True)
     a = sorted((p for p in years if p[0] <= as_of), reverse=True)
@@ -59,6 +78,7 @@ def trailing_flow(quarters: list[tuple[date, float]], years: list[tuple[date, fl
     if not a or (as_of - a[0][0]).days > _MAX_ANNUAL_AGE:
         return None
     fy_end, fy_value = a[0]
+    rolled = None
     since = [p for p in q if (p[0] - fy_end).days > 20]
     if since:
         prior = []
@@ -68,9 +88,12 @@ def trailing_flow(quarters: list[tuple[date, float]], years: list[tuple[date, fl
                 break
             prior.append(match[0])
         else:
-            return {"value": fy_value + sum(v for _, v in since) - sum(prior),
-                    "period_end": since[0][0], "basis": "rollforward"}
-    return {"value": fy_value, "period_end": fy_end, "basis": "annual"}
+            rolled = {"value": fy_value + sum(v for _, v in since) - sum(prior),
+                      "period_end": since[0][0], "basis": "rollforward"}
+    by_ytd = _ytd_rollforward(ytds or {}, fy_end, fy_value, as_of)
+    if by_ytd and (rolled is None or by_ytd["period_end"] > rolled["period_end"]):
+        rolled = by_ytd
+    return rolled or {"value": fy_value, "period_end": fy_end, "basis": "annual"}
 
 
 def trailing(rows: list[tuple], today: date | None = None) -> dict:
@@ -87,15 +110,17 @@ def trailing(rows: list[tuple], today: date | None = None) -> dict:
 
     out: dict = {"flows": {}, "prior_flows": {}, "balance": {}, "shares": {}}
     for f in FLOWS:
-        cur = trailing_flow(by.get((f, "quarterly"), []), by.get((f, "annual"), []), today)
+        ytds = {m: by[(f, f"ytd{m}")] for m in (6, 9) if (f, f"ytd{m}") in by}
+        cur = trailing_flow(by.get((f, "quarterly"), []), by.get((f, "annual"), []), today, ytds)
         if cur:
             out["flows"][f] = cur
             prev = trailing_flow(by.get((f, "quarterly"), []), by.get((f, "annual"), []),
-                                 cur["period_end"] - timedelta(days=330))
+                                 cur["period_end"] - timedelta(days=330), ytds)
             if prev and 330 <= (cur["period_end"] - prev["period_end"]).days <= 400:
                 out["prior_flows"][f] = prev
     for f in INSTANTS + SHARES:
-        pts = sorted(by.get((f, "quarterly"), []) + by.get((f, "annual"), []), reverse=True)
+        pts = sorted(by.get((f, "quarterly"), []) + by.get((f, "annual"), [])
+                     + by.get((f, "instant"), []), reverse=True)
         if pts and (today - pts[0][0]).days <= _MAX_ANNUAL_AGE:
             (out["shares"] if f in SHARES else out["balance"])[f] = {"value": pts[0][1], "period_end": pts[0][0]}
     out["latest_filed"] = max(filed.values()) if filed else None

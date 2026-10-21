@@ -324,15 +324,102 @@ def fundamentals(symbols: str = Query(..., description="Comma-separated, at most
     for sym, *rest in rows:
         by.setdefault(sym, []).append(tuple(rest))
     today = _date.today()
+    listed, extra = _prospectus_rows(client, syms)
     items = []
     for sym in syms:
-        t = ttm.trailing(by.get(sym, []), today)
+        filed = by.get(sym, [])
+        # A new listing's prospectus fills only what its XBRL lacks, for a
+        # year after the IPO (src/transform/listings.py).
+        have = {(f, pt, pe) for f, pt, pe, *_ in filed}
+        fill = [r for r in extra.get(sym, []) if (r[0], r[1], r[2]) not in have]
+        t = ttm.trailing(filed + fill, today)
 
         def fig(d):
             return {k: {**v, "period_end": str(v["period_end"])} for k, v in d.items()}
+        listing = None
+        if sym in listed:
+            ipo_date, accession = listed[sym]
+            listing = {"ipo_date": str(ipo_date), "accession": accession, "from_prospectus": bool(fill)}
         items.append({"symbol": sym, "flows": fig(t["flows"]), "prior_flows": fig(t["prior_flows"]),
                       "balance": fig(t["balance"]), "shares": fig(t["shares"]),
-                      "latest_filed": str(t["latest_filed"]) if t["latest_filed"] else None})
+                      "latest_filed": str(t["latest_filed"]) if t["latest_filed"] else None,
+                      "listing": listing})
+    return {"items": items}
+
+
+def _prospectus_rows(client, syms: list[str]) -> tuple[dict, dict]:
+    """({symbol: (ipo_date, accession)}, {symbol: rows}) for the symbols that
+    listed by IPO within the last year, rows shaped like the fundamentals
+    query's. Empty where the tables are not there yet."""
+    from src.transform.listings import IPO_WINDOW_DAYS
+
+    try:
+        listed = {s: (d, a) for s, d, a in _rows(
+            client, "SELECT symbol, argMax(ipo_date, as_of), argMax(accession, as_of) FROM listings "
+            "WHERE symbol IN %(syms)s GROUP BY symbol "
+            f"HAVING today() < argMax(ipo_date, as_of) + {IPO_WINDOW_DAYS}", {"syms": syms})}
+        if not listed:
+            return {}, {}
+        rows = _rows(client, "SELECT symbol, field, period_type, period_end, argMax(value, filed), "
+                     "min(first_filed) FROM prospectus_financials FINAL WHERE symbol IN %(syms)s "
+                     "GROUP BY symbol, field, period_type, period_end", {"syms": list(listed)})
+    except Exception:  # noqa: BLE001 - tables not built yet
+        return {}, {}
+    extra: dict[str, list[tuple]] = {}
+    for sym, *rest in rows:
+        extra.setdefault(sym, []).append(tuple(rest))
+    return listed, extra
+
+
+@router.get("/segments", response_model=models.SegmentsResponse)
+def segments(symbols: str = Query(..., description="Comma-separated, at most 60"),
+             plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """The reportable segments of companies that listed by IPO in the past
+    year: each segment's share of revenue, growth, margins, and the listed
+    companies in its business, so a company that is several businesses can be
+    valued as the sum of them. Symbols outside the window, or reporting one
+    segment, are left out.
+
+    See `src/transform/segment_financials.py`.
+    """
+    from src.transform.listings import IPO_WINDOW_DAYS
+    from src.transform.segment_financials import summary
+
+    syms = [s.strip().upper() for s in symbols.split(",") if s.strip()][:60]
+    if not syms:
+        return {"items": []}
+    try:
+        listed = dict(_rows(client, "SELECT symbol, argMax(ipo_date, as_of) FROM listings "
+                            "WHERE symbol IN %(syms)s GROUP BY symbol "
+                            f"HAVING today() < argMax(ipo_date, as_of) + {IPO_WINDOW_DAYS}", {"syms": syms}))
+        if not listed:
+            return {"items": []}
+        figs = _rows(client, "SELECT symbol, segment, field, period_end, months, argMax(value, filed), "
+                     "min(filed) FROM segment_financials FINAL WHERE symbol IN %(syms)s "
+                     "GROUP BY symbol, segment, field, period_end, months", {"syms": list(listed)})
+        peers = _rows(client, "SELECT symbol, segment, peer, similarity, basis FROM segment_peers FINAL "
+                      "WHERE symbol IN %(syms)s ORDER BY similarity DESC", {"syms": list(listed)})
+    except Exception:  # noqa: BLE001 - tables not built yet
+        return {"items": []}
+    by: dict[str, list[tuple]] = {}
+    for sym, *rest in figs:
+        by.setdefault(sym, []).append(tuple(rest))
+    peer_by: dict[tuple[str, str], list[dict]] = {}
+    for sym, seg, peer, sim, basis in peers:
+        peer_by.setdefault((sym, seg), []).append({"symbol": peer, "similarity": sim, "basis": basis})
+    items = []
+    for sym in syms:
+        if sym not in listed:
+            continue
+        segs = summary(by.get(sym, []))
+        if not segs:
+            continue
+        items.append({"symbol": sym, "ipo_date": str(listed[sym]), "segments": [
+            {"name": x["segment"], "period_end": str(x["period_end"]), "months": x["months"],
+             "revenue": x["revenue"], "revenue_share": x["revenue_share"],
+             "revenue_growth": x["revenue_growth"], "operating_margin": x["operating_margin"],
+             "gross_margin": x["gross_margin"], "peers": peer_by.get((sym, x["segment"]), [])}
+            for x in segs]})
     return {"items": items}
 
 

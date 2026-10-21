@@ -1,0 +1,186 @@
+"""The financial statements in an IPO prospectus, read from its HTML."""
+from __future__ import annotations
+
+from datetime import date
+
+from src.transform.prospectus_financials import (
+    Fact, columns, facts, periods, rows_for, scale, statement_kind, validate, ytd_flows,
+)
+
+
+def table(title: str, header: list[list[str]], lines: list[list[str]]) -> str:
+    def tr(cells):
+        return "<tr>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>"
+    return f"<p>{title}</p><table>{''.join(tr(r) for r in header + lines)}</table>"
+
+
+SPACEX = (
+    table("F-5 Table of Contents Space Exploration Technologies Corp. Consolidated Statements of "
+          "Operations (in millions, except per share data)",
+          [["", "Year Ended December 31,"], ["", "2025", "2024", "2023"]],
+          [["Revenue ..........", "$", "18,674", "$", "14,015", "$", "10,387"],
+           ["Costs and expenses"],
+           ["Cost of revenue ....", "9,451", "7,996", "6,110"],
+           ["Interest expense (related party of $66, $-, and $- for December 31, 2025, 2024, and "
+            "2023, respectively)", "(1,945", ")", "(1,580", ")", "(1,693", ")"],
+           ["Net income (loss) ....", "$", "(4,937", ")", "$", "791", "$", "(4,628", ")"]])
+    + table("F-8 Space Exploration Technologies Corp. Consolidated Statements of Cash Flows (in millions)",
+            [["", "Year Ended December 31,"], ["", "2025", "2024", "2023"]],
+            [["Net cash provided by operating activities", "6,785", "5,776", "4,520"],
+             ["Purchases of property, plant, and equipment (related party of $666, $171, and $11)",
+              "(20,737", ")", "(11,163", ")", "(4,415", ")"]])
+    + table("F-63 Space Exploration Technologies Corp. Consolidated Balance Sheets (in millions, except "
+            "per share data) (unaudited)",
+            [["", "March 31, 2026", "December 31, 2025"]],
+            [["Cash and cash equivalents", "$15,852", "$24,747"], ["Total assets", "102,094", "92,079"]])
+    + table("F-64 Space Exploration Technologies Corp. Consolidated Statements of Operations (in "
+            "millions, except per share data) (unaudited)",
+            [["", "Three Months Ended March 31,"], ["", "2026", "2025"]],
+            [["Revenue", "$4,694", "$4,067"], ["Net loss", "$(4,276)", "$(528)"]]))
+
+
+def test_the_statements_are_read_in_their_own_units_and_signs():
+    p = periods(SPACEX)
+    fy = p[(date(2025, 12, 31), 12)]
+    assert fy["revenue"] == 18_674e6 and fy["net_income"] == -4_937e6
+    assert fy["operating_cash_flow"] == 6_785e6
+    # An outflow and an expense are held positive, as financials_std holds them.
+    assert fy["capex"] == 20_737e6 and fy["interest_expense"] == 1_945e6
+    assert p[(date(2026, 3, 31), 3)]["revenue"] == 4_694e6
+    assert p[(date(2026, 3, 31), 0)]["cash_and_equivalents"] == 15_852e6
+    assert p[(date(2025, 12, 31), 0)]["total_assets"] == 92_079e6
+
+
+def test_a_summary_table_is_not_a_statement():
+    assert statement_kind("Statement of Cash Flows Data:") is None
+    assert statement_kind("the following table sets forth our consolidated statements of "
+                          "operations data for the periods indicated:") is None
+    assert statement_kind("as presented in the consolidated statements of cash flows , are as follows :") is None
+    assert statement_kind("Consolidated Statements of Comprehensive Income (Loss) (in millions)") is None
+    assert statement_kind("Advasa Holdings, Inc. Consolidated Statements of Operations For the Fiscal "
+                          "Years Ended March 31, 2026 and 2025 (in thousands, except share data)") == "income"
+    assert statement_kind("Shoulder Innovations, Inc. Condensed Balance Sheets (Unaudited) "
+                          "(in thousands)") == "balance"
+
+
+def test_two_spans_split_their_years():
+    cols = columns([["Three Months Ended March 31,", "Year Ended December 31,"],
+                    ["2026", "2025", "2025", "2024", "2023"]], "income")
+    assert [(c.end, c.months) for c in cols] == [
+        (date(2026, 3, 31), 3), (date(2025, 3, 31), 3),
+        (date(2025, 12, 31), 12), (date(2024, 12, 31), 12), (date(2023, 12, 31), 12)]
+    # Oldest first, as HeartFlow prints them; and the words run together.
+    cols = columns([["Year EndedDecember 31,", "Three Months Ended March 31,"],
+                    ["2023", "2024", "2024", "2025"]], "income")
+    assert [(c.end, c.months) for c in cols] == [
+        (date(2023, 12, 31), 12), (date(2024, 12, 31), 12), (date(2024, 3, 31), 3), (date(2025, 3, 31), 3)]
+
+
+def test_a_period_in_the_title_dates_a_header_of_years():
+    cols = columns([["2025", "2024"]], "income",
+                   "Statements of Operations (Unaudited) For the three months ended March 31, 2025 and 2024")
+    assert [(c.end, c.months) for c in cols] == [(date(2025, 3, 31), 3), (date(2024, 3, 31), 3)]
+
+
+def test_each_column_may_name_its_own_period():
+    cols = columns([["Note", "6 months ended 31-Dec-25 (unaudited)", "6 months ended 31-Dec-24 (unaudited)",
+                     "Year ended 30-Jun-25 (audited)"]], "cashflow")
+    assert [(c.end, c.months) for c in cols] == [
+        (date(2025, 12, 31), 6), (date(2024, 12, 31), 6), (date(2025, 6, 30), 12)]
+
+
+def test_an_inception_column_is_kept_in_place_but_not_read():
+    cols = columns([["Period from May 8, 2024 (inception) to December 31, 2024",
+                     "Year Ended December 31, 2025"]], "income")
+    assert [c.months for c in cols] == [None, 12] and cols[1].end == date(2025, 12, 31)
+
+
+def test_pro_forma_and_foreign_currency_columns_are_not_read():
+    assert columns([["Historical", "Adjustments", "Pro Forma"]], "income") is None
+    assert columns([["Year ended December 31,"], ["2023", "2023", "2022"], ["US$", "HK$", "HK$"]],
+                   "income") is None
+    # US$ is no Singapore dollar.
+    assert columns([["Year ended December 31,"], ["2024", "2023"]], "income",
+                   "Statements of Operations (In US$ thousands)") is not None
+
+
+def test_the_units_come_from_the_title_or_the_header():
+    assert scale("Consolidated Balance Sheets (in millions, except per share data)") == 1e6
+    assert scale("(Dollar amounts in thousands, except per share amounts)") == 1e3
+    assert scale("Amounts in USD millions, except share and per share amounts") == 1e6
+    assert scale("(In US$ thousands)") == 1e3
+    assert scale("US$'000") == 1e3
+
+
+def test_a_note_column_and_zero_width_cells_are_not_amounts():
+    doc = table("Consolidated Balance Sheets (in thousands)",
+                [["​", "Notes", "June 30, 2025", "December 31, 2024"]],
+                [["Goodwill", "15", "62,182", "61,475"], ["​Total assets", "​", "1,000", "900"]])
+    p = periods(doc)
+    assert p[(date(2025, 6, 30), 0)]["total_assets"] == 1_000e3
+
+
+def test_a_parent_companys_own_statements_are_not_the_groups():
+    doc = table("Consolidated Statements of Operations (in thousands)",
+                [["Year Ended December 31,"], ["2025", "2024"]],
+                [["Equity in gain (loss) of subsidiaries", "(5)", "3"], ["Net loss", "(7)", "(2)"]])
+    assert facts(doc) == []
+
+
+def test_a_statement_that_disagrees_with_the_10q_is_someone_elses():
+    """An acquiree's statements in the same prospectus: their figures, not the
+    filer's. One wrong line in a statement that otherwise agrees is dropped
+    alone; a statement with nothing to check against is kept."""
+    q1 = date(2025, 3, 31)
+    found = [Fact(0, q1, 3, "revenue", 4067e6), Fact(0, q1, 3, "net_income", -528e6),
+             Fact(0, q1, 3, "operating_income", 99e6),
+             Fact(1, q1, 3, "revenue", 125e6), Fact(1, q1, 3, "net_income", -96e6),
+             Fact(2, date(2025, 12, 31), 12, "revenue", 18674e6)]
+    filed = {(q1, 3, "revenue"): 4067e6, (q1, 3, "net_income"): -528e6, (q1, 3, "operating_income"): 27e6}
+    kept = {(x.statement, x.field) for x in validate(found, filed)}
+    assert kept == {(0, "revenue"), (0, "net_income"), (2, "revenue")}
+
+
+def test_net_income_is_read_the_way_the_filer_tags_it():
+    q1 = date(2025, 3, 31)
+    found = [Fact(0, q1, 3, "net_income", -100.0e6), Fact(0, q1, 3, "net_income_parent", -80.0e6),
+             Fact(0, q1, 3, "revenue", 500e6)]
+    attributable = validate(found, {(q1, 3, "net_income"): -80e6, (q1, 3, "revenue"): 500e6})
+    assert [x.value for x in attributable if x.field == "net_income"] == [-80e6]
+    consolidated = validate(found, {(q1, 3, "net_income"): -100e6})
+    assert [x.value for x in consolidated if x.field == "net_income"] == [-100e6]
+    assert not [x for x in consolidated if x.field == "net_income_parent"]
+
+
+def _fact(start, end, val, filed, form="10-Q"):
+    return {"start": start, "end": end, "val": val, "filed": filed, "form": form}
+
+
+def test_the_10q_year_to_date_flows_after_the_ipo_are_kept():
+    cf = {"facts": {"us-gaap": {
+        "NetCashProvidedByUsedInOperatingActivities": {"units": {"USD": [
+            _fact("2025-01-01", "2025-06-30", 351e6, "2026-08-04"),
+            _fact("2026-01-01", "2026-06-30", 3466e6, "2026-08-04"),
+            _fact("2026-04-01", "2026-06-30", 999e6, "2026-08-04"),      # a quarter: financials_std has those
+            _fact("2024-01-01", "2024-12-31", 5776e6, "2026-06-01", "S-1")]}},
+        "PaymentsToAcquirePropertyPlantAndEquipment": {"units": {"USD": [
+            _fact("2026-01-01", "2026-06-30", 28476e6, "2026-08-04")]}}}}}
+    gmap = [{"field": "operating_cash_flow", "tags": ["NetCashProvidedByUsedInOperatingActivities"]},
+            {"field": "capex", "sign": "abs", "tags": ["PaymentsToAcquirePropertyPlantAndEquipment"]}]
+    got = {(r["end"], r["months"], r["field"]): r["value"] for r in ytd_flows(cf, gmap, date(2026, 6, 12))}
+    assert got == {(date(2025, 6, 30), 6, "operating_cash_flow"): 351e6,
+                   (date(2026, 6, 30), 6, "operating_cash_flow"): 3466e6,
+                   (date(2026, 6, 30), 6, "capex"): 28476e6}
+
+
+def test_rows_carry_the_prospectus_date_as_when_they_were_known():
+    listing = {"ipo_date": date(2026, 6, 12), "accession": "0001628280-26-042639"}
+    ytd = [{"end": date(2026, 6, 30), "months": 6, "field": "operating_cash_flow", "value": 3466e6,
+            "filed": date(2026, 8, 4)}]
+    rows = rows_for("SPCX", 1181412, listing, SPACEX, {}, ytd)
+    fy = next(r for r in rows if r["field"] == "revenue" and r["period_type"] == "annual"
+              and r["period_end"] == date(2025, 12, 31))
+    assert fy["first_filed"] == date(2026, 6, 12) and fy["source"] == "424B4"
+    q = next(r for r in rows if r["source"] == "10-Q")
+    assert (q["period_type"], q["first_filed"]) == ("ytd6", date(2026, 8, 4))
+    assert {r["period_type"] for r in rows} == {"annual", "quarterly", "instant", "ytd6"}

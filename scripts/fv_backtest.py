@@ -123,6 +123,8 @@ def load(ch, grid: list[date], prices: bool = True):
     series: dict = defaultdict(list)  # (symbol, period_type, field) -> [(end, value, known)]
     for s, pt, pe, f, v, k in fin.itertuples(index=False):
         series[(s, pt, f)].append((pe, v, k))
+    if FV_BT_IPO:
+        add_prospectus(ch, series, fields)
     for k in series:
         series[k].sort()
     print(f"statements: {len(fin):,} rows, {fin.symbol.nunique():,} filers", file=sys.stderr)
@@ -195,8 +197,9 @@ def _year_ago(series, s, scope, end, known_by):
         return max(years)[1] if years else None
     pts = series.get((s, "quarterly", "revenue"), [])
     target = end - timedelta(days=365)
-    near = [(abs((pe - target).days), v) for pe, v, k in pts
-            if k <= known_by and abs((pe - target).days) <= 24 and v and v > 0]
+    near = [(abs((pe - target).days), v) for pe, v, k, *until in pts
+            if k <= known_by and (not until or known_by < until[0])
+            and abs((pe - target).days) <= 24 and v and v > 0]
     return min(near)[1] if near else None
 
 
@@ -422,9 +425,45 @@ def betas(wk: pd.DataFrame, d: date) -> dict[str, float]:
 
 
 def _known(rows, d: date):
-    """(end, value) for periods first filed on or before d, newest first."""
+    """(end, value) for periods first filed on or before d, newest first. A row
+    may carry a fourth element, the date it stops counting (a prospectus
+    figure: when the XBRL version is filed, or a year after the IPO)."""
     i = bisect.bisect_right(rows, (d, math.inf, date.max))
-    return [(e, v) for e, v, k in reversed(rows[:i]) if k <= d]
+    return [(e, v) for e, v, k, *until in reversed(rows[:i]) if k <= d and (not until or d < until[0])]
+
+
+#: FV_BT_IPO=1 lets a company that listed by IPO less than a year before the
+#: as-of date use its prospectus's statements and its 10-Qs' year-to-date
+#: flows where its XBRL has none (src/transform/prospectus_financials.py), as
+#: /v1/fundamentals does.
+FV_BT_IPO = os.environ.get("FV_BT_IPO", "0") != "0"
+
+
+def add_prospectus(ch, series, fields) -> None:  # pragma: no cover - db
+    """Merge prospectus rows into `series`, each visible from its filing and
+    until the earlier of the XBRL figure for the same period being filed and
+    the end of the listing's first year."""
+    from src.transform.listings import IPO_WINDOW_DAYS
+
+    df = ch.query_df(
+        "SELECT symbol, period_type, period_end, field, argMax(value, filed) AS value, "
+        "min(first_filed) AS known, any(ipo_date) AS ipo FROM prospectus_financials FINAL "
+        "WHERE field IN %(f)s GROUP BY symbol, period_type, period_end, field",
+        parameters={"f": fields})
+    n = 0
+    for sym, pt, pe, f, v, k, ipo in df.itertuples(index=False):
+        pe, k, ipo = pd.Timestamp(pe).date(), pd.Timestamp(k).date(), pd.Timestamp(ipo).date()
+        key_pt = "quarterly" if pt == "instant" else pt
+        until = ipo + timedelta(days=IPO_WINDOW_DAYS)
+        filed = [kk for e, _, kk, *_ in series.get((sym, key_pt, f), []) if e == pe]
+        if pt == "instant":
+            filed += [kk for e, _, kk, *_ in series.get((sym, "annual", f), []) if e == pe]
+        if filed:
+            until = min(until, min(filed))
+        if k < until:
+            series[(sym, key_pt, f)].append((pe, v, k, until))
+            n += 1
+    print(f"prospectus: {n:,} rows", file=sys.stderr)
 
 
 def ttm(series, s, f, d):
@@ -444,14 +483,28 @@ def ttm(series, s, f, d):
     if not a or (d - a[0][0]).days > 460:
         return None
     fy_end, fy_val = a[0]
+    rolled = None
     since = [(e, v) for e, v in q if (e - fy_end).days > 20]
     prior = []
     for e, _ in since:
         match = [v for pe, v in q if abs((e - pe).days - 364) <= 20]
         if not match:
-            return fy_val
+            break
         prior.append(match[0])
-    return fy_val + sum(v for _, v in since) - sum(prior)
+    else:
+        if since:
+            rolled = (since[0][0], fy_val + sum(v for _, v in since) - sum(prior))
+    # The same from year-to-date figures (src/api/ttm.py): FY + YTD - YTD a
+    # year earlier, where a new filer's quarters cannot be had.
+    for months in (6, 9):
+        y = _known(series.get((s, f"ytd{months}", f), []), d)
+        for e, v in y:
+            if not (fy_end < e and abs((e - fy_end).days - months * 30.44) <= 20):
+                continue
+            p = [pv for pe, pv in y if abs((e - pe).days - 364) <= 20]
+            if p and (rolled is None or e > rolled[0]):
+                rolled = (e, fy_val + v - p[0])
+    return rolled[1] if rolled else fy_val
 
 
 def ttm_prior(series, s, f, d):
@@ -790,6 +843,8 @@ def build(out_dir: str):
     if FV_BT_PEERS == "named":
         NAMED.update(load_named(ch))
         print(f"named competitors for {len(NAMED):,} companies", file=sys.stderr)
+    if FV_BT_IPO:
+        load_ipo(ch)
     from src.transform import revenue_forecast as RF
     with open(os.path.join(out_dir, "inputs.jsonl"), "w") as fh, \
          open(os.path.join(out_dir, "universe.jsonl"), "w") as uh:
@@ -881,6 +936,53 @@ def _factor_near(factors: dict, when, sym: str):
 #: it is a lookahead, and a gain has to clear it.
 FV_BT_PEERS = os.environ.get("FV_BT_PEERS", "sic")
 NAMED: dict[str, list[str]] = {}
+
+#: With FV_BT_IPO=1: each listing's IPO date, its segment figures (with the
+#: date each was filed) and each segment's peers, as the app's
+#: `ipo_valuation` reads them from /v1/segments.
+LISTED: dict[str, date] = {}
+SEGMENT_FIGURES: dict[str, list[tuple]] = defaultdict(list)
+SEGMENT_PEERS: dict[tuple[str, str], list[str]] = defaultdict(list)
+
+
+def load_ipo(ch) -> None:  # pragma: no cover - db
+    for sym, ipo in ch.query("SELECT symbol, argMax(ipo_date, as_of) FROM listings GROUP BY symbol").result_rows:
+        LISTED[sym] = ipo
+    for sym, *row in ch.query(
+            "SELECT symbol, segment, field, period_end, months, argMax(value, filed), min(filed) "
+            "FROM segment_financials FINAL GROUP BY symbol, segment, field, period_end, months").result_rows:
+        SEGMENT_FIGURES[sym].append(tuple(row))
+    for sym, seg, peer in ch.query("SELECT symbol, segment, peer FROM segment_peers FINAL "
+                                   "ORDER BY similarity DESC").result_rows:
+        SEGMENT_PEERS[(sym, seg)].append(peer)
+    print(f"listings: {len(LISTED):,}, with segments: {len(SEGMENT_FIGURES):,}", file=sys.stderr)
+
+
+def ipo_at(s, d: date, rows) -> dict | None:
+    """The `ipo` input for a company listed less than a year before `d` that
+    had filed two or more segments by then; its segment peers as priced in the
+    panel at `d`."""
+    from src.transform.listings import newly_listed
+    from src.transform.segment_financials import summary
+
+    if not newly_listed(LISTED.get(s), d):
+        return None
+    segs = summary(SEGMENT_FIGURES.get(s, []), as_of=d)
+    if len(segs) < 2:
+        return None
+    out = []
+    for x in segs:
+        peers = [p for p in SEGMENT_PEERS.get((s, x["segment"]), []) if p in rows and p != s]
+        out.append({
+            "name": x["segment"], "revenue_share": x["revenue_share"] or 0.0,
+            "revenue_growth": x["revenue_growth"],
+            "gross_margin": x["gross_margin"] * 100 if x["gross_margin"] is not None else None,
+            "operating_margin": x["operating_margin"],
+            "peers": [{"gross_margin": rows[p]["gm"], "ev_sales": rows[p]["ev_sales"], "forward_pe": None,
+                       "revenue_growth": rows[p]["growth"]} for p in peers],
+            "peer_symbols": peers,
+        })
+    return {"ipo_date": LISTED[s].isoformat(), "segments": out}
 
 
 def load_named(ch) -> dict[str, list[str]]:  # pragma: no cover - db
@@ -991,6 +1093,8 @@ def inputs_for(series, s, d, r, rows, by_sic, sic, beta, panel, prior_grid):
     # the outputs), so one run scores both with and without it.
     f_score = piotroski_at(series, s, d)
     return {
+        # Absent unless FV_BT_IPO, so the default run's inputs are unchanged.
+        **({"ipo": ipo_at(s, d, rows)} if FV_BT_IPO else {}),
         "quality": {"passed": f_score[0], "of": f_score[1]} if f_score else None,
         "other_claims": other_claims,
         # Mirrors `fair_value::apply_profitability_gate`: gross profit over

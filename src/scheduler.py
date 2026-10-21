@@ -133,6 +133,14 @@ JOBS: dict[str, Schedule] = {
     # rebuilt weekly from the SEC's bulk submissions archive.
     "ingest:earnings-due": Schedule(hour=23, minute=30, weekdays=WEEKDAYS),
     "ingest:earnings-bulk": Schedule(hour=18, minute=0, weekdays=frozenset({6})),
+    # Reads the submissions archive the bulk earnings job has just fetched.
+    "derive:listings": Schedule(hour=19, minute=30, weekdays=frozenset({6})),
+    # A new listing's prospectus once, then its 10-Qs' year-to-date flows as
+    # they come: ~100 companies, a companyfacts request each. Daily, so a 10-Q
+    # reaches its trailing year the day after it is filed.
+    "derive:prospectus-financials": Schedule(hour=19, minute=45),
+    # Their segments, from each post-IPO 10-Q's XBRL, and each segment's peers.
+    "derive:segment-financials": Schedule(hour=20, minute=15),
     # After the US close (20:00 UTC) so the day's volume is final, and before
     # the filing jobs start. A chain fetched mid-session measures half a day.
     "ingest:options-sentiment": Schedule(hour=21, minute=0, weekdays=WEEKDAYS),

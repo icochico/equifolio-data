@@ -99,6 +99,7 @@ def build(ch, as_of: str, data_dir: str | None = None) -> int:  # pragma: no cov
     from src.load import clickhouse
 
     root = data_dir or os.environ.get("DATA_DIR", "./data")
+    started = ch.query("SELECT now()").result_rows[0][0]
     since = from_silver(root)
     out = Path(root) / "silver" / "ticker_epochs" / f"dt={as_of}" / "data.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -107,4 +108,7 @@ def build(ch, as_of: str, data_dir: str | None = None) -> int:  # pragma: no cov
                   for s, v in since.items()],
                  schema={"symbol": pl.Utf8, "since": pl.Date, "issuer": pl.Utf8,
                          "prior_issuer": pl.Utf8, "as_of": pl.Date}).write_parquet(out)
-    return clickhouse.load(ch, "ticker_epochs", as_of)
+    n = clickhouse.load(ch, "ticker_epochs", as_of)
+    # A ticker no longer reused (a mistaken epoch fixed) must not keep one.
+    clickhouse.replace_older(ch, "ticker_epochs", started, n)
+    return n
