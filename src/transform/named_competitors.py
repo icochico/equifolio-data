@@ -305,7 +305,7 @@ def build(ch, as_of: str, data_dir: str | None = None) -> int:  # pragma: no cov
     common = common_words(t for _, _, t in filings.values())
     registrants = [n for (n,) in ch.query(
         "SELECT DISTINCT name FROM company_profiles FINAL").result_rows]
-    index = aliases(((int(c), n) for c, n in companies), common, registrants)
+    index = aliases(((int(c), n, m) for c, n, m in companies), common, registrants)
     ts = datetime.now(UTC).replace(tzinfo=None).isoformat(sep=" ", timespec="seconds")
     rows = [{"cik": cik, "competitor_cik": other, "mentions": n, "accession": acc,
              "filed": filed, "computed_at": ts}
