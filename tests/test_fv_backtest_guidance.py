@@ -32,7 +32,7 @@ def _frame(seed, n_dates=6, n=60, div_signal=0.0, base_signal=0.3):
         signal = np.where(np.isnan(gap), base_signal, div_signal)
         up = signal * y + rng.normal(size=n)
         verdict = np.where(up > 0.5, "undervalued", np.where(up < -0.5, "expensive", "fair"))
-        rows.append(pd.DataFrame({"date": pd.Timestamp("2025-01-31") + pd.offsets.MonthEnd(d),
+        rows.append(pd.DataFrame({"key": [f"{d}|{i}" for i in range(n)], "date": pd.Timestamp("2025-01-31") + pd.offsets.MonthEnd(d),
                                   "upside": up, "y": y, "guide_gap": gap, "verdict": verdict,
                                   "price": 10.0, "fair_value": 10.0 * (1 + up.clip(-0.9, None)),
                                   "ret": y.clip(-0.9, None)}))
@@ -62,3 +62,51 @@ def test_nothing_ships_when_neither_test_passes():
     base.loc[m, "fair_value"] = base.loc[m, "price"] * (1 + base.loc[m, "ret"])  # perfect there
     rep = FVB.gate_report(base, base.copy(), 50)
     assert rep["ships"] == "none"
+
+
+def test_the_gate_refuses_a_baseline_without_the_same_gaps():
+    import pytest
+    cand = _frame(4)
+    base = cand.copy()
+    base["guide_gap"] = np.nan
+    with pytest.raises(ValueError, match="FV_FORECAST_GUIDANCE=divergent"):
+        FVB.gate_report(base, cand, 50)
+    with pytest.raises(ValueError, match="FV_X_GUIDE_MODE=0"):
+        FVB.gate_report(base.drop(columns="guide_gap"), cand, 50)
+
+
+def test_the_gate_refuses_an_empty_divergent_set():
+    import pytest
+    f = _frame(5)
+    with pytest.raises(ValueError, match="no divergent rows"):
+        FVB.gate_report(f, f.copy(), 500)
+
+
+def _improved(seed):
+    base = _frame(seed, div_signal=0.0)
+    cand = base.copy()
+    m = cand.guide_gap > 50
+    cand.loc[m, "upside"] = cand.loc[m, "y"] + 0.01 * np.arange(m.sum())
+    return base, cand, m
+
+
+def test_blend_does_not_ship_when_the_overall_ic_falls():
+    base, cand, m = _improved(1)
+    rng = np.random.default_rng(99)
+    cand.loc[~m, "upside"] = rng.normal(size=int((~m).sum()))  # scrambled elsewhere
+    rep = FVB.gate_report(base, cand, 50)
+    assert rep["div_ic_cand"] > rep["div_ic_base"]
+    assert rep["ic_cand"] < rep["ic_base"]
+    assert rep["ships"] != "blend"
+
+
+def test_blend_does_not_ship_when_a_spread_flips_sign():
+    base, cand, m = _improved(1)
+    cand["verdict"] = cand.verdict.map({"undervalued": "expensive", "expensive": "undervalued",
+                                        "fair": "fair"})
+    rep = FVB.gate_report(base, cand, 50)
+    assert rep["div_ic_cand"] > rep["div_ic_base"]
+    assert rep["ic_cand"] >= rep["ic_base"]
+    sb, sc = rep["spreads_base"], rep["spreads_cand"]
+    assert any(np.sign(sb[k]) != np.sign(sc[k]) for k in sb)
+    assert rep["ships"] != "blend"

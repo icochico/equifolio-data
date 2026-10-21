@@ -1074,14 +1074,27 @@ def gate_report(base, cand, gap: float) -> dict:
     """Spec §3's gate: blend ships when the overall IC holds, the divergent
     rows' IC rises and the verdict spreads keep their signs; else withhold
     ships when the divergent rows are where the baseline errs most; else
-    nothing does."""
-    div = lambda df: df[df.guide_gap > gap]  # noqa: E731 - NaN compares False
-    rep = {"gap": gap, "divergent_rows": int(len(div(base))),
+    nothing does. The divergent rows are chosen once, from the candidate's
+    guide_gap, and the same keys are taken from both frames."""
+    hint = ("the baseline must be built with FV_FORECAST_GUIDANCE=divergent "
+            "and run with FV_X_GUIDE_MODE=0")
+    if "guide_gap" not in base.columns or "key" not in base.columns:
+        raise ValueError(f"baseline lacks key/guide_gap: {hint}")
+    both = base[["key", "guide_gap"]].merge(cand[["key", "guide_gap"]], on="key", suffixes=("_b", "_c"))
+    same = (both.guide_gap_b == both.guide_gap_c) | (both.guide_gap_b.isna() & both.guide_gap_c.isna())
+    if not same.all():
+        raise ValueError(f"baseline and candidate guide_gap disagree on {int((~same).sum())} keys: {hint}")
+    div_keys = set(cand.loc[cand.guide_gap > gap, "key"])
+    if not div_keys:
+        raise ValueError(f"no divergent rows at gap {gap}: nothing to gate")
+    div = lambda df: df[df.key.isin(div_keys)]  # noqa: E731
+    rest = lambda df: df[~df.key.isin(div_keys)]  # noqa: E731
+    rep = {"gap": gap, "divergent_rows": int(len(div(base))), "divergent_ic_basis": "pooled",
            "ic_base": _date_ic(base), "ic_cand": _date_ic(cand),
            "div_ic_base": _pooled_ic(div(base)), "div_ic_cand": _pooled_ic(div(cand)),
            "spreads_base": _spreads(base), "spreads_cand": _spreads(cand),
            "abs_log_err_div": _abs_log_error(div(base)),
-           "abs_log_err_rest": _abs_log_error(base[~(base.guide_gap > gap)])}
+           "abs_log_err_rest": _abs_log_error(rest(base))}
     signs = all(a is not None and b is not None and np.sign(a) == np.sign(b)
                 for a, b in ((rep["spreads_base"][k], rep["spreads_cand"][k])
                              for k in ("under_minus_fair", "fair_minus_expensive")))
