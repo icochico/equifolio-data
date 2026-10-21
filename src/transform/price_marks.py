@@ -185,6 +185,16 @@ def build(data_dir: str | None = None, as_of: str | None = None,
     frames = [f.with_columns(pl.col("dt").cast(pl.Date), pl.col("filers").cast(pl.UInt32),
                              pl.col("close").cast(pl.Float64), pl.col("spread").cast(pl.Float64))
               for f in frames]
+    # A reused ticker's fails marks from the security that held it before: the
+    # Tuttle SPAC ETF's $22 under SPCX made SpaceX's one-week return +536%.
+    # Only the fails file is keyed by ticker; 13F and N-PORT rows are resolved
+    # by CUSIP to the current security, so theirs is its own history (Abacus's
+    # quarter ends before it took ABX from Barrick).
+    from src.transform import ticker_epochs
+
+    since = ticker_epochs.from_silver(data_dir)
+    frames = [ticker_epochs.drop_before(f, since) if f.height and f["source"][0] == SOURCE_FTD else f
+              for f in frames]
     marks = pl.concat(frames, how="diagonal_relaxed")
     # A day marked by several sources keeps the one with the most observers:
     # 13F (thousands of filers), then N-PORT (dozens of funds), then the

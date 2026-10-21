@@ -181,3 +181,25 @@ def test_a_silver_partition_with_a_new_column_does_not_stop_the_build(tmp_path):
     n = build(data_dir=str(tmp_path), as_of="2026-10-20", min_filers=1)
     marks = pl.read_parquet(tmp_path / "silver" / "price_marks" / "dt=2026-10-20" / "data.parquet")
     assert n == 2 and sorted(marks["close"].to_list()) == [10.0, 11.0]
+
+
+def test_a_reused_tickers_fails_marks_start_with_its_security(tmp_path):
+    """Under SPCX the fails file printed the Tuttle SPAC ETF's $22 until April
+    2026 and SpaceX's $150 from June. N-PORT rows are resolved by CUSIP to the
+    current security, so a fund's mark from before the reuse is its own."""
+    from src.transform.price_marks import build
+
+    ftd = tmp_path / "silver" / "ftd" / "dt=2026-10-01"
+    ftd.mkdir(parents=True)
+    pl.DataFrame({"settlement_date": ["2026-04-07", "2026-06-16", "2026-09-30"],
+                  "cusip": ["19423L672", "84615Q103", "84615Q103"],
+                  "symbol": ["SPCX"] * 3, "quantity": [1, 1, 1],
+                  "description": ["COLLABORATIVE INVT SER TR SPAC", "SPACE EXPL", "SPACE EXPL"],
+                  "price": [22.0, 140.0, 150.0]}).write_parquet(ftd / "data.parquet")
+    etf = tmp_path / "silver" / "etf_holdings" / "dt=2026-10-01"
+    etf.mkdir(parents=True)
+    pl.DataFrame([dict(r, holding_ticker=r.pop("symbol")) for r in _holdings("SPCX", "2026-03-31", 99.0, 2)]
+                 ).with_columns(pl.col("period_end").str.to_date()).write_parquet(etf / "data.parquet")
+    build(data_dir=str(tmp_path), as_of="2026-10-20", min_filers=1)
+    marks = pl.read_parquet(tmp_path / "silver" / "price_marks" / "dt=2026-10-20" / "data.parquet")
+    assert sorted(marks["close"].to_list()) == [99.0, 140.0, 150.0]

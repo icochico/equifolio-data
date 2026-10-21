@@ -137,6 +137,8 @@ JOBS: dict[str, Schedule] = {
     # the filing jobs start. A chain fetched mid-session measures half a day.
     "ingest:options-sentiment": Schedule(hour=21, minute=0, weekdays=WEEKDAYS),
     "ingest:ftd": Schedule(hour=6, minute=30, weekdays=frozenset({6})),
+    # Reads the fails file just ingested; before the price marks at 11:00.
+    "derive:ticker-epochs": Schedule(hour=7, minute=30, weekdays=frozenset({6})),
     # The bulk windows are published quarterly, so a weekly check is ample. After
     # the CUSIP map is rebuilt (08:30) because holdings resolve tickers through
     # it at ingest time.
