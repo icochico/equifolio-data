@@ -327,7 +327,9 @@ def _annual_instants_sql() -> str:
     Flows never come from here, so no trailing sum changes."""
     fields = ", ".join(f"'{f}'" for f in _SNAP_INSTANTS)
     return ("SELECT symbol, period_end, field, value, filed, first_filed, 1 AS fallback "
-            f"FROM financials_std WHERE period_type = 'annual' AND field IN ({fields})")
+            f"FROM financials_std WHERE period_type = 'annual' AND field IN ({fields}) "
+            "AND (symbol, period_end) IN "
+            "(SELECT symbol, period_end FROM financials_std WHERE period_type = 'quarterly')")
 
 
 #: The share count valuation divides by: diluted, unless the filing's own cover
@@ -420,12 +422,12 @@ def _quarterly_snapshot_sql() -> str:
         # filed)` — the restated figures — because a split restatement expresses
         # the same fact in current units and must match the price's basis.
         # Quarterly rows win; an annual instant fills only a field the quarter lacks (`_annual_instants_sql`).
+        # Cost: three aggregate states per field, and annual rows only for periods
+        # that have a quarter (`_annual_instants_sql`); this scans all of financials_std.
         "        SELECT symbol, period_end, field,\n"
-        "            if(countIf(fallback = 0) > 0, argMaxIf(value, filed, fallback = 0), "
-        "argMax(value, filed)) AS v,\n"
-        "            if(countIf(fallback = 0) > 0, minIf(first_filed, fallback = 0), "
-        "min(first_filed)) AS field_filed,\n"
-        "            countIf(fallback = 0) = 0 AS fell_back\n"
+        "            argMax(value, (fallback = 0, filed)) AS v,\n"
+        "            argMin(first_filed, (fallback, first_filed)) AS field_filed,\n"
+        "            min(fallback) AS fell_back\n"
         "        FROM (SELECT symbol, period_end, field, value, filed, first_filed, 0 AS fallback\n"
         "              FROM financials_std WHERE period_type = 'quarterly'\n"
         "              UNION ALL SELECT symbol, period_end, field, value, filed, first_filed, 0 AS fallback\n"

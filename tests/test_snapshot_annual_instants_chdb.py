@@ -15,8 +15,8 @@ _FIN = ("CREATE TABLE financials_std (symbol String, cik UInt64, statement Strin
         "first_filed Date) ENGINE=MergeTree ORDER BY (symbol, period_end, field, filed)")
 
 
-def _r(pe, ptype, field, v, filed):
-    return f"('FQ4',1,'x','{pe}','{ptype}',2026,'Q','{field}',{v},'{filed}',1,now(),'','{filed}')"
+def _r(pe, ptype, field, v, filed, sym="FQ4"):
+    return f"('{sym}',1,'x','{pe}','{ptype}',2026,'Q','{field}',{v},'{filed}',1,now(),'','{filed}')"
 
 
 @pytest.fixture(scope="module")
@@ -42,9 +42,21 @@ def rows():
              _r("2026-05-31", "annual", "stockholders_equity", 219e6, "2026-07-27"),
              # An annual figure for a period whose 10-Q filed its own: the 10-Q wins.
              _r("2026-02-28", "annual", "cash_and_equivalents", 999e6, "2026-07-27")]
+    # A second symbol: one Q4 with quarterly cash and an annual-only equity.
+    for pe, filed in [("2025-08-31", "2025-10-08"), ("2025-11-30", "2026-01-12"),
+                      ("2026-02-28", "2026-04-08")]:
+        vals += [_r(pe, "quarterly", "revenue", 10e6, filed, "MIX"),
+                 _r(pe, "quarterly", "shares_diluted", 30e6, filed, "MIX")]
+    vals += [_r("2026-05-31", "quarterly", "revenue", 18e6, "2026-07-14", "MIX"),
+             _r("2026-05-31", "quarterly", "cash_and_equivalents", 40e6, "2026-07-14", "MIX"),
+             _r("2026-05-31", "annual", "cash_and_equivalents", 999e6, "2026-07-27", "MIX"),
+             _r("2026-05-31", "annual", "stockholders_equity", 70e6, "2026-07-27", "MIX")]
     s.query("INSERT INTO financials_std VALUES " + ",".join(vals))
     out = str(s.query(C._quarterly_snapshot_sql(), "JSONEachRow")).strip()
-    return {r["period_end"]: r for r in map(json.loads, out.splitlines())}
+    parsed = list(map(json.loads, out.splitlines()))
+    by = {r["period_end"]: r for r in parsed if r["symbol"] == "FQ4"}
+    by["MIX"] = {r["period_end"]: r for r in parsed if r["symbol"] == "MIX"}
+    return by
 
 
 def test_a_fiscal_q4_takes_its_balance_sheet_from_the_annual_row(rows):
@@ -66,3 +78,10 @@ def test_fallback_fields_are_visible_from_the_10k(rows):
 
 def test_flows_stay_quarterly(rows):
     assert rows["2026-05-31"]["ttm_revenue"] == 48e6
+
+
+def test_each_instant_falls_back_on_its_own(rows):
+    r = rows["MIX"]["2026-05-31"]
+    assert r["cash_and_equivalents"] == 40e6          # the quarterly figure is kept
+    assert r["stockholders_equity"] == 70e6           # the annual one fills the gap
+    assert r["filed"] == "2026-07-27"                 # visible from the annual row
