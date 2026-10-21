@@ -842,7 +842,8 @@ def fiscal_year_ends(ch, symbols: list[str] | None = None
     where = "AND symbol IN {s:Array(String)}" if symbols else ""
     rows = ch.query(
         "SELECT symbol, max(period_end) FROM financials_std FINAL "
-        f"WHERE field = 'revenue' AND period_type = 'annual' {where} GROUP BY symbol",
+        "WHERE field = 'revenue' AND period_type = 'annual' AND period_end <= today() "
+        f"{where} GROUP BY symbol",
         parameters={"s": symbols} if symbols else None).result_rows
     return {s: fye_of(d) for s, d in rows}
 

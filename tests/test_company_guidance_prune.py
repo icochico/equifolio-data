@@ -32,3 +32,20 @@ def test_a_frame_without_a_basis_column_still_joins():
     old = _rows(("A1", "revenue", "2026-12-31")).drop("basis")
     new = _rows(("A1", "revenue", "2027-06-30"))
     assert superseded(old, new, reread={"A1"}).height == 1
+
+
+def test_checked_accessions_keeps_valid_and_ignores_blank_lines():
+    from src.ingest.company_guidance_prune import checked_accessions
+
+    got = checked_accessions(["0001234567-26-000012", "", "  ", "0001234567-26-000013\n"])
+    assert got == {"0001234567-26-000012", "0001234567-26-000013"}
+    assert checked_accessions([]) == set()
+
+
+def test_checked_accessions_aborts_on_a_malformed_one():
+    import pytest
+
+    from src.ingest.company_guidance_prune import checked_accessions
+
+    with pytest.raises(SystemExit, match="bad-accession"):
+        checked_accessions(["0001234567-26-000012", "bad-accession"])

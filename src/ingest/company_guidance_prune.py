@@ -5,7 +5,7 @@
 A filing the backfill re-read is authoritative in the backfill's partition.
 Its rows in older partitions that the new parser no longer produces (Aehr's
 half-year outlooks, stored as years) are removed. Each older partition's
-original is first moved to data/quarantine/company_guidance-<dt>/, then
+original is first copied to data/quarantine/company_guidance-<dt>-pruned-by-<as_of>/, then
 rewritten without them. Then ClickHouse drops every row of the re-read
 filings, and every company_guidance partition is reloaded, so the table holds
 exactly the silver.
@@ -13,6 +13,7 @@ exactly the silver.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -22,10 +23,26 @@ import polars as pl
 from src.ingest.company_guidance import superseded
 
 
+_ACCESSION = re.compile(r"^\d{10}-\d{2}-\d{6}$")
+
+
+def checked_accessions(lines) -> set[str]:
+    """The accessions in a reads file: blank lines ignored, a malformed one aborts."""
+    found = {x.strip() for x in lines if x.strip()}
+    bad = sorted(a for a in found if not _ACCESSION.match(a))
+    if bad:
+        raise SystemExit(f"malformed accession(s) in the reads file: {bad}")
+    return found
+
+
 def main(as_of: str, apply: bool) -> None:  # pragma: no cover - operator tool
     root = Path(os.environ.get("DATA_DIR", "./data"))
     silver = root / "silver" / "company_guidance"
-    reread = set((root / "bronze" / "guidance_reads" / f"{as_of}.txt").read_text().split())
+    reread = checked_accessions(
+        (root / "bronze" / "guidance_reads" / f"{as_of}.txt").read_text().splitlines())
+    if not reread:
+        print(f"no re-read filings recorded for {as_of}; nothing to prune")
+        return
     new = pl.read_parquet(silver / f"dt={as_of}" / "data.parquet")
     total = 0
     changed: list[Path] = []
@@ -37,10 +54,12 @@ def main(as_of: str, apply: bool) -> None:  # pragma: no cover - operator tool
         if drop.height:
             total += drop.height
             changed.append(part)
-            print(f"{part.name}: {drop.height} superseded "
-                  f"(e.g. {drop.head(3).select('accession', 'metric', 'period_end').rows()})")
+            sample = drop.head(3).select("accession", "metric", "period_end").rows()
+            print(f"{part.name}: {drop.height} superseded (e.g. {sample})")
             if apply:
-                q = root / "quarantine" / f"company_guidance-{part.name[3:]}"
+                q = root / "quarantine" / f"company_guidance-{part.name[3:]}-pruned-by-{as_of}"
+                if (q / "data.parquet").exists():
+                    raise SystemExit(f"{q / 'data.parquet'} already exists; refusing to overwrite")
                 q.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(part / "data.parquet", q / "data.parquet")
                 old.join(drop.select("accession", "metric", "basis", "period_end"),
@@ -54,8 +73,8 @@ def main(as_of: str, apply: bool) -> None:  # pragma: no cover - operator tool
     from src.load.clickhouse import load
 
     ch = _ch_client()
-    # Accessions are \d{10}-\d{2}-\d{6}, so quoted literals are safe.
-    accessions = ", ".join(f"'{a}'" for a in sorted(reread) if a.replace("-", "").isdigit())
+    # checked_accessions guarantees \d{10}-\d{2}-\d{6}, so quoted literals are safe.
+    accessions = ", ".join(f"'{a}'" for a in sorted(reread))
     ch.command(f"ALTER TABLE company_guidance DELETE WHERE accession IN ({accessions}) "
                "SETTINGS mutations_sync = 2")
     for part in sorted(silver.glob("dt=*")):
