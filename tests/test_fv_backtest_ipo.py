@@ -41,3 +41,18 @@ def test_a_prospectus_figure_stops_counting_a_year_after_the_ipo():
 def test_rows_without_an_end_date_are_unaffected():
     rows = [(date(2025, 12, 31), 10.0, date(2026, 2, 1))]
     assert bt._known(rows, date(2026, 3, 1)) == [(date(2025, 12, 31), 10.0)]
+
+
+def test_a_listing_is_valued_on_its_segments_only_in_its_first_year(monkeypatch):
+    f = date(2026, 8, 4)
+    figs = [("Space", "revenue", date(2026, 6, 30), 6, 1581.0, f), ("Connectivity", "revenue", date(2026, 6, 30), 6, 7548.0, f)]
+    monkeypatch.setitem(bt.LISTED, "SPCX", IPO)
+    monkeypatch.setitem(bt.SEGMENT_FIGURES, "SPCX", figs)
+    monkeypatch.setitem(bt.SEGMENT_PEERS, ("SPCX", "Space"), ["RKLB", "GONE"])
+    rows = {"RKLB": {"gm": 30.0, "ev_sales": 39.0, "growth": 0.4}}
+    got = bt.ipo_at("SPCX", date(2026, 9, 30), rows)
+    space = next(x for x in got["segments"] if x["name"] == "Space")
+    # A peer not in the panel that day is not priced.
+    assert space["peer_symbols"] == ["RKLB"] and space["peers"][0]["ev_sales"] == 39.0
+    assert bt.ipo_at("SPCX", date(2026, 8, 1), rows) is None       # nothing filed yet
+    assert bt.ipo_at("SPCX", date(2027, 6, 12), rows) is None      # a year on

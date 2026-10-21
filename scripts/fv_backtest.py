@@ -820,6 +820,8 @@ def build(out_dir: str):
     if FV_BT_PEERS == "named":
         NAMED.update(load_named(ch))
         print(f"named competitors for {len(NAMED):,} companies", file=sys.stderr)
+    if FV_BT_IPO:
+        load_ipo(ch)
     from src.transform import revenue_forecast as RF
     with open(os.path.join(out_dir, "inputs.jsonl"), "w") as fh, \
          open(os.path.join(out_dir, "universe.jsonl"), "w") as uh:
@@ -906,6 +908,53 @@ def _factor_near(factors: dict, when, sym: str):
 #: it is a lookahead, and a gain has to clear it.
 FV_BT_PEERS = os.environ.get("FV_BT_PEERS", "sic")
 NAMED: dict[str, list[str]] = {}
+
+#: With FV_BT_IPO=1: each listing's IPO date, its segment figures (with the
+#: date each was filed) and each segment's peers, as the app's
+#: `ipo_valuation` reads them from /v1/segments.
+LISTED: dict[str, date] = {}
+SEGMENT_FIGURES: dict[str, list[tuple]] = defaultdict(list)
+SEGMENT_PEERS: dict[tuple[str, str], list[str]] = defaultdict(list)
+
+
+def load_ipo(ch) -> None:  # pragma: no cover - db
+    for sym, ipo in ch.query("SELECT symbol, argMax(ipo_date, as_of) FROM listings GROUP BY symbol").result_rows:
+        LISTED[sym] = ipo
+    for sym, *row in ch.query(
+            "SELECT symbol, segment, field, period_end, months, argMax(value, filed), min(filed) "
+            "FROM segment_financials FINAL GROUP BY symbol, segment, field, period_end, months").result_rows:
+        SEGMENT_FIGURES[sym].append(tuple(row))
+    for sym, seg, peer in ch.query("SELECT symbol, segment, peer FROM segment_peers FINAL "
+                                   "ORDER BY similarity DESC").result_rows:
+        SEGMENT_PEERS[(sym, seg)].append(peer)
+    print(f"listings: {len(LISTED):,}, with segments: {len(SEGMENT_FIGURES):,}", file=sys.stderr)
+
+
+def ipo_at(s, d: date, rows) -> dict | None:
+    """The `ipo` input for a company listed less than a year before `d` that
+    had filed two or more segments by then; its segment peers as priced in the
+    panel at `d`."""
+    from src.transform.listings import newly_listed
+    from src.transform.segment_financials import summary
+
+    if not newly_listed(LISTED.get(s), d):
+        return None
+    segs = summary(SEGMENT_FIGURES.get(s, []), as_of=d)
+    if len(segs) < 2:
+        return None
+    out = []
+    for x in segs:
+        peers = [p for p in SEGMENT_PEERS.get((s, x["segment"]), []) if p in rows and p != s]
+        out.append({
+            "name": x["segment"], "revenue_share": x["revenue_share"] or 0.0,
+            "revenue_growth": x["revenue_growth"],
+            "gross_margin": x["gross_margin"] * 100 if x["gross_margin"] is not None else None,
+            "operating_margin": x["operating_margin"],
+            "peers": [{"gross_margin": rows[p]["gm"], "ev_sales": rows[p]["ev_sales"], "forward_pe": None,
+                       "revenue_growth": rows[p]["growth"]} for p in peers],
+            "peer_symbols": peers,
+        })
+    return {"ipo_date": LISTED[s].isoformat(), "segments": out}
 
 
 def load_named(ch) -> dict[str, list[str]]:  # pragma: no cover - db
@@ -1016,6 +1065,8 @@ def inputs_for(series, s, d, r, rows, by_sic, sic, beta, panel, prior_grid):
     # the outputs), so one run scores both with and without it.
     f_score = piotroski_at(series, s, d)
     return {
+        # Absent unless FV_BT_IPO, so the default run's inputs are unchanged.
+        **({"ipo": ipo_at(s, d, rows)} if FV_BT_IPO else {}),
         "quality": {"passed": f_score[0], "of": f_score[1]} if f_score else None,
         "other_claims": other_claims,
         # Mirrors `fair_value::apply_profitability_gate`: gross profit over
