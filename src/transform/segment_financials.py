@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 
 SEGMENT_AXIS = "us-gaap:StatementBusinessSegmentsAxis"
 CONSOLIDATION_AXIS = "srt:ConsolidationItemsAxis"
@@ -258,15 +258,46 @@ def _instance(root: str, cik: int, accession: str) -> bytes:  # pragma: no cover
     return body
 
 
-def _reports_since(cik: int, since: date) -> list[dict]:  # pragma: no cover - network
-    from src.ingest import sec
+#: Reports read after an IPO: its first year's, and a little more, so a 10-K
+#: just after the window still describes the segments the window valued.
+REPORT_WINDOW_DAYS = 400
+
+
+def reports_in_window(sub: dict, older: list[dict], ipo: date) -> list[dict]:
+    """The 10-Qs and 10-Ks filed in the year after `ipo`, from a registrant's
+    submissions JSON and its overflow pages: a busy filer's first post-IPO
+    reports fall off the latest 1,000 filings within a few years."""
+    from src.transform.listings import _filings
 
     out = []
-    for form in ("10-Q", "10-K"):
-        for f in sec.recent_filings(str(cik).zfill(10), form, limit=8):
-            if date.fromisoformat(f["filing_date"]) >= since:
-                out.append({**f, "form": form})
+    for form, filed, accession, _ in _filings(sub.get("filings", {}).get("recent", {}), *older):
+        d = date.fromisoformat(filed)
+        if form in ("10-Q", "10-K") and ipo <= d < ipo + timedelta(days=REPORT_WINDOW_DAYS):
+            out.append({"form": form, "filing_date": filed, "accession": accession})
     return out
+
+
+def _submissions(root: str):  # pragma: no cover - lake
+    """cik -> (submissions JSON, overflow pages), read lazily from the newest
+    bulk archive."""
+    import glob
+    import json
+    import os
+    import zipfile
+
+    archives = sorted(glob.glob(os.path.join(root, "bronze", "sec", "submissions", "dt=*", "submissions.zip")))
+    z = zipfile.ZipFile(archives[-1])
+    names = set(z.namelist())
+
+    def get(cik: int):
+        name = f"CIK{int(cik):010d}.json"
+        if name not in names:
+            return None
+        sub = json.loads(z.read(name))
+        older = [json.loads(z.read(f["name"])) for f in sub.get("filings", {}).get("files") or []
+                 if f.get("name") in names]
+        return sub, older
+    return get
 
 
 def _plain(html: str) -> str:
@@ -280,7 +311,6 @@ def build(ch, as_of: str, data_dir: str | None = None, since: str | None = None)
     the prospectus window), loaded into `segment_financials` and `segment_peers`."""
     import logging
     import os
-    from datetime import timedelta
     from pathlib import Path
 
     import polars as pl
@@ -298,12 +328,12 @@ def build(ch, as_of: str, data_dir: str | None = None, since: str | None = None)
                         "HAVING argMax(ipo_date, as_of) >= %(d)s", parameters={"d": start}).result_rows
     fin_rows: list[dict] = []
     segmented: dict[str, tuple[int, str, str, list[str]]] = {}
+    submissions = _submissions(root)
     for symbol, cik, ipo_date, accession, doc in listings:
-        try:
-            reports = _reports_since(int(cik), ipo_date)
-        except Exception:  # noqa: BLE001 - one company must not stop the run
-            log.warning("segments: %s filings not listed", symbol, exc_info=True)
+        sub = submissions(int(cik))
+        if sub is None:
             continue
+        reports = reports_in_window(sub[0], sub[1], ipo_date)
         names: set[str] = set()
         for r in reports:
             try:

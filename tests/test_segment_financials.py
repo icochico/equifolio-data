@@ -86,3 +86,13 @@ def test_shares_growth_and_margins_come_from_the_latest_complete_period():
     assert got["Space"]["operating_margin"] is None
     # Before the 10-Q was filed there was nothing to read.
     assert summary(rows, as_of=date(2026, 8, 1)) == []
+
+
+def test_the_reports_read_are_the_first_years_after_the_ipo():
+    from src.transform.segment_financials import reports_in_window
+    sub = {"filings": {"recent": {"form": ["10-Q", "8-K", "10-K"], "filingDate": ["2027-08-01", "2026-09-01", "2027-03-01"],
+                                  "accessionNumber": ["late", "x", "k1"], "primaryDocument": ["", "", ""]}}}
+    older = [{"form": ["10-Q", "10-Q"], "filingDate": ["2026-08-04", "2026-05-01"],
+              "accessionNumber": ["q2", "before"], "primaryDocument": ["", ""]}]
+    got = [r["accession"] for r in reports_in_window(sub, older, date(2026, 6, 12))]
+    assert got == ["q2", "k1"]
