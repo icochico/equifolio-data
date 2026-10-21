@@ -9,6 +9,15 @@ original is first copied to data/quarantine/company_guidance-<dt>-pruned-by-<as_
 rewritten without them. Then ClickHouse drops every row of the re-read
 filings, and every company_guidance partition is reloaded, so the table holds
 exactly the silver.
+
+The re-read filings are listed in
+bronze/guidance_reads/company_guidance-<as_of>.txt, written by that run's
+ingest_filings (the file is keyed by silver dataset).
+
+The 8-K classifier's dataset, company_guidance_8k, loads into the same
+ClickHouse table, so the delete removes its rows for any re-read filing it
+also read. Every company_guidance_8k partition is reloaded after the delete
+too; the dry run counts how many re-read filings that touches.
 """
 from __future__ import annotations
 
@@ -20,7 +29,7 @@ from pathlib import Path
 
 import polars as pl
 
-from src.ingest.company_guidance import superseded
+from src.ingest.company_guidance import reads_path, superseded
 
 
 _ACCESSION = re.compile(r"^\d{10}-\d{2}-\d{6}$")
@@ -35,11 +44,20 @@ def checked_accessions(lines) -> set[str]:
     return found
 
 
+def reread_in(parts, reread: set[str]) -> set[str]:
+    """The re-read accessions that also appear in any of these silver frames."""
+    seen: set[str] = set()
+    for df in parts:
+        if df.height:
+            seen.update(df.get_column("accession").to_list())
+    return seen & reread
+
+
 def main(as_of: str, apply: bool) -> None:  # pragma: no cover - operator tool
     root = Path(os.environ.get("DATA_DIR", "./data"))
     silver = root / "silver" / "company_guidance"
     reread = checked_accessions(
-        (root / "bronze" / "guidance_reads" / f"{as_of}.txt").read_text().splitlines())
+        reads_path(root, "company_guidance", as_of).read_text().splitlines())
     if not reread:
         print(f"no re-read filings recorded for {as_of}; nothing to prune")
         return
@@ -66,6 +84,12 @@ def main(as_of: str, apply: bool) -> None:  # pragma: no cover - operator tool
                          on=["accession", "metric", "basis", "period_end"], how="anti"
                          ).write_parquet(part / "data.parquet")
     print(f"{total} row(s) superseded in {len(changed)} partition(s); {len(reread)} filings re-read")
+    eightk = root / "silver" / "company_guidance_8k"
+    eightk_parts = sorted(p for p in eightk.glob("dt=*") if any(p.glob("*.parquet")))
+    shared = reread_in((pl.read_parquet(f, columns=["accession"])
+                        for p in eightk_parts for f in sorted(p.glob("*.parquet"))), reread)
+    print(f"{len(shared)} re-read filing(s) also in company_guidance_8k; its "
+          f"{len(eightk_parts)} partition(s) are reloaded after the delete")
     if not apply:
         print("dry run: nothing changed (pass --apply)")
         return
@@ -80,6 +104,9 @@ def main(as_of: str, apply: bool) -> None:  # pragma: no cover - operator tool
     for part in sorted(silver.glob("dt=*")):
         if (part / "data.parquet").exists():
             load(ch, "company_guidance", part.name[3:])
+    # company_guidance_8k shares the table, so the delete took its rows too.
+    for part in eightk_parts:
+        load(ch, "company_guidance_8k", part.name[3:])
     print("deleted and reloaded")
 
 

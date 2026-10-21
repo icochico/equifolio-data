@@ -853,6 +853,15 @@ def fiscal_year_ends(ch, symbols: list[str] | None = None
 _ROW_KEY = ("accession", "metric", "basis", "period_end")
 
 
+def reads_path(root, dataset: str, as_of: str):
+    """The file listing the filings a run re-read, keyed by its silver dataset:
+    the earnings-release scan and the 8-K classifier both call ingest_filings,
+    and an unkeyed name let one run's list overwrite the other's."""
+    from pathlib import Path
+
+    return Path(root) / "bronze" / "guidance_reads" / f"{dataset}-{as_of}.txt"
+
+
 def superseded(old, new, reread: set[str]):
     """Rows of `old` a re-read replaces: from a filing in `reread` whose new
     parse no longer produces them. Rows of filings not re-read stay."""
@@ -956,9 +965,9 @@ def ingest_filings(filings: list[dict], *, ch=None, as_of: str | None = None,
                    "low": pl.Float64, "high": pl.Float64, "prior_low": pl.Float64,
                    "prior_high": pl.Float64})
     pl.DataFrame(rows, schema=schema).write_parquet(out / "data.parquet")
-    reads = root / "bronze" / "guidance_reads"
-    reads.mkdir(parents=True, exist_ok=True)
-    (reads / f"{as_of}.txt").write_text("\n".join(reread))
+    reads = reads_path(root, dataset, as_of)
+    reads.parent.mkdir(parents=True, exist_ok=True)
+    reads.write_text("\n".join(reread))
     of = companies if companies is not None else len(tickers)
     print(f"[{dataset.replace('_', '-')}] {len(rows)} figure(s) from {len(guided)} of {of} "
           f"companies; refused: {refused}", flush=True)

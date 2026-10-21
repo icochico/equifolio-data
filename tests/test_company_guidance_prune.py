@@ -49,3 +49,23 @@ def test_checked_accessions_aborts_on_a_malformed_one():
 
     with pytest.raises(SystemExit, match="bad-accession"):
         checked_accessions(["0001234567-26-000012", "bad-accession"])
+
+
+def test_reread_accessions_also_in_the_8k_silver_are_counted():
+    from src.ingest.company_guidance_prune import reread_in
+
+    parts = [_rows(("A1", "eps", "2026-12-31"), ("B9", "eps", "2026-12-31")),
+             _rows(("A1", "eps", "2027-03-31")),
+             _rows()]
+    assert reread_in(parts, {"A1", "A2"}) == {"A1"}
+    assert reread_in([], {"A1"}) == set()
+
+
+def test_the_reads_file_is_keyed_by_dataset():
+    from pathlib import Path
+
+    from src.ingest.company_guidance import reads_path
+
+    assert reads_path(Path("d"), "company_guidance", "backfill-guidance-20261021") == \
+        Path("d/bronze/guidance_reads/company_guidance-backfill-guidance-20261021.txt")
+    assert reads_path(Path("d"), "company_guidance_8k", "x").name == "company_guidance_8k-x.txt"
