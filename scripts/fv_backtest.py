@@ -207,6 +207,7 @@ def guidance_at(series, guidance, s, d):
     picks = []
     for (metric, end), g in latest.items():
         mid = (g["low"] + g["high"]) / 2
+        base = None
         if metric == "revenue":
             base = _year_ago(series, s, g["scope"], end, g["filed"])
             if not base or mid <= 0:
@@ -226,8 +227,17 @@ def guidance_at(series, guidance, s, d):
             "metric": metric, "scope": g["scope"], "fiscal_year": int(g["fiscal_year"]),
             "fiscal_quarter": int(g["fiscal_quarter"]), "period_end": str(end), "unit": g["unit"],
             "low": g["low"], "high": g["high"], "mid": mid, "revision": revision,
-            "implied_growth": growth, "filed": str(g["filed"])}))
+            "implied_growth": growth, "filed": str(g["filed"]),
+            "year_ago": base if metric == "revenue" else None}))
     return min(picks, key=lambda p: p[0])[1] if picks else None
+
+
+def guide_gap(inp: dict) -> float | None:
+    """Points between a full-year revenue guide and the forecast in `inp`."""
+    g, f = inp.get("guidance"), inp.get("forward_revenue_growth")
+    if not g or g.get("scope") != "year" or f is None or g.get("implied_growth") is None:
+        return None
+    return abs(g["implied_growth"] - f * 100)
 
 
 # ---------------------------------------------------------------- resellable prices
@@ -242,8 +252,11 @@ FV_PRICES = os.environ.get("FV_PRICES", "resellable")
 #: guidance, else revenue_forecast's faded rate), off (no forward arm).
 FV_FORWARD = os.environ.get("FV_FORWARD", "forecast")
 ENTRY_MAX_AGE_DAYS = 45
-#: Under FV_FORWARD=forecast, whether a filed outlook replaces the forecast.
-FV_FORECAST_GUIDANCE = os.environ.get("FV_FORECAST_GUIDANCE", "0") != "0"
+#: Under FV_FORWARD=forecast: "0" the forecast alone; "1" a filed outlook
+#: replaces it (the October 2026 test, IC 0.0388 to 0.0375); "divergent" the
+#: forecast keeps the growth and the outlook rides in the inputs for the
+#: app's divergence rule (FV_X_GUIDE_MODE / FV_X_GUIDE_GAP) to act on.
+FV_FORECAST_GUIDANCE = os.environ.get("FV_FORECAST_GUIDANCE", "0")
 
 
 def index_monthly(monthly) -> dict:
@@ -785,7 +798,7 @@ def build(out_dir: str):
                     rr = rows.get(x)
                     if rr is None:
                         return None
-                    gd = guidance_at(series, guid, x, d) if guid and FV_FORECAST_GUIDANCE else None
+                    gd = guidance_at(series, guid, x, d) if guid and FV_FORECAST_GUIDANCE == "1" else None
                     if gd:
                         return max(-0.5, min(1.0, gd["implied_growth"] / 100))
                     med, lo, hi = bands.get(sic[x][:2], bands[""])
@@ -815,6 +828,11 @@ def build(out_dir: str):
                     lx = lens_d[s]
                     inp["book_lens"] = {"cohort": lx["cohort"], "justified_ptb": lx["justified_ptb"],
                                         "tbvps_common": lx["tbvps"], "resid_sd": lx["book_lens_resid_sd"]}
+                if FV_FORECAST_GUIDANCE == "divergent" and guid:
+                    gd = guidance_at(series, guid, s, d)
+                    if gd:
+                        inp["guidance"] = gd
+                gap_pts = guide_gap(inp)
                 key = f"{d}|{s}"
                 fh.write(json.dumps({"key": key, "inputs": inp}) + "\n")
                 guided = guidance_at(series, guidance, s, d) if guidance is not None else None
@@ -825,7 +843,7 @@ def build(out_dir: str):
                             -0.5, min(1.0, guided["implied_growth"] / 100)))
                     gh.write(json.dumps({"key": key, "inputs": inp}) + "\n")
                 uh.write(json.dumps({"key": key, "date": str(d), "symbol": s, "sic": sic[s],
-                                     "guided": bool(guided),
+                                     "guided": bool(guided), "guide_gap": gap_pts,
                                      "mcap": r["mcap"], "price": r["price"], "adj_px": r["adj_px"], "pe": r["pe"],
                                      "ps": r["ps"], "pfcf": r["pfcf"], "ev_ebitda": r["ev_ebitda"]}) + "\n")
                 n += 1
@@ -1025,6 +1043,62 @@ def run(out_dir: str, binary: str):
 
 def _spearman(a: pd.Series, b: pd.Series) -> float:
     return a.rank().corr(b.rank())
+
+
+def _date_ic(df):
+    f = df.dropna(subset=["upside"])
+    per = f.groupby("date").apply(lambda g: _spearman(g.upside, g.y) if len(g) >= 30 else np.nan,
+                                  include_groups=False).dropna()
+    return float(per.mean()) if len(per) else None
+
+
+def _pooled_ic(df):
+    f = df.dropna(subset=["upside"])
+    return float(_spearman(f.upside, f.y)) if len(f) >= 30 else None
+
+
+def _spreads(df):
+    m = df.groupby(["date", "verdict"]).y.mean().unstack().mean()
+    get = lambda k: float(m[k]) if k in m and pd.notna(m[k]) else None  # noqa: E731
+    u, f, e = get("undervalued"), get("fair"), get("expensive")
+    return {"under_minus_fair": None if u is None or f is None else u - f,
+            "fair_minus_expensive": None if f is None or e is None else f - e}
+
+
+def _abs_log_error(df):
+    f = df[(df.fair_value > 0) & (df.ret > -1)].dropna(subset=["fair_value", "ret"])
+    return float(np.median(np.abs(np.log(f.price * (1 + f.ret) / f.fair_value)))) if len(f) else None
+
+
+def gate_report(base, cand, gap: float) -> dict:
+    """Spec §3's gate: blend ships when the overall IC holds, the divergent
+    rows' IC rises and the verdict spreads keep their signs; else withhold
+    ships when the divergent rows are where the baseline errs most; else
+    nothing does."""
+    div = lambda df: df[df.guide_gap > gap]  # noqa: E731 - NaN compares False
+    rep = {"gap": gap, "divergent_rows": int(len(div(base))),
+           "ic_base": _date_ic(base), "ic_cand": _date_ic(cand),
+           "div_ic_base": _pooled_ic(div(base)), "div_ic_cand": _pooled_ic(div(cand)),
+           "spreads_base": _spreads(base), "spreads_cand": _spreads(cand),
+           "abs_log_err_div": _abs_log_error(div(base)),
+           "abs_log_err_rest": _abs_log_error(base[~(base.guide_gap > gap)])}
+    signs = all(a is not None and b is not None and np.sign(a) == np.sign(b)
+                for a, b in ((rep["spreads_base"][k], rep["spreads_cand"][k])
+                             for k in ("under_minus_fair", "fair_minus_expensive")))
+    nums = [rep[k] for k in ("ic_base", "ic_cand", "div_ic_base", "div_ic_cand")]
+    blend = all(v is not None for v in nums) and rep["ic_cand"] >= rep["ic_base"] \
+        and rep["div_ic_cand"] > rep["div_ic_base"] and signs
+    e_div, e_rest = rep["abs_log_err_div"], rep["abs_log_err_rest"]
+    withhold = e_div is not None and e_rest is not None and e_div > e_rest
+    rep["ships"] = "blend" if blend else "withhold" if withhold else "none"
+    return rep
+
+
+def gate(base_dir: str, cand_dir: str, gap: str):
+    """Both dirs must have been scored (`score` writes scored.parquet)."""
+    rep = gate_report(pd.read_parquet(os.path.join(base_dir, "scored.parquet")),
+                      pd.read_parquet(os.path.join(cand_dir, "scored.parquet")), float(gap))
+    print(json.dumps(rep, indent=1, default=str))
 
 
 def _resellable_returns(out_dir: str):
@@ -1345,3 +1419,5 @@ if __name__ == "__main__":
         track_record(sys.argv[2])
     elif cmd == "valuation":
         valuation(sys.argv[2], sys.argv[3])
+    elif cmd == "gate":
+        gate(sys.argv[2], sys.argv[3], sys.argv[4])
