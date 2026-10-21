@@ -312,6 +312,24 @@ _SNAP_Q_FIELDS = ["shares_diluted", "debt_current", "debt_noncurrent", "debt_tot
                   "dividends_paid", "net_income"]
 
 
+#: Balance-sheet instants. A fiscal Q4's are filed only in the 10-K, as annual
+#: rows at the same period end: read from the quarterly series alone, 402
+#: snapshots carried no cash, so net debt counted as zero and EV as market cap
+#: (Aehr among them, $116M of cash unseen).
+_SNAP_INSTANTS = ("debt_current", "debt_noncurrent", "debt_total", "cash_and_equivalents",
+                  "stockholders_equity", "total_assets", "total_liabilities",
+                  "retained_earnings", "current_assets", "current_liabilities")
+
+
+def _annual_instants_sql() -> str:
+    """Annual balance-sheet rows, offered to the quarterly snapshot as a
+    fallback: a field takes them only where its quarterly row is absent.
+    Flows never come from here, so no trailing sum changes."""
+    fields = ", ".join(f"'{f}'" for f in _SNAP_INSTANTS)
+    return ("SELECT symbol, period_end, field, value, filed, first_filed, 1 AS fallback "
+            f"FROM financials_std WHERE period_type = 'annual' AND field IN ({fields})")
+
+
 #: The share count valuation divides by: diluted, unless the filing's own cover
 #: page contradicts it by two orders of magnitude. Bitdeer tags its weighted
 #: average in thousands — 234,319 diluted shares against 235,552,084 on the
@@ -376,7 +394,11 @@ def _quarterly_snapshot_sql() -> str:
         "    (current_assets - current_liabilities) AS working_capital,\n"
         f"{ttm}\n"
         "FROM (\n"
-        "    SELECT symbol, period_end, min(field_filed) AS filed,\n"
+        # Visible when every figure it shows was: a period that borrows its
+        # balance sheet from the 10-K is not public before the 10-K, however
+        # early its revenue came out in a flash.
+        "    SELECT symbol, period_end, greatest(min(field_filed), "
+        "coalesce(maxIfOrNull(field_filed, fell_back), toDate('1970-01-01'))) AS filed,\n"
         f"{q_cols},\n{_COVER_COL}\n"
         "    FROM (\n"
         # ORIGINAL filing date for visibility, LATEST value for content.
@@ -397,12 +419,18 @@ def _quarterly_snapshot_sql() -> str:
         # only worked where older versions survived earlier loads. Values stay `argMax(value,
         # filed)` — the restated figures — because a split restatement expresses
         # the same fact in current units and must match the price's basis.
-        "        SELECT symbol, period_end, field, argMax(value, filed) AS v, "
-        "min(first_filed) AS field_filed\n"
-        "        FROM (SELECT symbol, period_end, field, value, filed, first_filed\n"
+        # Quarterly rows win; an annual instant fills only a field the quarter lacks (`_annual_instants_sql`).
+        "        SELECT symbol, period_end, field,\n"
+        "            if(countIf(fallback = 0) > 0, argMaxIf(value, filed, fallback = 0), "
+        "argMax(value, filed)) AS v,\n"
+        "            if(countIf(fallback = 0) > 0, minIf(first_filed, fallback = 0), "
+        "min(first_filed)) AS field_filed,\n"
+        "            countIf(fallback = 0) = 0 AS fell_back\n"
+        "        FROM (SELECT symbol, period_end, field, value, filed, first_filed, 0 AS fallback\n"
         "              FROM financials_std WHERE period_type = 'quarterly'\n"
-        "              UNION ALL SELECT symbol, period_end, field, value, filed, first_filed\n"
-        f"              FROM ({_carried_debt_sql(period_type='quarterly')}))\n"
+        "              UNION ALL SELECT symbol, period_end, field, value, filed, first_filed, 0 AS fallback\n"
+        f"              FROM ({_carried_debt_sql(period_type='quarterly')})\n"
+        f"              UNION ALL {_annual_instants_sql()})\n"
         "        GROUP BY symbol, period_end, field\n"
         "    )\n"
         "    GROUP BY symbol, period_end\n"
