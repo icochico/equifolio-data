@@ -1,0 +1,68 @@
+"""Drop guidance rows a re-read replaced (operator tool; dry run by default).
+
+    python -m src.ingest.company_guidance_prune backfill-guidance-20261021 [--apply]
+
+A filing the backfill re-read is authoritative in the backfill's partition.
+Its rows in older partitions that the new parser no longer produces (Aehr's
+half-year outlooks, stored as years) are removed. Each older partition's
+original is first moved to data/quarantine/company_guidance-<dt>/, then
+rewritten without them. Then ClickHouse drops every row of the re-read
+filings, and every company_guidance partition is reloaded, so the table holds
+exactly the silver.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import polars as pl
+
+from src.ingest.company_guidance import superseded
+
+
+def main(as_of: str, apply: bool) -> None:  # pragma: no cover - operator tool
+    root = Path(os.environ.get("DATA_DIR", "./data"))
+    silver = root / "silver" / "company_guidance"
+    reread = set((root / "bronze" / "guidance_reads" / f"{as_of}.txt").read_text().split())
+    new = pl.read_parquet(silver / f"dt={as_of}" / "data.parquet")
+    total = 0
+    changed: list[Path] = []
+    for part in sorted(silver.glob("dt=*")):
+        if part.name == f"dt={as_of}" or not (part / "data.parquet").exists():
+            continue
+        old = pl.read_parquet(part / "data.parquet")
+        drop = superseded(old, new, reread)
+        if drop.height:
+            total += drop.height
+            changed.append(part)
+            print(f"{part.name}: {drop.height} superseded "
+                  f"(e.g. {drop.head(3).select('accession', 'metric', 'period_end').rows()})")
+            if apply:
+                q = root / "quarantine" / f"company_guidance-{part.name[3:]}"
+                q.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(part / "data.parquet", q / "data.parquet")
+                old.join(drop.select("accession", "metric", "basis", "period_end"),
+                         on=["accession", "metric", "basis", "period_end"], how="anti"
+                         ).write_parquet(part / "data.parquet")
+    print(f"{total} row(s) superseded in {len(changed)} partition(s); {len(reread)} filings re-read")
+    if not apply:
+        print("dry run: nothing changed (pass --apply)")
+        return
+    from src.cli import _ch_client
+    from src.load.clickhouse import load
+
+    ch = _ch_client()
+    # Accessions are \d{10}-\d{2}-\d{6}, so quoted literals are safe.
+    accessions = ", ".join(f"'{a}'" for a in sorted(reread) if a.replace("-", "").isdigit())
+    ch.command(f"ALTER TABLE company_guidance DELETE WHERE accession IN ({accessions}) "
+               "SETTINGS mutations_sync = 2")
+    for part in sorted(silver.glob("dt=*")):
+        if (part / "data.parquet").exists():
+            load(ch, "company_guidance", part.name[3:])
+    print("deleted and reloaded")
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main(sys.argv[1], "--apply" in sys.argv[2:])

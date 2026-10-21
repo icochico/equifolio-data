@@ -307,3 +307,17 @@ def test_a_stated_year_replaces_a_non_stated_year_of_the_same_figure():
                "fiscal year ending June 25, 2027, the Company expects revenue of $130 million "
                "to $150 million.", "2026-07-14", fye="0529")
     assert [(r["scope"], r["period_end"]) for r in got] == [("year", "2027-06-30")], got
+
+
+from src.ingest.company_guidance import fye_of  # noqa: E402
+
+
+def test_the_fiscal_year_end_comes_from_the_latest_10k_period():
+    assert fye_of(date(2026, 5, 29)) == "0529"   # Aehr; EDGAR says "1231"
+    assert fye_of(date(2027, 1, 30)) == "0130"
+
+
+def test_aehr_third_quarter_is_dated_by_its_own_year_end():
+    text = ("For the third quarter of fiscal 2026, the Company expects revenue of $10 million "
+            "to $12 million.")
+    assert one(text, "2025-12-20", fye="0529")["period_end"] == "2026-02-28"

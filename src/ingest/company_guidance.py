@@ -829,6 +829,40 @@ def fiscal_year_offsets(ch, symbols: list[str] | None = None
     return {s: int(v) for s, v in rows if v in (-1, 0, 1)}
 
 
+def fye_of(period_end: date) -> str:
+    """A fiscal year end as EDGAR writes it ("0529"), from a filed year's end."""
+    return period_end.strftime("%m%d")
+
+
+def fiscal_year_ends(ch, symbols: list[str] | None = None
+                     ) -> dict[str, str]:  # pragma: no cover - db
+    """Each company's fiscal year end, from its own latest annual revenue
+    period. EDGAR's `fiscalYearEnd` is wrong for some filers: "1231" for Aehr,
+    whose years end in late May, which dated its fiscal 2026 to December."""
+    where = "AND symbol IN {s:Array(String)}" if symbols else ""
+    rows = ch.query(
+        "SELECT symbol, max(period_end) FROM financials_std FINAL "
+        f"WHERE field = 'revenue' AND period_type = 'annual' {where} GROUP BY symbol",
+        parameters={"s": symbols} if symbols else None).result_rows
+    return {s: fye_of(d) for s, d in rows}
+
+
+_ROW_KEY = ("accession", "metric", "basis", "period_end")
+
+
+def superseded(old, new, reread: set[str]):
+    """Rows of `old` a re-read replaces: from a filing in `reread` whose new
+    parse no longer produces them. Rows of filings not re-read stay."""
+    import polars as pl
+
+    cand = old.filter(pl.col("accession").is_in(sorted(reread)))
+    if new.height == 0 or cand.height == 0:
+        return cand
+    key = [c for c in _ROW_KEY if c in cand.columns and c in new.columns]
+    keep = new.select(key).unique().cast({c: cand.schema[c] for c in key})
+    return cand.join(keep, on=key, how="anti")
+
+
 def ingest(symbols: dict[str, int] | None = None, *, ch=None, as_of: str | None = None,
            data_dir: str | None = None,
            limit: int = _RELEASES) -> int:  # pragma: no cover - network
@@ -880,14 +914,16 @@ def ingest_filings(filings: list[dict], *, ch=None, as_of: str | None = None,
     tickers = sorted({f["symbol"] for f in filings})
     sizes = quarterly_revenue(ch, tickers) if ch is not None and tickers else {}
     offsets = fiscal_year_offsets(ch, tickers) if ch is not None and tickers else {}
+    filed_fyes = fiscal_year_ends(ch, tickers) if ch is not None and tickers else {}
 
     rows: list[dict] = []
     refused = {"no_period": 0, "half_year": 0, "implausible": 0, "not_verbatim": 0}
     guided: set[str] = set()
+    reread: list[str] = []
     fyes: dict[int, str] = {}
     for f in filings:
         ticker, cik = f["symbol"], int(f["cik"])
-        fye = f.get("fye") or fyes.get(cik)
+        fye = filed_fyes.get(ticker) or f.get("fye") or fyes.get(cik)
         if not fye:
             try:
                 from src.ingest import sec
@@ -898,6 +934,7 @@ def ingest_filings(filings: list[dict], *, ch=None, as_of: str | None = None,
         text = release_text(cik, f["accession"], root / "bronze" / "release_text")
         if not text:
             continue
+        reread.append(f["accession"])
         filed = date.fromisoformat(str(f["filed"]))
         got, why = extract(text, filed=filed, fye=fye, fy_offset=offsets.get(ticker, 0),
                            last_quarter_revenue=quarter_before(sizes.get(ticker, []), filed))
@@ -916,6 +953,9 @@ def ingest_filings(filings: list[dict], *, ch=None, as_of: str | None = None,
                    "low": pl.Float64, "high": pl.Float64, "prior_low": pl.Float64,
                    "prior_high": pl.Float64})
     pl.DataFrame(rows, schema=schema).write_parquet(out / "data.parquet")
+    reads = root / "bronze" / "guidance_reads"
+    reads.mkdir(parents=True, exist_ok=True)
+    (reads / f"{as_of}.txt").write_text("\n".join(reread))
     of = companies if companies is not None else len(tickers)
     print(f"[{dataset.replace('_', '-')}] {len(rows)} figure(s) from {len(guided)} of {of} "
           f"companies; refused: {refused}", flush=True)
