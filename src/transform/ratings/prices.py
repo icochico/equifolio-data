@@ -143,15 +143,26 @@ def price_features(rets: pl.DataFrame, as_of: date, mkt: pl.DataFrame | None = N
             .filter(pl.col("_n") >= MIN_MONTHS).select("symbol", "exret_1y", "sigma_1y"))
 
 
+#: IEX bars and fails keyed by ticker, from each ticker's current security on
+#: (`ticker_epochs`): SPCX's bars before June 2026 are the Tuttle SPAC ETF's,
+#: and a return across the join read +536%. A ticker that never changed hands
+#: has no epoch row and keeps every bar (the join's default date is 1970).
+_EPOCH = "LEFT JOIN (SELECT symbol, since - 7 AS start FROM ticker_epochs FINAL) AS e ON e.symbol = "
+_IEX = ("(SELECT b.symbol AS symbol, b.dt AS dt, b.close AS close FROM eod_bars_iex AS b FINAL "
+        + _EPOCH + "b.symbol WHERE b.dt >= e.start)")
+_FAILS = ("(SELECT f.symbol AS symbol, f.settlement_date AS settlement_date, f.price AS price "
+          "FROM fails_to_deliver AS f " + _EPOCH + "f.symbol WHERE f.settlement_date >= e.start)")
+
+
 def load_jumps(ch, since: date) -> tuple[pl.DataFrame, pl.DataFrame]:  # pragma: no cover - db
     """IEX overnight moves of at least 1.7x either way, and the months IEX traded each symbol."""
     j = pl.from_arrow(ch.query_arrow(
         "SELECT symbol, dt, prev / close AS ratio FROM ("
         " SELECT symbol, dt, close, lagInFrame(close) OVER (PARTITION BY symbol ORDER BY dt) AS prev"
-        " FROM eod_bars_iex FINAL WHERE dt >= {s:Date} AND close > 0)"
+        " FROM " + _IEX + " WHERE dt >= {s:Date} AND close > 0)"
         " WHERE prev > 0 AND (prev / close >= 1.7 OR prev / close <= 1 / 1.7)", parameters={"s": since}))
     mo = pl.from_arrow(ch.query_arrow(
-        "SELECT symbol, toLastDayOfMonth(dt) AS mo FROM eod_bars_iex FINAL WHERE dt >= {s:Date} "
+        "SELECT symbol, toLastDayOfMonth(dt) AS mo FROM " + _IEX + " WHERE dt >= {s:Date} "
         "GROUP BY symbol, mo HAVING count() >= 15", parameters={"s": since}))
     cast = lambda f, sch: f.with_columns(*(pl.col(c).cast(t) for c, t in sch.items()))  # noqa: E731
     return cast(j, JUMPS_SCHEMA), cast(mo, IEX_MONTHS_SCHEMA)
@@ -162,16 +173,19 @@ def load_monthly(ch, since: date) -> pl.DataFrame:  # pragma: no cover - db
     def frame(sql: str) -> pl.DataFrame:
         return pl.from_arrow(ch.query_arrow(sql, parameters={"s": since})).with_columns(
             pl.col("symbol").cast(pl.Utf8), pl.col("mo").cast(pl.Date), pl.col("px").cast(pl.Float64))
-    iex = frame("SELECT symbol, toLastDayOfMonth(dt) AS mo, argMax(close, dt) AS px FROM eod_bars_iex FINAL "
+    iex = frame("SELECT symbol, toLastDayOfMonth(dt) AS mo, argMax(close, dt) AS px FROM " + _IEX + " "
                 "WHERE dt >= {s:Date} AND close > 0 GROUP BY symbol, mo "
                 "HAVING dateDiff('day', max(dt), toLastDayOfMonth(max(dt))) <= 7")
-    # A fail settling on day s prints the close of the trading day before it.
+    # A fail settling on day s prints the close of the trading day before it:
+    # a Monday's prints Friday's (SpaceX's Monday 3 August fail is its $108.37
+    # of Friday 31 July, read as Sunday's and so as August's before).
     ftd = frame("SELECT symbol, mo, argMin(px, dist) AS px FROM ("
                 " SELECT symbol, d, px,"
                 "  if(toDayOfMonth(d) >= 16, toLastDayOfMonth(d), toLastDayOfMonth(d - toDayOfMonth(d))) AS mo,"
                 "  abs(dateDiff('day', d, mo)) AS dist"
-                " FROM (SELECT symbol, settlement_date - 1 AS d, any(price) AS px FROM fails_to_deliver"
-                "       WHERE settlement_date >= {s:Date} AND price > 0 GROUP BY symbol, d))"
+                " FROM (SELECT symbol, if(toDayOfWeek(settlement_date) = 1, settlement_date - 3,"
+                " settlement_date - 1) AS d, any(price) AS px FROM " + _FAILS
+                + "       WHERE settlement_date >= {s:Date} AND price > 0 GROUP BY symbol, d))"
                 " WHERE dist <= 10 GROUP BY symbol, mo")
     marks = frame("SELECT symbol, toLastDayOfMonth(dt) AS mo, argMax(close, dt) AS px FROM price_marks FINAL "
                   "WHERE dt >= {s:Date} AND close > 0 "
