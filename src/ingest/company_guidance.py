@@ -142,6 +142,8 @@ _STATED_END = re.compile(
 _HALF = re.compile(
     r"\b(?:(?:first|second)\s+half|[12]h|h[12])\b(?:\s+of)?(?:\s+(?:the\s+)?(?:fiscal|fy))?"
     r"(?:\s+year)?\s*(?:" + _YEAR + r")?", re.I)
+_HALF_OF = re.compile(r"(?:first|second)\s+half\s+of\s+(?:the\s+)?$", re.I)
+_QUARTER_OF = re.compile(r"quarter\s+of\s+(?:the\s+)?$", re.I)
 _PERIODS = (
     ("d", _STATED_END),
     ("h", _HALF),
@@ -219,7 +221,15 @@ def periods_in(text: str, offset: int = 0) -> list[Period]:
                 except ValueError:
                     continue  # "February 30": not a date, and so not a period
                 spans.append((m.start(), m.end()))
-                found.append(Period("year", 0, 0, offset + m.start(), stated=stated))
+                before = text[max(0, m.start() - 40):m.start()]
+                hm = _HALF_OF.search(before)
+                if hm:  # "the second half of the fiscal year ending ...": a half
+                    found.append(Period("half", 0, 0, offset + m.start() - len(hm.group(0))))
+                elif not _QUARTER_OF.search(before):
+                    # "the fourth quarter of the fiscal year ending ..." names
+                    # the quarter, not the year; the span stays claimed so the
+                    # generic "fiscal year" pattern does not add one either.
+                    found.append(Period("year", 0, 0, offset + m.start(), stated=stated))
                 continue
             spans.append((m.start(), m.end()))
             if kind == "h":
@@ -694,7 +704,9 @@ def extract(text: str, *, filed: date, fye: str, fy_offset: int = 0,
             # June 25, 2027") and the first mention only said "fiscal 2027",
             # the stated date is the better one.
             at = stated_at.get(figure)
-            if p.stated is not None and at is not None and not stated_row[at]:
+            if (p.stated is not None and at is not None and not stated_row[at]
+                    and rows[at]["scope"] == "year" and rows[at]["fiscal_year"] == label):
+                seen.discard((rows[at]["metric"], rows[at]["basis"], rows[at]["period_end"]))
                 rows[at] = row
                 stated_row[at] = True
                 seen.add(key)

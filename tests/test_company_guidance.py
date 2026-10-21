@@ -279,3 +279,31 @@ def test_a_result_with_representing_under_an_outlook_heading_is_not_guidance():
     text = ("Business Outlook and Fourth Quarter Highlights. Fourth quarter revenue of $18.5 "
             "million to $19.0 million, representing 83% growth over the prior year quarter.")
     assert parse_release(text) == []
+
+
+def test_half_of_a_stated_year_is_refused():
+    got, refused = extract("For the second half of the fiscal year ending June 25, 2027, Aehr "
+                           "expects revenue between $80 million and $90 million.",
+                           filed=date(2026, 7, 14), fye="0529")
+    assert [r for r in got if r["metric"] == "revenue"] == []
+    assert refused["half_year"] == 1
+
+
+def test_a_quarter_of_a_stated_year_stays_a_quarter():
+    r = one("For the fourth quarter of the fiscal year ending December 31, 2026, the Company "
+            "expects revenue of $400 million to $420 million.", "2026-10-20", fye="1231")
+    assert (r["scope"], r["fiscal_quarter"], r["period_end"]) == ("quarter", 4, "2026-12-31")
+
+
+def test_a_stated_year_does_not_replace_a_quarter_with_the_same_figure():
+    got = rows("For the first quarter of fiscal 2027, the Company expects revenue of $30 million "
+               "to $35 million. For the fiscal year ending June 25, 2027, the Company expects "
+               "revenue of $30 million to $35 million.", "2026-07-14", fye="0625")
+    assert any(r["scope"] == "quarter" and r["fiscal_quarter"] == 1 for r in got), got
+
+
+def test_a_stated_year_replaces_a_non_stated_year_of_the_same_figure():
+    got = rows("Fiscal 2027 revenue is expected to be $130 million to $150 million. For the "
+               "fiscal year ending June 25, 2027, the Company expects revenue of $130 million "
+               "to $150 million.", "2026-07-14", fye="0529")
+    assert [(r["scope"], r["period_end"]) for r in got] == [("year", "2027-06-30")], got
