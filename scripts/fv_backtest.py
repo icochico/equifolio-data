@@ -182,8 +182,18 @@ def load_guidance(ch) -> dict:
 
 
 def _year_ago(series, s, scope, end, known_by):
-    """Filed revenue a year before `end`, as it was known on `known_by`."""
-    pts = series.get((s, "quarterly" if scope == "quarter" else "annual", "revenue"), [])
+    """Filed revenue a year before `end`, as it was known on `known_by`.
+
+    A quarter matches the quarter a year back within 24 days. A fiscal year
+    takes the latest filed year ending 300-430 days before `end`: a guide's
+    stated end and the filed year-end can sit a month apart (Aehr's fiscal
+    2027 guide ends 2027-06-30, its fiscal 2026 closed 2026-05-29). Mirrors
+    `_year_ago` in src/api/routes/data.py."""
+    if scope != "quarter":
+        years = [(pe, v) for pe, v, k in series.get((s, "annual", "revenue"), [])
+                 if k <= known_by and 300 <= (end - pe).days <= 430 and v and v > 0]
+        return max(years)[1] if years else None
+    pts = series.get((s, "quarterly", "revenue"), [])
     target = end - timedelta(days=365)
     near = [(abs((pe - target).days), v) for pe, v, k in pts
             if k <= known_by and abs((pe - target).days) <= 24 and v and v > 0]

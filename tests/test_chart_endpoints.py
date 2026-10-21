@@ -47,3 +47,20 @@ def test_a_share_issue_links_to_its_filing_and_says_what_was_sold():
 def test_events_before_the_window_are_left_out():
     ev = chart_events_from("NVDA", "2026-06-01", EARNINGS, GUIDANCE, [])
     assert all(e["date"] >= "2026-06-01" for e in ev)
+
+
+def test_a_year_guide_is_based_on_the_latest_prior_fiscal_year():
+    from datetime import date
+
+    from src.api.routes.data import _year_ago
+    end = date(2027, 6, 30)   # AEHR: fiscal 2027 guide, stated end rolled to month end
+    one = {"annual": [(date(2026, 5, 29), 50.0e6)]}
+    assert _year_ago(one, "year", end) == 50.0e6
+    # 2026-04-30 is also 300-430 days back, but older: the latest year wins.
+    both = {"annual": [(date(2026, 4, 30), 60.0e6), (date(2026, 5, 29), 50.0e6)]}
+    assert _year_ago(both, "year", end) == 50.0e6
+    # Two years back is no base.
+    assert _year_ago({"annual": [(date(2025, 5, 30), 60.0e6)]}, "year", end) is None
+    # Quarters still match a year back, a few weeks either side.
+    q = {"quarterly": [(date(2026, 6, 27), 12e6)]}
+    assert _year_ago(q, "quarter", date(2027, 6, 30)) == 12e6

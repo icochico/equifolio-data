@@ -110,3 +110,42 @@ def test_blend_does_not_ship_when_a_spread_flips_sign():
     sb, sc = rep["spreads_base"], rep["spreads_cand"]
     assert any(np.sign(sb[k]) != np.sign(sc[k]) for k in sb)
     assert rep["ships"] != "blend"
+
+
+# ---------------------------------------------------------------- the year-ago base
+
+from datetime import date  # noqa: E402
+
+
+def _aehr_guide(filed=date(2026, 7, 15)):
+    return {"metric": "revenue", "scope": "year", "fiscal_year": 2027, "fiscal_quarter": 0,
+            "period_end": date(2027, 6, 30), "unit": "usd", "low": 130e6, "high": 150e6,
+            "prior_low": None, "prior_high": None, "filed": filed}
+
+
+def test_a_stated_year_end_finds_the_prior_fiscal_year_a_month_off():
+    # AEHR: the guide's stated end (June 25) rolls to 2027-06-30; the filed year closed 2026-05-29.
+    series = {("AEHR", "annual", "revenue"): [(date(2026, 5, 29), 50.0e6, date(2026, 7, 10))]}
+    assert FVB._year_ago(series, "AEHR", "year", date(2027, 6, 30), date(2026, 7, 15)) == 50.0e6
+    g = FVB.guidance_at(series, {"AEHR": [_aehr_guide()]}, "AEHR", date(2026, 7, 31))
+    assert g["year_ago"] == 50.0e6
+    assert abs(g["implied_growth"] - 180.0) < 1e-9
+
+
+def test_the_latest_prior_year_wins_over_an_older_one_also_in_range():
+    # 2026-05-29 is 397 days before the guided end; 2026-04-30 (426 days, e.g. a
+    # fiscal-year change) is also in range but older.
+    pts = [(date(2026, 4, 30), 60.0e6, date(2026, 6, 10)),
+           (date(2026, 5, 29), 50.0e6, date(2026, 7, 10))]
+    series = {("AEHR", "annual", "revenue"): pts}
+    assert FVB._year_ago(series, "AEHR", "year", date(2027, 6, 30), date(2026, 7, 15)) == 50.0e6
+    # Two years back (2025-05-30, 761 days) is not a year-ago base.
+    series = {("AEHR", "annual", "revenue"): [(date(2025, 5, 30), 60.0e6, date(2025, 7, 10))]}
+    assert FVB._year_ago(series, "AEHR", "year", date(2027, 6, 30), date(2026, 7, 15)) is None
+
+
+def test_a_year_not_yet_filed_is_not_the_base():
+    pts = [(date(2026, 4, 30), 60.0e6, date(2026, 6, 10)),
+           (date(2026, 5, 29), 50.0e6, date(2026, 7, 20))]
+    series = {("AEHR", "annual", "revenue"): pts}
+    assert FVB._year_ago(series, "AEHR", "year", date(2027, 6, 30), date(2026, 7, 15)) == 60.0e6

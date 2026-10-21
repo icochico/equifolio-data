@@ -761,10 +761,20 @@ _GUIDANCE_SOURCE = ("SEC EDGAR: the earnings release furnished under Form 8-K It
 
 
 def _year_ago(actuals: dict[str, list[tuple[date, float]]], scope: str, end: date) -> float | None:
-    """Filed revenue for the period one year before `end`. Guided periods are
-    dated to the month end and 52/53-week years close up to a week either side
-    of it, so the match allows a little over three weeks."""
-    series = actuals.get("quarterly" if scope == "quarter" else "annual", [])
+    """Filed revenue for the period one year before `end`.
+
+    A quarter matches the quarter a year back, a little over three weeks
+    either side: guided periods are dated to the month end and 52/53-week
+    years close up to a week either side of it. A fiscal year takes the
+    latest filed year ending 300-430 days before `end`, because a guide's
+    stated end and the filed year-end can sit a month apart: Aehr's fiscal
+    2027 guide ends 2027-06-30 (June 25, rolled), its fiscal 2026 closed
+    2026-05-29."""
+    if scope != "quarter":
+        years = [(pe, v) for pe, v in actuals.get("annual", [])
+                 if 300 <= (end - pe).days <= 430]
+        return max(years)[1] if years else None
+    series = actuals.get("quarterly", [])
     target = date(end.year - 1, end.month, min(end.day, 28))
     best = min(series, key=lambda pv: abs((pv[0] - target).days), default=None)
     return best[1] if best and abs((best[0] - target).days) <= 24 else None
