@@ -95,3 +95,15 @@ def test_a_first_word_inside_the_filers_own_brand_is_not_a_rival():
     text = ("We compete under the NetScout Arbor brand with vendors including Radware, "
             "Akamai and F5.")
     assert mentions(text, index) == {15: 1, 16: 1}
+
+
+def test_a_brand_names_its_owner_and_a_giant_keeps_a_shared_first_word():
+    listed = [(20, "Alphabet Inc.", 4.2e12), (21, "Meta Platforms, Inc.", 1.8e12),
+              (22, "Meta Critical Minerals Inc.", 5e7), (23, "Illinois Tool Works Inc", 7e10)]
+    index = aliases(listed, common=set(),
+                    registrants=["Meta Platforms, Inc.", "Meta Critical Minerals Inc.",
+                                 "Illinois Tool Works Inc", "First Illinois Corp"])
+    text = "Key competitors include OpenAI, Anthropic, Google, Meta, and Microsoft."
+    assert mentions(text, index) == {20: 1, 21: 1}
+    # A place stays out however large the company that starts with it.
+    assert ("illinois",) not in index

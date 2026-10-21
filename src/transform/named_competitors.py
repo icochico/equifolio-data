@@ -69,8 +69,26 @@ midwest netherlands nevada north northern norway ohio pacific pakistan peru phil
 poland portugal puerto qatar russia saudi scotland singapore south southeast southern
 southwest spain sweden swiss switzerland taiwan texas thailand turkey uk ukraine united
 vietnam virginia washington west western world
+alabama alaska arizona arkansas colorado connecticut delaware hawaii idaho illinois indiana iowa
+kansas kentucky louisiana maine maryland massachusetts michigan minnesota mississippi missouri
+montana nebraska hampshire mexico york carolina dakota oklahoma oregon pennsylvania rhode tennessee
+utah vermont wisconsin wyoming
 bitcoin ethereum solana avalanche cardano polygon tron ripple
 """.split())
+#: Brands filings name in place of the registrant: "OpenAI, Anthropic, Google,
+#: Meta, Microsoft" (SpaceX). The word -> the registered name it stands for.
+BRANDS = {"google": "alphabet", "youtube": "alphabet", "waymo": "alphabet",
+          "facebook": "meta platforms", "instagram": "meta platforms",
+          "whatsapp": "meta platforms"}
+#: A first word other registrants also use is still this company's when it is
+#: this large: "Meta" is Meta Platforms ($1.8tn), not Meta Critical Minerals.
+#: Only giants: at $50bn "Sumitomo" and "Mitsubishi" went to the banks (SMFG,
+#: MUFG) when filings meant Sumitomo Electric and Mitsubishi Electric, and
+#: Emerson Radio's own "Emerson brand" to Emerson Electric. Places stay out
+#: whatever the size (Illinois Tool Works).
+DOMINANT_CAP = 500e9
+#: ...and this many times larger than any other listed company sharing it.
+DOMINANCE = 100
 MIN_FIRST_WORD = 4
 #: A word written in lower case in more than this share of filings is an
 #: ordinary word, and as a capitalised first word starts sentences.
@@ -104,7 +122,7 @@ class Aliases(dict):
         self.partial: set[tuple[str, ...]] = set()
 
 
-def aliases(companies: Iterable[tuple[int, str]], common: set[str],
+def aliases(companies: Iterable[tuple], common: set[str],
             registrants: Iterable[str] = ()) -> Aliases:
     """{name words: cik} for the listed companies [(cik, name)]. A spelling
     two issuers share belongs to neither. Pure.
@@ -112,28 +130,39 @@ def aliases(companies: Iterable[tuple[int, str]], common: set[str],
     `registrants` are every filer's name, listed or not: a first word that is
     any word of two of them is a place or a description — "Canada" (Canada
     Goose), "East" (East West Bancorp), "Illinois" (Illinois Tool Works) —
-    and is no name on its own."""
+    and is no name on its own, unless the company is DOMINANT_CAP or larger
+    (`companies` may carry a third field, the market value)."""
     in_names: Counter = Counter()
     for name in registrants:
         in_names.update(set(core(name)))
     full: dict[tuple[str, ...], set[int]] = defaultdict(set)
     first: dict[str, set[int]] = defaultdict(set)
-    for cik, name in companies:
+    cap: dict[int, float] = {}
+    for cik, name, *rest in companies:
         words = core(name)
         if not words:
             continue
         full[tuple(words)].add(cik)
         first[words[0]].add(cik)
+        cap[cik] = float(rest[0] or 0) if rest else 0.0
     out = Aliases()
     for words, ciks in full.items():
         # A one-word name is its own first word, and must be as distinctive.
         if len(ciks) == 1 and (len(words) > 1 or _distinctive(words[0], first, common)):
             out[words] = next(iter(ciks))
     for word, ciks in first.items():
-        if len(ciks) == 1 and _distinctive(word, first, common) and (word,) not in out \
-                and in_names[word] < 2:
-            out[(word,)] = next(iter(ciks))
+        cik = max(ciks, key=lambda c: cap.get(c, 0))
+        big = cap.get(cik, 0)
+        dominant = big >= DOMINANT_CAP and all(
+            c == cik or cap.get(c, 0) * DOMINANCE <= big for c in ciks)
+        if (len(ciks) == 1 or dominant) and _distinctive(word, {word: {cik}}, common) \
+                and (word,) not in out and (in_names[word] < 2 or dominant):
+            out[(word,)] = cik
             out.partial.add((word,))
+    for brand, owner in BRANDS.items():
+        ciks = full.get(tuple(owner.split()))
+        if ciks and len(ciks) == 1 and (brand,) not in out:
+            out[(brand,)] = next(iter(ciks))
     return out
 
 
@@ -264,11 +293,15 @@ def build(ch, as_of: str, data_dir: str | None = None) -> int:  # pragma: no cov
         cik, accession, filed = int(parts[0]), parts[1], parts[2]
         if cik not in filings or filed > filings[cik][1]:
             filings[cik] = (accession, filed, body)
+    # Not blank checks: a SPAC is no business's competitor, and its name is
+    # borrowed — "Starlink AI Acquisition Corp" took every mention of SpaceX's
+    # Starlink.
     companies = ch.query(
-        "SELECT p.cik, any(p.name) FROM company_profiles AS p FINAL "
-        "INNER JOIN (SELECT symbol FROM metric_values WHERE metric = 'market_cap' "
-        "            GROUP BY symbol HAVING argMax(value, dt) > 0) AS c ON c.symbol = p.symbol "
-        "WHERE p.cik > 0 GROUP BY p.cik").result_rows
+        "SELECT p.cik, any(p.name), max(c.mcap) FROM company_profiles AS p FINAL "
+        "INNER JOIN (SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
+        "            WHERE metric = 'market_cap' GROUP BY symbol HAVING mcap > 0) AS c "
+        "  ON c.symbol = p.symbol "
+        "WHERE p.cik > 0 AND p.sic != '6770' GROUP BY p.cik").result_rows
     common = common_words(t for _, _, t in filings.values())
     registrants = [n for (n,) in ch.query(
         "SELECT DISTINCT name FROM company_profiles FINAL").result_rows]
