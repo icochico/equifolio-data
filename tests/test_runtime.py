@@ -265,3 +265,17 @@ def test_load_all_looks_back_beyond_today():
     assert "LOAD_LOOKBACK_DAYS" in src, "a single date cannot self-heal a missed run"
     assert "timedelta" in src
     assert runtime.LOAD_LOOKBACK_DAYS >= 2
+
+
+def test_eod_universe_always_prices_the_market_series(monkeypatch):
+    """The market Fear & Greed reads ^GSPC, ^VIX, SPY and IEF. None of them is
+    a registrant in the symbols master, so they must be added explicitly — and
+    still be added when the fund list cannot be read."""
+    monkeypatch.setattr("src.db.pg.all_symbols", lambda conn: [{"ticker": "AAPL"}])
+
+    class _NoCH:
+        def query(self, *_a, **_k):
+            raise RuntimeError("down")
+
+    out = runtime.eod_universe(object(), ch_client=_NoCH())
+    assert set(runtime.MARKET_SERIES) <= set(out) and "AAPL" in out

@@ -271,6 +271,12 @@ def _ingest_eod(pg_conn, as_of: str) -> int:
 
 _TICKER = __import__("re").compile(r"[A-Z0-9.-]{1,10}")
 
+#: The index series the market Fear & Greed reads (transform/market_fear_greed.py):
+#: the S&P 500 and the VIX under Yahoo's own names, and the stock and Treasury
+#: ETFs behind its safe-haven signal. None is a registrant, so none is in the
+#: symbols master.
+MARKET_SERIES = ("^GSPC", "^VIX", "SPY", "IEF")
+
 
 def eod_universe(pg_conn, ch_client=None) -> list[str]:
     """Tickers the daily EOD ingest prices: the symbols master plus exchange-traded funds.
@@ -294,7 +300,7 @@ def eod_universe(pg_conn, ch_client=None) -> list[str]:
         tickers |= {r[0] for r in rows if r[0] and _TICKER.fullmatch(r[0])}
     except Exception as exc:  # noqa: BLE001 - the master alone still prices stocks
         print(f"[eod] fund tickers unavailable, pricing the master only: {exc}", flush=True)
-    return sorted(tickers)
+    return sorted(tickers | set(MARKET_SERIES))
 
 
 def _ingest_options_sentiment(as_of: str) -> int:

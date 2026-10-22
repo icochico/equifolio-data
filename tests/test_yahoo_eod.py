@@ -104,3 +104,9 @@ def test_a_bar_taken_before_the_close_is_never_stored_whenever_it_is_parsed():
     assert [r["dt"] for r in morning] == ["2026-10-06"]
     evening = parse_yahoo_json(doc(16), "CRDO", now=later)
     assert [r["dt"] for r in evening] == ["2026-10-06", "2026-10-07"]
+
+
+def test_an_index_symbol_keeps_its_caret():
+    """^GSPC and ^VIX are stored under Yahoo's own names, caret included, so
+    the market Fear & Greed can read them back by the symbol it asked for."""
+    assert {r["symbol"] for r in parse(json.dumps(DOC), "^VIX")} == {"^VIX"}
