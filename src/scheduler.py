@@ -105,6 +105,10 @@ JOBS: dict[str, Schedule] = {
     # The Overview ratings read the night's metrics and the last close, so
     # after both the metric compute and the price family.
     "compute:ratings": Schedule(hour=8, minute=30),
+    # The market Fear & Greed reads the previous evening's bars and options,
+    # which load:all brings in at 07:00 (after the 05:00 settle run has
+    # completed them). Tuesday to Saturday: the mornings after a session.
+    "compute:market-fear-greed": Schedule(hour=8, minute=15, weekdays=frozenset({1, 2, 3, 4, 5})),
     # The SEC publishes each half-month of fails-to-deliver a couple of weeks
     # later, so a weekly pull is as fresh as the source gets. Ahead of the CUSIP
     # bootstrap, which consumes it.

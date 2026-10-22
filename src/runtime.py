@@ -835,6 +835,20 @@ def _compute_market_snapshot(ch_client) -> int:
     return build(ch_client, date.today())
 
 
+def _compute_market_fear_greed(ch_client) -> int:
+    """The market Fear & Greed for the last two weeks of sessions, rewritten
+    (transform/market_fear_greed.py). Writing nothing is an error: it means no
+    reading for the day."""
+    from datetime import date
+
+    from src.transform import market_fear_greed
+
+    n = market_fear_greed.build(ch_client, date.today())
+    if not n:
+        raise RuntimeError("market fear & greed wrote no rows: are ^GSPC bars loaded?")
+    return n
+
+
 def _repair_13f_units(ch_client) -> int:
     """Correct 13F rows filed with value and shares transposed or value in
     thousands, over the last four quarters (transform/thirteenf_units.py)."""
@@ -1140,6 +1154,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["compute:price-analytics"] = lambda: _compute_price_analytics(ch_client)
         runners["compute:ratings"] = lambda: _compute_ratings(ch_client)
         runners["compute:market-snapshot"] = lambda: _compute_market_snapshot(ch_client)
+        runners["compute:market-fear-greed"] = lambda: _compute_market_fear_greed(ch_client)
         runners["bootstrap:cusip"] = lambda: _bootstrap_cusip(pg_conn, ch_client)
         runners["backfill:ownership-symbols"] = lambda: _remap_ownership_symbols(
             pg_conn, ch_client)
