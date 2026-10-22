@@ -764,6 +764,25 @@ class FearGreedResponse(BaseModel):
     redistributable: bool = False
 
 
+class MarketFearGreedResponse(BaseModel):
+    #: The session the reading is for: today when live levels were applied.
+    dt: str | None
+    #: None when nothing could be scored, distinct from a neutral 50.
+    score: float | None
+    label: str
+    #: Share of the six signals that reported, 0-100.
+    confidence: float
+    components: list[FearGreedComponent]
+    missing: list[str]
+    #: Stored daily readings, oldest first; never includes a live reading.
+    history: list[FearGreedPoint]
+    #: True when live index levels stood in for today's close.
+    live: bool = False
+    #: Limits of the reading a user should know about.
+    notes: list[str]
+    redistributable: bool = False
+
+
 class SentimentResponse(BaseModel):
     symbol: str
     points: list[SentimentPoint]
