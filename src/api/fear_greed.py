@@ -116,14 +116,15 @@ def percentile_of(value: float, history: list[float]) -> float:
     return 100.0 * below / len(history)
 
 
-def score_component(comp: Component, value: float, history: list[float]) -> ComponentScore | None:
+def score_component(comp: Component, value: float, history: list[float],
+                    min_history: int = MIN_HISTORY) -> ComponentScore | None:
     """One component's 0-100 score, or None when there is too little history.
 
     Dropping a thin component is deliberate. Scoring a percentile against three
     observations produces a number that looks exactly like a real one, and a
     gauge cannot show the difference.
     """
-    if value is None or len(history) < MIN_HISTORY:
+    if value is None or len(history) < min_history:
         return None
     pct = percentile_of(value, history)
     return ComponentScore(
