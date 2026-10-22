@@ -201,3 +201,17 @@ def test_default_resolves_via_gemini_completion(monkeypatch):
     monkeypatch.setattr(writer.analyst_llm, "gemini_completion", lambda m: seen.append(m))
     assert write("t", "NVDA", "i", F, max_sentences=2, max_chars=220, complete=writer.DEFAULT) is None
     assert seen == ["gemini-3.5-flash"]
+
+
+@pytest.mark.parametrize("text", [
+    "NVDA fell 6.2% because of export rules.",
+    "Sent NVDA lower.",
+])
+def test_causal_needs_a_hard_fact(text):
+    assert _has(_v([Sentence(text, ["m1"])]), "causal_support")
+
+
+def test_market_only_non_causal_passes():
+    m = Fact("m2", "NVDA -6.2%; peers -5.0%", figures={"ret": -6.2, "peer": -5.0}, kind="market")
+    s = [Sentence("NVDA fell 6.2% as chip peers fell 5.0%.", ["m2"])]
+    assert validate(s, [m], max_sentences=2, max_chars=220) == []

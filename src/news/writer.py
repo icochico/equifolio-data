@@ -123,6 +123,9 @@ def validate(sentences: list[Sentence], facts: list[Fact], *,
         if "earnings_context" in kinds and causal:
             reasons.append(f"no_cause_earnings: causal wording on earnings context: {s.text[:40]!r}")
 
+        if causal and not kinds & set(_HARD_KINDS):
+            reasons.append(f"causal_support: causal wording needs a filing/earnings/macro/geo fact: {s.text[:40]!r}")
+
         if kinds & set(_SOFT_KINDS) and not kinds & set(_HARD_KINDS):
             low = _squash(s.text).lower()
             if causal:
