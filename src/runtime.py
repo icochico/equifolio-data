@@ -837,8 +837,8 @@ def _compute_market_snapshot(ch_client) -> int:
 
 def _compute_market_fear_greed(ch_client) -> int:
     """The market Fear & Greed for the last two weeks of sessions, rewritten
-    (transform/market_fear_greed.py). Writing nothing is an error: it means no
-    reading for the day."""
+    (transform/market_fear_greed.py). Writing nothing, or nothing for the
+    newest session in `eod_bars`, is an error: no reading for the day."""
     from datetime import date
 
     from src.transform import market_fear_greed
@@ -846,6 +846,12 @@ def _compute_market_fear_greed(ch_client) -> int:
     n = market_fear_greed.build(ch_client, date.today())
     if not n:
         raise RuntimeError("market fear & greed wrote no rows: are ^GSPC bars loaded?")
+    # Rewriting two weeks can succeed while the newest session is missing.
+    session = market_fear_greed.latest_session(ch_client)
+    stored = market_fear_greed.latest_stored(ch_client)
+    if session and (stored is None or stored < session):
+        raise RuntimeError(f"market fear & greed has no reading for the latest session {session} "
+                           f"(newest stored: {stored})")
     return n
 
 

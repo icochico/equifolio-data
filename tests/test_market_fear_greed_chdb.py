@@ -49,7 +49,8 @@ class _Client:
         self.sess.query(f"INSERT INTO {table} ({', '.join(column_names)}) VALUES {vals}")
 
 
-def _make(name: str, *, stocks: int = 450, thin_last_day: int = 0, no_ief_today: bool = False):
+def _make(name: str, *, stocks: int = 450, thin_last_day: int = 0, no_ief_today: bool = False,
+          no_gspc_today: bool = False):
     from chdb import session
     s = session.Session()
     s.query(f"DROP DATABASE IF EXISTS {name}")
@@ -76,6 +77,8 @@ def _make(name: str, *, stocks: int = 450, thin_last_day: int = 0, no_ief_today:
     if thin_last_day:
         s.query(f"ALTER TABLE eod_bars DELETE WHERE dt = '{AS_OF}' AND startsWith(symbol, 'S') "
                 f"AND toUInt32OrNull(substring(symbol, 2)) < {thin_last_day}")
+    if no_gspc_today:
+        s.query(f"ALTER TABLE eod_bars DELETE WHERE dt = '{AS_OF}' AND symbol = '^GSPC'")
     if no_ief_today:
         s.query(f"ALTER TABLE eod_bars DELETE WHERE dt = '{AS_OF}' AND symbol = 'IEF'")
     s.query("INSERT INTO options_sentiment (symbol, dt, spot, put_volume, call_volume, "
@@ -137,3 +140,32 @@ def test_read_bars_returns_adjusted_closes_oldest_first(db):
     bars = M.read_bars(db, today=AS_OF + timedelta(days=1))
     assert len(bars["^GSPC"]) == 125 and bars["^GSPC"][-1] > bars["^GSPC"][0]
     assert bars["IEF"][-1] == 100.0
+
+
+def test_a_missing_sp500_print_drops_momentum_not_the_session():
+    """Yahoo publishing ^GSPC late must not cost the day its other five signals."""
+    row = _last(_make("mfg_nogspc", no_gspc_today=True))
+    assert str(row["dt"]) == AS_OF.isoformat()
+    assert row["momentum_125d"] is None and row["breadth_200d"] == 1.0
+
+
+def test_a_span_longer_than_one_chunk_reads_the_same_rows(db, monkeypatch):
+    whole = M.load_signals(db, SESSIONS[0], AS_OF)
+    monkeypatch.setattr(M, "_CHUNK_DAYS", 37)
+    assert M.load_signals(db, SESSIONS[0], AS_OF) == whole
+
+
+def test_the_nightly_run_scores_against_stored_history_and_agrees_with_a_rebuild(monkeypatch):
+    client = _make("mfg_nightly")
+    M.build(client, AS_OF, start=SESSIONS[0])                         # the backfill
+    full = {r["dt"]: r["score"] for r in M.read_rows(client, 30, AS_OF)}
+    spans = []
+    real = M.load_signals
+    monkeypatch.setattr(M, "load_signals", lambda ch, a, b: spans.append((a, b)) or real(ch, a, b))
+    M.build(client, AS_OF)                                            # the nightly
+    assert spans and min(a for a, _ in spans) >= AS_OF - timedelta(days=14)
+    assert {r["dt"]: r["score"] for r in M.read_rows(client, 30, AS_OF)} == full
+
+
+def test_latest_session_reports_the_freshest_bar(db):
+    assert M.latest_session(db) == AS_OF

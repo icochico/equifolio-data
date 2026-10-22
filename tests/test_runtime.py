@@ -286,6 +286,19 @@ def test_market_fear_greed_is_wired_with_clickhouse():
     assert "compute:market-fear-greed" in JOBS
 
 
+def test_a_market_fear_greed_run_that_misses_the_latest_session_fails(monkeypatch):
+    """Rewriting the last two weeks without the newest session is a stale
+    reading, and must not pass as a success."""
+    import pytest
+    from datetime import date
+
+    monkeypatch.setattr("src.transform.market_fear_greed.build", lambda *_a, **_k: 9)
+    monkeypatch.setattr("src.transform.market_fear_greed.latest_session", lambda _c: date(2026, 10, 21))
+    monkeypatch.setattr("src.transform.market_fear_greed.latest_stored", lambda _c: date(2026, 10, 20))
+    with pytest.raises(RuntimeError, match="2026-10-21"):
+        runtime._compute_market_fear_greed(object())
+
+
 def test_a_market_fear_greed_run_that_writes_nothing_fails(monkeypatch):
     """An empty run means no reading for the day; the health check must see it."""
     import pytest

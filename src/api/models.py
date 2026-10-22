@@ -737,6 +737,8 @@ class FearGreedComponent(BaseModel):
     score: float
     #: Past observations the percentile was taken against.
     observations: int
+    #: What the signal measures, in a sentence (market index only).
+    explanation: str | None = None
 
 
 class FearGreedPoint(BaseModel):
@@ -781,6 +783,7 @@ class MarketFearGreedResponse(BaseModel):
     #: Limits of the reading a user should know about.
     notes: list[str]
     redistributable: bool = False
+    use_restriction: str | None = None
 
 
 class SentimentResponse(BaseModel):

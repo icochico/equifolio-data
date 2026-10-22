@@ -49,6 +49,20 @@ SIGNALS: tuple[fg.Component, ...] = (
     fg.Component("safe_haven_20d", "Stocks minus bonds, 20 days", True, "market"),
 )
 
+#: One line per signal for the endpoint and the dashboard's glossary.
+EXPLANATIONS = {
+    "momentum_125d": "How far the S&P 500 is above or below its average of the last 125 sessions.",
+    "strength_52w": "Share of the 500 most-traded stocks within 5% of a 52-week high, "
+                    "minus the share within 5% of a 52-week low.",
+    "breadth_200d": "Share of the 500 most-traded stocks above their 200-day average.",
+    "vix_vs_50d": "The VIX against its 50-day average: a rising VIX is the market paying "
+                  "for protection, so higher reads as fear.",
+    "put_call_oi": "Open put contracts per open call across the 500 most-traded stocks; "
+                   "higher reads as fear.",
+    "safe_haven_20d": "SPY's return over 20 sessions minus that of IEF (7-10-year "
+                      "Treasuries): stocks beating bonds reads as greed.",
+}
+
 #: The signals the API can move during the session from live index quotes; the
 #: other three are measured over the whole universe and stay at the last close.
 LIVE_KEYS = ("momentum_125d", "vix_vs_50d", "safe_haven_20d")
@@ -121,7 +135,9 @@ def apply_live(rows: list[dict], live: dict, today: str) -> list[dict]:
 
     If the last stored session is today, its live signals are replaced; if not,
     a row for today is appended carrying the last close's universe signals. A
-    live signal that could not be computed keeps the stored value.
+    live signal that could not be computed keeps the stored value, so a partial
+    quote set (only the VIX) carries yesterday's other two onto today. Callers
+    apply it only when at least one live signal was computed.
     """
     if not rows:
         return []
@@ -154,8 +170,9 @@ SIGNAL_COLUMNS = ("dt",) + tuple(c.key for c in SIGNALS) + ("universe_n",)
 
 
 def signals_sql(start: str, end: str) -> str:
-    """One row per ^GSPC session in [start, end]: dt, the six raw signals,
-    universe_n. A signal whose inputs are missing that session is NULL."""
+    """One row per session in [start, end] (a day ^GSPC printed or at least
+    UNIVERSE_MIN stocks traded): dt, the six raw signals, universe_n. A signal
+    whose inputs are missing that session is NULL."""
     lo = f"toDate('{start}') - {_LOOKBACK_DAYS}"
     span = f"dt BETWEEN toDate('{start}') AND toDate('{end}')"
     return f"""
@@ -192,36 +209,42 @@ uni AS (
     ORDER BY dt, dv20 DESC LIMIT {UNIVERSE_N} BY dt
 ),
 u AS (
-    SELECT dt, count() AS n,
-           (countIf(adj_close >= 0.95 * hi252) - countIf(adj_close <= 1.05 * lo252)) / n AS strength,
-           countIf(adj_close > sma200) / n AS breadth
-    FROM uni GROUP BY dt
-),
-opt AS (
-    SELECT o.dt AS dt, sum(o.put_open_interest) / nullIf(sum(o.call_open_interest), 0) AS pc
-    FROM (SELECT * FROM options_sentiment FINAL WHERE {span}) AS o
-    INNER JOIN uni ON uni.symbol = o.symbol AND uni.dt = o.dt
-    GROUP BY o.dt
+    -- One aggregation over the universe, options joined onto it, so the
+    -- window pass behind `uni` runs once rather than once per reader.
+    SELECT uni.dt AS dt, count() AS n,
+           (countIf(uni.adj_close >= 0.95 * uni.hi252)
+            - countIf(uni.adj_close <= 1.05 * uni.lo252)) / n AS strength,
+           countIf(uni.adj_close > uni.sma200) / n AS breadth,
+           if(count(o.call_open_interest) > 0,
+              sum(o.put_open_interest) / nullIf(sum(o.call_open_interest), 0), NULL) AS pc
+    FROM uni
+    LEFT JOIN (SELECT symbol, dt, put_open_interest, call_open_interest
+               FROM options_sentiment FINAL WHERE {span}) AS o
+           ON o.symbol = uni.symbol AND o.dt = uni.dt
+    GROUP BY uni.dt
 ),
 g AS (SELECT dt, if(n125 = 125, close / avg125 - 1, NULL) AS momentum
       FROM idx WHERE symbol = '^GSPC' AND {span}),
 v AS (SELECT dt, if(n50 = 50, close / avg50 - 1, NULL) AS vix FROM idx WHERE symbol = '^VIX'),
 s AS (SELECT dt, if(n21 = 21, adj_close / adj20 - 1, NULL) AS r FROM idx WHERE symbol = 'SPY'),
-b AS (SELECT dt, if(n21 = 21, adj_close / adj20 - 1, NULL) AS r FROM idx WHERE symbol = 'IEF')
-SELECT g.dt AS dt,
+b AS (SELECT dt, if(n21 = 21, adj_close / adj20 - 1, NULL) AS r FROM idx WHERE symbol = 'IEF'),
+-- A session is a day the S&P printed or the universe traded, so a late ^GSPC
+-- bar costs the day its momentum, not its other five signals.
+d AS (SELECT dt FROM g UNION DISTINCT SELECT dt FROM u WHERE n >= {UNIVERSE_MIN})
+SELECT d.dt AS dt,
        g.momentum AS momentum_125d,
        if(ifNull(u.n, 0) >= {UNIVERSE_MIN}, u.strength, NULL) AS strength_52w,
        if(ifNull(u.n, 0) >= {UNIVERSE_MIN}, u.breadth, NULL) AS breadth_200d,
        v.vix AS vix_vs_50d,
-       opt.pc AS put_call_oi,
+       u.pc AS put_call_oi,
        s.r - b.r AS safe_haven_20d,
        toUInt32(ifNull(u.n, 0)) AS universe_n
-FROM g
-LEFT JOIN v ON v.dt = g.dt
-LEFT JOIN s ON s.dt = g.dt
-LEFT JOIN b ON b.dt = g.dt
-LEFT JOIN u ON u.dt = g.dt
-LEFT JOIN opt ON opt.dt = g.dt
+FROM d
+LEFT JOIN g ON g.dt = d.dt
+LEFT JOIN v ON v.dt = d.dt
+LEFT JOIN s ON s.dt = d.dt
+LEFT JOIN b ON b.dt = d.dt
+LEFT JOIN u ON u.dt = d.dt
 ORDER BY dt
 SETTINGS join_use_nulls = 1
 """
@@ -254,12 +277,27 @@ STORED_COLUMNS = (("dt", "score", "label", "confidence")
 
 
 def build(ch, as_of, start=None) -> int:  # noqa: ANN001 - clickhouse-connect client
-    """Score every session from `start` (default: two weeks back, which heals a
-    short gap) to `as_of` and write them. Returns rows written."""
+    """Score every session from `start` to `as_of` and write them. Returns rows
+    written; a session with no signal at all is stored as `Unavailable`.
+
+    With an explicit `start` (a backfill) the history behind it is recomputed
+    from bars. The nightly run (no `start`) rewrites the last two weeks, which
+    heals a short gap, and scores them against the raw signals already stored,
+    so it measures two weeks of bars instead of three years, and scores
+    against the same history the endpoint reads. With nothing stored yet it
+    falls back to recomputing.
+    """
     from datetime import date, timedelta
 
-    start = start or as_of - timedelta(days=14)
-    rows = load_signals(ch, start - timedelta(days=_HISTORY_DAYS), as_of)
+    stored = []
+    if start is None:
+        start = as_of - timedelta(days=14)
+        stored = read_rows(ch, _HISTORY_DAYS, start - timedelta(days=1))
+    if stored:
+        rows = [{k: r[k] for k in SIGNAL_COLUMNS if k in r} for r in stored]
+        rows += load_signals(ch, start, as_of)
+    else:
+        rows = load_signals(ch, start - timedelta(days=_HISTORY_DAYS), as_of)
     universe = {r["dt"]: r["universe_n"] for r in rows}
     scored = score_rows(rows, start.isoformat())
     if not scored:
@@ -281,6 +319,27 @@ def read_rows(ch, days: int, today) -> list[dict]:
     for r in rows:
         r["dt"] = str(r["dt"])
     return rows
+
+
+def latest_session(ch):
+    """The newest session in `eod_bars` for the index ETFs: what a fresh
+    reading must reach."""
+    return _date(ch.query("SELECT max(dt) FROM eod_bars WHERE symbol IN ('^GSPC', 'SPY')").result_rows)
+
+
+def latest_stored(ch):
+    """The newest session with a stored reading, or None."""
+    return _date(ch.query("SELECT max(dt) FROM market_fear_greed WHERE score IS NOT NULL").result_rows)
+
+
+def _date(result_rows):
+    """A one-cell max(dt) as a date; None when the table is empty (ClickHouse
+    returns 1970-01-01 for the max of nothing)."""
+    from datetime import date
+
+    v = result_rows[0][0] if result_rows else None
+    d = date.fromisoformat(str(v)) if v else None
+    return d if d and d.year > 1970 else None
 
 
 def read_bars(ch, today) -> dict[str, list[float]]:

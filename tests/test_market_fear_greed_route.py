@@ -86,6 +86,14 @@ def test_a_zero_live_level_falls_back_to_the_stored_signal(stored):
     b = _get("gspc=0").json()
     momentum = next(c for c in b["components"] if c["key"] == "momentum_125d")
     assert momentum["raw"] == pytest.approx(stored[-1]["momentum_125d"], abs=1e-4)
+    # Nothing live could be computed, so there is no live session to show.
+    assert b["live"] is False and b["dt"] == stored[-1]["dt"]
+
+
+def test_each_signal_is_explained_and_the_use_restriction_is_carried(stored):
+    b = _get().json()
+    assert "use_restriction" in b
+    assert all(c["explanation"] for c in b["components"])
 
 
 def test_live_quotes_on_a_weekend_do_not_invent_a_session(stored, monkeypatch):

@@ -1115,16 +1115,21 @@ def market_fear_greed(days: int = Query(400, ge=1, le=4000),
     today = _market_today()
     quotes = {k: v for k, v in (("^GSPC", gspc), ("^VIX", vix), ("SPY", spy), ("IEF", ief))
               if v is not None}
-    live = bool(quotes) and today.weekday() < 5
+    wants_live = bool(quotes) and today.weekday() < 5
 
     def produce():
         rows = M.read_rows(client, max(days, 1200), today)
         floor = str(today - timedelta(days=days))
         history = [{"dt": r["dt"], "score": r["score"], "label": r["label"]}
                    for r in rows if r["dt"] > floor and r.get("score") is not None]
-        if live and rows:
-            rows = M.apply_live(rows, M.live_signals(M.read_bars(client, today), quotes),
-                                today=str(today))
+        live = False
+        if wants_live and rows:
+            signals = M.live_signals(M.read_bars(client, today), quotes)
+            # Only levels that produced a signal make a live reading; a request
+            # whose every level was unusable is the stored reading, undated today.
+            live = any(v is not None for v in signals.values())
+            if live:
+                rows = M.apply_live(rows, signals, today=str(today))
         latest = M.score_rows(rows, start=rows[-1]["dt"])[-1] if rows else None
         notes = [_MARKET_FG_SURVIVORSHIP]
         if latest is None or latest["put_call_oi_score"] is None:
@@ -1132,18 +1137,21 @@ def market_fear_greed(days: int = Query(400, ge=1, le=4000),
         if latest is None:
             return {"dt": None, "score": None, "label": "Unavailable", "confidence": 0.0,
                     "components": [], "missing": ["no readings stored"], "history": [],
-                    "live": False, "notes": notes, "redistributable": False}
+                    "live": False, "notes": notes, "redistributable": False,
+                    "use_restriction": licensing.use_restriction("market_fear_greed")}
         components = [{"key": c.key, "label": c.label, "family": c.family,
                        "raw": round(latest[c.key], 6), "score": latest[f"{c.key}_score"],
-                       "observations": latest["observations"][c.key]}
+                       "observations": latest["observations"][c.key],
+                       "explanation": M.EXPLANATIONS[c.key]}
                       for c in M.SIGNALS if latest[f"{c.key}_score"] is not None]
         return {"dt": latest["dt"], "score": latest["score"], "label": latest["label"],
                 "confidence": latest["confidence"], "components": components,
                 "missing": latest["missing"], "history": history, "live": live,
-                "notes": notes, "redistributable": False}
+                "notes": notes, "redistributable": False,
+                "use_restriction": licensing.use_restriction("market_fear_greed")}
 
     # A live reading changes with every quote; a stored one only once a day.
-    return produce() if live else _cached(["market-fear-greed", days, today], produce)
+    return produce() if wants_live else _cached(["market-fear-greed", days, today], produce)
 
 
 @router.get("/sentiment/{symbol}", response_model=models.SentimentResponse)

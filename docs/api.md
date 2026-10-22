@@ -435,12 +435,17 @@ below 76, Extreme Greed. `confidence` is the share of the six that reported, and
 ```json
 { "dt": "2026-10-21", "score": 63.4, "label": "Greed", "confidence": 83.3, "live": false,
   "components": [ { "key": "momentum_125d", "label": "S&P 500 vs 125-day average",
-                    "family": "market", "raw": 0.041, "score": 78.2, "observations": 756 } ],
+                    "family": "market", "raw": 0.041, "score": 78.2, "observations": 756,
+                    "explanation": "How far the S&P 500 is above or below its average of the last 125 sessions." } ],
   "missing": ["Put/call open interest (only 22 sessions of history)"],
   "history": [ { "dt": "2026-10-21", "score": 63.4, "label": "Greed" } ],
   "notes": ["Breadth and strength before 2024 use today's listed stocks, so they overstate survivors."],
-  "redistributable": false }
+  "redistributable": false, "use_restriction": null }
 ```
+
+A request whose live levels are all unusable (zero, negative, missing) returns the
+stored reading with `live: false`. Live levels are not checked against the NYSE
+holiday calendar: send them only while the market is open.
 
 **Internal plans only** — a **403** otherwise. The inputs are vendor EOD bars and
 Cboe delayed quotes, neither of which may be redistributed.
