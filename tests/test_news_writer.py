@@ -3,6 +3,11 @@ from __future__ import annotations
 
 import json
 
+import logging
+
+import pytest
+
+from src.news import writer
 from src.news.writer import Fact, Sentence, validate, write
 
 F = [Fact("e1", "8-K filed Oct 21: export licence requirement for H20 chips", kind="filing"),
@@ -52,8 +57,13 @@ def test_causal_word_on_earnings_context_rejected():
     assert _has(_v(s), "no_cause_earnings")
 
 
-def test_coverage_only_must_hedge():
-    s = [Sentence("NVDA fell because of export rules.", ["c1"])]
+def test_coverage_only_causal_but_hedged_rejected():
+    s = [Sentence("Reportedly, NVDA fell because of export rules.", ["c1"])]
+    assert _has(_v(s), "hedge_coverage")
+
+
+def test_coverage_only_uncausal_unhedged_rejected():
+    s = [Sentence("Export rules drew wide attention.", ["c1"])]
     assert _has(_v(s), "hedge_coverage")
 
 
@@ -80,8 +90,6 @@ def test_empty_list_rejected_by_validate():
 
 
 def test_write_returns_none_without_a_model():
-    def boom(prompt):
-        raise AssertionError("must not be called")
     assert write("t", "NVDA", "Explain.", F, max_sentences=2, max_chars=220, complete=None) is None
 
 
@@ -125,3 +133,71 @@ def test_write_parse_failure_returns_none_and_logs():
     out = write("t", "NVDA", "Explain.", F, max_sentences=2, max_chars=220,
                 complete=lambda p: "not json", ch=ch)
     assert out is None and ch.calls
+
+
+@pytest.mark.parametrize("text,cites", [
+    ("NVDA fell 21% after the 8-K.", ["e1"]),
+    ("NVDA fell 20% on H20 rules.", ["e1"]),
+    ("NVDA fell 500% after an 8-K.", ["e1", "m1"]),
+    ("Revenue grew 27% in the quarter.", ["q1"]),
+    ("NVDA fell 14%, reports said.", ["c1"]),
+])
+def test_number_bypasses_rejected(text, cites):
+    assert _has(_v([Sentence(text, cites)]), "numbers")
+
+
+def test_bare_number_backed_by_bare_token_passes():
+    assert _v([Sentence("Filed on the 21 of the month.", ["e1"])]) == []
+
+
+@pytest.mark.parametrize("text,cites", [
+    ("NVDA fell 6.2% because of tighter export rules.", ["c1", "m1"]),
+    ("NVDA fell 6.2%, sending peers lower on export fears.", ["c1", "m1"]),
+    ("NVDA fell because Washington tightened chip export rules.", ["t1"]),
+])
+def test_causal_on_coverage_or_source_rejected(text, cites):
+    assert _has(_v([Sentence(text, cites)]), "hedge_coverage")
+
+
+def test_hedged_coverage_plus_market_passes():
+    s = [Sentence("NVDA fell 6.2%, and reports said export rules were tightened.", ["c1", "m1"])]
+    assert _v(s) == []
+
+
+def test_filing_backed_causal_passes():
+    s = [Sentence("NVDA fell 6.2% because an 8-K disclosed a licence requirement.", ["e1", "m1"])]
+    assert _v(s) == []
+
+
+def test_write_does_not_log_exception_text(caplog):
+    def bad(prompt):
+        raise RuntimeError("https://x/?key=SECRET")
+    with caplog.at_level(logging.DEBUG):
+        out = write("t", "NVDA", "i", F, max_sentences=2, max_chars=220, complete=bad, ch=FakeCH())
+    assert out is None
+    assert "SECRET" not in caplog.text
+
+
+@pytest.mark.parametrize("text", [
+    "Revenue grew 56%, which caused the stock to jump.",
+    "Revenue grew 56% due  to demand.",
+    "Revenue grew 56%, pushing the stock up.",
+])
+def test_causal_inflections_and_spacing_on_earnings_context(text):
+    assert _has(_v([Sentence(text, ["q1"])]), "no_cause_earnings")
+
+
+def test_after_hours_is_not_causal():
+    s = [Sentence("Revenue was reported up 56% in after-hours trading.", ["q1"])]
+    assert _v(s) == []
+
+
+def test_blank_sentence_rejected():
+    assert _has(_v([Sentence("   ", ["m1"])]), "shape")
+
+
+def test_default_resolves_via_gemini_completion(monkeypatch):
+    seen = []
+    monkeypatch.setattr(writer.analyst_llm, "gemini_completion", lambda m: seen.append(m))
+    assert write("t", "NVDA", "i", F, max_sentences=2, max_chars=220, complete=writer.DEFAULT) is None
+    assert seen == ["gemini-3.5-flash"]

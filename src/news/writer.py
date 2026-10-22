@@ -27,7 +27,8 @@ CAUSAL = ("because", "due to", "driven by", "as a result", "after", "following",
           "on news", "sent", "pushed")
 HEDGES = ("reports said", "according to reports", "was reported", "reportedly")
 
-_NUM_RE = re.compile(r"-?\d[\d,]*\.?\d*%?")
+# A number token: digits glued to letters ("H20", "Q3") belong to a word, not a number.
+_NUM_RE = re.compile(r"(?<![A-Za-z\d.])-?\d[\d,]*\.?\d*%?(?![A-Za-z])")
 _TOLERANCE = 0.05
 _COPY_RUN = 6
 
@@ -46,20 +47,34 @@ class Sentence:
     cites: list[str]
 
 
-def _numbers(text: str) -> list[float]:
-    out = []
+_CAUSAL_EXTRA = (r"sends?", r"sending", r"pushe[sd]", r"push(?:ing)?", r"caus(?:e[sd]?|ing)",
+                 r"drove", r"driven", r"drives", r"driving")
+_CAUSAL_RE = re.compile(
+    r"(?<![\w-])(?:" + "|".join([re.escape(w).replace(r"\ ", r"\s+") for w in CAUSAL]
+                               + list(_CAUSAL_EXTRA)) + r")(?![\w-])")
+_HARD_KINDS = ("filing", "earnings", "macro", "geo")
+_SOFT_KINDS = ("coverage", "source_text")
+
+
+def _squash(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _tokens(text: str) -> set[tuple[float, bool]]:
+    """(absolute value, has %) for each number token."""
+    out = set()
     for tok in _NUM_RE.findall(text):
+        pct = tok.endswith("%")
         tok = tok.replace("%", "").replace(",", "").rstrip(".")
         try:
-            out.append(abs(float(tok)))
+            out.add((abs(float(tok)), pct))
         except ValueError:
             continue
     return out
 
 
-def _has_word(text: str, words: tuple[str, ...]) -> bool:
-    low = text.lower()
-    return any(re.search(r"\b" + re.escape(w) + r"\b", low) for w in words)
+def _causal(text: str) -> bool:
+    return bool(_CAUSAL_RE.search(_squash(text).lower()))
 
 
 def _words(text: str) -> list[str]:
@@ -79,6 +94,8 @@ def validate(sentences: list[Sentence], facts: list[Fact], *,
     if not 1 <= len(sentences) <= max_sentences:
         reasons.append(f"shape: {len(sentences)} sentences, need 1..{max_sentences}")
     for s in sentences:
+        if not s.text.strip():
+            reasons.append("shape: empty sentence")
         if len(s.text) > max_chars:
             reasons.append(f"shape: sentence of {len(s.text)} chars exceeds {max_chars}: {s.text[:40]!r}")
 
@@ -91,22 +108,27 @@ def validate(sentences: list[Sentence], facts: list[Fact], *,
 
     for s in sentences:
         cited = [by_id[c] for c in s.cites if c in by_id]
-        allowed: list[float] = []
+        literal: set[tuple[float, bool]] = set()
+        figs: list[float] = []
         for f in cited:
-            allowed += _numbers(f.text)
-            allowed += [abs(v) for v in f.figures.values()]
-        for n in _numbers(s.text):
-            if not any(abs(n - a) <= _TOLERANCE for a in allowed):
-                reasons.append(f"numbers: {n:g} not supported by cited facts: {s.text[:40]!r}")
+            literal |= _tokens(f.text)
+            figs += [abs(v) for v in f.figures.values()]
+        for val, pct in sorted(_tokens(s.text)):
+            if (val, pct) in literal or any(abs(val - g) <= _TOLERANCE for g in figs):
+                continue
+            reasons.append(f"numbers: {val:g}{'%' if pct else ''} not supported by cited facts: {s.text[:40]!r}")
 
-        if any(f.kind == "earnings_context" for f in cited) and _has_word(s.text, CAUSAL):
+        causal = _causal(s.text)
+        kinds = {f.kind for f in cited}
+        if "earnings_context" in kinds and causal:
             reasons.append(f"no_cause_earnings: causal wording on earnings context: {s.text[:40]!r}")
 
-        if cited and all(f.kind == "coverage" for f in cited):
-            if _has_word(s.text, CAUSAL):
-                reasons.append(f"hedge_coverage: causal wording on coverage-only claim: {s.text[:40]!r}")
-            if not any(h in s.text.lower() for h in HEDGES):
-                reasons.append(f"hedge_coverage: coverage-only claim is not hedged: {s.text[:40]!r}")
+        if kinds & set(_SOFT_KINDS) and not kinds & set(_HARD_KINDS):
+            low = _squash(s.text).lower()
+            if causal:
+                reasons.append(f"hedge_coverage: causal wording on coverage claim: {s.text[:40]!r}")
+            if not any(h in low for h in HEDGES):
+                reasons.append(f"hedge_coverage: coverage claim is not hedged: {s.text[:40]!r}")
 
     source_runs: set[tuple[str, ...]] = set()
     for f in facts:
@@ -158,8 +180,8 @@ def write(task: str, subject: str, instructions: str, facts: list[Fact], *,
     raw = ""
     try:
         raw = complete(_prompt(instructions, facts))
-    except Exception:
-        _log.exception("news writer model call failed (%s/%s)", task, subject)
+    except Exception as exc:  # never log exc text: httpx messages carry the API key URL
+        _log.warning("news writer: model call failed: %s", type(exc).__name__)
         return None
 
     sentences = _parse(raw)
