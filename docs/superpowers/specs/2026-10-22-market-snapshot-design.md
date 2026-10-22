@@ -280,11 +280,13 @@ and `valuation_index`, which opens by hand only.
 | VIX, S&P 500, Bitcoin tiles | Yahoo quotes | No |
 | Fear & Greed | Yahoo bars, `price_analytics`, `options_sentiment` | No |
 | Valuation Index, today | Filings + FRED + resellable IEX closes | Yes |
-| Valuation Index, history | Needs prices from 2010; before October 2025 we hold only Yahoo `eod_bars` | **Open (see 7.1)** |
+| Valuation Index, history | Needs prices from 2010; before October 2025 we hold only Yahoo `eod_bars` | Yes, once a redistributable price history is in place (7.1) |
 
-**Default:**
+**Editions:**
 - **Internal edition:** the full card.
-- **Resellable edition:** no card until 7.1 is settled.
+- **Resellable edition:** the Valuation Index only, once its history is
+  rebuilt on the redistributable price source; the rest of the card stays
+  internal.
 
 ## 6. Testing
 
@@ -307,7 +309,7 @@ and `valuation_index`, which opens by hand only.
     full, stale, no-AI and missing-index states;
   - a screenshot check at 1440px and 390px with no horizontal scroll.
 
-## 7. Open questions
+## 7. Decisions on the open questions
 
 ### 7.1 Valuation Index history in the resellable edition
 
@@ -321,13 +323,21 @@ options are:
   share price implied by filed market value of equity. That figure exists
   only in 10-K cover pages, once a year, so it would be a coarser history.
 
-The default is (a).
+**Decided (2026-10-22): (b).**
+- The Valuation Index is first built on Yahoo `eod_bars` for the internal
+  edition, so the backtest and the card are not blocked.
+- A separate task compares historical US daily price vendors (coverage
+  from 2010, delisted symbols included, redistribution terms for derived
+  and raw data, cost). The user picks the vendor.
+- The history is then rebuilt on that source, the backtest re-run, and
+  the index enabled in the resellable edition.
 
 ### 7.2 Gemini grounding quota
 
-About 15 grounded calls a trading day is well inside paid-tier limits.
-The free-tier grounded-request allowance must be checked at
-implementation; if it is too low, the schedule drops to hourly.
+**Decided (2026-10-22): accepted.** About 15 grounded calls a trading day
+is well inside paid-tier limits. The free-tier grounded-request allowance
+is checked at implementation; if it is too low, the schedule drops to
+hourly.
 
 ## 8. Build order
 
