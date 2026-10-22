@@ -1078,6 +1078,82 @@ def fear_greed(symbol: str, days: int = Query(400, le=2000),
     }
 
 
+def _market_today() -> date:
+    """The US market's calendar date, which is what a session is dated by."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    return datetime.now(ZoneInfo("America/New_York")).date()
+
+
+_MARKET_FG_SURVIVORSHIP = ("Breadth and strength before 2024 use today's listed stocks, "
+                           "so they overstate survivors.")
+_MARKET_FG_OPTIONS = ("Options positioning joins once a year of capture exists "
+                      "(from about September 2027).")
+
+
+@router.get("/market/fear-greed", response_model=models.MarketFearGreedResponse)
+def market_fear_greed(days: int = Query(400, ge=1, le=4000),
+                      gspc: float | None = None, vix: float | None = None,
+                      spy: float | None = None, ief: float | None = None,
+                      plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """The market-wide Fear & Greed Index: six signals, each scored against its
+    own previous three years, averaged on 0-100.
+
+    With any of `gspc`, `vix`, `spy`, `ief` (live index levels), today's S&P
+    momentum, VIX and safe-haven signals are recomputed from them, so the
+    reading moves during the session; breadth, strength and put/call stay at
+    the last close. Live levels are ignored on a weekend. Internal plans only:
+    the inputs are vendor EOD bars and Cboe delayed quotes.
+    """
+    from datetime import timedelta
+
+    from src.transform import market_fear_greed as M
+
+    if not licensing.servable_dataset(plan, "market_fear_greed"):
+        raise HTTPException(403, licensing.dataset_refusal("market_fear_greed"))
+    today = _market_today()
+    quotes = {k: v for k, v in (("^GSPC", gspc), ("^VIX", vix), ("SPY", spy), ("IEF", ief))
+              if v is not None}
+    wants_live = bool(quotes) and today.weekday() < 5
+
+    def produce():
+        rows = M.read_rows(client, max(days, 1200), today)
+        floor = str(today - timedelta(days=days))
+        history = [{"dt": r["dt"], "score": r["score"], "label": r["label"]}
+                   for r in rows if r["dt"] > floor and r.get("score") is not None]
+        live = False
+        if wants_live and rows:
+            signals = M.live_signals(M.read_bars(client, today), quotes)
+            # Only levels that produced a signal make a live reading; a request
+            # whose every level was unusable is the stored reading, undated today.
+            live = any(v is not None for v in signals.values())
+            if live:
+                rows = M.apply_live(rows, signals, today=str(today))
+        latest = M.score_rows(rows, start=rows[-1]["dt"])[-1] if rows else None
+        notes = [_MARKET_FG_SURVIVORSHIP]
+        if latest is None or latest["put_call_oi_score"] is None:
+            notes.append(_MARKET_FG_OPTIONS)
+        if latest is None:
+            return {"dt": None, "score": None, "label": "Unavailable", "confidence": 0.0,
+                    "components": [], "missing": ["no readings stored"], "history": [],
+                    "live": False, "notes": notes, "redistributable": False,
+                    "use_restriction": licensing.use_restriction("market_fear_greed")}
+        components = [{"key": c.key, "label": c.label, "family": c.family,
+                       "raw": round(latest[c.key], 6), "score": latest[f"{c.key}_score"],
+                       "observations": latest["observations"][c.key],
+                       "explanation": M.EXPLANATIONS[c.key]}
+                      for c in M.SIGNALS if latest[f"{c.key}_score"] is not None]
+        return {"dt": latest["dt"], "score": latest["score"], "label": latest["label"],
+                "confidence": latest["confidence"], "components": components,
+                "missing": latest["missing"], "history": history, "live": live,
+                "notes": notes, "redistributable": False,
+                "use_restriction": licensing.use_restriction("market_fear_greed")}
+
+    # A live reading changes with every quote; a stored one only once a day.
+    return produce() if wants_live else _cached(["market-fear-greed", days, today], produce)
+
+
 @router.get("/sentiment/{symbol}", response_model=models.SentimentResponse)
 def sentiment(symbol: str, days: int = Query(400, le=2000),
               plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):

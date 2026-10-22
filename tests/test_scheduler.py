@@ -116,3 +116,14 @@ def test_a_gap_is_filled_no_further_back_than_a_day():
     prev = datetime(2026, 9, 28, 0, 0, tzinfo=UTC)
     now = datetime(2026, 10, 2, 0, 30, tzinfo=UTC)
     assert missed_between(prev, now, jobs) == ["old"]  # once, for the last day
+
+
+def test_market_fear_greed_runs_after_the_load_on_the_mornings_after_a_session():
+    from src.api.health import SLA_MINUTES
+    from src.scheduler import JOBS
+
+    j, load = JOBS["compute:market-fear-greed"], JOBS["load:all"]
+    assert (j.hour, j.minute) > (load.hour, load.minute)
+    assert j.weekdays == frozenset({1, 2, 3, 4, 5})
+    # Saturday's run to Tuesday's is 72 hours: a weekend must not read as stale.
+    assert SLA_MINUTES["compute:market-fear-greed"] >= 72 * 60

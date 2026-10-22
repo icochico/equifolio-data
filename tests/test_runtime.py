@@ -183,7 +183,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             # Picks its universe from market_cap in ClickHouse,
                             # so it is gated on the client like load/compute.
                             "ingest:options-sentiment", "ingest:iex-hist",
-                            "compute:market-snapshot"}
+                            "compute:market-snapshot", "compute:market-fear-greed"}
     assert set(with_ch) <= set(JOBS)  # never schedule what we can't run
 
     # No database (CI / serverless): only the self-contained jobs are available.
@@ -265,3 +265,44 @@ def test_load_all_looks_back_beyond_today():
     assert "LOAD_LOOKBACK_DAYS" in src, "a single date cannot self-heal a missed run"
     assert "timedelta" in src
     assert runtime.LOAD_LOOKBACK_DAYS >= 2
+
+
+def test_eod_universe_always_prices_the_market_series(monkeypatch):
+    """The market Fear & Greed reads ^GSPC, ^VIX, SPY and IEF. None of them is
+    a registrant in the symbols master, so they must be added explicitly — and
+    still be added when the fund list cannot be read."""
+    monkeypatch.setattr("src.db.pg.all_symbols", lambda conn: [{"ticker": "AAPL"}])
+
+    class _NoCH:
+        def query(self, *_a, **_k):
+            raise RuntimeError("down")
+
+    out = runtime.eod_universe(object(), ch_client=_NoCH())
+    assert set(runtime.MARKET_SERIES) <= set(out) and "AAPL" in out
+
+
+def test_market_fear_greed_is_wired_with_clickhouse():
+    assert "compute:market-fear-greed" in runtime.default_runners(ch_client=object())
+    assert "compute:market-fear-greed" in JOBS
+
+
+def test_a_market_fear_greed_run_that_misses_the_latest_session_fails(monkeypatch):
+    """Rewriting the last two weeks without the newest session is a stale
+    reading, and must not pass as a success."""
+    import pytest
+    from datetime import date
+
+    monkeypatch.setattr("src.transform.market_fear_greed.build", lambda *_a, **_k: 9)
+    monkeypatch.setattr("src.transform.market_fear_greed.latest_session", lambda _c: date(2026, 10, 21))
+    monkeypatch.setattr("src.transform.market_fear_greed.latest_stored", lambda _c: date(2026, 10, 20))
+    with pytest.raises(RuntimeError, match="2026-10-21"):
+        runtime._compute_market_fear_greed(object())
+
+
+def test_a_market_fear_greed_run_that_writes_nothing_fails(monkeypatch):
+    """An empty run means no reading for the day; the health check must see it."""
+    import pytest
+
+    monkeypatch.setattr("src.transform.market_fear_greed.build", lambda *_a, **_k: 0)
+    with pytest.raises(RuntimeError):
+        runtime._compute_market_fear_greed(object())

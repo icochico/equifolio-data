@@ -417,6 +417,39 @@ it, so this dataset backs first-party products alone. Wherever it is displayed,
 FINRA must be named as the source; the `attribution` field carries the required
 wording.
 
+### `GET /market/fear-greed` — the market-wide Fear & Greed Index
+
+Six signals, each scored as a percentile (0 fear, 100 greed) of its own previous
+756 sessions, at least 252, and averaged: the S&P 500 vs its 125-day average,
+52-week highs minus lows, the share of stocks above their 200-day average, the
+VIX vs its 50-day average, put/call open interest, and SPY's 20-day return minus
+IEF's. Labels: Extreme Fear below 25, Fear below 45, Neutral below 56, Greed
+below 76, Extreme Greed. `confidence` is the share of the six that reported, and
+`missing` names the rest.
+
+| Param | Default | |
+|---|---|---|
+| `days` | 400 | History window, at most 4000 |
+| `gspc`, `vix`, `spy`, `ief` | — | Live levels: today's momentum, VIX and safe-haven signals are recomputed from them (`live: true`). Ignored on a weekend. |
+
+```json
+{ "dt": "2026-10-21", "score": 63.4, "label": "Greed", "confidence": 83.3, "live": false,
+  "components": [ { "key": "momentum_125d", "label": "S&P 500 vs 125-day average",
+                    "family": "market", "raw": 0.041, "score": 78.2, "observations": 756,
+                    "explanation": "How far the S&P 500 is above or below its average of the last 125 sessions." } ],
+  "missing": ["Put/call open interest (only 22 sessions of history)"],
+  "history": [ { "dt": "2026-10-21", "score": 63.4, "label": "Greed" } ],
+  "notes": ["Breadth and strength before 2024 use today's listed stocks, so they overstate survivors."],
+  "redistributable": false, "use_restriction": null }
+```
+
+A request whose live levels are all unusable (zero, negative, missing) returns the
+stored reading with `live: false`. Live levels are not checked against the NYSE
+holiday calendar: send them only while the market is open.
+
+**Internal plans only** — a **403** otherwise. The inputs are vendor EOD bars and
+Cboe delayed quotes, neither of which may be redistributed.
+
 ### `GET /usage` — your plan & remaining quota
 
 See [Plans & rate limits](#plans--rate-limits).

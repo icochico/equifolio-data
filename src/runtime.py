@@ -271,6 +271,12 @@ def _ingest_eod(pg_conn, as_of: str) -> int:
 
 _TICKER = __import__("re").compile(r"[A-Z0-9.-]{1,10}")
 
+#: The index series the market Fear & Greed reads (transform/market_fear_greed.py):
+#: the S&P 500 and the VIX under Yahoo's own names, and the stock and Treasury
+#: ETFs behind its safe-haven signal. None is a registrant, so none is in the
+#: symbols master.
+MARKET_SERIES = ("^GSPC", "^VIX", "SPY", "IEF")
+
 
 def eod_universe(pg_conn, ch_client=None) -> list[str]:
     """Tickers the daily EOD ingest prices: the symbols master plus exchange-traded funds.
@@ -294,7 +300,7 @@ def eod_universe(pg_conn, ch_client=None) -> list[str]:
         tickers |= {r[0] for r in rows if r[0] and _TICKER.fullmatch(r[0])}
     except Exception as exc:  # noqa: BLE001 - the master alone still prices stocks
         print(f"[eod] fund tickers unavailable, pricing the master only: {exc}", flush=True)
-    return sorted(tickers)
+    return sorted(tickers | set(MARKET_SERIES))
 
 
 def _ingest_options_sentiment(as_of: str) -> int:
@@ -829,6 +835,26 @@ def _compute_market_snapshot(ch_client) -> int:
     return build(ch_client, date.today())
 
 
+def _compute_market_fear_greed(ch_client) -> int:
+    """The market Fear & Greed for the last two weeks of sessions, rewritten
+    (transform/market_fear_greed.py). Writing nothing, or nothing for the
+    newest session in `eod_bars`, is an error: no reading for the day."""
+    from datetime import date
+
+    from src.transform import market_fear_greed
+
+    n = market_fear_greed.build(ch_client, date.today())
+    if not n:
+        raise RuntimeError("market fear & greed wrote no rows: are ^GSPC bars loaded?")
+    # Rewriting two weeks can succeed while the newest session is missing.
+    session = market_fear_greed.latest_session(ch_client)
+    stored = market_fear_greed.latest_stored(ch_client)
+    if session and (stored is None or stored < session):
+        raise RuntimeError(f"market fear & greed has no reading for the latest session {session} "
+                           f"(newest stored: {stored})")
+    return n
+
+
 def _repair_13f_units(ch_client) -> int:
     """Correct 13F rows filed with value and shares transposed or value in
     thousands, over the last four quarters (transform/thirteenf_units.py)."""
@@ -1134,6 +1160,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["compute:price-analytics"] = lambda: _compute_price_analytics(ch_client)
         runners["compute:ratings"] = lambda: _compute_ratings(ch_client)
         runners["compute:market-snapshot"] = lambda: _compute_market_snapshot(ch_client)
+        runners["compute:market-fear-greed"] = lambda: _compute_market_fear_greed(ch_client)
         runners["bootstrap:cusip"] = lambda: _bootstrap_cusip(pg_conn, ch_client)
         runners["backfill:ownership-symbols"] = lambda: _remap_ownership_symbols(
             pg_conn, ch_client)

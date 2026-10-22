@@ -112,3 +112,26 @@ def backfill_crypto(ch_client, pairs=None, provider=None, data_dir=None) -> int:
     if ch_client is not None and n:
         clickhouse.load(ch_client, "crypto_ohlcv", as_of)
     return n
+
+
+def backfill_market_series(ch_client, data_dir: str) -> int:
+    """Full-history bars for the market Fear & Greed's index series -> load.
+    Returns bar count.
+
+    `data_dir` keeps this run's silver partition apart from the nightly
+    ingest's, which is written under the same date."""
+    from datetime import UTC, datetime
+
+    import pyarrow.parquet as pq
+
+    from src.ingest.eod import EodScraper
+    from src.load import clickhouse
+    from src.runtime import MARKET_SERIES
+
+    as_of = datetime.now(UTC).date().isoformat()
+    silver = EodScraper(list(MARKET_SERIES), provider="yahoo", full_history=True,
+                        data_dir=data_dir).run(as_of)
+    n = pq.read_metadata(silver).num_rows
+    if ch_client is not None and n:
+        clickhouse.load(ch_client, "eod", as_of, data_dir=data_dir)
+    return n
