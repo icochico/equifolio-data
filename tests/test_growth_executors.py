@@ -26,4 +26,4 @@ def test_share_count_growth_is_yoy_point() -> None:
 
 def test_fcf_cagr_inlines_fcf_definition() -> None:
     sql = E.render("fcf_cagr_3y")
-    assert "operating_cash_flow - capex" in sql
+    assert E.FCF in sql  # PP&E purchases plus capitalised software

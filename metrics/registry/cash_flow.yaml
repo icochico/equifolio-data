@@ -8,11 +8,11 @@
   unit: currency
   period_types: [quarterly, annual, ttm]
   ttm_default: true
-  definition: "Operating cash flow minus capital expenditure."
-  formula: "operating_cash_flow - capex"
-  inputs: [{fact: operating_cash_flow}, {fact: capex}]
-  pit: "As-of filing; capex taken as abs (reported positive outflow)."
-  edge_cases: "Null when OCF missing; capex missing -> treat as 0 only if the filer genuinely has none (flag)."
+  definition: "Operating cash flow minus capital spending (PP&E purchases plus capitalised software)."
+  formula: "operating_cash_flow - coalesce(capex + capitalized_software, capex, capitalized_software)"
+  inputs: [{fact: operating_cash_flow}, {fact: capex}, {fact: capitalized_software}]
+  pit: "As-of filing; both outflows taken as abs (reported positive outflows)."
+  edge_cases: "Null when OCF missing, or when neither capex nor capitalised software was filed for the period; one filed without the other counts the other as none. Keep in step with executors.FCF."
   difficulty: low
 
 - id: fcf_margin

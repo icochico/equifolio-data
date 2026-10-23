@@ -1072,3 +1072,8 @@ def test_a_proxy_statement_never_replaces_the_audited_figure():
     assert [(r["period_type"], r["value"]) for r in rows] == [("annual", 196_051_000)]
     assert rows[0]["filed"] == "2026-05-19"
 
+
+def test_capitalised_software_is_its_own_fact():
+    rows = norm.standardize_company(_cf(PaymentsToDevelopSoftware=-8_901_000))
+    got = [(r["field"], r["value"]) for r in rows if r["field"] == "capitalized_software"]
+    assert got == [("capitalized_software", 8_901_000)]

@@ -32,7 +32,7 @@ sys.path.insert(0, _ENGINE)
 import compile_sql as C  # noqa: E402
 import registry as R  # noqa: E402
 import scores as SC  # noqa: E402
-from executors import EXECUTORS, MIN_LISTED_SHARES  # noqa: E402
+from executors import EXECUTORS, FCF, MIN_LISTED_SHARES  # noqa: E402
 from plan import classify  # noqa: E402
 from price_executors import PRICE_EXECUTORS  # noqa: E402
 
@@ -301,14 +301,16 @@ def build_views(client, reg: R.Registry, symbols=None) -> None:
 _SNAP_TTM = {
     "ttm_revenue": "revenue",
     "ttm_ebitda": "operating_income + depreciation_amortization",
-    "ttm_ebit": "pretax_income + interest_expense",
-    "ttm_fcf": "operating_cash_flow - capex", "ttm_dividends": "dividends_paid",
+    # No interest line is no interest (see executors._EBIT).
+    "ttm_ebit": "pretax_income + coalesce(interest_expense, 0)",
+    "ttm_fcf": FCF, "ttm_dividends": "dividends_paid",
 }
 _SNAP_Q_FIELDS = ["shares_diluted", "debt_current", "debt_noncurrent", "debt_total", "cash_and_equivalents",
                   "stockholders_equity", "total_assets", "total_liabilities",
                   "retained_earnings", "current_assets", "current_liabilities",
                   "eps_diluted", "revenue", "operating_income", "depreciation_amortization",
                   "pretax_income", "interest_expense", "operating_cash_flow", "capex",
+                  "capitalized_software",
                   "dividends_paid", "net_income"]
 
 

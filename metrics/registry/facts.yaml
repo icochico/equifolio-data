@@ -242,6 +242,18 @@
   sign: abs
   notes: "Reported as a positive outflow; take abs for FCF = OCF - CapEx."
 
+- id: capitalized_software
+  name: Capitalized Software
+  statement: cashflow
+  unit: currency
+  # Cash spent building or buying software that is capitalised rather than
+  # expensed: an investing outflow beside PP&E purchases, and for a software
+  # company most of its capital spending. Doximity's fiscal 2026 PP&E purchases
+  # were $0 against $8.9M here. Free cash flow subtracts both (executors.FCF).
+  xbrl: [PaymentsToDevelopSoftware, PaymentsForSoftware]
+  sign: abs
+  notes: "Reported as a positive outflow, like capex."
+
 - id: depreciation_amortization
   name: Depreciation & Amortization
   statement: cashflow

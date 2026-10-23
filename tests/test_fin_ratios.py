@@ -93,3 +93,11 @@ def test_roic_is_not_measured_against_capital_that_cash_has_all_but_cancelled():
     r = fr.compute(q, quarterly=True)[0]
     assert r["roic_basis"] == "equity plus debt"
     assert r["roic"] < 5000       # on 3.983, not 0.407
+
+
+def test_free_cash_flow_subtracts_capitalised_software_and_needs_one_spend_line():
+    d = fr._with_derived({"operating_cash_flow": 100.0, "capitalized_software": 9.0})
+    assert d["free_cash_flow"] == 91.0                # no PP&E line: software alone
+    d = fr._with_derived({"operating_cash_flow": 100.0, "capex": 1.0, "capitalized_software": 9.0})
+    assert d["free_cash_flow"] == 90.0
+    assert fr._with_derived({"operating_cash_flow": 100.0})["free_cash_flow"] is None

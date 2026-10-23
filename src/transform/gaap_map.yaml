@@ -234,6 +234,14 @@
   components_mode: any
   ifrs_tags:
   - PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities
+- field: capitalized_software
+  statement: cashflow
+  unit: currency
+  sign: abs
+  taxonomy: us-gaap
+  tags:
+  - PaymentsToDevelopSoftware
+  - PaymentsForSoftware
 - field: depreciation_amortization
   statement: cashflow
   unit: currency

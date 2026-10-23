@@ -12,7 +12,9 @@ CORE = [
     "revenue", "net_income", "operating_income", "cost_of_revenue", "gross_profit",
     "total_assets", "stockholders_equity", "current_assets", "current_liabilities",
     "cash_and_equivalents", "short_term_investments", "debt_current", "debt_noncurrent",
-    "operating_cash_flow", "capex", "depreciation_amortization", "eps_diluted",
+    "debt_total",
+    "operating_cash_flow", "capex", "capitalized_software", "depreciation_amortization",
+    "eps_diluted",
     "shares_diluted", "inventory", "receivables", "payables", "interest_expense",
     "income_tax_expense", "pretax_income", "investing_cash_flow", "retained_earnings",
 ]

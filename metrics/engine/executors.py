@@ -51,8 +51,30 @@ def _return_on(metric_id: str, numerator: str, denominator: str) -> str:
     )
 
 
-_TOTAL_DEBT = "debt_current + debt_noncurrent"
-_EBIT = "pretax_income + interest_expense"
+# Same rule as the total_debt metric and the valuation snapshot: one missing
+# side must not erase the figure, and a filer with no debt line at all has no
+# debt. `debt_current + debt_noncurrent` alone left ROIC NULL for every
+# debt-free company (Doximity among them) and for any filer with one side.
+_TOTAL_DEBT = (
+    "coalesce(greatest(coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), "
+    "debt_total), coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), "
+    "debt_total, 0)"
+)
+# No interest line is no interest expense: a debt-free filer does not tag a
+# zero, and the bare sum made its EBIT, NOPAT and ROIC NULL.
+_EBIT = "pretax_income + coalesce(interest_expense, 0)"
+
+#: Free cash flow: operating cash flow less capital spending, where capital
+#: spending is PP&E purchases plus capitalised software, whichever were filed.
+#:
+#: A software company's capital spending is mostly software it builds. Doximity
+#: files $0 of PP&E purchases and $8.9M of PaymentsToDevelopSoftware for fiscal
+#: 2026, and leaves the PP&E line out of most 10-Qs altogether. Read as PP&E
+#: alone, its FCF was overstated and three of every four quarters had none, so
+#: every trailing figure built on it was NULL or a single quarter: its FCF yield
+#: stopped at October 2025 and its rule of 40 counted one quarter's cash flow.
+#: NULL only when neither line was filed — unknown, not zero.
+FCF = "(operating_cash_flow - coalesce(capex + capitalized_software, capex, capitalized_software))"
 # effective tax rate on a TTM basis, clamped to [0, 0.35], default 0.21 when N/A.
 _TAX_RATE = (
     f"least(greatest({ttm('income_tax_expense')} "
@@ -161,7 +183,7 @@ def eps_cagr_3y() -> str:
 
 
 def fcf_cagr_3y() -> str:
-    return _cagr("fcf_cagr_3y", "operating_cash_flow - capex", 3)
+    return _cagr("fcf_cagr_3y", FCF, 3)
 
 
 def share_count_growth() -> str:
@@ -498,7 +520,11 @@ def nopat() -> str:
 
 
 def rule_of_40() -> str:
-    fcf_margin = f"({ttm('operating_cash_flow - capex')}) / nullIf({ttm('revenue')}, 0) * 100"
+    # Four quarters that all have a free cash flow, as for revenue. `sum()`
+    # skips NULLs, so three quarters without one left the latest quarter's cash
+    # flow standing in for the year: Doximity's FCF margin read 6.4%, not 47%.
+    fcf_margin = (f"if(count({FCF}) OVER w4 = 4, ({ttm(FCF)}) / nullIf({ttm('revenue')}, 0) * 100, "
+                  "NULL)")
     return (
         "-- rule_of_40: revenue growth % (TTM YoY) + FCF margin %\n"
         "SELECT symbol, period_end,\n"
@@ -581,7 +607,10 @@ _R = "if(r.ratio > 0, r.ratio, 1)"
 # joins as 0, which leaves the diluted count.
 _SH = "greatest(f.shares_outstanding, c.shares)"
 _MC = f"(p.close * {_SH} / {_R})"  # market cap
-_EV = f"({_MC} + f.net_debt)"                   # enterprise value
+# A filer with no debt line is debt-free, not of unknown value: the bare
+# `f.net_debt` is NULL there, which blanked EV, EV/EBITDA and EV/revenue for
+# every debt-free company. The rule the market snapshot already applies.
+_EV = f"({_MC} + coalesce(f.net_debt, 0 - coalesce(f.cash_and_equivalents, 0)))"  # enterprise value
 
 
 #: A snapshot filed longer ago than this describes a company that has stopped
@@ -677,7 +706,7 @@ def margin_stability() -> str:
 
 def fcf_stability() -> str:
     return _stability_direct(
-        "fcf_stability", "(operating_cash_flow - capex) / nullIf(revenue, 0) * 100",
+        "fcf_stability", f"{FCF} / nullIf(revenue, 0) * 100",
         damping=PERCENT_DAMPING,
     )
 

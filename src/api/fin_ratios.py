@@ -194,12 +194,16 @@ def _sum(*xs):
 
 
 def _with_derived(flows: dict) -> dict:
-    ocf, capex = flows.get("operating_cash_flow"), flows.get("capex")
+    ocf = flows.get("operating_cash_flow")
     oi, da = flows.get("operating_income"), flows.get("depreciation_amortization")
+    # Capital spending is PP&E plus capitalised software, whichever were filed;
+    # neither filed is unknown (the rule of executors.FCF).
+    spend = _sum(flows.get("capex"), flows.get("capitalized_software"))
+    fcf = ocf - spend if ocf is not None and spend is not None else None
     return {**flows,
-            "_fcf": ocf - capex if ocf is not None and capex is not None else None,
+            "_fcf": fcf,
             "_ebitda": oi + da if oi is not None and da is not None else None,
-            "free_cash_flow": ocf - capex if ocf is not None and capex is not None else None}
+            "free_cash_flow": fcf}
 
 
 def compute(periods: dict[str, dict], quarterly: bool) -> list[dict]:
