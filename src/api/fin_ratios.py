@@ -25,8 +25,8 @@ from datetime import date
 FLOWS = ("revenue", "cost_of_revenue", "gross_profit", "operating_income", "net_income",
          "pretax_income", "income_tax_expense", "interest_expense", "operating_expenses",
          "research_and_development", "selling_general_admin", "operating_cash_flow",
-         "investing_cash_flow", "financing_cash_flow", "capex", "depreciation_amortization",
-         "sbc", "dividends_paid", "buybacks", "acquisitions")
+         "investing_cash_flow", "financing_cash_flow", "capex", "capitalized_software",
+         "depreciation_amortization", "sbc", "dividends_paid", "buybacks", "acquisitions")
 #: Balance-sheet instants: the latest period's value, never summed.
 INSTANTS = ("total_assets", "total_liabilities", "current_assets", "current_liabilities",
             "stockholders_equity", "cash_and_equivalents", "short_term_investments",
@@ -112,9 +112,9 @@ def period_ratios(v: dict, flows: dict, prior: dict | None, prior_flows: dict | 
     rev = v.get("revenue")
     gp = gross_profit(v)
     oi, ni = v.get("operating_income"), v.get("net_income")
-    ocf, capex = v.get("operating_cash_flow"), v.get("capex")
+    capex = v.get("capex")
     da = v.get("depreciation_amortization")
-    fcf = ocf - capex if ocf is not None and capex is not None else None
+    fcf = _with_derived(v)["free_cash_flow"]
     ebitda = oi + da if oi is not None and da is not None else None
     opex = v.get("operating_expenses")
     if opex is None and gp is not None and oi is not None:

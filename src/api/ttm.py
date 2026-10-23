@@ -31,7 +31,8 @@ from datetime import date, timedelta
 #: Flow fields summed over the trailing year.
 FLOWS = ("revenue", "gross_profit", "cost_of_revenue", "operating_income", "net_income",
          "pretax_income", "income_tax_expense", "interest_expense", "operating_cash_flow",
-         "capex", "sbc", "depreciation_amortization", "dividends_paid", "buybacks")
+         "capex", "capitalized_software", "sbc", "depreciation_amortization", "dividends_paid",
+         "buybacks")
 #: Instant fields read at the latest balance sheet.
 INSTANTS = ("stockholders_equity", "total_assets", "total_liabilities", "cash_and_equivalents",
             "short_term_investments", "debt_current", "debt_noncurrent", "debt_total",
