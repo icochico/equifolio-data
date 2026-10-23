@@ -11,6 +11,7 @@ from src.api.routes.admin import router as admin_router
 from src.api.routes.billing import router as billing_router
 from src.api.routes.data import router as data_router
 from src.api.routes.discover import router as discover_router
+from src.api.routes.news import router as news_router
 
 _DESCRIPTION = """
 Fundamentals, metrics, and ownership data from SEC/EDGAR filings.
@@ -70,6 +71,7 @@ def dashboard() -> str:
 # Auth-gated v1 data routes (metrics / statements / holders / eod / usage).
 app.include_router(data_router, prefix="/v1", tags=["data"])
 # Market-wide feeds for the dashboard's Discovery page (SEC filings only).
+app.include_router(news_router, prefix="/v1", tags=["news"])
 app.include_router(discover_router, prefix="/v1/discover", tags=["discover"])
 # Operator-only key management (X-Admin-Token).
 app.include_router(admin_router, prefix="/v1/admin", tags=["admin"])
