@@ -149,14 +149,16 @@ def audit_company(task: tuple) -> list[dict]:
                 continue                      # a cover-page count, not a statement figure
             want = expected.get((field, pe, pt))
             if want is None:
-                out.append(_f("drift.extra", sym, field, pe, served=v, filed=f, tag=tag))
+                out.append(_f("drift.extra", sym, field, pe, period_type=pt, served=v, filed=f,
+                              tag=tag))
             elif not same(v, want[0], field):
                 kind = "drift.superseding" if f > want[1] else "drift.value"
-                out.append(_f(kind, sym, field, pe, served=v, filed=f, tag=tag,
+                out.append(_f(kind, sym, field, pe, period_type=pt, served=v, filed=f, tag=tag,
                               expected=want[0], expected_filed=want[1], expected_tag=want[2]))
         for (field, pe, pt), (v, f, tag) in expected.items():
             if (field, pe, pt) not in got and f <= archive_date:
-                out.append(_f("drift.missing", sym, field, pe, expected=v, filed=f, tag=tag))
+                out.append(_f("drift.missing", sym, field, pe, period_type=pt, expected=v,
+                              filed=f, tag=tag))
     for c in candidates:
         verdict = _verify(cf, c)
         if verdict:
