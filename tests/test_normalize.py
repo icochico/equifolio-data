@@ -1154,3 +1154,31 @@ def test_without_minority_interest_a_later_total_is_a_restatement_and_stands():
     }}}
     eq = [r for r in norm.standardize_company(cf) if r["field"] == "stockholders_equity"]
     assert [r["value"] for r in eq] == [480]
+
+
+def test_equity_comes_from_a_balance_sheet_where_one_reports_it():
+    """A de-SPAC's later 10-Q repeats the period's equity, recast to the
+    merged company, in its equity roll-forward. The SPAC's own balance sheet
+    for that date is the one that matches its assets."""
+    cf = {"cik": 1, "facts": {"us-gaap": {
+        "Assets": {"units": {"USD": [
+            _sec_point(None, "2025-06-30", 236_694_681, "10-Q", "2025-08-13", "Q2")]}},
+        "StockholdersEquity": {"units": {"USD": [
+            _sec_point(None, "2025-06-30", -11_732_707, "10-Q", "2025-08-13", "Q2"),
+            _sec_point(None, "2025-06-30", 95_310_000, "10-Q", "2026-08-14", "Q2")]}},
+    }}}
+    eq = [r for r in norm.standardize_company(cf) if r["field"] == "stockholders_equity"]
+    assert [r["value"] for r in eq] == [-11_732_707]
+
+
+def test_a_restated_balance_sheet_still_supersedes():
+    cf = {"cik": 1, "facts": {"us-gaap": {
+        "Assets": {"units": {"USD": [
+            _sec_point(None, "2024-12-31", 1_000, "10-K", "2025-02-20", "FY"),
+            _sec_point(None, "2024-12-31", 990, "10-K", "2026-02-20", "FY")]}},
+        "StockholdersEquity": {"units": {"USD": [
+            _sec_point(None, "2024-12-31", 500, "10-K", "2025-02-20", "FY"),
+            _sec_point(None, "2024-12-31", 470, "10-K", "2026-02-20", "FY")]}},
+    }}}
+    eq = [r for r in norm.standardize_company(cf) if r["field"] == "stockholders_equity"]
+    assert [r["value"] for r in eq] == [470]
