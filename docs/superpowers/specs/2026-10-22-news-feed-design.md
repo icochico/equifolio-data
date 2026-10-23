@@ -145,7 +145,7 @@ The explanation may use:
 back to the earnings comment: "No filing, release or report in our sources
 explains Tuesday's 6% drop. At its last report…"
 
-**Below: the earnings comment.** Always shown, move or no move. It is two
+**Below: the earnings comment** (on request since 2026-10-23, section 13). Always shown, move or no move. It is two
 or three sentences on the latest quarter we hold: revenue growth, margin
 trend, and results against the company's own guidance where we have it.
 It names the quarter and the filing date, and if the quarter ended more
@@ -207,6 +207,8 @@ section 5. Dropping Google Search doesn't make it sellable on its own.
 
 ## 6. Writing rules for any model-written text
 
+> **Amended 2026-10-23 (section 13):** the rules stand, but no job calls a model. Text is written only when a user asks for it, by the app's model.
+
 The rules apply to the why-it-moved text, the earnings comment, the geo
 line, the coverage line and the 8-K one-liner.
 
@@ -251,6 +253,8 @@ and the app's `sellable` lists, not by hand.
 
 ## 8. Timing
 
+> **Amended 2026-10-23 (section 13):** the jobs below keep their timing but write no model text.
+
 **8-Ks:** the existing live poll (every 2 minutes in the trading day) and
 the morning sweep. The one-liner is written when the item lands.
 
@@ -278,6 +282,8 @@ publication. Geo and coverage lines are written in batches.
 4. EIA's written confirmation on spot prices (oil, if wanted later).
 
 ## 10. Backfill at launch (my call)
+
+> **Amended 2026-10-23 (section 13):** no model backfill. 8-K items and macro are backfilled without model text; earnings comments are written only on request.
 
 - **8-K one-liners:** the last 90 days, so company pages aren't empty on
   day one. That is roughly 18,000 filings at the existing ~200 a day.
@@ -319,3 +325,141 @@ publication. Geo and coverage lines are written in batches.
   - BEA items carry BEA's notice.
 - **Sources:** no code path fetches from the wires or FRED, enforced by a
   test that checks the allowed hosts.
+
+## 13. Amendment (2026-10-23): model text only on request
+
+**The user's decision:** "Gemini should be always on demand", so that a model
+is used, and paid for, only when a user asks. Today the app runs Gemini's free
+tier, so nothing is charged yet. Later the model may be paid, chosen per user
+or in the user's settings. Billing is out of scope.
+
+### 13.1 Who calls the model
+
+- **No equifolio-data job calls a model.** Not the 8-K jobs, the earnings
+  comment, why-it-moved or GDELT. The data platform's own Gemini call
+  (`writer.write` resolving `analyst_llm`) leaves the news path.
+- **The app (equifolio-api) calls the model**, through its existing
+  `services/llm.rs` chain (`LLM_MODELS`). This is the one place where a
+  per-user or per-setting model choice is added later. Nothing in
+  equifolio-data changes when that happens.
+- **equifolio-data prepares and checks.** It builds the facts and the prompt,
+  and it validates the reply under section 6 before storing it. The app
+  never stores model text itself and never shows a reply that failed
+  validation.
+
+### 13.2 The exchange
+
+1. **Prepare.** The app asks equifolio-data to prepare a task for one
+   subject. It gets back either the stored text, if one already exists for
+   that subject, or a prompt plus a fingerprint of the facts behind it.
+2. **Write.** The app sends the prompt to its model, with the user's AI
+   limit applied: the existing `ai_per_user`, 60 an hour.
+3. **Accept.** The app sends the reply, the fingerprint and the model's
+   name back. equifolio-data rebuilds the facts:
+   - If they changed since prepare, it rejects the reply as stale.
+   - Otherwise it runs section 6's checks. A pass is stored with the model's
+     name and returned. A fail is logged in `news_rejections`, and the user
+     sees "couldn't write a reliable summary, try again".
+   - If another user's text landed first, that text wins and is returned.
+
+The prepare and accept endpoints are for the internal plan only. A customer
+key cannot write text.
+
+**Tasks and their subjects:**
+
+| Task | Subject | Shown where |
+|---|---|---|
+| `filing_summary` | an 8-K item id | the one-liner under an 8-K item |
+| `earnings_comment` | a symbol (its latest quarter) | company page |
+| `why` | a symbol (its latest session's move) | company page, market movers |
+
+GDELT lines are no longer model-written (13.3), so they have no task.
+
+### 13.3 What appears without a model
+
+- **8-K items:** the SEC item wording and the link. `summary` is empty until
+  someone asks.
+- **Macro:** unchanged. It was always templated.
+- **Fund line:** unchanged. It was always templated.
+- **Why it moved:**
+  - The move statistics are always served: return, the S&P 500, the peer
+    median, and whether the move is large.
+  - The "nothing in our sources explains it" sentence stays automatic when
+    nothing is in the window. It is templated.
+  - **New:** when only the market and peer comparison explains the move, the
+    line is a template, for example "Moved −6.0% as the median of its 8
+    business peers fell 5.0%; the S&P 500 fell 1.2%." It is not model text.
+  - When filings, earnings or coverage items are in the window, the why
+    block lists them as `candidates`, with `written: false`, and the
+    explanation is on request.
+- **GDELT geo and coverage:** templated titles built only from our counts
+  and GDELT's codes. Example geo title: "Elevated reporting on conflict
+  involving Israel and Iran: 41 articles from 17 news sites". Example
+  coverage title: "NVDA was named in reports on 6 news sites". The coverage
+  title keeps the hedge, and publisher titles are still never shown.
+  Publisher titles are no longer kept as model input either, so the counsel
+  question in 9.2 lapses. Country names come from a fixed map of GDELT
+  codes; an unknown code is shown as the code. (My call.)
+- **Earnings comment:** not written by any job. The 8-K hook that wrote one
+  when a results 8-K landed is removed, and so is the `news:earnings-comment`
+  job.
+
+### 13.4 Labels and caching
+
+- Stored text carries the model that wrote it and when, for example
+  `"author": "equifolio", "model": "gemini-3.5-flash"`. The API serves
+  both.
+- One text per subject is shown to every user, whatever model they use,
+  labelled with the model that wrote it. Rewriting with a different model
+  waits until model switching exists. (The user's decision.)
+- An earnings comment belongs to a quarter. When a newer quarter is filed,
+  the old comment stays visible under its own quarter label and the write
+  button returns for the new quarter.
+- A why belongs to a session. A new session starts empty.
+
+### 13.5 API changes (equifolio-data)
+
+- `GET /v1/news/{symbol}`:
+  - `why` is served whenever the latest session has a large move, even
+    without text.
+  - `why` gains `written`, `model` and `candidates` (item ids with titles).
+  - `earnings_comment` gains `model` and `latest_quarter`.
+  - The response gains `writable`, listing the tasks a button may offer for
+    this page.
+- `GET /v1/news/market`: each mover gets the same why shape.
+- `POST /v1/news/write/prepare` and `POST /v1/news/write/accept`: internal
+  plan only. The builder picks the exact shapes. They keep the licensing
+  rule that why-it-moved is internal-only (section 7).
+
+### 13.6 App changes (equifolio-api)
+
+- One route, `POST /api/news/write` with `{task, subject}`, does prepare,
+  the model call, then accept, and returns the stored text and model.
+- It is listed in `AI_PATHS` so the hourly limit applies.
+- A cached hit makes no model call but still counts toward the hourly
+  limit. (My call: the limiter runs before the handler knows.)
+- The dashboard buttons are Plan B's work.
+
+### 13.7 Rollout
+
+- Until this ships, the scheduler runs with an empty `GEMINI_API_KEY`
+  (`equifolio-data/docker-compose.override.yml`). Remove that file once no
+  news job calls a model.
+- Rows already stored keep their text. There are none at the time of
+  writing.
+- Section 10's backfill becomes:
+  - 8-K items for 90 days, without summaries;
+  - macro for 12 months;
+  - no earnings comments.
+
+### 13.8 Testing additions
+
+- No news job calls a model: run each job with a completion that fails the
+  test if it is called.
+- Prepare, then accept with a valid reply, stores the text with its model
+  name; a second prepare returns it.
+- Accept with changed facts is stale. Accept with a failing reply is
+  rejected and logged. Accept after another accept returns the first text.
+- A customer plan gets 403 on prepare and accept.
+- Templated why for a peers-only move. Templated GDELT titles never contain
+  publisher text.
