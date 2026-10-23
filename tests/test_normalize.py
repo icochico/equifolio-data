@@ -1077,3 +1077,45 @@ def test_capitalised_software_is_its_own_fact():
     rows = norm.standardize_company(_cf(PaymentsToDevelopSoftware=-8_901_000))
     got = [(r["field"], r["value"]) for r in rows if r["field"] == "capitalized_software"]
     assert got == [("capitalized_software", 8_901_000)]
+
+
+def _sec_point(start, end, val, form, filed, fp):
+    return {**({"start": start} if start else {}), "end": end, "val": val,
+            "form": form, "filed": filed, "fp": fp, "fy": int(end[:4])}
+
+
+def test_a_lesser_tag_the_filer_shows_is_another_concept_never_replaces_the_first():
+    """NuScale's June 2023 10-Q shows parent equity ($110.1M) and total equity
+    ($224.2M) side by side. Later 10-Qs repeat only the total, in the equity
+    roll-forward, and as the latest filing it replaced the parent figure."""
+    cf = {"cik": 1822966, "facts": {"us-gaap": {
+        "StockholdersEquity": {"units": {"USD": [
+            _sec_point(None, "2023-06-30", 110_064_000, "10-Q", "2023-08-09", "Q2")]}},
+        "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest": {"units": {
+            "USD": [_sec_point(None, "2023-06-30", 224_204_000, "10-Q", "2023-08-09", "Q2"),
+                    _sec_point(None, "2023-06-30", 224_204_000, "10-Q", "2024-11-08", "Q3")]}},
+    }}}
+    eq = [r for r in norm.standardize_company(cf) if r["field"] == "stockholders_equity"]
+    assert [(r["value"], r["tag"]) for r in eq] == [(110_064_000, "StockholdersEquity")]
+
+
+def test_a_fourth_quarter_is_differenced_from_the_tag_its_year_uses():
+    """GM tags total `Revenues` and the ASC 606 slice in every filing. Its Q4 of
+    2022 came from the slice ($39.8B) beside a total year ($156.7B)."""
+    def series(q1, q2, q3, nine, year):
+        return [_sec_point("2022-01-01", "2022-03-31", q1, "10-Q", "2022-04-27", "Q1"),
+                _sec_point("2022-04-01", "2022-06-30", q2, "10-Q", "2022-07-26", "Q2"),
+                _sec_point("2022-07-01", "2022-09-30", q3, "10-Q", "2022-10-25", "Q3"),
+                _sec_point("2022-01-01", "2022-09-30", nine, "10-Q", "2022-10-25", "Q3"),
+                _sec_point("2022-01-01", "2022-12-31", year, "10-K", "2023-01-31", "FY")]
+    cf = {"cik": 1467858, "facts": {"us-gaap": {
+        "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": series(
+            32_824, 32_614, 38_703, 104_141, 143_975)}},
+        "Revenues": {"units": {"USD": series(35_979, 35_759, 41_889, 113_627, 156_735)}},
+    }}}
+    rev = {(r["period_end"], r["period_type"]): r for r in norm.standardize_company(cf)
+           if r["field"] == "revenue"}
+    q4 = rev[("2022-12-31", "quarterly")]
+    assert (q4["value"], q4["tag"]) == (43_108, "Revenues")
+    assert sum(rev[(e, "quarterly")]["value"] for e in
+               ("2022-03-31", "2022-06-30", "2022-09-30", "2022-12-31")) == 156_735

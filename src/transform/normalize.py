@@ -15,6 +15,7 @@ import json
 import math
 import os
 import sys
+from collections import defaultdict
 from datetime import date, timedelta
 
 import yaml
@@ -548,6 +549,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     _reconcile_ifrs_debt(best, raw)
 
     _prefer_primary_tag_quarters(best, raw, derived_rows, max_select)
+    _prefer_primary_concept(best, raw, max_select)
 
     # Derived values go in last and only where nothing was reported, so a real
     # tag always wins regardless of which was filed later — and only for fields
@@ -556,8 +558,19 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     # figure, where a component sum is a reconstruction. Once components could
     # reach every quarter, filing order alone let Sonic Foundry's $14K of
     # amortization replace its $271K of tagged D&A.
+    #
+    # Among differenced quarters for one period, the tag the fiscal year itself
+    # is served from comes first, then the map's priority. Filing order alone
+    # took whichever tag was filed first: GM's fourth quarter of 2022 came from
+    # the ASC 606 tag ($39.8B) while its year and three quarters were total
+    # `Revenues` ($156.7B), so Q4 read 7.6% low and the quarters did not add up
+    # to the year — 340 companies' revenue and 709 companies' net income
+    # (`ProfitLoss`, with minority interests, beside a parent-only year).
+    year_tag = {(f, pe): r["tag"] for (f, pe, pt), r in best.items() if pt == "annual"}
     for r in sorted(_validated_derived(best, derived_rows, verify_fields),
-                    key=lambda x: (not x.get("arithmetic"), x["filed"])):
+                    key=lambda x: (not x.get("arithmetic"),
+                                   year_tag.get((x["field"], x["period_end"])) != x["tag"],
+                                   x.get("tag_rank", 0), x["filed"])):
         # A negative quarter of a field that cannot be negative is a cumulative
         # series that does not difference (Sentinel: -$143K of D&A), not a quarter.
         if r.get("arithmetic") and r["field"] in _NON_NEGATIVE and r["value"] < 0:
@@ -1068,6 +1081,54 @@ def _prefer_primary_tag_quarters(best: dict, raw: list[dict], derived_rows: list
             verdicts[pair] = different_concepts(*pair)
         if verdicts[pair]:
             best[key] = r
+
+
+def _prefer_primary_concept(best: dict, raw: list[dict], max_select: set[str]) -> None:
+    """Keep a field on the map's first-ranked concept where the filer proves the
+    lesser tag is a different one.
+
+    A later filing wins the point-in-time dedupe even from a lesser tag, so that
+    a restatement replaces the number it corrects. But some fallbacks are not
+    another name for the figure: `StockholdersEquityIncludingPortionAttributable
+    ToNoncontrollingInterest` is total equity, `ProfitLoss` is income including
+    minority interests. Later 10-Qs repeat the old total-equity balance in the
+    equity roll-forward, which made it the latest filing: NuScale's June 2023
+    equity read $224.2M, its total, against $110.1M attributable to
+    shareholders — book value, P/B and ROE off by 2x, for 585 companies.
+
+    The proof is the filer's own: one filing reporting both tags for the same
+    period with different values. Then the first-ranked tag's latest value wins
+    every period it reports. Without such a filing nothing changes, so a
+    restatement under a lesser tag still supersedes. `select: max` fields
+    choose by value and are left to that rule.
+    """
+    by_filing: dict[tuple, dict[str, float]] = defaultdict(dict)
+    # (field, period_end, period_type) -> tag -> that tag's latest-filed row
+    latest: dict[tuple, dict[str, dict]] = defaultdict(dict)
+    for r in sorted(raw, key=lambda x: x["filed"]):
+        if r["field"] in max_select:
+            continue
+        filing = (r["field"], r["period_end"], r["period_type"], r["filed"])
+        by_filing[filing][r["tag"]] = r["value"]
+        latest[(r["field"], r["period_end"], r["period_type"])][r["tag"]] = r
+    distinct: set[tuple[str, str, str]] = set()
+    for (field, *_), tags in by_filing.items():
+        names = list(tags)
+        for i, a in enumerate(names):
+            for b in names[i + 1:]:
+                va, vb = tags[a], tags[b]
+                if abs(va - vb) > _CONCEPT_TOLERANCE * max(abs(va), abs(vb), 1.0):
+                    distinct.update({(field, a, b), (field, b, a)})
+    if not distinct:
+        return
+    for key, cur in list(best.items()):
+        field, period_end, period_type = key
+        if field in max_select or cur.get("arithmetic"):
+            continue
+        better = [r for t, r in latest.get(key, {}).items()
+                  if r["tag_rank"] < cur["tag_rank"] and (field, t, cur["tag"]) in distinct]
+        if better:
+            best[key] = min(better, key=lambda r: r["tag_rank"])
 
 
 def _validated_derived(best: dict, derived_rows: list[dict],
