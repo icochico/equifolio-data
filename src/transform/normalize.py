@@ -1083,6 +1083,12 @@ def _prefer_primary_tag_quarters(best: dict, raw: list[dict], derived_rows: list
             best[key] = r
 
 
+#: Fields whose fallback tags differ from the first by a quantity the filer
+#: also reports: where that quantity is nonzero for a period, the first-ranked
+#: tag is the only right one (see `_prefer_primary_concept`).
+_CONCEPT_WITNESS = {"stockholders_equity": "minority_interest"}
+
+
 def _prefer_primary_concept(best: dict, raw: list[dict], max_select: set[str]) -> None:
     """Keep a field on the map's first-ranked concept where the filer proves the
     lesser tag is a different one.
@@ -1119,14 +1125,20 @@ def _prefer_primary_concept(best: dict, raw: list[dict], max_select: set[str]) -
                 va, vb = tags[a], tags[b]
                 if abs(va - vb) > _CONCEPT_TOLERANCE * max(abs(va), abs(vb), 1.0):
                     distinct.update({(field, a, b), (field, b, a)})
-    if not distinct:
-        return
     for key, cur in list(best.items()):
         field, period_end, period_type = key
         if field in max_select or cur.get("arithmetic"):
             continue
+        # The second proof: the filer's own figure for what separates the two.
+        # Minority interest reported for the period means total equity is not
+        # parent equity, even where no single filing shows both tags — 149
+        # periods at 33 companies served total equity that way.
+        witness = _CONCEPT_WITNESS.get(field)
+        w = best.get((witness, period_end, period_type)) if witness else None
+        witnessed = w is not None and abs(w["value"]) > 0
         better = [r for t, r in latest.get(key, {}).items()
-                  if r["tag_rank"] < cur["tag_rank"] and (field, t, cur["tag"]) in distinct]
+                  if r["tag_rank"] < cur["tag_rank"]
+                  and (witnessed or (field, t, cur["tag"]) in distinct)]
         if better:
             best[key] = min(better, key=lambda r: r["tag_rank"])
 

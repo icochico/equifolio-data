@@ -1128,3 +1128,29 @@ def test_a_utilitys_total_operating_revenue_is_revenue():
                        RegulatedOperatingRevenueGas=2_645_000_000))
     assert row["value"] == 14_206_000_000
     assert row["tag"] == "RegulatedAndUnregulatedOperatingRevenue"
+
+
+def test_reported_minority_interest_proves_total_equity_is_not_parent_equity():
+    """No filing shows both equity tags for the period, so the first proof
+    does not apply; the filer's own minority interest does."""
+    cf = {"cik": 1, "facts": {"us-gaap": {
+        "StockholdersEquity": {"units": {"USD": [
+            _sec_point(None, "2024-12-31", 500, "10-K", "2025-02-20", "FY")]}},
+        "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest": {"units": {
+            "USD": [_sec_point(None, "2024-12-31", 620, "10-K", "2026-02-20", "FY")]}},
+        "MinorityInterest": {"units": {"USD": [
+            _sec_point(None, "2024-12-31", 120, "10-K", "2025-02-20", "FY")]}},
+    }}}
+    eq = [r for r in norm.standardize_company(cf) if r["field"] == "stockholders_equity"]
+    assert [r["value"] for r in eq] == [500]
+
+
+def test_without_minority_interest_a_later_total_is_a_restatement_and_stands():
+    cf = {"cik": 1, "facts": {"us-gaap": {
+        "StockholdersEquity": {"units": {"USD": [
+            _sec_point(None, "2024-12-31", 500, "10-K", "2025-02-20", "FY")]}},
+        "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest": {"units": {
+            "USD": [_sec_point(None, "2024-12-31", 480, "10-K/A", "2025-06-20", "FY")]}},
+    }}}
+    eq = [r for r in norm.standardize_company(cf) if r["field"] == "stockholders_equity"]
+    assert [r["value"] for r in eq] == [480]
