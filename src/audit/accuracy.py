@@ -85,7 +85,8 @@ def served_sql(since: str, where: str = "1") -> str:
             "  argMax(value, (filed, ingested_at)) AS v,\n"
             "  argMax(filed, (filed, ingested_at)) AS f,\n"
             "  argMax(tag, (filed, ingested_at)) AS tag\n"
-            f"FROM financials_std WHERE period_end >= '{since}' AND {where}\n"
+            # A row with no ticker reaches no reader (one company's 315 orphans).
+            f"FROM financials_std WHERE period_end >= '{since}' AND symbol != '' AND {where}\n"
             "GROUP BY symbol, field, period_end, period_type")
 
 
@@ -284,7 +285,10 @@ def sql_checks(ch, since: str) -> list[dict]:
 
 def behind_sec(ch, zf: zipfile.ZipFile, archive_date: str) -> list[dict]:
     """Companies whose latest periodic filing in companyfacts is newer than ours."""
-    ours = dict(ch.query("SELECT cik, toString(max(first_filed)) FROM financials_std "
+    # The latest filing date we hold, not the latest first-filed period: an
+    # amendment restating old periods is held without moving the latter, and
+    # read as "behind" it made up most of the first run's 44.
+    ours = dict(ch.query("SELECT cik, toString(max(filed)) FROM financials_std "
                          "WHERE position(tag, ':') = 0 GROUP BY cik").result_rows)
     syms = dict(ch.query("SELECT cik, any(symbol) FROM financials_std GROUP BY cik").result_rows)
     out = []
