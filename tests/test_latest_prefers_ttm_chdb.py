@@ -27,7 +27,10 @@ def s():
             # A metric with only a quarterly grid (an executor's) is unaffected.
             "('CRDO','pe_ratio','2026-08-01','quarterly',61.3),"
             "('ZZZ','free_cash_flow','2026-08-01','quarterly',10.0),"
-            "('ZZZ','free_cash_flow','2026-08-01','ttm',50.0)")
+            "('ZZZ','free_cash_flow','2026-08-01','ttm',50.0),"
+            # A margin the filer stopped tagging: its last value is two years old.
+            "('NOC','gross_margin','2024-06-30','ttm',20.1),"
+            "('NOC','pe_ratio','2026-08-01','quarterly',19.0)")
     return s
 
 
@@ -79,3 +82,12 @@ def test_a_years_old_filed_year_is_no_latest_value(s):
             "('OLD','free_cash_flow','2026-08-01','quarterly',82.9)")
     rows = {(r["symbol"], r["metric"]): r["v"] for r in _run(s, *queries.compare(["OLD"], ["free_cash_flow"]))}
     assert ("OLD", "free_cash_flow") not in rows
+
+
+def test_a_value_years_old_is_not_the_latest(s):
+    """Northrop's gross margin stopped in 2024 when it moved cost of sales to
+    custom tags; served as current it was two years stale."""
+    rows = {(r["symbol"], r["metric"]): r["v"]
+            for r in _run(s, *queries.compare(["NOC"], ["gross_margin", "pe_ratio"]))}
+    assert ("NOC", "gross_margin") not in rows
+    assert rows[("NOC", "pe_ratio")] == 19.0
