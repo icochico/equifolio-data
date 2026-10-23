@@ -41,7 +41,14 @@ def test_large_needs_both_thresholds():
 
 def test_too_little_history_returns_none():
     assert moves.move_stats("NVDA", TUE, _closes(-0.06, n=60), _closes(-0.004), {}) is None
-    assert moves.move_stats("NVDA", TUE, _closes(-0.06, n=61), _closes(-0.004), {}) is not None
+    assert moves.move_stats("NVDA", TUE, _closes(-0.06, n=61), _closes(-0.004), {}) is None
+    assert moves.move_stats("NVDA", TUE, _closes(-0.06, n=62), _closes(-0.004), {}) is not None
+
+
+def test_prompts_state_the_character_limit():
+    assert moves.MAX_CHARS == 220
+    assert "under 220 characters" in moves._INSTRUCTIONS
+    assert "under 220 characters" in moves._MARKET_INSTRUCTIONS
 
 
 def test_move_stats_returns_sigma_and_peer_median():

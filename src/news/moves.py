@@ -22,7 +22,7 @@ from src.transform import analyst_llm
 
 _log = logging.getLogger(__name__)
 
-MIN_SESSIONS = 61
+MIN_SESSIONS = 62          # 61 returns: the session's and the 60 before it
 SIGMA_MULT = 2.0
 MIN_ABS_RET = 0.03
 MACRO_SPX_MIN = 0.01
@@ -32,7 +32,7 @@ INDEX = "^GSPC"
 UNIVERSE = 500
 TOP_MOVERS = 5
 MAX_PEERS = 10
-HISTORY_SESSIONS = 70        # >= MIN_SESSIONS + 1, so sigma60 has its 60 returns
+HISTORY_SESSIONS = 70        # >= MIN_SESSIONS
 SNAPSHOT_DAYS = 30           # a market_snapshot row older than this does not place a symbol in the 500
 MAX_SENTENCES = 2
 MAX_CHARS = 220
@@ -40,7 +40,7 @@ ITEM_LIMIT = 20
 BATCH = 200
 TASK = "why"
 MARKET_FACT = "market"
-ITEM_KINDS = ("filing", "earnings", "coverage")
+HARD_KINDS = ("filing", "earnings")
 
 _ET = ZoneInfo("America/New_York")
 _OPEN, _CLOSE = time(9, 30), time(16, 0)
@@ -48,7 +48,7 @@ _COLUMNS = ("symbol", "session", "ret", "sigma60", "spx_ret", "peer_ret", "peers
             "sentences", "cited_items", "price_source")
 
 _INSTRUCTIONS = (
-    "Explain in 1 or 2 short sentences (each under 200 characters) why {subject}, using only the facts "
+    "Explain in 1 or 2 short sentences (each under " + str(MAX_CHARS) + " characters) why {subject}, using only the facts "
     "below. Cite the id of every fact a sentence rests on. You may say the stock moved after, because of "
     "or following a filing, an earnings release or a macro release only in a sentence that cites that "
     "fact. A coverage fact is a report, not a fact: write \"reports said\" and never say it caused the "
@@ -56,7 +56,7 @@ _INSTRUCTIONS = (
     "causal words (for example \"as its peers fell 5.0%\"). Use each number exactly as written in the fact "
     "you cite. Do not speculate or predict. If no fact plausibly explains the move, return no sentences.")
 _MARKET_INSTRUCTIONS = (
-    "In 1 short sentence (under 200 characters), describe how {subject} moved against the S&P 500 and its "
+    "In 1 short sentence (under " + str(MAX_CHARS) + " characters), describe how {subject} moved against the S&P 500 and its "
     "business peers, using only the market fact below and citing it. Do not use causal words such as "
     "because, after, following, due to, driven by, sent or pushed: say the stock moved \"as\" or \"with\" "
     "its peers or the market. Use each number exactly as written in the fact.")
@@ -91,7 +91,7 @@ def move_stats(symbol: str, session: date, closes: list[float], spx: list[float]
     None with fewer than MIN_SESSIONS closes."""
     if len(closes) < MIN_SESSIONS:
         return None
-    window = closes[-(MIN_SESSIONS + 1):]
+    window = closes[-MIN_SESSIONS:]
     if any(c is None or c <= 0 for c in window):
         return None
     rets = [b / a - 1 for a, b in zip(window, window[1:])]
@@ -185,16 +185,20 @@ def _d(v) -> date:
 
 # --- facts -----------------------------------------------------------------------
 
-def _timing(at: datetime, session: date) -> str:
-    et = _et(at)
-    day = session.strftime("%A")
-    if et.date() < session:
-        return f"after {et.strftime('%A')}'s close" if et.time() >= _CLOSE else f"on {et.strftime('%A')}"
-    if et.date() == session and et.time() < _OPEN:
-        return f"before {day}'s open"
-    if et.date() == session and et.time() < _CLOSE:
-        return f"during {day}'s session"
-    return f"after {day}'s close"
+def _next_weekday(d: date) -> date:
+    d += timedelta(days=1)
+    while d.weekday() >= 5:
+        d += timedelta(days=1)
+    return d
+
+
+def windows(session: date, prev_close_at: datetime, until: datetime) -> tuple[datetime, datetime, datetime]:
+    """(since, hard_until, coverage_until). Filings, earnings and macro releases can only explain the
+    session if they came before its 16:00 ET close; coverage (always hedged) may run to the next
+    weekday's 09:30 ET open. Neither runs past `until`."""
+    until = _naive(until)
+    return (prev_close_at, min(_utc(session, _CLOSE), until),
+            min(_utc(_next_weekday(session), _OPEN), until))
 
 
 def _numeric(figs) -> dict[str, float]:
@@ -213,21 +217,23 @@ def market_fact(m: MoveStats) -> Fact:
 
 
 def candidates(ch, m: MoveStats, prev_close_at: datetime, until: datetime) -> list[Fact]:
-    """The stock's filing, earnings and coverage items in [prev_close_at, until), that day's released
-    macro items when the S&P 500 moved at least MACRO_SPX_MIN, and the market fact last."""
+    """The stock's filing and earnings items from the previous close to the session's close, its
+    coverage items to the next open, that session's released macro items when the S&P 500 moved at
+    least MACRO_SPX_MIN, and the market fact last. Each kind has its own ITEM_LIMIT, so late coverage
+    cannot crowd out a filing. Nothing runs past `until`."""
+    since, hard, cov_until = windows(m.session, prev_close_at, until)
     out: list[Fact] = []
-    own = items.read_items(ch, symbol=m.symbol, kinds=ITEM_KINDS, since=prev_close_at, until=until,
-                           limit=ITEM_LIMIT)
-    for it in reversed(own):  # oldest first
-        if it.kind == "coverage":
-            out.append(Fact(it.id, it.title, {}, "coverage"))
-        else:
-            text = it.title.rstrip(". ")
-            if it.summary:
-                text += ". " + it.summary.rstrip(". ")
-            out.append(Fact(it.id, f"{text} (filed {_timing(it.occurred_at, m.session)}).", {}, it.kind))
+    for it in reversed(items.read_items(ch, symbol=m.symbol, kinds=HARD_KINDS, since=since, until=hard,
+                                        limit=ITEM_LIMIT)):  # oldest first
+        text = it.title.rstrip(". ")
+        if it.summary:
+            text += ". " + it.summary.rstrip(". ")
+        out.append(Fact(it.id, text + ".", {}, it.kind))
+    for it in reversed(items.read_items(ch, symbol=m.symbol, kinds=("coverage",), since=since, until=cov_until,
+                                        limit=ITEM_LIMIT)):
+        out.append(Fact(it.id, it.title, {}, "coverage"))
     if abs(m.spx_ret) >= MACRO_SPX_MIN:
-        macro = items.read_items(ch, kinds=("macro",), since=prev_close_at, until=until, limit=ITEM_LIMIT)
+        macro = items.read_items(ch, kinds=("macro",), since=since, until=hard, limit=ITEM_LIMIT)
         for it in reversed(macro):
             if it.meta.get("status") == "released":
                 out.append(Fact(it.id, it.title, _numeric(it.meta.get("figures")), "macro"))
@@ -314,9 +320,10 @@ def _bars(ch, symbols: list[str] | None, since: date, until: date) -> dict[str, 
     return out
 
 
-def _on(series: list[tuple[date, float]] | None, session: date) -> list[float] | None:
-    """The closes up to the session, when the series has a bar on it."""
-    if not series or series[-1][0] != session:
+def _on(series: list[tuple[date, float]] | None, session: date, prev: date) -> list[float] | None:
+    """The closes up to the session, when the series has bars on the session and on the previous
+    session (a missing bar must not turn into a multi-day return)."""
+    if not series or len(series) < 2 or series[-1][0] != session or series[-2][0] != prev:
         return None
     return [c for _, c in series]
 
@@ -361,39 +368,46 @@ def _whys(ch, targets: list[MoveStats], now: datetime, complete, priors: dict[st
     return out
 
 
-def _close(ch, now: datetime, session: date, complete) -> int:
+def _universe_moves(ch, session: date) -> tuple[date, list[float], list[MoveStats], list[MoveStats]] | None:
+    """(previous session, ^GSPC closes, stats for the 500, the targets: large movers and top movers),
+    from one batched bar read; None without index history."""
     days = _sessions(ch, session, HISTORY_SESSIONS)
     if len(days) < 2:
-        return 0
+        return None
     prev = days[-2]
     universe = _universe(ch, session)
     peers = _peers(ch, universe)
     wanted = sorted({INDEX, *universe, *(p for ps in peers.values() for p in ps)})
     bars = _bars(ch, wanted, days[0], session)
-    spx = _on(bars.get(INDEX), session)
+    spx = _on(bars.get(INDEX), session, prev)
     if spx is None:
-        return 0
-
+        return None
     stats: list[MoveStats] = []
     for sym in universe:
-        closes = _on(bars.get(sym), session)
+        closes = _on(bars.get(sym), session, prev)
         if closes is None:
             continue
         peer_closes = {p: cl for p in peers.get(sym, []) if p != sym
-                       and (cl := _on(bars.get(p), session)) is not None}
+                       and (cl := _on(bars.get(p), session, prev)) is not None}
         m = move_stats(sym, session, closes, spx, peer_closes)
         if m is not None:
             stats.append(m)
-
     up, down = movers(stats)
     picked = {m.symbol for m in stats if m.large} | {m.symbol for m in up + down}
-    targets = [m for m in stats if m.symbol in picked]
-    rows = _whys(ch, targets, now, complete, _priors(ch, session, sorted(picked)), prev)
+    return prev, spx, stats, [m for m in stats if m.symbol in picked]
+
+
+def _close(ch, now: datetime, session: date, complete) -> int:
+    got = _universe_moves(ch, session)
+    if got is None:
+        return 0
+    prev, spx, stats, targets = got
+    rows = _whys(ch, targets, now, complete, _priors(ch, session, sorted(m.symbol for m in targets)), prev)
 
     spx_ret = _ret(spx)
     for sym, series in sorted(_bars(ch, None, prev, session).items()):
-        closes = _on(series, session)
-        if closes is None or len(series) < 2 or series[-2][0] != prev or _ret(closes) is None:
+        closes = _on(series, session, prev)
+        if closes is None:
             continue
         line = fund_line(sym, session, closes, spx)
         rows.append({"symbol": sym, "session": session, "ret": _ret(closes), "sigma60": 0.0, "spx_ret": spx_ret,
@@ -407,30 +421,37 @@ def _close(ch, now: datetime, session: date, complete) -> int:
 
 
 def _premarket(ch, now: datetime, session: date, complete) -> int:
+    """Recompute the rows a new in-window item reached since they were written, and write the
+    session's targets that have no row (the close run had no model, or its text was rejected)."""
     prev = _prev_session(ch, session)
     rows = ch.query(
         f"SELECT {', '.join(_COLUMNS)}, ingested_at FROM news_why FINAL WHERE session = {{d:Date}} "
         "AND symbol NOT IN (SELECT ticker FROM fund_tickers)", parameters={"d": session}).result_rows
     stored = {r[0]: dict(zip((*_COLUMNS, "ingested_at"), r)) for r in rows}
-    if not stored:
-        return 0
-    fresh = {r[0]: r[1] for r in ch.query(
-        "SELECT sym, max(ingested_at) FROM news_items FINAL ARRAY JOIN symbols AS sym "
-        "WHERE kind IN {k:Array(String)} AND occurred_at >= {a:DateTime} AND occurred_at < {b:DateTime} "
-        "AND sym IN {s:Array(String)} GROUP BY sym",
-        parameters={"k": list(ITEM_KINDS), "a": _utc(prev, _CLOSE), "b": _naive(now),
-                    "s": sorted(stored)}).result_rows}
-    due = [s for s, at in fresh.items() if at > stored[s]["ingested_at"]]
-    targets = [_stats_from_row(stored[s]) for s in sorted(due)]
-    n = _write(ch, _whys(ch, targets, now, complete, stored, prev))
-    _log.info("why premarket: session %s, %d symbols with new items, %d rows written", session, len(due), n)
+    due: list[str] = []
+    if stored:
+        since, hard, cov_until = windows(session, _utc(prev, _CLOSE), now)
+        fresh = {r[0]: r[1] for r in ch.query(
+            "SELECT sym, max(ingested_at) FROM news_items FINAL ARRAY JOIN symbols AS sym "
+            "WHERE sym IN {s:Array(String)} AND occurred_at >= {a:DateTime} AND ("
+            "(kind IN {k:Array(String)} AND occurred_at < {h:DateTime}) "
+            "OR (kind = 'coverage' AND occurred_at < {c:DateTime})) GROUP BY sym",
+            parameters={"k": list(HARD_KINDS), "a": since, "h": hard, "c": cov_until,
+                        "s": sorted(stored)}).result_rows}
+        due = sorted(s for s, at in fresh.items() if at > stored[s]["ingested_at"])
+    targets = [_stats_from_row(stored[s]) for s in due]
+    got = _universe_moves(ch, session)
+    missing = [m for m in got[3] if m.symbol not in stored] if got else []
+    n = _write(ch, _whys(ch, targets + missing, now, complete, stored, prev))
+    _log.info("why premarket: session %s, %d symbols with new items, %d movers without a row, %d rows written",
+              session, len(due), len(missing), n)
     return n
 
 
 def run(ch, now: datetime, mode: str, complete=writer.DEFAULT) -> int:
     """Write the news_why rows for the last completed session. `mode` "close": the large movers and
-    the top movers among the 500 largest companies, and a line per fund; "premarket": only the
-    symbols whose items changed since their row was written."""
+    the top movers among the 500 largest companies, and a line per fund; "premarket": the symbols
+    with a new item in the window since their row was written, and the movers that have no row."""
     if mode not in ("close", "premarket"):
         raise ValueError(f"unknown mode {mode!r}")
     if complete is writer.DEFAULT:

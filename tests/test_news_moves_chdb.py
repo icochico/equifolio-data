@@ -149,7 +149,6 @@ def test_candidates_window_and_market_fact(ch):
     m = moves.MoveStats("NVDA", TUE, -0.062, 0.01, -0.004, -0.005, 1)
     fs = moves.candidates(ch, m, datetime(2026, 10, 19, 20, 0), CLOSE_RUN)
     assert [f.id for f in fs if f.kind != "market"] == [inside]
-    assert fs[0].kind == "earnings" and fs[0].text.endswith("(filed after Monday's close).")
     market = [f for f in fs if f.kind == "market"]
     assert len(market) == 1
     assert "-6.2%" in market[0].text and "-0.4%" in market[0].text and "-0.5%" in market[0].text
@@ -258,7 +257,82 @@ def test_premarket_recomputes_only_symbols_with_new_items(ch):
         assert ko not in prompt
         return json.dumps({"sentences": [{"text": "Reports said AMD was in talks over a chip supply deal.",
                                           "cites": [cov]}]})
+    _why_row(ch, "NVDA", datetime(2100, 1, 1))
     assert moves.run(ch, PREMARKET_RUN, "premarket", complete=complete) == 1
     rows = _rows(ch)
     assert rows["AMD"]["explained"] == 1 and rows["AMD"]["cited"] == [cov]
     assert rows["KO"]["sentences"] == [{"text": "old", "cites": []}]
+
+
+# --- the causality window ---------------------------------------------------------------
+
+def _cov_at(ch, sym, key, at):
+    it = Item(id=items.item_id("gdelt", key), kind="coverage", symbols=[sym], occurred_at=at,
+              title=f"Reports said {sym} was in talks over a supply deal.", summary="", source="gdelt",
+              links=[], importance=1, author="model", meta={})
+    items.write_items(ch, [it])
+    return it.id
+
+
+def test_items_after_the_session_close_are_not_causes(ch):
+    _market(ch)
+    late = _filing(ch, "NVDA", datetime(2026, 10, 20, 20, 5), "acc-late")      # 16:05 ET on the session day
+    intra = _filing(ch, "NVDA", datetime(2026, 10, 20, 19, 30), "acc-intra")   # 15:30 ET
+    cov = _cov_at(ch, "NVDA", "cov-morning", datetime(2026, 10, 21, 12, 0))    # 08:00 ET next day
+    cov_late = _cov_at(ch, "NVDA", "cov-open", datetime(2026, 10, 21, 14, 0))  # 10:00 ET, after the next open
+    m = moves.MoveStats("NVDA", TUE, -0.062, 0.01, -0.004, -0.005, 1)
+    ids = [f.id for f in moves.candidates(ch, m, datetime(2026, 10, 19, 20, 0), datetime(2026, 10, 21, 15, 0))
+           if f.kind != "market"]
+    assert intra in ids and cov in ids
+    assert late not in ids and cov_late not in ids
+
+
+def test_coverage_cannot_crowd_out_filings(ch, monkeypatch):
+    monkeypatch.setattr(moves, "ITEM_LIMIT", 3)
+    _market(ch)
+    fid = _filing(ch, "NVDA", datetime(2026, 10, 20, 13, 0))
+    for i in range(5):
+        _cov_at(ch, "NVDA", f"cov{i}", datetime(2026, 10, 21, 2, i))
+    m = moves.MoveStats("NVDA", TUE, -0.062, 0.01, -0.004, -0.005, 1)
+    fs = moves.candidates(ch, m, datetime(2026, 10, 19, 20, 0), PREMARKET_RUN)
+    assert fid in [f.id for f in fs]
+
+
+def test_premarket_ignores_a_post_close_8k(ch):
+    _market(ch)
+    for sym in ("NVDA", "AMD", "KO"):
+        _why_row(ch, sym, datetime(2026, 10, 20, 23, 20))
+    _filing(ch, "AMD", datetime(2026, 10, 20, 20, 5), "acc-late")              # 16:05 ET, loaded overnight
+    calls = []
+    assert moves.run(ch, PREMARKET_RUN, "premarket", complete=lambda p: calls.append(p) or "{}") == 0
+    assert calls == []
+    assert _rows(ch)["AMD"]["sentences"] == [{"text": "old", "cites": []}]
+
+
+def test_premarket_picks_up_an_intraday_8k_loaded_overnight(ch):
+    _market(ch)
+    for sym in ("NVDA", "AMD", "KO"):
+        _why_row(ch, sym, datetime(2026, 10, 20, 23, 20))
+    fid = _filing(ch, "AMD", datetime(2026, 10, 20, 19, 30), "acc-intra")      # 15:30 ET
+    n = moves.run(ch, PREMARKET_RUN, "premarket",
+                  complete=_model(fid, "AMD fell 0.5% after it reported quarterly results."))
+    assert n == 1 and _rows(ch)["AMD"]["cited"] == [fid]
+
+
+def test_premarket_retries_movers_the_close_run_could_not_write(ch):
+    _market(ch)
+    fid = _filing(ch, "NVDA", datetime(2026, 10, 20, 13, 0))
+    complete = _model(fid, "NVDA fell 6.2% after it reported quarterly results.")
+    moves.run(ch, CLOSE_RUN, "close", complete=None)
+    assert "NVDA" not in _rows(ch)
+    assert moves.run(ch, PREMARKET_RUN, "premarket", complete=complete) >= 1
+    assert _rows(ch)["NVDA"]["explained"] == 1 and _rows(ch)["NVDA"]["cited"] == [fid]
+
+
+def test_a_missing_previous_bar_gives_no_move(ch):
+    _market(ch)
+    _bars(ch, "GAP", 0.15, sessions=[d for d in _sessions() if d != MON])
+    _snapshot(ch, "GAP", 5e12)
+    moves.run(ch, CLOSE_RUN, "close", complete=None)
+    assert "GAP" not in _rows(ch)
+
