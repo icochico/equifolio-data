@@ -84,7 +84,7 @@ def _realtime_env(monkeypatch, *, feed, changed=("AAPL",)):
     monkeypatch.setattr("src.ingest.form4.ingest_insider_filings",
                         lambda filings, as_of=None, done=None, aliases=None: (done.extend(filings) if done is not None else None) or len(filings))
     monkeypatch.setattr("src.load.clickhouse.load",
-                        lambda c, dataset, dt: rec["loaded"].append(dataset))
+                        lambda c, dataset, dt, **kw: rec["loaded"].append(dataset))
     monkeypatch.setattr("src.load.compute.materialize",
                         lambda c, as_of=None, symbols=None, **kw: rec["materialize"].append(symbols))
     return rec
@@ -118,7 +118,7 @@ def test_realtime_ownership_refreshes_only_ownership_metrics(monkeypatch):
     monkeypatch.setattr("src.ingest.form4.ingest_insider_filings",
                         lambda filings, as_of=None, done=None, aliases=None: (done.extend(filings) if done is not None else None) or len(filings))
     monkeypatch.setattr("src.load.clickhouse.load",
-                        lambda c, dataset, dt: rec["loaded"].append(dataset))
+                        lambda c, dataset, dt, **kw: rec["loaded"].append(dataset))
 
     def fake_mat(c, as_of=None, symbols=None, metrics=None, **kw):
         rec["kwargs"].append({"symbols": symbols, "metrics": metrics})

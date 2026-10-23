@@ -6,6 +6,7 @@ clients, calls `default_runners`, and hands both to `scheduler.run_forever`.
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 
@@ -142,6 +143,8 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
         if f.strip()]
     count = int(os.environ.get("REALTIME_COUNT", "100"))
 
+    # Parts this poll writes are newer than this; only they are loaded below.
+    poll_started = time.time()
     seen = pg.seen_accessions(pg_conn)
     filings: list[dict] = []
     for form in forms:
@@ -197,7 +200,7 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
                  if restated else None)
         for dataset in datasets:
             try:
-                clickhouse.load(ch_client, dataset, as_of)
+                clickhouse.load(ch_client, dataset, as_of, newer_than=poll_started)
             except FileNotFoundError:
                 continue
         # A restatement replaces its quarter's earlier report whole: the

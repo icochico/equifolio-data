@@ -174,15 +174,25 @@ def silver_files(data_dir: str, dataset: str, date: str) -> list[Path]:
     return sorted(part_dir.glob("*.parquet"))
 
 
-def load(client, dataset: str, date: str, data_dir: str | None = None) -> int:
+def load(client, dataset: str, date: str, data_dir: str | None = None,
+         newer_than: float | None = None) -> int:
     """Insert a silver partition into its ClickHouse table. Each Parquet part is
     read and inserted separately, so memory stays bounded on a universe-scale load.
-    Returns total row count."""
+    Returns total row count.
+
+    `newer_than` (a POSIX time) loads only the parts written since then. A
+    poller that adds one part to the day's partition must not reload the
+    others: besides the cost, a part written before a normalizer change goes
+    back in with a fresh `ingested_at`, outranking the corrected rows — on
+    23 October 2026 every five-minute poll re-inserted ~230k rows of a part
+    from the morning, total equity and restricted cash among them."""
     data_dir = data_dir or os.environ.get("DATA_DIR", "./data")
     table = DATASET_TABLE[dataset]
     files = silver_files(data_dir, dataset, date)
     if not files:
         raise FileNotFoundError(silver_file(data_dir, dataset, date))
+    if newer_than is not None:
+        files = [f for f in files if os.path.getmtime(f) >= newer_than]
     import pyarrow.parquet as pq
 
     dest_schema = [(r[0], r[1]) for r in client.query(f"DESCRIBE TABLE {table}").result_rows]

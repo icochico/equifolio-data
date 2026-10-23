@@ -74,3 +74,34 @@ def test_load_aligns_columns_and_dates_into_clickhouse(tmp_path):
     # string date became a real Date; missing cik defaulted to 0
     assert out[0] == '"AAA","2025-12-31",1000,0'
     assert out[1] == '"AAA","2025-09-30",900,0'
+
+
+def test_a_poll_loads_only_the_parts_it_wrote(tmp_path):
+    """The real-time poller adds a part to the day's partition. Reloading the
+    morning's parts with it put rows from before a normalizer change back in,
+    stamped as new."""
+    import os
+
+    from chdb import session as chs
+
+    sess = chs.Session()
+    sess.query(
+        "CREATE TABLE financials_std (symbol String, cik UInt64, period_end Date, "
+        "period_type String, field String, value Float64, filed Date, "
+        "ingested_at DateTime DEFAULT now()) ENGINE=MergeTree "
+        "ORDER BY (symbol, period_end, field)")
+    part = tmp_path / "silver" / "financials_std" / "dt=2026-10-23"
+    part.mkdir(parents=True)
+
+    def write(name, symbol):
+        pl.DataFrame({"symbol": [symbol], "period_end": ["2026-06-30"],
+                      "period_type": ["quarterly"], "field": ["revenue"],
+                      "value": [1.0], "filed": ["2026-08-01"]}).write_parquet(part / name)
+
+    write("part-morning-0000.parquet", "OLD")
+    os.utime(part / "part-morning-0000.parquet", (1_000, 1_000))
+    write("part-poll-0000.parquet", "NEW")
+    n = clickhouse.load(_ChdbClient(sess), "financials_std", "2026-10-23",
+                        data_dir=str(tmp_path), newer_than=2_000)
+    assert n == 1
+    assert str(sess.query("SELECT symbol FROM financials_std", "CSV")).strip() == '"NEW"'
