@@ -87,7 +87,7 @@ _LINKS = {
     "pce": "https://www.bea.gov/data/personal-consumption-expenditures-price-index",
     "fomc_statement": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
     "fomc_minutes": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
-    "auction": "https://www.treasurydirect.gov/auctions/announcements-data-results/",
+    "auction": "https://fiscaldata.treasury.gov/datasets/treasury-securities-auctions-data/",
 }
 _ICS_RELEASES = {"Consumer Price Index": "cpi", "Employment Situation": "payrolls",
                  "Producer Price Index": "ppi", "Job Openings and Labor Turnover Survey": "jolts"}
