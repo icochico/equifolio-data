@@ -131,6 +131,8 @@ JOBS: dict[str, Schedule] = {
     # the BLS, BEA, Fed and Treasury schedules for the next 45 days.
     "news:macro": Schedule(hour=12, every_minutes=5, until_hour=21, weekdays=WEEKDAYS),
     "news:macro-calendar": Schedule(hour=6, minute=0),
+    # GDELT publishes a file pair every 15 minutes, every day. The job catches up on slots it missed.
+    "news:gdelt": Schedule(hour=0, every_minutes=15),
     # Earnings releases off the live 8-K feed, every two minutes from 10:00 UTC
     # (06:00 ET, the earliest pre-market releases) to midnight (8pm ET, past the
     # after-close ones). Then a morning sweep of the 8-K events, after ingest:8k

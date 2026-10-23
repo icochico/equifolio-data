@@ -882,6 +882,15 @@ def _news_macro_calendar(ch_client) -> int:
     return macro.refresh_calendar(ch_client, datetime.now(timezone.utc).date())
 
 
+def _news_gdelt(ch_client) -> int:
+    """Ingest the due GDELT slots and write geo and coverage items (news/gdelt.py)."""
+    from datetime import datetime, timezone
+
+    from src.news import gdelt
+
+    return gdelt.run(ch_client, datetime.now(timezone.utc))
+
+
 def _repair_13f_units(ch_client) -> int:
     """Correct 13F rows filed with value and shares transposed or value in
     thousands, over the last four quarters (transform/thirteenf_units.py)."""
@@ -1192,6 +1201,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["news:filings-sweep"] = lambda: _news_filings(ch_client, 3, retry_empty=True)
         runners["news:macro"] = lambda: _news_macro(ch_client)
         runners["news:macro-calendar"] = lambda: _news_macro_calendar(ch_client)
+        runners["news:gdelt"] = lambda: _news_gdelt(ch_client)
         runners["bootstrap:cusip"] = lambda: _bootstrap_cusip(pg_conn, ch_client)
         runners["backfill:ownership-symbols"] = lambda: _remap_ownership_symbols(
             pg_conn, ch_client)

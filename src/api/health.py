@@ -37,6 +37,7 @@ SLA_MINUTES: dict[str, int] = {
     # Weekdays only (Friday evening to Monday midday is ~63h); a day with no releases is normal.
     "news:filings": 96 * 60,
     "news:macro": 96 * 60,
+    "news:gdelt": 3 * 60,   # every 15 minutes, every day
     "ingest:symbols": 8 * 24 * 60,   # weekly
     "bootstrap:cusip": 8 * 24 * 60,  # weekly
 }

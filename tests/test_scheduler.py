@@ -21,10 +21,10 @@ def test_due_selects_the_eod_ingest_on_a_weekday_evening():
     # the 5-min real-time poller, the 2-min earnings poll and the 15-min
     # health check and the 10-min filings news job also fire at :30
     assert set(due(TUE_2230)) == {"ingest:eod", "ingest:realtime", "ingest:earnings-flash",
-                                  "ops:health", "news:filings"}
+                                  "ops:health", "news:filings", "news:gdelt"}
     # eod/realtime skip weekends; the health check deliberately does not
-    assert due(SAT_2230) == ["ops:health"]  # news:filings is weekdays only
-    assert set(due(SUN_0600)) == {"ingest:symbols", "ops:health", "news:macro-calendar"}  # weekly refresh
+    assert set(due(SAT_2230)) == {"ops:health", "news:gdelt"}  # news:filings is weekdays only; GDELT runs daily
+    assert set(due(SUN_0600)) == {"ingest:symbols", "ops:health", "news:macro-calendar", "news:gdelt"}  # weekly refresh
 
 
 def test_tick_records_ok_and_error_and_skips_unwired_jobs():
@@ -155,3 +155,14 @@ def test_news_macro_jobs_are_scheduled_wired_and_watched():
     assert SLA_MINUTES["news:macro"] == 96 * 60 and SLA_MINUTES["news:filings"] == 96 * 60
     runners = default_runners(ch_client=object())
     assert "news:macro" in runners and "news:macro-calendar" in runners
+
+
+def test_news_gdelt_job_is_scheduled_wired_and_watched():
+    from src.api.health import SLA_MINUTES
+    from src.runtime import default_runners
+    from src.scheduler import JOBS
+
+    j = JOBS["news:gdelt"]
+    assert (j.hour, j.every_minutes, j.until_hour, j.weekdays) == (0, 15, 24, None)   # every 15 min, every day
+    assert SLA_MINUTES["news:gdelt"] == 3 * 60
+    assert "news:gdelt" in default_runners(ch_client=object())
