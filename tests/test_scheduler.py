@@ -177,3 +177,18 @@ def test_news_earnings_comment_job_is_scheduled_wired_and_watched():
     assert (j.hour, j.minute, j.every_minutes) == (11, 0, None)
     assert SLA_MINUTES["news:earnings-comment"] == 36 * 60
     assert "news:earnings-comment" in default_runners(ch_client=object())
+
+
+def test_news_why_jobs_are_scheduled_wired_and_watched():
+    from src.api.health import SLA_MINUTES
+    from src.runtime import default_runners
+    from src.scheduler import JOBS, WEEKDAYS
+
+    close, pre = JOBS["news:why"], JOBS["news:why-premarket"]
+    assert (close.hour, close.minute, close.every_minutes, close.weekdays) == (23, 15, None, WEEKDAYS)
+    assert (pre.hour, pre.minute, pre.every_minutes, pre.weekdays) == (12, 15, None, WEEKDAYS)
+    eod = JOBS["ingest:eod"]
+    assert (eod.hour, eod.minute) < (close.hour, close.minute)      # after the day's bars land
+    assert SLA_MINUTES["news:why"] == 96 * 60
+    runners = default_runners(ch_client=object())
+    assert "news:why" in runners and "news:why-premarket" in runners

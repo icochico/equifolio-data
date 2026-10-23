@@ -900,6 +900,15 @@ def _news_gdelt(ch_client) -> int:
     return gdelt.run(ch_client, datetime.now(timezone.utc))
 
 
+def _news_why(ch_client, mode: str) -> int:
+    """Why it moved for the last completed session (news/moves.py); mode "close" or "premarket"."""
+    from datetime import datetime, timezone
+
+    from src.news import moves
+
+    return moves.run(ch_client, datetime.now(timezone.utc).replace(tzinfo=None), mode)
+
+
 def _repair_13f_units(ch_client) -> int:
     """Correct 13F rows filed with value and shares transposed or value in
     thousands, over the last four quarters (transform/thirteenf_units.py)."""
@@ -1212,6 +1221,8 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["news:macro-calendar"] = lambda: _news_macro_calendar(ch_client)
         runners["news:gdelt"] = lambda: _news_gdelt(ch_client)
         runners["news:earnings-comment"] = lambda: _news_earnings_comment(ch_client)
+        runners["news:why"] = lambda: _news_why(ch_client, "close")
+        runners["news:why-premarket"] = lambda: _news_why(ch_client, "premarket")
         runners["bootstrap:cusip"] = lambda: _bootstrap_cusip(pg_conn, ch_client)
         runners["backfill:ownership-symbols"] = lambda: _remap_ownership_symbols(
             pg_conn, ch_client)

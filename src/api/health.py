@@ -39,6 +39,8 @@ SLA_MINUTES: dict[str, int] = {
     "news:macro": 96 * 60,
     "news:gdelt": 3 * 60,   # every 15 minutes, every day
     "news:earnings-comment": 36 * 60,
+    # Weekdays only: Friday evening to Monday evening is 72h.
+    "news:why": 96 * 60,
     "ingest:symbols": 8 * 24 * 60,   # weekly
     "bootstrap:cusip": 8 * 24 * 60,  # weekly
 }
