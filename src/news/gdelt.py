@@ -469,7 +469,7 @@ def _geo_base(c: GeoCluster, title: str, lined: int) -> Item:
 
 def geo_item(c: GeoCluster, complete, ch) -> Item | None:
     """An item for a geo cluster with a model-written line, or None when there is no valid line."""
-    title = _write_line("gdelt:geo", c.key, _GEO_INSTRUCTIONS, _geo_facts(c), complete, ch)
+    title = _write_line(GEO_TASK, c.key, _GEO_INSTRUCTIONS, _geo_facts(c), complete, ch)
     return _geo_base(c, title, c.articles) if title else None
 
 
@@ -490,16 +490,34 @@ def _cov_base(h: CoverageHit, title: str) -> Item:
                 source="gdelt", links=_links(h.seen), importance=1, author="model", meta=meta)
 
 
+def coverage_subject(cik: int, day: date) -> str:
+    """The news_rejections subject of a coverage line (task GEO_TASK's subject is the cluster key)."""
+    return f"{cik}:{day.isoformat()}"
+
+
 def coverage_item(h: CoverageHit, complete, ch) -> Item | None:
     """An item for a coverage hit with a hedged model-written line, or None. Publisher titles are
     shown to the model and kept nowhere."""
-    title = _write_line("gdelt:coverage", f"{h.cik}:{h.day}", _COVERAGE_INSTRUCTIONS, _cov_facts(h), complete, ch)
+    title = _write_line(COVERAGE_TASK, coverage_subject(h.cik, h.day), _COVERAGE_INSTRUCTIONS, _cov_facts(h),
+                        complete, ch)
     return _cov_base(h, title) if title else None
 
 
 # --- run ---------------------------------------------------------------------------
 
 _STATE: dict = {}
+GEO_TASK, COVERAGE_TASK = "gdelt:geo", "gdelt:coverage"
+#: Model calls one run may make: a burst of new clusters waits for later runs, not the bill.
+MAX_CALLS = 200
+#: A key whose line was rejected this recently is not asked again: the facts barely change in a slot.
+REJECT_SKIP = timedelta(hours=6)
+
+
+def _recently_rejected(ch, now: datetime) -> set[tuple[str, str]]:
+    rows = ch.query("SELECT DISTINCT task, subject FROM news_rejections WHERE task IN {t:Array(String)} "
+                    "AND at >= {since:DateTime}",
+                    parameters={"t": [GEO_TASK, COVERAGE_TASK], "since": now - REJECT_SKIP}).result_rows
+    return {(r[0], r[1]) for r in rows}
 
 
 def _profiles(ch) -> list[tuple[str, int, str]]:
@@ -549,8 +567,11 @@ def _seed_cov(it: Item) -> CoverageHit | None:
         return None
 
 
-def run(ch, now: datetime, fetch=httpx_get, complete=writer.DEFAULT, state: dict | None = None) -> int:
-    """Ingest the due slots and write the geo and coverage items. Returns the items written."""
+def run(ch, now: datetime, fetch=httpx_get, complete=writer.DEFAULT, state: dict | None = None,
+        max_calls: int = MAX_CALLS) -> int:
+    """Ingest the due slots and write the geo and coverage items. Returns the items written. At most
+    `max_calls` model calls are made, and a geo key or coverage (cik, day) whose line was rejected in
+    the last REJECT_SKIP is not asked again (a stored item keeps its line)."""
     if complete is writer.DEFAULT:
         from src.transform import analyst_llm
         complete = analyst_llm.gemini_completion(writer.NEWS_MODEL)
@@ -590,12 +611,12 @@ def run(ch, now: datetime, fetch=httpx_get, complete=writer.DEFAULT, state: dict
 
     written = 0
     if done:
-        written = _process(ch, now, events, gkg, complete, st, done)
+        written = _process(ch, now, events, gkg, complete, st, done, max_calls)
     return written
 
 
 def _process(ch, now: datetime, events: list[dict], gkg: list[dict], complete, st: dict,
-             done: list[tuple[datetime, int]]) -> int:
+             done: list[tuple[datetime, int]], max_calls: int = MAX_CALLS) -> int:
     geo_state: dict[str, GeoCluster] = st.setdefault("geo", {})
     cov_state: dict[tuple[int, date], CoverageHit] = st.setdefault("cov", {})
     new_geo = {**_group_events(events), **_group_themes(gkg)}
@@ -629,6 +650,18 @@ def _process(ch, now: datetime, events: list[dict], gkg: list[dict], complete, s
         cov[key] = _merge_cov(cov.get(key), h)
         touched_cov.add(key)
 
+    rejected = _recently_rejected(ch, now)
+    budget = {"left": max_calls, "skipped": 0}
+
+    def may_ask(task: str, subject: str) -> bool:
+        if (task, subject) in rejected:
+            return False
+        if budget["left"] <= 0:
+            budget["skipped"] += 1
+            return False
+        budget["left"] -= 1
+        return True
+
     out: list[Item] = []
     for c in top_per_day(list(geo.values())):
         if c.key not in touched_geo:
@@ -638,7 +671,7 @@ def _process(ch, now: datetime, events: list[dict], gkg: list[dict], complete, s
         if old and c.articles < REWRITE_GROWTH * max(lined, 1):
             out.append(_geo_base(c, old.title, lined))
             continue
-        it = geo_item(c, complete, ch)
+        it = geo_item(c, complete, ch) if may_ask(GEO_TASK, c.key) else None
         if it is None and old:
             it = _geo_base(c, old.title, lined)
         if it:
@@ -648,9 +681,15 @@ def _process(ch, now: datetime, events: list[dict], gkg: list[dict], complete, s
         if len(h.domains) < h.need:
             continue
         old = stored.get(item_id("gdelt", f"cov:{h.cik}:{h.day.isoformat()}"))
-        it = _cov_base(h, old.title) if old else coverage_item(h, complete, ch)
+        if old:
+            it = _cov_base(h, old.title)
+        else:
+            it = coverage_item(h, complete, ch) if may_ask(COVERAGE_TASK, coverage_subject(h.cik, h.day)) else None
         if it:
             out.append(it)
+    if budget["skipped"]:
+        _log.warning("gdelt: model-call cap of %d reached; %d lines left for later runs", max_calls,
+                     budget["skipped"])
 
     written = news_items.write_items(ch, out)
     # Progress before state: if it cannot be recorded the slots are redone and state must not already hold them.

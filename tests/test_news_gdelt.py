@@ -484,3 +484,56 @@ def test_meta_keeps_at_most_ten_urls_distinct_domains_first():
     seen["https://z.com/x"] = datetime(2026, 10, 23, 5)
     m = gdelt._meta_urls(seen)
     assert len(m) == 10 and "https://z.com/x" in m
+
+
+# --- model-call budget and recent rejections --------------------------------------------
+
+RUN_AT = datetime(2026, 10, 23, 0, 20)
+
+
+def _counting(model=None):
+    calls = []
+
+    def complete(prompt):
+        calls.append(prompt)
+        return (model or _model)(prompt)
+    complete.calls = calls
+    return complete
+
+
+def test_run_caps_its_model_calls(ch):
+    ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
+    model = _counting()
+    gdelt.run(ch, RUN_AT, fetch=_fetcher(), complete=model, state={}, max_calls=2)
+    assert len(model.calls) == 2
+    assert len(items.read_items(ch)) == 2
+
+
+def test_rejection_subjects_match_the_skip_keys(ch):
+    ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
+    gdelt.run(ch, RUN_AT, fetch=_fetcher(), complete=lambda p: "not json", state={})
+    got = {(r[0], r[1]) for r in ch.query("SELECT task, subject FROM news_rejections").result_rows}
+    assert ("gdelt:coverage", gdelt.coverage_subject(1065280, date(2026, 10, 23))) in got
+    assert {t for t, _ in got} == {"gdelt:geo", "gdelt:coverage"}
+
+
+def test_keys_rejected_in_the_last_six_hours_are_not_asked_again(ch):
+    ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
+    first = _counting()
+    gdelt.run(ch, RUN_AT, fetch=_fetcher(), complete=first, state={})
+    geo_keys = [i.meta["key"] for i in items.read_items(ch, kinds=("geo",))]
+    ch.sess.query("TRUNCATE TABLE news_items")
+    ch.sess.query("TRUNCATE TABLE news_gdelt_progress")
+    ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
+    rows = [["gdelt:coverage", gdelt.coverage_subject(1065280, date(2026, 10, 23)), ["x"], "raw",
+             RUN_AT - timedelta(hours=1)],                                                # NFLX: recent, skipped
+            ["gdelt:coverage", gdelt.coverage_subject(1744489, date(2026, 10, 23)), ["x"], "raw",
+             RUN_AT - timedelta(hours=7)],                                                # DIS: too old to skip
+            ["gdelt:geo", geo_keys[0], ["x"], "raw", RUN_AT - timedelta(hours=2)]]
+    ch.insert("news_rejections", rows, ["task", "subject", "reasons", "raw", "at"])
+    again = _counting()
+    gdelt.run(ch, RUN_AT, fetch=_fetcher(), complete=again, state={})
+    assert len(again.calls) == len(first.calls) - 2
+    cov = {i.symbols[0] for i in items.read_items(ch, kinds=("coverage",))}
+    assert "NFLX" not in cov and "DIS" in cov
+    assert geo_keys[0] not in [i.meta["key"] for i in items.read_items(ch, kinds=("geo",))]
