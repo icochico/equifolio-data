@@ -469,6 +469,10 @@ snippet or text), the source `links` (url and domain only), and an `importance`.
 - `GET /news/macro?from=&to=`: macro releases between two dates, inclusive; the
   default window is 14 days from today, at most 400 days, else `422`.
 
+Item `author` says who wrote the text: `model` and `template` mean Equifolio-written
+text over the cited facts, `sec` means the SEC's own item wording. `why` and
+`earnings_comment` carry `author: "equifolio"`.
+
 Macro items carry `status` (`scheduled` or `released`) and, once released,
 `figures`.
 

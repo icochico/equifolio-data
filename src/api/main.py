@@ -70,8 +70,9 @@ def dashboard() -> str:
 
 # Auth-gated v1 data routes (metrics / statements / holders / eod / usage).
 app.include_router(data_router, prefix="/v1", tags=["data"])
-# Market-wide feeds for the dashboard's Discovery page (SEC filings only).
+# News feed: filings, macro, geo and price-derived "why it moved" (the latter withheld per plan).
 app.include_router(news_router, prefix="/v1", tags=["news"])
+# Market-wide feeds for the dashboard's Discovery page (SEC filings only).
 app.include_router(discover_router, prefix="/v1/discover", tags=["discover"])
 # Operator-only key management (X-Admin-Token).
 app.include_router(admin_router, prefix="/v1/admin", tags=["admin"])

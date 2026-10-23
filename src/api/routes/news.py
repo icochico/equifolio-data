@@ -10,6 +10,7 @@ only as `figures` and `status` on macro items.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -75,11 +76,24 @@ def _item(i: Item) -> dict:
     return out
 
 
-def _credits(its: list[Item], *, sec: bool = False) -> list[str]:
+def _credits(its: list, *, sec: bool = False, price: bool = False) -> list[str]:
+    """Attribution for the sources shown; `price` adds the price-derived notice."""
     lines = news_items.credits_for(its)
     if sec and CREDITS["sec"] not in lines:
         lines = [CREDITS["sec"], *lines]
+    if price and (note := licensing.attribution("news_prices")):
+        lines = [*lines, note]
     return lines
+
+
+def _cited_sources(client, rows: list[tuple]) -> list:
+    """The items cited by served `why` blocks, as objects with a `source` (for credits)."""
+    ids = sorted(set().union(*(_cites(r) for r in rows))) if rows else []
+    if not ids:
+        return []
+    rows = _rows(client, "SELECT id, source FROM news_items FINAL WHERE id IN {ids:Array(String)}",
+                 {"ids": ids})
+    return [SimpleNamespace(id=r[0], source=r[1]) for r in rows]
 
 
 def _why(row: tuple) -> dict:
@@ -87,10 +101,17 @@ def _why(row: tuple) -> dict:
     sentences = [{"text": s["text"], "cites": list(s.get("cites", []))}
                  for s in json.loads(row[7] or "[]")]
     return {"session": str(row[1]), "ret": row[2], "spx_ret": row[3], "peer_ret": row[4],
-            "large": bool(row[5]), "explained": bool(row[6]), "sentences": sentences}
+            "large": bool(row[5]), "explained": bool(row[6]), "sentences": sentences,
+            "author": "equifolio"}
 
 
-_WHY_COLS = "symbol, session, ret, spx_ret, peer_ret, large, explained, sentences"
+def _cites(row: tuple) -> set[str]:
+    """Every item id a news_why row cites."""
+    return ({c for x in json.loads(row[7] or "[]") for c in x.get("cites", [])}
+            | set(row[8] or []))
+
+
+_WHY_COLS = "symbol, session, ret, spx_ret, peer_ret, large, explained, sentences, cited_items"
 _NOT_FUND = "symbol NOT IN (SELECT ticker FROM fund_tickers)"
 
 
@@ -144,21 +165,25 @@ def market_news(plan: auth.Plan = Depends(require_plan), client=Depends(get_clie
             until=_et_midnight(_next_session(today) + timedelta(days=1)), limit=200)
         geo = _geo_top(client, now)
         gainers = losers = None
+        served: list[tuple] = []
         withheld: list[str] = []
         if not servable:
             withheld.append("movers")
         elif session is not None:
             q = (f"SELECT {_WHY_COLS} FROM news_why FINAL WHERE session = {{d:Date}} AND {_NOT_FUND} "
                  "ORDER BY ret {o}, symbol LIMIT {n:UInt32}")
-            gainers, losers = ([{"symbol": r[0], "ret": r[2], "why": _why(r)}
-                                for r in _rows(client, q.replace("{o}", o), {"d": session, "n": _MOVERS})]
-                               for o in ("DESC", "ASC"))
+            def movers(order: str, cond: str) -> list[tuple]:
+                rows = _rows(client, q.replace("{o}", order).replace("WHERE", f"WHERE {cond} AND", 1),
+                             {"d": session, "n": _MOVERS})
+                served.extend(rows)
+                return [{"symbol": r[0], "ret": r[2], "why": _why(r)} for r in rows]
+            gainers, losers = movers("DESC", "ret > 0"), movers("ASC", "ret < 0")
         else:
             gainers, losers = [], []
-        shown = [*macro, *geo]
+        shown = [*macro, *geo, *_cited_sources(client, served)]
         return {"session": str(session) if session else None, "gainers": gainers, "losers": losers,
                 "macro": [_item(i) for i in macro], "geo": [_item(i) for i in geo],
-                "credits": _credits(shown), "withheld": withheld}
+                "credits": _credits(shown, price=bool(served)), "withheld": withheld}
 
     return _cached(["market", servable], produce)
 
@@ -207,27 +232,33 @@ def symbol_news(symbol: str, limit: int = Query(50, ge=1, le=200),
             if not servable:
                 withheld.append("fund_line")
             own = [i for i in news_items.read_items(client, symbol=sym, limit=limit) if i.kind != "coverage"]
-            day = row[1] if row is not None else session
-            merged = _merge(own, _macro_on(client, day) if day else [], _geo_top(client, now))
+            merged = _merge(own, _macro_on(client, session) if session else [],
+                            _geo_top(client, now))[:limit]
             line = None
             if servable and row is not None:
                 sentences = _why(row)["sentences"]
                 line = sentences[0]["text"] if sentences else None
             return {"symbol": sym, "kind": "fund", "why": None, "fund_line": line,
                     "earnings_comment": None, "items": [_item(i) for i in merged],
-                    "credits": _credits(merged), "withheld": withheld}
+                    "credits": _credits(merged, price=line is not None), "withheld": withheld}
         if not servable:
             withheld.append("why_it_moved")
         own = news_items.read_items(client, symbol=sym, limit=limit)
-        macro = (_macro_on(client, row[1]) if row is not None and abs(row[3]) >= _BIG_INDEX_DAY else [])
-        merged = _merge(own, macro)
+        # The S&P move is price-derived: a resellable plan gets no macro merged by it.
+        macro = (_macro_on(client, row[1])
+                 if servable and row is not None and abs(row[3]) >= _BIG_INDEX_DAY else [])
+        merged = _merge(own, macro)[:limit]
         ec = _rows(client, "SELECT period_end, filed, text FROM news_earnings_comment FINAL "
                            "WHERE symbol = {s:String} ORDER BY period_end DESC LIMIT 1", {"s": sym})
-        comment = ({"period_end": str(ec[0][0]), "filed": str(ec[0][1]), "text": ec[0][2]} if ec else None)
+        comment = ({"period_end": str(ec[0][0]), "filed": str(ec[0][1]), "text": ec[0][2],
+                    "author": "equifolio"} if ec else None)
+        shown_why = row if servable and row is not None else None
+        cited = _cited_sources(client, [shown_why]) if shown_why is not None else []
         return {"symbol": sym, "kind": "company",
-                "why": _why(row) if servable and row is not None else None,
+                "why": _why(shown_why) if shown_why is not None else None,
                 "fund_line": None, "earnings_comment": comment,
                 "items": [_item(i) for i in merged],
-                "credits": _credits(merged, sec=comment is not None), "withheld": withheld}
+                "credits": _credits([*merged, *cited], sec=comment is not None,
+                                    price=shown_why is not None), "withheld": withheld}
 
     return _cached(["symbol", sym, limit, servable], produce)

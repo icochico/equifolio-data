@@ -1021,12 +1021,14 @@ class Why(BaseModel):
     large: bool
     explained: bool
     sentences: list[WhySentence]
+    author: Literal["equifolio"] = "equifolio"
 
 
 class EarningsComment(BaseModel):
     period_end: str
     filed: str
     text: str
+    author: Literal["equifolio"] = "equifolio"
 
 
 class NewsResponse(BaseModel):

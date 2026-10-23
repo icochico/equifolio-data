@@ -165,8 +165,8 @@ def test_big_index_day_merges_that_days_macro(ch):
 def test_market_route_not_shadowed_by_symbol_route(ch):
     b = _get(ch, "/v1/news/market", "internal").json()
     assert b["session"] == "2026-10-21"
-    assert [m["symbol"] for m in b["gainers"]] == ["NVDA", "MSFT", "AAPL"]
-    assert [m["symbol"] for m in b["losers"]] == ["AAPL", "MSFT", "NVDA"]
+    assert [m["symbol"] for m in b["gainers"]] == ["NVDA", "MSFT"]
+    assert [m["symbol"] for m in b["losers"]] == ["AAPL"]
     assert b["gainers"][0]["why"]["sentences"][0]["text"].startswith("NVDA rose")
     assert "QQQ" not in json.dumps(b["gainers"] + b["losers"])
     assert [i["id"] for i in b["macro"]] == ["m2"]
@@ -222,3 +222,48 @@ def test_symbol_without_news_is_empty_not_404(ch):
 def test_stale_why_is_not_served(ch):
     _why(ch, "OLD", 0.04, [{"text": "old", "cites": []}], session=date(2026, 10, 16))
     assert _get(ch, "/v1/news/OLD", "internal").json()["why"] is None
+
+
+PRICE_ATTR = "Derived from delayed vendor EOD data"
+
+
+def test_market_credits_include_sources_cited_by_served_why(ch):
+    from src.news.items import CREDITS
+    b = _get(ch, "/v1/news/market", "internal").json()
+    assert CREDITS["sec"] in b["credits"] and PRICE_ATTR in b["credits"]
+    p = _get(ch, "/v1/news/market", "pro").json()
+    assert CREDITS["sec"] not in p["credits"] and PRICE_ATTR not in p["credits"]
+
+
+def test_company_credits_include_cited_source_not_merged(ch):
+    from src.news.items import CREDITS
+    _why(ch, "TSLA", 0.02, [{"text": "TSLA rose after GDP.", "cites": ["m1"]}])
+    b = _get(ch, "/v1/news/TSLA", "internal").json()
+    assert b["items"] == [] and CREDITS["bea"] in b["credits"] and PRICE_ATTR in b["credits"]
+
+
+def test_no_macro_merge_on_resellable_plan(ch):
+    _why(ch, "NVDA", 0.05, [{"text": "x", "cites": []}], spx=-0.015)
+    ids = [i["id"] for i in _get(ch, "/v1/news/NVDA", "pro").json()["items"]]
+    assert ids == ["f1", "c1"]
+
+
+def test_limit_applies_after_merge(ch):
+    _why(ch, "NVDA", 0.05, [{"text": "x", "cites": []}], spx=-0.015)
+    ids = [i["id"] for i in _get(ch, "/v1/news/NVDA?limit=2", "internal").json()["items"]]
+    assert ids == ["f1", "c1"]
+
+
+def test_labels_say_equifolio_wrote_them(ch):
+    b = _get(ch, "/v1/news/NVDA", "internal").json()
+    assert b["why"]["author"] == "equifolio" and b["earnings_comment"]["author"] == "equifolio"
+
+
+def test_real_cache_does_not_leak_why_to_resellable_plan(ch, monkeypatch):
+    from src.api import cache
+    store = {}
+    monkeypatch.setattr(cache, "get", lambda k: store.get(k))
+    monkeypatch.setattr(cache, "set", lambda k, v, ttl=300: store.__setitem__(k, json.loads(json.dumps(v, default=str))))
+    assert _get(ch, "/v1/news/NVDA", "internal").json()["why"] is not None
+    assert store
+    assert _get(ch, "/v1/news/NVDA", "pro").json()["why"] is None
