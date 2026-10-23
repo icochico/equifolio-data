@@ -267,8 +267,10 @@ def sql_checks(ch, since: str) -> list[dict]:
             SELECT s.symbol FROM (
               SELECT symbol, argMax(ttm_revenue, filed) AS rev FROM fundamentals_snapshot
               GROUP BY symbol HAVING rev > 0) AS s
+            -- Enterprise value itself: EV/revenue is dropped by its plausibility
+            -- range for a near pre-revenue company ($50K of revenue), by design.
             LEFT JOIN (SELECT DISTINCT symbol FROM metric_values
-                       WHERE metric = 'ev_revenue' AND dt >= today() - 120) AS e
+                       WHERE metric = 'enterprise_value' AND dt >= today() - 120) AS e
               ON e.symbol = s.symbol
             INNER JOIN (SELECT DISTINCT symbol FROM metric_values
                        WHERE metric = 'market_cap' AND dt >= today() - 120) AS m
