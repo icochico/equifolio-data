@@ -1119,3 +1119,12 @@ def test_a_fourth_quarter_is_differenced_from_the_tag_its_year_uses():
     assert (q4["value"], q4["tag"]) == (43_108, "Revenues")
     assert sum(rev[(e, "quarterly")]["value"] for e in
                ("2022-03-31", "2022-06-30", "2022-09-30", "2022-12-31")) == 156_735
+
+
+def test_a_utilitys_total_operating_revenue_is_revenue():
+    """Xcel and DTE tag no `Revenues`: their total is regulated plus
+    unregulated operating revenue, and without it they had no revenue."""
+    row = _revenue(_cf(RegulatedAndUnregulatedOperatingRevenue=14_206_000_000,
+                       RegulatedOperatingRevenueGas=2_645_000_000))
+    assert row["value"] == 14_206_000_000
+    assert row["tag"] == "RegulatedAndUnregulatedOperatingRevenue"

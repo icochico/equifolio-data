@@ -14,7 +14,11 @@
   name: Revenue
   statement: income
   unit: currency
-  xbrl: [RevenueFromContractWithCustomerExcludingAssessedTax, Revenues, SalesRevenueNet, RevenueFromContractWithCustomerIncludingAssessedTax, RevenuesNetOfInterestExpense]
+  xbrl: [RevenueFromContractWithCustomerExcludingAssessedTax, Revenues, SalesRevenueNet, RevenueFromContractWithCustomerIncludingAssessedTax, RevenuesNetOfInterestExpense, RegulatedAndUnregulatedOperatingRevenue]
+  # `RegulatedAndUnregulatedOperatingRevenue` is a utility's total operating
+  # revenue. 33 filers use it; for six — Xcel Energy ($14.2B in 2023) and DTE
+  # Energy ($12.7B) among them — it is the only total, and without it they had
+  # no revenue but a cost-plus-income reconstruction the identity check rejects.
   # Pick the LARGEST of those tags for a period, not the first one present.
   # Every one of them means total revenue, so a smaller sibling is a filer
   # tagging one stream: MARA's ASC 606 tag holds $58.7M of its $907.1M because
