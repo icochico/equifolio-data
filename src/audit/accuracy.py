@@ -297,7 +297,11 @@ def behind_sec(ch, zf: zipfile.ZipFile, archive_date: str) -> list[dict]:
             cf = json.loads(zf.read(f"CIK{int(cik):010d}.json"))
         except KeyError:
             continue
-        sec = max((p.get("filed", "") for tax in (cf.get("facts") or {}).values()
+        # Statement facts only: a cover-page amendment (10-K/A, 20-F/A carrying
+        # nothing but dei facts) has no figures to be behind on — all four
+        # cases the first run sampled were exactly that.
+        sec = max((p.get("filed", "") for name, tax in (cf.get("facts") or {}).items()
+                   if name != "dei"
                    for c in tax.values() for pts in (c.get("units") or {}).values() for p in pts
                    if p.get("form") in STATEMENT_FORMS), default="")
         if sec > mine and sec <= archive_date:
