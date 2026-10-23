@@ -831,6 +831,24 @@ def _compute_ratings(ch_client) -> int:
     return compute(ch_client, date.today())
 
 
+def _audit_accuracy(ch_client) -> int:
+    """The weekly accuracy audit (src/audit/accuracy.py): every finding stored
+    in audit_findings, and any check that grew since last week posted to the
+    alert webhook. Returns the number of findings."""
+    from src.api.alerts import post_webhook
+    from src.audit import accuracy
+    from src.ingest.edgar import bulk_companyfacts
+
+    bulk_companyfacts()  # refreshes the archive when it is over a day old
+    data_dir = os.environ.get("DATA_DIR", "./data")
+    result = accuracy.run(ch_client, os.path.join(data_dir, "bulk", "companyfacts.zip"))
+    report = accuracy.format_report(result)
+    print(f"[audit] {report}", flush=True)
+    if result["regressions"]:
+        post_webhook(report)
+    return result["findings"]
+
+
 def _compute_market_snapshot(ch_client) -> int:
     """The day's resellable close and the valuation at it, for every symbol
     (transform/market_snapshot.py)."""
@@ -1228,6 +1246,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["compute:metrics"] = lambda: _compute_metrics(ch_client)
         runners["compute:price-analytics"] = lambda: _compute_price_analytics(ch_client)
         runners["compute:ratings"] = lambda: _compute_ratings(ch_client)
+        runners["audit:accuracy"] = lambda: _audit_accuracy(ch_client)
         runners["compute:market-snapshot"] = lambda: _compute_market_snapshot(ch_client)
         runners["compute:market-fear-greed"] = lambda: _compute_market_fear_greed(ch_client)
         runners["news:filings"] = lambda: _news_filings_live(ch_client)

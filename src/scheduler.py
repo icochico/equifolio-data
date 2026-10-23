@@ -227,6 +227,11 @@ JOBS: dict[str, Schedule] = {
     # against the map as it stood at ingest time, so a newly-mapped CUSIP only
     # reaches the already-written rows when this re-stamps them.
     "backfill:ownership-symbols": Schedule(hour=8, minute=0, weekdays=frozenset({6})),
+    # Every company's served figures against the SEC's, once a week: Monday
+    # 03:00 UTC, after the Sunday window has re-read the bulk archives and
+    # before the week's filings start (src/audit/accuracy.py). A check that
+    # grows week on week is posted to the alert webhook.
+    "audit:accuracy": Schedule(hour=3, minute=0, weekdays=frozenset({0})),
 }
 
 # A runner returns the number of rows it produced. A recorder persists the outcome.

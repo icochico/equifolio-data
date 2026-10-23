@@ -112,6 +112,19 @@ def quality(_: None = Depends(require_admin), client=Depends(get_client)):
     return build_report(client)
 
 
+@router.get("/audit")
+def audit(check: str | None = None, limit: int = 50, run_date: str | None = None,
+          _: None = Depends(require_admin), client=Depends(get_client)):
+    """The weekly accuracy audit (src/audit/accuracy.py). Without `check`: each
+    check's findings in the latest run beside the run before. With `check`: that
+    check's findings, `limit` at most."""
+    from src.audit.report import findings, latest
+
+    if check:
+        return findings(client, check, limit=min(max(limit, 1), 1000), run_date=run_date)
+    return latest(client, run_date=run_date)
+
+
 @router.get("/health")
 def pipeline_health(_: None = Depends(require_admin), conn=Depends(get_pg)):
     """Per-job health against each job's freshness SLA (the real-time poller has a
