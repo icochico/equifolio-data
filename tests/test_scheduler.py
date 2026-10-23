@@ -19,11 +19,11 @@ def test_weekday_schedule_matches_only_on_weekdays():
 
 def test_due_selects_the_eod_ingest_on_a_weekday_evening():
     # the 5-min real-time poller, the 2-min earnings poll and the 15-min
-    # health check also fire at :30
+    # health check and the 10-min filings news job also fire at :30
     assert set(due(TUE_2230)) == {"ingest:eod", "ingest:realtime", "ingest:earnings-flash",
-                                  "ops:health"}
+                                  "ops:health", "news:filings"}
     # eod/realtime skip weekends; the health check deliberately does not
-    assert due(SAT_2230) == ["ops:health"]
+    assert due(SAT_2230) == ["ops:health"]  # news:filings is weekdays only
     assert set(due(SUN_0600)) == {"ingest:symbols", "ops:health"}  # weekly refresh
 
 
@@ -127,3 +127,18 @@ def test_market_fear_greed_runs_after_the_load_on_the_mornings_after_a_session()
     assert j.weekdays == frozenset({1, 2, 3, 4, 5})
     # Saturday's run to Tuesday's is 72 hours: a weekend must not read as stale.
     assert SLA_MINUTES["compute:market-fear-greed"] >= 72 * 60
+
+
+def test_news_filings_jobs_are_scheduled_wired_and_watched():
+    from src.api.health import SLA_MINUTES
+    from src.runtime import default_runners
+    from src.scheduler import JOBS, WEEKDAYS
+
+    live, sweep = JOBS["news:filings"], JOBS["news:filings-sweep"]
+    assert (live.hour, live.every_minutes, live.until_hour, live.weekdays) == (10, 10, 24, WEEKDAYS)
+    assert (sweep.hour, sweep.minute, sweep.every_minutes) == (3, 0, None)
+    assert SLA_MINUTES["news:filings-sweep"] == 36 * 60
+    runners = default_runners(ch_client=object())
+    assert "news:filings" in runners and "news:filings-sweep" in runners
+    runners = default_runners(ch_client=object())
+    assert "news:filings" in runners and "news:filings-sweep" in runners

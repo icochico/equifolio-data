@@ -1,0 +1,169 @@
+"""Filing and earnings items from 8-Ks."""
+from __future__ import annotations
+
+import json
+import re
+import types
+from datetime import date, datetime
+
+import pytest
+
+from src.news import filings, items
+
+RESULTS = "Results of Operations and Financial Condition"
+RELEASE = ("Micron Technology reports record quarterly revenue and strong demand across data center "
+           "products.\nMore detail follows in the body of the release for investors.")
+DOCS = [("8-K", "Item 2.02 results."), ("EX-99.1", RELEASE)]
+
+
+def _row(**kw):
+    base = dict(symbols=["MU"], cik=723125, company="Micron", accession="0000723125-26-000001",
+                filed=date(2026, 10, 21), accepted_at=datetime(2026, 10, 21, 20, 5, 3),
+                items=RESULTS, url="https://www.sec.gov/Archives/edgar/data/723125/x-index.htm")
+    base.update(kw)
+    return base
+
+
+def _item(**kw):
+    return filings.to_item(_row(**kw))
+
+
+def _ok(text="The company reported its quarterly results.", cites=("filing",)):
+    raw = json.dumps({"sentences": [{"text": text, "cites": list(cites)}]})
+    return lambda prompt: raw
+
+
+def test_importance_takes_the_highest_item():
+    assert filings.importance(f"{RESULTS} · Financial Statements and Exhibits") == 3
+    assert filings.importance("Non-Reliance on Previously Issued Financial Statements") == 4
+    assert filings.importance("Submission of Matters to a Vote of Security Holders") == 0
+    assert filings.importance("") == 0
+    assert filings.importance("Something unheard of") == 0
+    assert filings.importance("Entry into a Material Definitive Agreement · Other Events") == 2
+
+
+def test_results_8k_becomes_an_earnings_item_with_sec_wording():
+    it = _item()
+    assert (it.kind, it.author, it.title) == ("earnings", "sec", RESULTS)
+    assert it.links[0].url.startswith("https://www.sec.gov/")
+    assert it.id == items.item_id("sec", "0000723125-26-000001")
+    assert it.symbols == ["MU"] and it.source == "sec" and it.importance == 3
+    assert it.occurred_at == datetime(2026, 10, 21, 20, 5, 3)
+
+
+def test_other_8k_is_a_filing_item_and_filed_date_falls_back_to_midnight_eastern():
+    it = _item(items="Other Events", accepted_at=None)
+    assert it.kind == "filing"
+    assert it.occurred_at == datetime(2026, 10, 21, 4, 0)   # 00:00 EDT -> 04:00 UTC
+    assert _item(items="Other Events", accepted_at=None, filed=date(2026, 12, 1)).occurred_at \
+        == datetime(2026, 12, 1, 5, 0)                       # EST
+
+
+def test_summary_is_one_short_sentence_from_the_model():
+    out = filings.summarise(_item(), RELEASE, _ok(), None)
+    assert out == "The company reported its quarterly results."
+
+
+def test_summary_never_contains_the_press_release_headline():
+    echo = _ok("Micron Technology reports record quarterly revenue and strong demand across data center "
+               "products.", cites=("source",))
+    assert filings.summarise(_item(), RELEASE, echo, None) == ""
+
+
+def test_summary_empty_when_model_unavailable():
+    assert filings.summarise(_item(), RELEASE, None, None) == ""
+    assert filings.summarise(_item(), RELEASE, lambda p: '{"sentences":[]}', None) == ""
+
+
+def test_summary_sends_only_the_first_6000_chars():
+    seen = []
+    filings.summarise(_item(), "x" * 9000, lambda p: seen.append(p) or '{"sentences":[]}', None)
+    assert "x" * 6000 in seen[0] and "x" * 6001 not in seen[0]
+
+
+# --- store ---------------------------------------------------------------
+
+chdb = pytest.importorskip("chdb")
+from src.load import migrate  # noqa: E402
+
+_DT = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
+
+
+def _lit(v):
+    if v is None:
+        return "NULL"
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(_lit(x) for x in v) + "]"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, datetime):
+        return f"'{v.strftime('%Y-%m-%d %H:%M:%S')}'"
+    if isinstance(v, date):
+        return f"'{v.isoformat()}'"
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+class _Client:
+    def __init__(self, sess):
+        self.sess = sess
+
+    def query(self, sql, parameters=None):
+        for k, v in (parameters or {}).items():
+            sql = re.sub(r"\{" + k + r":[^}]+\}", lambda _m, v=v: _lit(v), sql)
+        out = str(self.sess.query(sql, "JSONEachRow")).strip()
+
+        def conv(v):
+            return datetime.fromisoformat(v) if isinstance(v, str) and _DT.fullmatch(v) else v
+        return types.SimpleNamespace(result_rows=[
+            tuple(conv(v) for v in json.loads(line).values()) for line in out.splitlines()] if out else [])
+
+    def insert(self, table, data, column_names, settings=None):
+        vals = ", ".join("(" + ", ".join(_lit(v) for v in row) + ")" for row in data)
+        self.sess.query(f"INSERT INTO {table} ({', '.join(column_names)}) VALUES {vals}")
+
+
+@pytest.fixture
+def ch():
+    from chdb import session
+    s = session.Session()
+    s.query("DROP DATABASE IF EXISTS news_f")
+    s.query("CREATE DATABASE news_f ENGINE = Atomic")
+    s.query("USE news_f")
+    for f in ("006_company_profiles.sql", "011_eightk_events.sql", "045_news.sql"):
+        for stmt in migrate.statements(f"{migrate.DDL_DIR}/{f}"):
+            s.query(stmt)
+    c = _Client(s)
+    s.query("INSERT INTO company_profiles (symbol, cik) VALUES ('GOOG', 1652044), ('GOOGL', 1652044), ('MU', 723125)")
+    for sym, cik, acc, items_ in (("GOOG", 1652044, "0001652044-26-000009", RESULTS),
+                                  ("GOOGL", 1652044, "0001652044-26-000009", RESULTS),
+                                  ("MU", 723125, "0000723125-26-000001", "Other Events")):
+        c.insert("eightk_events", [[sym, cik, "Co", acc, date(2026, 10, 21), None,
+                                    datetime(2026, 10, 21, 20, 0, 0), items_,
+                                    f"https://www.sec.gov/{acc}", datetime(2026, 10, 22)]],
+                 ["symbol", "cik", "company", "accession", "filed", "period", "accepted_at",
+                  "items", "url", "fetched_at"])
+    return c
+
+
+def test_run_is_idempotent(ch):
+    kw = dict(complete=_ok(), docs=lambda cik, acc: DOCS)
+    assert filings.run(ch, date(2026, 10, 20), **kw) == 2
+    assert filings.run(ch, date(2026, 10, 20), **kw) == 0
+    got = items.read_items(ch)
+    assert len(got) == 2
+    g = next(i for i in got if i.kind == "earnings")
+    assert sorted(g.symbols) == ["GOOG", "GOOGL"] and g.summary
+
+
+def test_run_retries_items_stored_without_a_summary(ch):
+    assert filings.run(ch, date(2026, 10, 20), complete=None, docs=lambda c, a: DOCS) == 2
+    assert all(i.summary == "" for i in items.read_items(ch))
+    assert filings.run(ch, date(2026, 10, 20), complete=_ok(), docs=lambda c, a: DOCS) == 2
+    assert all(i.summary for i in items.read_items(ch))
+
+
+def test_run_survives_a_filing_whose_documents_cannot_be_fetched(ch):
+    def docs(cik, acc):
+        raise OSError("no network")
+    assert filings.run(ch, date(2026, 10, 20), complete=_ok(), docs=docs) == 2
+    assert all(i.summary == "" for i in items.read_items(ch))

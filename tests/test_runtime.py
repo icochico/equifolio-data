@@ -175,7 +175,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "ingest:earnings-due", "ingest:earnings-bulk", "derive:business-peers", "derive:named-competitors", "derive:ticker-epochs", "derive:listings", "derive:prospectus-financials", "derive:segment-financials", "repair:13f-units",
                             "ingest:company-guidance", "ingest:company-guidance-all", "ingest:deals",
                             "ingest:organic-growth", "ingest:organic-growth-all",
-                            "classify:8k",
+                            "classify:8k", "news:filings", "news:filings-sweep",
                             "ingest:13f-bulk", "ingest:nport", "ingest:activist",
                             "ops:health", "ops:archive-bronze", "load:all", "compute:metrics", "compute:price-analytics", "compute:ratings",
                             "ingest:earnings-flash", "ingest:earnings-sweep", "ingest:private-funds", "ingest:sixk-results",
