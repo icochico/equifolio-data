@@ -125,6 +125,12 @@ JOBS: dict[str, Schedule] = {
     # The sweep re-covers three days and retries summaries the model failed.
     "news:filings": Schedule(hour=10, every_minutes=10, until_hour=24, weekdays=WEEKDAYS),
     "news:filings-sweep": Schedule(hour=3, minute=0),
+    # Macro releases: the releases land at 8:30-14:00 ET (12:30-19:00 UTC), auctions at
+    # 13:00 ET, so every five minutes from 12:00 to 21:00 UTC picks each up within minutes.
+    # A day with no release is normal, so this job has no SLA. The calendar refresh reads
+    # the BLS, BEA, Fed and Treasury schedules for the next 45 days.
+    "news:macro": Schedule(hour=12, every_minutes=5, until_hour=21, weekdays=WEEKDAYS),
+    "news:macro-calendar": Schedule(hour=6, minute=0),
     # Earnings releases off the live 8-K feed, every two minutes from 10:00 UTC
     # (06:00 ET, the earliest pre-market releases) to midnight (8pm ET, past the
     # after-close ones). Then a morning sweep of the 8-K events, after ingest:8k

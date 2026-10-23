@@ -33,6 +33,7 @@ SLA_MINUTES: dict[str, int] = {
     # Tuesday to Saturday: Saturday's run to Tuesday's is 72 hours.
     "compute:market-fear-greed": 96 * 60,
     "news:filings-sweep": 36 * 60,
+    "news:macro-calendar": 36 * 60,
     "ingest:symbols": 8 * 24 * 60,   # weekly
     "bootstrap:cusip": 8 * 24 * 60,  # weekly
 }

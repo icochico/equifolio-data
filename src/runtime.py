@@ -864,6 +864,24 @@ def _news_filings(ch_client, days: int, *, retry_empty: bool) -> int:
     return filings.run(ch_client, date.today() - timedelta(days=days), retry_empty=retry_empty)
 
 
+def _news_macro(ch_client) -> int:
+    """Release the macro items that came due (news/macro.py)."""
+    from datetime import datetime, timezone
+
+    from src.news import macro
+
+    return macro.run(ch_client, datetime.now(timezone.utc))
+
+
+def _news_macro_calendar(ch_client) -> int:
+    """Schedule the next 45 days of BLS, BEA, Fed and Treasury releases (news/macro.py)."""
+    from datetime import datetime, timezone
+
+    from src.news import macro
+
+    return macro.refresh_calendar(ch_client, datetime.now(timezone.utc).date())
+
+
 def _repair_13f_units(ch_client) -> int:
     """Correct 13F rows filed with value and shares transposed or value in
     thousands, over the last four quarters (transform/thirteenf_units.py)."""
@@ -1172,6 +1190,8 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["compute:market-fear-greed"] = lambda: _compute_market_fear_greed(ch_client)
         runners["news:filings"] = lambda: _news_filings(ch_client, 1, retry_empty=False)
         runners["news:filings-sweep"] = lambda: _news_filings(ch_client, 3, retry_empty=True)
+        runners["news:macro"] = lambda: _news_macro(ch_client)
+        runners["news:macro-calendar"] = lambda: _news_macro_calendar(ch_client)
         runners["bootstrap:cusip"] = lambda: _bootstrap_cusip(pg_conn, ch_client)
         runners["backfill:ownership-symbols"] = lambda: _remap_ownership_symbols(
             pg_conn, ch_client)

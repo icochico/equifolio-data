@@ -1,0 +1,400 @@
+"""Macro releases: calendar and released items from BLS, BEA, the Fed and Treasury.
+
+Fixtures under tests/fixtures/news/macro are real agency responses (see the
+task ledger), except the two BEA files, which are hand-built in BEA's documented
+response shape. Nothing here touches the network.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import types
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from src.news import items, macro
+
+FIX = Path(__file__).parent / "fixtures" / "news" / "macro"
+
+
+def _text(name):
+    return (FIX / name).read_text()
+
+
+def _json(name):
+    return json.loads(_text(name))
+
+
+def _sched(key, period, *, at=datetime(2026, 10, 14, 12, 30), source=None, **meta):
+    rel = macro.RELEASES[key]
+    return items.Item(
+        id=items.item_id(source or rel.source, f"{key}:{period}"), kind="macro", symbols=[],
+        occurred_at=at, title=f"{rel.name} scheduled", summary="", source=source or rel.source,
+        links=[items.Link("https://www.bls.gov/", "bls.gov")], importance=3, author="template",
+        meta={"status": "scheduled", "release": key, "period": period, **meta})
+
+
+# --- parsers ---------------------------------------------------------------
+
+def test_cpi_title_from_bls_payload():
+    it = macro.parse_cpi(_json("bls_cpi.json"), _sched("cpi", "2026-09", ref="2026-09"))
+    assert it.title == "CPI +0.6% m/m, 3.7% y/y in September (prior +0.4% m/m)"
+    assert it.meta["status"] == "released" and it.author == "template" and it.source == "bls"
+    assert it.kind == "macro" and it.symbols == []
+    assert it.meta["figures"]["mm"] == 0.6 and it.meta["figures"]["yy"] == 3.7
+    assert it.id == items.item_id("bls", "cpi:2026-09")
+
+
+def test_period_not_out_yet_returns_none():
+    # the CPI payload with its latest month (September) taken out: latest is August
+    payload = _json("bls_cpi.json")
+    for s in payload["Results"]["series"]:
+        s["data"] = [d for d in s["data"] if not (d["year"] == "2026" and d["period"] == "M09")]
+    assert macro.parse_cpi(payload, _sched("cpi", "2026-09", ref="2026-09")) is None
+    # JOLTS for September is not in the real payload either (its latest month is August)
+    assert macro.parse_jolts(_json("bls_jolts.json"), _sched("jolts", "2026-09", ref="2026-09")) is None
+
+
+def test_payrolls_ppi_and_jolts_titles():
+    p = macro.parse_payrolls(_json("bls_payrolls.json"), _sched("payrolls", "2026-09", ref="2026-09"))
+    assert p.title == "Payrolls +29k in September, unemployment 4.2% (prior +133k)"
+    q = macro.parse_ppi(_json("bls_ppi.json"), _sched("ppi", "2026-09", ref="2026-09"))
+    assert q.title == "PPI final demand +1.3% m/m in September (prior +0.5%)"
+    j = macro.parse_jolts(_json("bls_jolts.json"), _sched("jolts", "2026-08", ref="2026-08"))
+    assert j.title == "Job openings 7.08M in August (prior 7.34M)"
+    assert j.meta["figures"] == {"openings": 7.08, "prior": 7.34}
+
+
+def test_gdp_and_pce_titles_from_bea_payloads():
+    g = macro.parse_gdp(_json("bea_gdp.json"),
+                        _sched("gdp", "2026Q2:third", at=datetime(2026, 9, 25, 12, 30),
+                               ref="2026Q2", estimate="third"))
+    assert g.title == "Real GDP +3.0% annualized in Q2 2026, third estimate (prior +1.6%)"
+    assert g.source == "bea" and g.meta["status"] == "released"
+    assert macro.parse_gdp(_json("bea_gdp.json"),
+                           _sched("gdp", "2026Q3:advance", ref="2026Q3", estimate="advance")) is None
+    p = macro.parse_pce(_json("bea_pce.json"),
+                        _sched("pce", "2026-09", at=datetime(2026, 10, 29, 12, 30), ref="2026-09"))
+    assert p.title == "PCE prices +0.2% m/m, core +0.2% m/m in September"
+    assert macro.parse_pce(_json("bea_pce.json"),
+                           _sched("pce", "2026-10", at=datetime(2026, 11, 25, 13, 30), ref="2026-10")) is None
+
+
+def test_bea_payload_older_than_the_release_is_not_yet_the_release():
+    # a second estimate revises a quarter that already has a value: the data's
+    # production time tells the old vintage from the new
+    g = _sched("gdp", "2026Q2:third", at=datetime(2026, 9, 25, 12, 30), ref="2026Q2", estimate="third")
+    stale = _json("bea_gdp.json")
+    stale["BEAAPI"]["Results"]["UTCProductionTime"] = "2026-09-24T21:00:00.000"
+    assert macro.parse_gdp(stale, g) is None
+
+
+def test_bea_items_carry_bea_source():
+    p = macro.parse_pce(_json("bea_pce.json"),
+                        _sched("pce", "2026-09", at=datetime(2026, 10, 29, 12, 30), ref="2026-09"))
+    assert p.source == "bea"
+    credit = items.credits_for([p])
+    assert len(credit) == 1 and "not endorsed or certified by BEA" in credit[0]
+
+
+def _fomc(period="2026-09-16"):
+    return _sched("fomc_statement", period, at=datetime(2026, 9, 16, 18, 0))
+
+
+def test_fomc_raise_parsed_from_statement_text_with_fractions():
+    it = macro.parse_fomc_statement(_text("fomc_statement_raise.htm"), _fomc())
+    assert it.title == "FOMC raises target range to 3.75–4.00%"
+    assert it.source == "fed" and it.meta["figures"] == {"low": 3.75, "high": 4.0}
+
+
+def test_fomc_cut_parsed_from_statement_text():
+    text = _text("fomc_statement_raise.htm").replace("raise", "lower")
+    it = macro.parse_fomc_statement(text, _fomc())
+    assert it.title == "FOMC cuts target range to 3.75–4.00%"
+
+
+def test_fomc_hold_uses_at():
+    it = macro.parse_fomc_statement(_text("fomc_statement_hold.htm"), _fomc("2026-07-29"))
+    assert it.title == "FOMC holds target range at 3.50–3.75%"
+
+
+def test_fomc_unparseable_statement_falls_back():
+    it = macro.parse_fomc_statement("<p>The Committee met today and discussed matters.</p>", _fomc())
+    assert it.title == "FOMC statement released" and it.meta["status"] == "released"
+    assert it.meta.get("figures") in (None, {})
+
+
+def test_fomc_minutes_released_when_the_fed_feed_lists_them():
+    s = _sched("fomc_minutes", "2026-09-16", at=datetime(2026, 10, 7, 18, 0))
+    it = macro.parse_fomc_minutes(_text("fed_monetary.xml"), s)
+    assert it.title == "Minutes of the Sep 16 FOMC meeting released"
+    assert it.source == "fed" and it.meta["status"] == "released"
+    later = _sched("fomc_minutes", "2026-10-28", at=datetime(2026, 11, 18, 19, 0))
+    assert macro.parse_fomc_minutes(_text("fed_monetary.xml"), later) is None
+
+
+def test_auction_title_from_fiscaldata():
+    s = _sched("auction", "91282CRN3:2026-09-23", at=datetime(2026, 9, 23, 17, 0),
+               cusip="91282CRN3", auction_date="2026-09-23")
+    it = macro.parse_auction(_json("treasury_auctions.json"), s)
+    assert it.title == "5-Year Note auction: high yield 5.033%, bid-to-cover 2.21"
+    assert it.source == "treasury"
+    pending = _sched("auction", "91282CRR4:2026-10-22", cusip="91282CRR4", auction_date="2026-10-22")
+    assert macro.parse_auction(_json("treasury_auctions.json"), pending) is None
+
+
+# --- calendar --------------------------------------------------------------
+
+def _fetch_for(**routes):
+    calls = []
+
+    def fetch(url, params=None, json=None):
+        calls.append((url, params, json))
+        for needle, val in routes.items():
+            if needle in url:
+                if isinstance(val, Exception):
+                    raise val
+                return val() if callable(val) else val
+        raise AssertionError(f"unexpected fetch {url}")
+    fetch.calls = calls
+    return fetch
+
+
+def _refresh_fetch():
+    return _fetch_for(**{"bls.gov/schedule": _text("bls.ics"),
+                         "bea.gov/news/schedule": _text("bea_schedule.htm"),
+                         "fomccalendars": _text("fomc_calendar.htm"),
+                         "upcoming_auctions": _json("treasury_upcoming.json")})
+
+
+def test_calendar_from_bls_ics_is_utc(ch):
+    n = macro.refresh_calendar(ch, date(2026, 10, 12), fetch=_refresh_fetch())
+    assert n > 0
+    got = {i.id: i for i in macro.calendar(ch, date(2026, 10, 12), date(2026, 11, 20))}
+    cpi = got[items.item_id("bls", "cpi:2026-09")]
+    assert cpi.occurred_at == datetime(2026, 10, 14, 12, 30)       # 08:30 EDT
+    assert cpi.meta["status"] == "scheduled" and cpi.kind == "macro" and cpi.author == "template"
+    nov = got[items.item_id("bls", "cpi:2026-10")]
+    assert nov.occurred_at == datetime(2026, 11, 10, 13, 30)       # 08:30 EST
+    jolts = got[items.item_id("bls", "jolts:2026-09")]             # released 3 Nov for September
+    assert jolts.occurred_at == datetime(2026, 11, 3, 15, 0)
+    assert items.item_id("bls", "payrolls:2026-10") in got and items.item_id("bls", "ppi:2026-09") in got
+
+
+def test_calendar_window_is_45_days(ch):
+    macro.refresh_calendar(ch, date(2026, 10, 12), fetch=_refresh_fetch())
+    all_ = items.read_items(ch, kinds=("macro",), limit=500)
+    assert all_ and max(i.occurred_at for i in all_) < datetime(2026, 11, 27)
+    assert min(i.occurred_at for i in all_) >= datetime(2026, 10, 12)
+
+
+def test_calendar_has_bea_fomc_and_auctions(ch):
+    macro.refresh_calendar(ch, date(2026, 10, 12), fetch=_refresh_fetch())
+    got = {i.id: i for i in items.read_items(ch, kinds=("macro",), limit=500)}
+    gdp = got[items.item_id("bea", "gdp:2026Q3:advance")]
+    assert gdp.occurred_at == datetime(2026, 10, 29, 12, 30) and gdp.meta["estimate"] == "advance"
+    assert got[items.item_id("bea", "pce:2026-09")].occurred_at == datetime(2026, 10, 29, 12, 30)
+    fomc = got[items.item_id("fed", "fomc_statement:2026-10-28")]
+    assert fomc.occurred_at == datetime(2026, 10, 28, 18, 0)       # 14:00 EDT
+    mins = got[items.item_id("fed", "fomc_minutes:2026-10-28")]
+    assert mins.occurred_at == datetime(2026, 11, 18, 19, 0)       # three weeks later, 14:00 EST
+    auction = [i for i in got.values() if i.meta.get("release") == "auction"]
+    assert auction and all(a.source == "treasury" and a.meta["status"] == "scheduled" for a in auction)
+    assert not any("Bill" in a.title for a in auction)
+    assert {a.meta["auction_date"] for a in auction} >= {"2026-10-26", "2026-10-27"}
+
+
+def test_refresh_calendar_is_idempotent_and_keeps_released_items(ch):
+    macro.refresh_calendar(ch, date(2026, 10, 12), fetch=_refresh_fetch())
+    cpi_id = items.item_id("bls", "cpi:2026-09")
+    released = macro.parse_cpi(_json("bls_cpi.json"), next(
+        i for i in items.read_items(ch, kinds=("macro",), limit=500) if i.id == cpi_id))
+    items.write_items(ch, [released])
+    macro.refresh_calendar(ch, date(2026, 10, 12), fetch=_refresh_fetch())
+    rows = [i for i in items.read_items(ch, kinds=("macro",), limit=500) if i.id == cpi_id]
+    assert len(rows) == 1 and rows[0].meta["status"] == "released"
+
+
+def test_scheduled_and_released_share_an_id(ch):
+    macro.refresh_calendar(ch, date(2026, 10, 12), fetch=_refresh_fetch())
+    sched = next(i for i in items.read_items(ch, kinds=("macro",), limit=500)
+                 if i.meta.get("release") == "cpi" and i.meta["period"] == "2026-09")
+    rel = macro.parse_cpi(_json("bls_cpi.json"), sched)
+    assert rel.id == sched.id == items.item_id("bls", "cpi:2026-09")
+    items.write_items(ch, [rel])
+    got = [i for i in items.read_items(ch, kinds=("macro",), limit=500) if i.id == sched.id]
+    assert len(got) == 1 and got[0].meta["status"] == "released"
+
+
+# --- run -------------------------------------------------------------------
+
+NOW = datetime(2026, 10, 14, 12, 40)
+
+
+def _seed(ch, *its):
+    items.write_items(ch, list(its))
+
+
+def test_run_releases_a_due_scheduled_item(ch):
+    _seed(ch, _sched("cpi", "2026-09", ref="2026-09"))
+    fetch = _fetch_for(**{"api.bls.gov": _json("bls_cpi.json")})
+    assert macro.run(ch, NOW, fetch=fetch) == 1
+    (it,) = items.read_items(ch, kinds=("macro",))
+    assert it.meta["status"] == "released" and it.title.startswith("CPI +0.6%")
+    url, params, body = fetch.calls[0]
+    assert body["seriesid"] == ["CUSR0000SA0", "CUSR0000SA0L1E"] and body["startyear"] == "2025"
+    # a second run finds nothing scheduled
+    assert macro.run(ch, NOW, fetch=fetch) == 0
+
+
+def test_scheduled_release_that_never_arrives_stays_scheduled(ch):
+    _seed(ch, _sched("jolts", "2026-09", at=datetime(2026, 10, 14, 14, 0), ref="2026-09"))
+    fetch = _fetch_for(**{"api.bls.gov": _json("bls_jolts.json")})   # latest is August, every time
+    assert macro.run(ch, datetime(2026, 10, 14, 14, 10), fetch=fetch) == 0
+    (it,) = items.read_items(ch, kinds=("macro",))
+    assert it.meta["status"] == "scheduled" and "figures" not in it.meta
+    assert macro.run(ch, datetime(2026, 10, 14, 14, 15), fetch=fetch) == 0
+    assert len(fetch.calls) == 2                                      # retried on the next tick
+
+
+def test_run_ignores_items_not_due_or_past_the_window(ch):
+    _seed(ch, _sched("cpi", "2026-09", at=datetime(2026, 10, 14, 12, 30), ref="2026-09"),
+          _sched("cpi", "2026-10", at=datetime(2026, 11, 10, 13, 30), ref="2026-10"))
+    fetch = _fetch_for(**{"api.bls.gov": _json("bls_cpi.json")})
+    assert macro.run(ch, datetime(2026, 10, 14, 12, 29), fetch=fetch) == 0       # not yet due
+    assert macro.run(ch, datetime(2026, 10, 14, 18, 31), fetch=fetch) == 0       # 6h01 after
+    assert fetch.calls == []
+
+
+def test_one_failing_fetch_does_not_stop_the_run(ch):
+    _seed(ch, _sched("ppi", "2026-09", ref="2026-09"),
+          _sched("cpi", "2026-09", ref="2026-09"))
+    calls = []
+
+    def fetch(url, params=None, json=None):
+        calls.append(json["seriesid"])
+        if json["seriesid"] == ["WPSFD4"]:
+            raise RuntimeError("boom")
+        return _json("bls_cpi.json")
+    assert macro.run(ch, NOW, fetch=fetch) == 1
+    assert len(calls) == 2
+
+
+def test_bls_key_selects_v2(ch, monkeypatch):
+    monkeypatch.setenv("BLS_API_KEY", "k")
+    _seed(ch, _sched("cpi", "2026-09", ref="2026-09"))
+    fetch = _fetch_for(**{"api.bls.gov": _json("bls_cpi.json")})
+    macro.run(ch, NOW, fetch=fetch)
+    url, params, body = fetch.calls[0]
+    assert "/v2/" in url and body["registrationkey"] == "k"
+    monkeypatch.delenv("BLS_API_KEY")
+    _seed(ch, _sched("ppi", "2026-09", ref="2026-09"))
+    fetch2 = _fetch_for(**{"api.bls.gov": _json("bls_ppi.json")})
+    macro.run(ch, NOW, fetch=fetch2)
+    assert "/v1/" in fetch2.calls[0][0] and "registrationkey" not in fetch2.calls[0][2]
+
+
+def test_missing_bea_key_keeps_bea_releases_scheduled_and_logs_once(ch, monkeypatch, caplog):
+    monkeypatch.delenv("BEA_API_KEY", raising=False)
+    at = datetime(2026, 10, 29, 12, 30)
+    _seed(ch, _sched("gdp", "2026Q3:advance", at=at, ref="2026Q3", estimate="advance"),
+          _sched("pce", "2026-09", at=at, ref="2026-09"))
+    fetch = _fetch_for()
+    with caplog.at_level(logging.INFO, logger="src.news.macro"):
+        assert macro.run(ch, at + timedelta(minutes=10), fetch=fetch) == 0
+    assert fetch.calls == []
+    assert sum("BEA_API_KEY" in r.getMessage() for r in caplog.records) == 1
+    assert all(i.meta["status"] == "scheduled" for i in items.read_items(ch, kinds=("macro",)))
+
+
+def test_bea_release_with_key(ch, monkeypatch):
+    monkeypatch.setenv("BEA_API_KEY", "secret")
+    at = datetime(2026, 10, 29, 12, 30)
+    _seed(ch, _sched("pce", "2026-09", at=at, ref="2026-09"))
+    fetch = _fetch_for(**{"apps.bea.gov": _json("bea_pce.json")})
+    assert macro.run(ch, at + timedelta(minutes=10), fetch=fetch) == 1
+    url, params, _ = fetch.calls[0]
+    assert params["TableName"] == "T20804" and params["UserID"] == "secret"
+    (it,) = items.read_items(ch, kinds=("macro",))
+    assert it.title.startswith("PCE prices +0.2%")
+
+
+def test_fomc_statement_and_auction_runs(ch):
+    _seed(ch, _sched("fomc_statement", "2026-09-16", at=datetime(2026, 9, 16, 18, 0)),
+          _sched("auction", "91282CRN3:2026-09-23", at=datetime(2026, 9, 23, 17, 0),
+                 cusip="91282CRN3", auction_date="2026-09-23"))
+    fetch = _fetch_for(**{"pressreleases/monetary20260916a": _text("fomc_statement_raise.htm"),
+                          "auctions_query": _json("treasury_auctions.json")})
+    assert macro.run(ch, datetime(2026, 9, 23, 18, 0), fetch=fetch) == 1   # FOMC is past the 6h window
+    assert macro.run(ch, datetime(2026, 9, 16, 18, 5), fetch=fetch) == 1
+    titles = {i.title for i in items.read_items(ch, kinds=("macro",))}
+    assert titles == {"5-Year Note auction: high yield 5.033%, bid-to-cover 2.21",
+                      "FOMC raises target range to 3.75–4.00%"}
+
+
+def test_release_table_matches_the_brief():
+    assert set(macro.RELEASES) == {"cpi", "payrolls", "ppi", "jolts", "gdp", "pce",
+                                   "fomc_statement", "fomc_minutes", "auction"}
+    assert macro.RELEASES["cpi"].series == ("CUSR0000SA0", "CUSR0000SA0L1E")
+    assert macro.RELEASES["payrolls"].series == ("CES0000000001", "LNS14000000")
+    assert macro.RELEASES["ppi"].series == ("WPSFD4",)
+    assert macro.RELEASES["jolts"].series == ("JTS000000000000000JOL",)
+    assert {k: macro.RELEASES[k].source for k in macro.RELEASES} == {
+        "cpi": "bls", "payrolls": "bls", "ppi": "bls", "jolts": "bls", "gdp": "bea", "pce": "bea",
+        "fomc_statement": "fed", "fomc_minutes": "fed", "auction": "treasury"}
+
+
+# --- chdb store ------------------------------------------------------------
+
+chdb = pytest.importorskip("chdb")
+from src.load import migrate  # noqa: E402
+
+_DT = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
+
+
+def _lit(v):
+    if v is None:
+        return "NULL"
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(_lit(x) for x in v) + "]"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, datetime):
+        return f"'{v.strftime('%Y-%m-%d %H:%M:%S')}'"
+    if isinstance(v, date):
+        return f"'{v.isoformat()}'"
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+class _Client:
+    def __init__(self, sess):
+        self.sess = sess
+
+    def query(self, sql, parameters=None):
+        for k, v in (parameters or {}).items():
+            sql = re.sub(r"\{" + k + r":[^}]+\}", lambda _m, v=v: _lit(v), sql)
+        out = str(self.sess.query(sql, "JSONEachRow")).strip()
+
+        def conv(v):
+            return datetime.fromisoformat(v) if isinstance(v, str) and _DT.fullmatch(v) else v
+        return types.SimpleNamespace(result_rows=[
+            tuple(conv(v) for v in json.loads(line).values()) for line in out.splitlines()] if out else [])
+
+    def insert(self, table, data, column_names, settings=None):
+        vals = ", ".join("(" + ", ".join(_lit(v) for v in row) + ")" for row in data)
+        self.sess.query(f"INSERT INTO {table} ({', '.join(column_names)}) VALUES {vals}")
+
+
+@pytest.fixture
+def ch():
+    from chdb import session
+    s = session.Session()
+    s.query("DROP DATABASE IF EXISTS news_m")
+    s.query("CREATE DATABASE news_m ENGINE = Atomic")
+    s.query("USE news_m")
+    for stmt in migrate.statements(f"{migrate.DDL_DIR}/045_news.sql"):
+        s.query(stmt)
+    return _Client(s)

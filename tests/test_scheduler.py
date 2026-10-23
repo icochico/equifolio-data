@@ -24,7 +24,7 @@ def test_due_selects_the_eod_ingest_on_a_weekday_evening():
                                   "ops:health", "news:filings"}
     # eod/realtime skip weekends; the health check deliberately does not
     assert due(SAT_2230) == ["ops:health"]  # news:filings is weekdays only
-    assert set(due(SUN_0600)) == {"ingest:symbols", "ops:health"}  # weekly refresh
+    assert set(due(SUN_0600)) == {"ingest:symbols", "ops:health", "news:macro-calendar"}  # weekly refresh
 
 
 def test_tick_records_ok_and_error_and_skips_unwired_jobs():
@@ -140,3 +140,17 @@ def test_news_filings_jobs_are_scheduled_wired_and_watched():
     assert SLA_MINUTES["news:filings-sweep"] == 36 * 60
     runners = default_runners(ch_client=object())
     assert "news:filings" in runners and "news:filings-sweep" in runners
+
+
+def test_news_macro_jobs_are_scheduled_wired_and_watched():
+    from src.api.health import SLA_MINUTES
+    from src.runtime import default_runners
+    from src.scheduler import JOBS, WEEKDAYS
+
+    live, cal = JOBS["news:macro"], JOBS["news:macro-calendar"]
+    assert (live.hour, live.every_minutes, live.until_hour, live.weekdays) == (12, 5, 21, WEEKDAYS)
+    assert (cal.hour, cal.minute, cal.every_minutes) == (6, 0, None)
+    assert SLA_MINUTES["news:macro-calendar"] == 36 * 60
+    assert "news:macro" not in SLA_MINUTES      # a day with no releases is normal
+    runners = default_runners(ch_client=object())
+    assert "news:macro" in runners and "news:macro-calendar" in runners
