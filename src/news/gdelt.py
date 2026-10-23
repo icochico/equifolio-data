@@ -60,11 +60,13 @@ THEME_WORDS = {"SANCTIONS": "sanctions", "ECON_TRADE_DISPUTE": "trade disputes",
 
 MIN_GEO_DOMAINS = 3
 MIN_COVERAGE_DOMAINS = 2
+#: A one-word alias is likelier to be a common word, so it needs more independent domains.
+MIN_SINGLE_TOKEN_DOMAINS = 3
 TOP_GEO_PER_DAY = 3
 MAX_LINKS = 3
 MAX_CHARS = 140
 MAX_TITLES = 5
-META_URLS = 40
+META_URLS = 10
 KEEP_DAYS = 3
 #: A stored line is rewritten once its cluster is this much bigger than when it was written.
 REWRITE_GROWTH = 1.5
@@ -76,7 +78,11 @@ STOPLIST = {
     "global", "united", "first", "western", "southern", "northern", "eastern", "pacific", "atlantic",
     "central", "universal", "republic", "enterprise", "interactive", "express", "entertainment",
     "industries", "partners", "insurance", "technologies", "systems", "resources", "services",
-    "united states", "new york", "american national", "first national", "general motors co",
+    "united states", "new york", "american national", "first national",
+    # sources the feed's own articles cite: being named in a story says nothing about the company
+    "nasdaq", "new york stock exchange", "nyse", "new york times", "thomson reuters", "reuters",
+    "morningstar", "gartner", "s&p global", "moodys", "moody's", "factset", "msci", "bloomberg",
+    "dow jones", "news corp",
 }
 
 _EVENT_COLS = {"SQLDATE": 1, "Actor1CountryCode": 7, "Actor2CountryCode": 17, "IsRootEvent": 25,
@@ -215,6 +221,7 @@ class CoverageHit:
     urls: list[str]
     titles: list[str]       # publisher page titles: model input only, never stored
     seen: dict[str, datetime] = field(default_factory=dict)
+    need: int = MIN_COVERAGE_DOMAINS      # distinct domains required (3 when only a one-word alias matched)
 
     @property
     def domains(self) -> set[str]:
@@ -296,6 +303,23 @@ def _merge_geo(a: GeoCluster | None, b: GeoCluster) -> GeoCluster:
     return GeoCluster(a.key, a.day, a.countries, a.root_code, a.articles + b.articles, _order(seen), seen, places)
 
 
+def score(c: GeoCluster) -> int:
+    """How widely a cluster is reported: its count of distinct source domains."""
+    return len(c.domains)
+
+
+def top_per_day(clusters: list[GeoCluster]) -> list[GeoCluster]:
+    """The clusters with 3+ domains that rank in the top three of their day by `score`."""
+    by_day: dict[date, list[GeoCluster]] = {}
+    for c in clusters:
+        if score(c) >= MIN_GEO_DOMAINS:
+            by_day.setdefault(c.day, []).append(c)
+    out = []
+    for day in sorted(by_day):
+        out += sorted(by_day[day], key=lambda c: (-score(c), -c.articles, c.key))[:TOP_GEO_PER_DAY]
+    return out
+
+
 # --- aliases and coverage ----------------------------------------------------------
 
 def _alias(name: str) -> str:
@@ -335,11 +359,14 @@ def _group_coverage(rows: list[dict], alias_map: dict[str, int],
         names = {o.rsplit(",", 1)[0].strip().lower() for o in r["V2Organizations"].split(";") if o}
         title = _TITLE_RE.search(r["Extras"] or "")
         title = " ".join(html.unescape(title.group(1)).split()) if title else ""
-        for cik in {alias_map[n] for n in names if n in alias_map}:
-            syms = symbols_by_cik.get(cik)
+        for name in names:
+            cik = alias_map.get(name)
+            syms = symbols_by_cik.get(cik) if cik is not None else None
             if not syms:
                 continue
-            h = out.setdefault((cik, stamp.date()), CoverageHit(cik, sorted(syms), stamp.date(), [], [], {}))
+            need = MIN_COVERAGE_DOMAINS if len(name.split()) >= 2 else MIN_SINGLE_TOKEN_DOMAINS
+            h = out.setdefault((cik, stamp.date()), CoverageHit(cik, sorted(syms), stamp.date(), [], [], {}, need))
+            h.need = min(h.need, need)
             if url not in h.seen or stamp < h.seen[url]:
                 h.seen[url] = stamp
             if title and title not in h.titles:
@@ -353,7 +380,7 @@ def coverage(gkg_rows: list[dict], alias_map: dict[str, int],
              symbols_by_cik: dict[int, list[str]]) -> list[CoverageHit]:
     """One hit per (CIK, UTC day) whose articles come from 2+ distinct domains."""
     return [h for h in _group_coverage(gkg_rows, alias_map, symbols_by_cik).values()
-            if len(h.domains) >= MIN_COVERAGE_DOMAINS]
+            if len(h.domains) >= h.need]
 
 
 def _merge_cov(a: CoverageHit | None, b: CoverageHit) -> CoverageHit:
@@ -363,7 +390,7 @@ def _merge_cov(a: CoverageHit | None, b: CoverageHit) -> CoverageHit:
     for u, t in b.seen.items():
         seen[u] = min(t, seen[u]) if u in seen else t
     return CoverageHit(a.cik, b.symbols or a.symbols, a.day, _order(seen),
-                       list(dict.fromkeys(a.titles + b.titles)), seen)
+                       list(dict.fromkeys(a.titles + b.titles)), seen, min(a.need, b.need))
 
 
 # --- items -----------------------------------------------------------------------
@@ -380,7 +407,14 @@ def _links(seen: dict[str, datetime]) -> list[Link]:
 
 
 def _meta_urls(seen: dict[str, datetime]) -> dict[str, str]:
-    return {u: seen[u].isoformat() for u in _order(seen)[:META_URLS]}
+    """At most META_URLS urls, one per domain first so the domain count survives a restart."""
+    first, domains = [], set()
+    for u in _order(seen):
+        if domain_of(u) not in domains:
+            first.append(u)
+            domains.add(domain_of(u))
+    rest = [u for u in _order(seen) if u not in first]
+    return {u: seen[u].isoformat() for u in (first + rest)[:META_URLS]}
 
 
 def _countries_text(c: GeoCluster) -> str:
@@ -426,7 +460,7 @@ def _write_line(task: str, subject: str, instructions: str, facts, complete, ch)
 
 def _geo_base(c: GeoCluster, title: str, lined: int) -> Item:
     meta = {"key": c.key, "day": c.day.isoformat(), "countries": list(c.countries), "root_code": c.root_code,
-            "articles": c.articles, "domains": len(c.domains), "places": list(c.places),
+            "articles": c.articles, "domains": len(c.domains), "score": score(c), "places": list(c.places),
             "lined_articles": lined, "urls": _meta_urls(c.seen)}
     return Item(id=item_id("gdelt", c.key), kind="geo", symbols=[], occurred_at=min(c.seen.values()),
                 title=title, summary="", source="gdelt", links=_links(c.seen), importance=2,
@@ -449,7 +483,8 @@ def _cov_facts(h: CoverageHit) -> list[writer.Fact]:
 
 
 def _cov_base(h: CoverageHit, title: str) -> Item:
-    meta = {"cik": h.cik, "day": h.day.isoformat(), "domains": len(h.domains), "urls": _meta_urls(h.seen)}
+    meta = {"cik": h.cik, "day": h.day.isoformat(), "domains": len(h.domains), "need": h.need,
+            "urls": _meta_urls(h.seen)}
     return Item(id=item_id("gdelt", f"cov:{h.cik}:{h.day.isoformat()}"), kind="coverage",
                 symbols=list(h.symbols), occurred_at=min(h.seen.values()), title=title, summary="",
                 source="gdelt", links=_links(h.seen), importance=1, author="model", meta=meta)
@@ -508,7 +543,8 @@ def _seed_cov(it: Item) -> CoverageHit | None:
     m = it.meta
     try:
         seen = {u: datetime.fromisoformat(t) for u, t in m["urls"].items()}
-        return CoverageHit(int(m["cik"]), list(it.symbols), date.fromisoformat(m["day"]), _order(seen), [], seen)
+        return CoverageHit(int(m["cik"]), list(it.symbols), date.fromisoformat(m["day"]), _order(seen), [], seen,
+                           int(m.get("need", MIN_COVERAGE_DOMAINS)))
     except (KeyError, ValueError, TypeError):
         return None
 
@@ -531,7 +567,8 @@ def run(ch, now: datetime, fetch=httpx_get, complete=writer.DEFAULT, state: dict
     done: list[tuple[datetime, int]] = []
     for slot in slots:
         found, missing = 0, 0
-        for kind, parse, sink in (("export", parse_events, events), ("gkg", parse_gkg, gkg)):
+        got: dict[str, list[dict]] = {"export": [], "gkg": []}
+        for kind, parse in (("export", parse_events), ("gkg", parse_gkg)):
             url = _file_url(slot, kind)
             try:
                 blob = fetch(url)
@@ -543,20 +580,22 @@ def run(ch, now: datetime, fetch=httpx_get, complete=writer.DEFAULT, state: dict
                 _log.warning("gdelt: %s failed: %s", url, type(exc).__name__)
                 missing = -1
                 break
-            sink.extend(parse(_zip_lines(blob)))
+            got[kind] = parse(_zip_lines(blob))
             found += 1
         if missing < 0 or (missing and now - slot < FRESH):
-            break      # transient or late file: retry from this slot next run
+            break      # transient or late file: retry from this slot next run, counting none of it now
+        events += got["export"]
+        gkg += got["gkg"]
         done.append((slot, found))
 
     written = 0
     if done:
-        written = _process(ch, now, events, gkg, complete, st)
-        ch.insert("news_gdelt_progress", [[s, n] for s, n in done], column_names=["slot", "files"])
+        written = _process(ch, now, events, gkg, complete, st, done)
     return written
 
 
-def _process(ch, now: datetime, events: list[dict], gkg: list[dict], complete, st: dict) -> int:
+def _process(ch, now: datetime, events: list[dict], gkg: list[dict], complete, st: dict,
+             done: list[tuple[datetime, int]]) -> int:
     geo_state: dict[str, GeoCluster] = st.setdefault("geo", {})
     cov_state: dict[tuple[int, date], CoverageHit] = st.setdefault("cov", {})
     new_geo = {**_group_events(events), **_group_themes(gkg)}
@@ -591,28 +630,22 @@ def _process(ch, now: datetime, events: list[dict], gkg: list[dict], complete, s
         touched_cov.add(key)
 
     out: list[Item] = []
-    by_day: dict[date, list[GeoCluster]] = {}
-    for c in geo.values():
-        if len(c.domains) >= MIN_GEO_DOMAINS:
-            by_day.setdefault(c.day, []).append(c)
-    for day_clusters in by_day.values():
-        top = sorted(day_clusters, key=lambda c: (-c.articles, c.key))[:TOP_GEO_PER_DAY]
-        for c in top:
-            if c.key not in touched_geo:
-                continue
-            old = stored.get(item_id("gdelt", c.key))
-            lined = int(old.meta.get("lined_articles", 0)) if old else 0
-            if old and c.articles < REWRITE_GROWTH * max(lined, 1):
-                out.append(_geo_base(c, old.title, lined))
-                continue
-            it = geo_item(c, complete, ch)
-            if it is None and old:
-                it = _geo_base(c, old.title, lined)
-            if it:
-                out.append(it)
+    for c in top_per_day(list(geo.values())):
+        if c.key not in touched_geo:
+            continue
+        old = stored.get(item_id("gdelt", c.key))
+        lined = int(old.meta.get("lined_articles", 0)) if old else 0
+        if old and c.articles < REWRITE_GROWTH * max(lined, 1):
+            out.append(_geo_base(c, old.title, lined))
+            continue
+        it = geo_item(c, complete, ch)
+        if it is None and old:
+            it = _geo_base(c, old.title, lined)
+        if it:
+            out.append(it)
     for key in sorted(touched_cov):
         h = cov[key]
-        if len(h.domains) < MIN_COVERAGE_DOMAINS:
+        if len(h.domains) < h.need:
             continue
         old = stored.get(item_id("gdelt", f"cov:{h.cik}:{h.day.isoformat()}"))
         it = _cov_base(h, old.title) if old else coverage_item(h, complete, ch)
@@ -620,6 +653,8 @@ def _process(ch, now: datetime, events: list[dict], gkg: list[dict], complete, s
             out.append(it)
 
     written = news_items.write_items(ch, out)
+    # Progress before state: if it cannot be recorded the slots are redone and state must not already hold them.
+    ch.insert("news_gdelt_progress", [[s, n] for s, n in done], column_names=["slot", "files"])
     cutoff = now.date() - timedelta(days=KEEP_DAYS)
     geo_state.clear()
     geo_state.update({k: c for k, c in geo.items() if c.day >= cutoff})

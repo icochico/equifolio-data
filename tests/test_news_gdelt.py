@@ -161,23 +161,23 @@ def test_alias_strips_suffixes_classes_and_stoplist():
 
 
 def test_share_classes_map_to_every_symbol_of_the_cik():
-    hits = gdelt.coverage(_gkg(org="alphabet"), {"alphabet": 1652044}, {1652044: ["GOOG", "GOOGL"]})
+    hits = gdelt.coverage(_gkg(org="alphabet", domains=("a.com", "b.com", "c.com")), {"alphabet": 1652044}, {1652044: ["GOOG", "GOOGL"]})
     assert hits[0].symbols == ["GOOG", "GOOGL"]
 
 
 def test_coverage_needs_two_domains():
     one = _gkg(org="alphabet", domains=("a.com", "a.com", "a.com"))
     assert gdelt.coverage(one, {"alphabet": 1}, {1: ["GOOG"]}) == []
-    [h] = gdelt.coverage(_gkg(org="alphabet", domains=("a.com", "b.com", "a.com")), {"alphabet": 1}, {1: ["GOOG"]})
+    [h] = gdelt.coverage(_gkg(org="alphabet", domains=("a.com", "b.com", "c.com")), {"alphabet": 1}, {1: ["GOOG"]})
     assert h.cik == 1 and h.day == date(2026, 10, 23) and len(h.urls) == 3
 
 
 def test_coverage_matches_names_exactly_and_one_hit_per_cik_and_day():
-    rows = _gkg(org="alphabet google") + _gkg(org="alphabet", date_="20261024010000")
+    rows = _gkg(org="alphabet google") + _gkg(org="alphabet", domains=("a.com", "b.com", "c.com"), date_="20261024010000")
     assert [h.day for h in gdelt.coverage(rows, {"alphabet": 1}, {1: ["GOOG"]})] == [date(2026, 10, 24)]
-    hits = gdelt.coverage(_gkg(org="alphabet") + _gkg(org="alphabet", domains=("c.com", "d.com")),
+    hits = gdelt.coverage(_gkg(org="alphabet", domains=("a.com", "b.com", "c.com")) + _gkg(org="alphabet", domains=("d.com", "e.com")),
                           {"alphabet": 1}, {1: ["GOOG"]})
-    assert len(hits) == 1 and len(hits[0].urls) == 4
+    assert len(hits) == 1 and len(hits[0].urls) == 5
 
 
 def test_coverage_on_real_rows_takes_titles_from_extras():
@@ -400,3 +400,87 @@ def test_theme_clusters_name_the_most_mentioned_places():
             for r in _gkg(org="", domains=("a.com", "b.com", "c.com"), themes="SANCTIONS;TAX")]
     [c] = gdelt.theme_clusters(rows)
     assert c.places == ("Russia", "Ukraine") and c.articles == 3
+
+
+# --- fix round 1 ---------------------------------------------------------------------
+
+def _partial_fetcher(gkg_missing):
+    base = _fetcher()
+
+    def fetch(url):
+        m = re.search(r"/(\d{14})\.gkg\.", url)
+        if m and m.group(1) in gkg_missing:
+            raise gdelt.NotFound(url)
+        return base(url)
+    return fetch
+
+
+def test_a_slot_with_a_late_gkg_is_not_counted_twice(ch):
+    st = {}
+    ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
+    now = datetime(2026, 10, 23, 0, 40)
+    gdelt.run(ch, now, fetch=_partial_fetcher({"20261023001500"}), complete=_model, state=st)
+    assert [s for s, _ in _progress(ch)][-1] == datetime(2026, 10, 23, 0, 0)      # 00:15 not accepted
+    gdelt.run(ch, now, fetch=_fetcher(), complete=_model, state=st)
+    got = {i.id: i for i in items.read_items(ch)}
+    once = {**gdelt._group_events(_events()), **gdelt._group_themes(_gkg_fixture())}
+    geo = [i for i in got.values() if i.kind == "geo"]
+    assert got[items.item_id("gdelt", "USA|USA|17|2026-10-23")].meta["articles"] == 50
+    assert len(geo) == 3 and all(i.meta["articles"] == 2 * once[i.meta["key"]].articles for i in geo)
+
+
+def test_state_is_not_committed_when_progress_cannot_be_recorded(ch):
+    class Broken:
+        def __init__(self, inner):
+            self.inner = inner
+
+        def query(self, *a, **k):
+            return self.inner.query(*a, **k)
+
+        def insert(self, table, *a, **k):
+            if table == "news_gdelt_progress":
+                raise RuntimeError("down")
+            return self.inner.insert(table, *a, **k)
+    ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
+    st = {}
+    with pytest.raises(RuntimeError):
+        gdelt.run(Broken(ch), datetime(2026, 10, 23, 0, 20), fetch=_fetcher(), complete=_model, state=st)
+    assert not st.get("geo") and not st.get("cov")
+
+
+def test_cited_sources_never_become_aliases():
+    m = gdelt.aliases([("NDAQ", 1, "Nasdaq Inc"), ("NYT", 2, "New York Times Co"), ("TRI", 3, "Thomson Reuters Corp"),
+                       ("MCO", 4, "Moody's Corporation"), ("SPGI", 5, "S&P Global Inc"),
+                       ("ICE", 6, "Intercontinental Exchange Inc")])
+    assert set(m) == {"intercontinental exchange"}
+    assert "general motors co" not in gdelt.STOPLIST
+
+
+def test_single_token_alias_needs_three_domains_multi_token_two():
+    one = {"alphabet": 1}
+    assert gdelt.coverage(_gkg(org="alphabet", domains=("a.com", "b.com")), one, {1: ["GOOG"]}) == []
+    assert len(gdelt.coverage(_gkg(org="alphabet", domains=("a.com", "b.com", "c.com")), one, {1: ["GOOG"]})) == 1
+    two = {"walt disney": 2}
+    assert len(gdelt.coverage(_gkg(org="walt disney", domains=("a.com", "b.com")), two, {2: ["DIS"]})) == 1
+
+
+def test_geo_clusters_rank_by_distinct_domains_not_raw_counts(ch):
+    big_articles = _cluster(key="USA|CHN|19|2026-10-23", articles=500, urls=[], seen={
+        f"https://{d}/s": datetime(2026, 10, 23) for d in ("a.com", "b.com", "c.com")})
+    many_domains = _cluster(key="theme|SANCTIONS|2026-10-23", countries=("", ""), root_code="SANCTIONS", articles=6,
+                            urls=[], seen={f"https://{d}/s": datetime(2026, 10, 23) for d in "abcdef"})
+    filler = [_cluster(key=f"F{i}|X|19|2026-10-23", articles=400 + i, urls=[],
+                       seen={f"https://{d}.com/s": datetime(2026, 10, 23) for d in "abc"}) for i in range(3)]
+    for c in (big_articles, many_domains, *filler):
+        c.urls = list(c.seen)
+    assert gdelt.score(many_domains) == 6 and gdelt.score(big_articles) == 3
+    top = gdelt.top_per_day([big_articles, many_domains, *filler])
+    assert top[0].key == many_domains.key and len(top) == 3
+    assert gdelt._geo_base(many_domains, "t", 6).meta["score"] == 6
+
+
+def test_meta_keeps_at_most_ten_urls_distinct_domains_first():
+    seen = {f"https://a.com/{i}": datetime(2026, 10, 23, 0, i) for i in range(20)}
+    seen["https://z.com/x"] = datetime(2026, 10, 23, 5)
+    m = gdelt._meta_urls(seen)
+    assert len(m) == 10 and "https://z.com/x" in m
