@@ -174,8 +174,13 @@ def silver_files(data_dir: str, dataset: str, date: str) -> list[Path]:
     return sorted(part_dir.glob("*.parquet"))
 
 
+def loaded_marker(path: str) -> str:
+    """The file beside a silver part that records it was inserted."""
+    return f"{path}.loaded"
+
+
 def load(client, dataset: str, date: str, data_dir: str | None = None,
-         newer_than: float | None = None) -> int:
+         newer_than: float | None = None, skip_loaded: bool = False) -> int:
     """Insert a silver partition into its ClickHouse table. Each Parquet part is
     read and inserted separately, so memory stays bounded on a universe-scale load.
     Returns total row count.
@@ -193,6 +198,14 @@ def load(client, dataset: str, date: str, data_dir: str | None = None,
         raise FileNotFoundError(silver_file(data_dir, dataset, date))
     if newer_than is not None:
         files = [f for f in files if os.path.getmtime(f) >= newer_than]
+    if skip_loaded:
+        # A part counts as loaded when its marker is at least as new as it.
+        # Re-inserting one is not harmless: the serving tables are replacing
+        # merge trees versioned on ingested_at, so a part written by older code
+        # wins over the corrected row for the same filing.
+        files = [f for f in files
+                 if not (os.path.exists(loaded_marker(f))
+                         and os.path.getmtime(loaded_marker(f)) >= os.path.getmtime(f))]
     import pyarrow.parquet as pq
 
     dest_schema = [(r[0], r[1]) for r in client.query(f"DESCRIBE TABLE {table}").result_rows]
@@ -209,6 +222,8 @@ def load(client, dataset: str, date: str, data_dir: str | None = None,
                       settings={"max_partitions_per_insert_block": 100_000})
         total += len(rows)
         del rows
+        with open(loaded_marker(path), "w"):
+            pass
     return total
 
 

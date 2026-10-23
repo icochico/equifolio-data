@@ -105,3 +105,28 @@ def test_a_poll_loads_only_the_parts_it_wrote(tmp_path):
                         data_dir=str(tmp_path), newer_than=2_000)
     assert n == 1
     assert str(sess.query("SELECT symbol FROM financials_std", "CSV")).strip() == '"NEW"'
+
+
+def test_load_all_never_reinserts_a_part_it_already_loaded(tmp_path):
+    """A replacing merge tree versioned on ingested_at lets a reloaded part
+    written by older code replace the corrected rows of the same filings."""
+    from chdb import session as chs
+
+    sess = chs.Session()
+    sess.query(
+        "CREATE TABLE financials_std (symbol String, cik UInt64, period_end Date, "
+        "period_type String, field String, value Float64, filed Date, "
+        "ingested_at DateTime DEFAULT now()) ENGINE=MergeTree "
+        "ORDER BY (symbol, period_end, field)")
+    part = tmp_path / "silver" / "financials_std" / "dt=2026-10-20"
+    part.mkdir(parents=True)
+    pl.DataFrame({"symbol": ["AAA"], "period_end": ["2026-06-30"], "period_type": ["quarterly"],
+                  "field": ["revenue"], "value": [1.0], "filed": ["2026-08-01"]}
+                 ).write_parquet(part / "part-0000.parquet")
+    client = _ChdbClient(sess)
+    assert clickhouse.load(client, "financials_std", "2026-10-20", data_dir=str(tmp_path),
+                           skip_loaded=True) == 1
+    assert clickhouse.load(client, "financials_std", "2026-10-20", data_dir=str(tmp_path),
+                           skip_loaded=True) == 0
+    # A full replay still loads it.
+    assert clickhouse.load(client, "financials_std", "2026-10-20", data_dir=str(tmp_path)) == 1

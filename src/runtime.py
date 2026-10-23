@@ -613,9 +613,12 @@ def _compute_metrics(ch_client) -> int:
 #: waiting on disk, and `price_analytics` with it, so the Fear & Greed gauge was
 #: scoring week-old prices.
 #:
-#: Re-loading a partition already in ClickHouse is harmless: every serving table
-#: is a ReplacingMergeTree keyed so a second copy of a row collapses into the
-#: first. Cheap insurance against a missed run.
+#: Only parts not yet loaded are inserted (`skip_loaded`). Re-loading was thought
+#: harmless because the serving tables are replacing merge trees, but they are
+#: versioned on ingested_at: a reloaded part written by older code replaced the
+#: corrected rows of the same filings, so every normalizer fix was undone by the
+#: next morning's load (found 23 October 2026). A part a missed run never
+#: loaded has no marker and is still picked up.
 LOAD_LOOKBACK_DAYS = 7
 
 
@@ -633,7 +636,7 @@ def _load_all(ch_client, as_of: str) -> int:
     for dataset in clickhouse.DATASET_TABLE:
         for dt in dates:
             try:
-                total += clickhouse.load(ch_client, dataset, dt)
+                total += clickhouse.load(ch_client, dataset, dt, skip_loaded=True)
             except FileNotFoundError:
                 continue  # nothing produced for this dataset/date
             except Exception as exc:  # noqa: BLE001 - one dataset-day is not the run
