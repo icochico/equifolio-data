@@ -450,6 +450,60 @@ holiday calendar: send them only while the market is open.
 **Internal plans only** — a **403** otherwise. The inputs are vendor EOD bars and
 Cboe delayed quotes, neither of which may be redistributed.
 
+### `GET /news/{symbol}`, `/news/market`, `/news/macro` — the news feed
+
+Three endpoints over one item store: SEC filings, earnings releases, scheduled
+and released macro data, geopolitical stories, and company coverage. An item is
+a short title and summary written from facts (never a publisher's headline,
+snippet or text), the source `links` (url and domain only), and an `importance`.
+
+- `GET /news/{symbol}?limit=50` (max 200): for a company, `why` (what moved it
+  in the market's latest session, with `sentences` each citing item ids), the
+  latest `earnings_comment`, and its `items`; the day's macro items are merged in
+  when the S&P 500 moved at least 1% that session. For a fund (`kind: "fund"`),
+  a one-line `fund_line`, that day's macro and the last 24 hours' top geopolitical
+  stories, with no coverage. A symbol with no news returns an empty page, not 404.
+- `GET /news/market`: `session`, the top 5 `gainers` and `losers` (funds excluded)
+  each with its `ret` and `why` (filter on `why.large` for the large moves only), today's and the next session's `macro`, and the top 3 `geo`
+  stories of the last 24 hours.
+- `GET /news/macro?from=&to=`: macro releases between two dates, inclusive; the
+  default window is 14 days from today, at most 400 days, else `422`.
+
+Item `author` says who wrote the text: `model` and `template` mean Equifolio-written
+text over the cited facts, `sec` means the SEC's own item wording. `why` and
+`earnings_comment` carry `author: "equifolio"`.
+An `earnings_comment` on a quarter that ended more than 120 days before today
+(New York) ends with "These figures are more than 120 days old."
+
+Macro items carry `status` (`scheduled` or `released`) and, once released,
+`figures`.
+
+Times (`occurred_at`, `links[].at`) are UTC, in ISO 8601 with a `Z` suffix
+(`2026-10-21T20:05:00Z`).
+
+**`why`.** Each sentence's `cites` are item ids, or `"market"`: our own
+comparison of the stock's close with the S&P 500 and the median of its business
+peers (no item behind it). `large` is `true` when the move passed the large-move
+rule (at least 3% and at least twice the stock's 60-session standard deviation);
+a top mover that did not is still listed, with `large: false`. `explained` is
+`true` when the sentences give a reason; when nothing in our sources explains the
+move, the one sentence says so. `why` is `null` while no explanation has been
+written yet (the mover is still ranked); the morning run fills it in.
+
+**Withholding.** Move sizes, rankings and fund comparisons are computed from
+vendor end-of-day bars (`news_prices`, see [Licence and permitted use](#licence-and-permitted-use)).
+On a plan that may not redistribute them, `why`, `fund_line`, `gainers` and
+`losers` are `null` and `withheld` names what was left out (`why_it_moved`,
+`movers`, `fund_line`). The response is still `200`. Filings, macro, geo and
+earnings comments are always served.
+
+**Credits.** `credits` lists the attribution each returned source requires (SEC,
+BLS, BEA, Federal Reserve, Treasury, GDELT); show it wherever the items appear.
+It also includes the SEC line whenever an earnings comment is present. Responses
+are cached for 60 seconds.
+
+---
+
 ### `GET /usage` — your plan & remaining quota
 
 See [Plans & rate limits](#plans--rate-limits).

@@ -24,3 +24,14 @@ def test_json_logs_default_on_in_production(monkeypatch):
     assert obs.json_logs()
     monkeypatch.setenv("LOG_FORMAT", "text")
     assert not obs.json_logs()
+
+
+def test_configure_logging_silences_httpx_request_lines():
+    import logging
+
+    from src.observability import configure_logging
+    logging.getLogger("httpx").setLevel(logging.NOTSET)
+    logging.getLogger("httpcore").setLevel(logging.NOTSET)
+    configure_logging()
+    assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING
+    assert logging.getLogger("httpcore").getEffectiveLevel() >= logging.WARNING

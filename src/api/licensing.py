@@ -64,6 +64,12 @@ NON_REDISTRIBUTABLE: dict[str, dict[str, str]] = {
                   "neither of which may be redistributed",
         "attribution": "Derived from delayed vendor EOD data and Cboe delayed quotes",
     },
+    "news_prices": {
+        "license": "Vendor EOD terms (Yahoo Finance ToS)",
+        "reason": "Move sizes, rankings and fund comparisons are computed from "
+                  "scraped end-of-day bars",
+        "attribution": "Derived from delayed vendor EOD data",
+    },
     "options_sentiment": {
         "license": "Cboe delayed-quote terms",
         "reason": "Put/call ratios and implied volatility aggregated from Cboe's "

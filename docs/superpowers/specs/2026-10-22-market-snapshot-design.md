@@ -52,10 +52,10 @@ The four measures:
 
 | # | Measure | Built from | Direction |
 |---|---|---|---|
-| 1 | **Equity risk premium**: aggregate earnings yield minus the 10-year real Treasury yield | Filed trailing net income; FRED `DFII10` (10-year TIPS yield, public domain) | Lower premium = more stretched |
+| 1 | **Equity risk premium**: aggregate earnings yield minus the 10-year real Treasury yield | Filed trailing net income; the Federal Reserve Board H.15 10-year TIPS yield (`DFII10`), downloaded from the Board, not FRED | Lower premium = more stretched |
 | 2 | **Aggregate price / free cash flow** and **price / sales**, averaged as one measure | Filed operating cash flow minus capex; filed revenue | Higher = more stretched |
 | 3 | **Cap-weighted price / fair value**, using only the DCF and own-history arms of our fair value | `fv-batch` point-in-time outputs (`dcf`, `own_multiples`), blended at the weights the model gives those two arms | Higher = more stretched |
-| 4 | **Market value / GDP** | Total market value of the universe; FRED `GDP` (nominal, quarterly), using the latest release available on each date | Higher = more stretched |
+| 4 | **Market value / GDP** | Total market value of the universe; BEA nominal GDP (quarterly, from the BEA API, not FRED), using the latest release available on each date | Higher = more stretched |
 
 - **Point-in-time.** Every filed figure obeys `filed <= dt`, exactly like
   the existing `fundamentals_snapshot`. GDP uses its first release date,
@@ -279,7 +279,7 @@ and `valuation_index`, which opens by hand only.
 | AI text and its sources | Gemini with Google Search | No: internal edition only |
 | VIX, S&P 500, Bitcoin tiles | Yahoo quotes | No |
 | Fear & Greed | Yahoo bars, `price_analytics`, `options_sentiment` | No |
-| Valuation Index, today | Filings + FRED + resellable IEX closes | Yes |
+| Valuation Index, today | Filings + Fed Board H.15 + BEA + resellable IEX closes | Yes |
 | Valuation Index, history | Needs prices from 2010; before October 2025 we hold only Yahoo `eod_bars` | Yes, once a redistributable price history is in place (7.1) |
 
 **Editions:**
@@ -351,7 +351,7 @@ Each phase can ship on its own:
      (with Fear & Greed and quotes);
    - the dashboard card, with the Valuation Index bar hidden.
 3. **Valuation Index**:
-   - FRED ingest;
+   - Fed Board H.15 and BEA GDP ingest (FRED is excluded platform-wide: commercial use needs its consent; see 2026-10-22-news-feed-design.md);
    - fair-value history via `fv-batch`;
    - the measures, the backtest gate, and the table and endpoint;
    - then the bar is turned on.

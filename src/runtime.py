@@ -855,6 +855,69 @@ def _compute_market_fear_greed(ch_client) -> int:
     return n
 
 
+def _news_filings_live(ch_client) -> int:
+    """Items for the new 8-Ks on EDGAR's current feed, minutes after they are filed (news/filings.py)."""
+    from datetime import datetime, timezone
+
+    from src.news import filings
+
+    return filings.poll(ch_client, datetime.now(timezone.utc).replace(tzinfo=None))
+
+
+def _news_filings(ch_client, days: int, *, retry_empty: bool) -> int:
+    """Items for the 8-Ks in eightk_events filed in the last `days` days (news/filings.py)."""
+    from datetime import date, timedelta
+
+    from src.news import filings
+
+    return filings.run(ch_client, date.today() - timedelta(days=days), retry_empty=retry_empty)
+
+
+def _news_earnings_comment(ch_client) -> int:
+    """Comment on the latest quarter of each company that has none (news/earnings_comment.py)."""
+    from datetime import date
+
+    from src.news import earnings_comment
+
+    return earnings_comment.run(ch_client, date.today())
+
+
+def _news_macro(ch_client) -> int:
+    """Release the macro items that came due (news/macro.py)."""
+    from datetime import datetime, timezone
+
+    from src.news import macro
+
+    return macro.run(ch_client, datetime.now(timezone.utc))
+
+
+def _news_macro_calendar(ch_client) -> int:
+    """Schedule the next 45 days of BLS, BEA, Fed and Treasury releases (news/macro.py)."""
+    from datetime import datetime, timezone
+
+    from src.news import macro
+
+    return macro.refresh_calendar(ch_client, datetime.now(timezone.utc).date())
+
+
+def _news_gdelt(ch_client) -> int:
+    """Ingest the due GDELT slots and write geo and coverage items (news/gdelt.py)."""
+    from datetime import datetime, timezone
+
+    from src.news import gdelt
+
+    return gdelt.run(ch_client, datetime.now(timezone.utc))
+
+
+def _news_why(ch_client, mode: str) -> int:
+    """Why it moved for the last completed session (news/moves.py); mode "close" or "premarket"."""
+    from datetime import datetime, timezone
+
+    from src.news import moves
+
+    return moves.run(ch_client, datetime.now(timezone.utc).replace(tzinfo=None), mode)
+
+
 def _repair_13f_units(ch_client) -> int:
     """Correct 13F rows filed with value and shares transposed or value in
     thousands, over the last four quarters (transform/thirteenf_units.py)."""
@@ -1161,6 +1224,14 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["compute:ratings"] = lambda: _compute_ratings(ch_client)
         runners["compute:market-snapshot"] = lambda: _compute_market_snapshot(ch_client)
         runners["compute:market-fear-greed"] = lambda: _compute_market_fear_greed(ch_client)
+        runners["news:filings"] = lambda: _news_filings_live(ch_client)
+        runners["news:filings-sweep"] = lambda: _news_filings(ch_client, 4, retry_empty=True)
+        runners["news:macro"] = lambda: _news_macro(ch_client)
+        runners["news:macro-calendar"] = lambda: _news_macro_calendar(ch_client)
+        runners["news:gdelt"] = lambda: _news_gdelt(ch_client)
+        runners["news:earnings-comment"] = lambda: _news_earnings_comment(ch_client)
+        runners["news:why"] = lambda: _news_why(ch_client, "close")
+        runners["news:why-premarket"] = lambda: _news_why(ch_client, "premarket")
         runners["bootstrap:cusip"] = lambda: _bootstrap_cusip(pg_conn, ch_client)
         runners["backfill:ownership-symbols"] = lambda: _remap_ownership_symbols(
             pg_conn, ch_client)

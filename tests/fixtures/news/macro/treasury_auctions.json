@@ -1,0 +1,100 @@
+{
+ "data": [
+  {
+   "cusip": "91282CRR4",
+   "security_type": "Note",
+   "security_term": "5-Year",
+   "auction_date": "2026-10-22",
+   "announcemt_date": "2026-10-15",
+   "issue_date": "2026-10-30",
+   "offering_amt": "26000000000",
+   "high_yield": "null",
+   "bid_to_cover_ratio": "null",
+   "high_discnt_rate": "null"
+  },
+  {
+   "cusip": "912810UX4",
+   "security_type": "Bond",
+   "security_term": "19-Year 10-Month",
+   "auction_date": "2026-10-21",
+   "announcemt_date": "2026-10-15",
+   "issue_date": "2026-10-23",
+   "offering_amt": "13000000000",
+   "high_yield": "null",
+   "bid_to_cover_ratio": "null",
+   "high_discnt_rate": "null"
+  },
+  {
+   "cusip": "912810UW6",
+   "security_type": "Bond",
+   "security_term": "29-Year 10-Month",
+   "auction_date": "2026-10-08",
+   "announcemt_date": "2026-10-01",
+   "issue_date": "2026-10-15",
+   "offering_amt": "22000000000",
+   "high_yield": "5.6180",
+   "bid_to_cover_ratio": "2.540000",
+   "high_discnt_rate": "null"
+  },
+  {
+   "cusip": "91282CRF0",
+   "security_type": "Note",
+   "security_term": "9-Year 10-Month",
+   "auction_date": "2026-10-07",
+   "announcemt_date": "2026-10-01",
+   "issue_date": "2026-10-15",
+   "offering_amt": "39000000000",
+   "high_yield": "5.3000",
+   "bid_to_cover_ratio": "2.770000",
+   "high_discnt_rate": "null"
+  },
+  {
+   "cusip": "91282CRQ6",
+   "security_type": "Note",
+   "security_term": "3-Year",
+   "auction_date": "2026-10-06",
+   "announcemt_date": "2026-10-01",
+   "issue_date": "2026-10-15",
+   "offering_amt": "58000000000",
+   "high_yield": "4.9320",
+   "bid_to_cover_ratio": "2.620000",
+   "high_discnt_rate": "null"
+  },
+  {
+   "cusip": "91282CRM5",
+   "security_type": "Note",
+   "security_term": "7-Year",
+   "auction_date": "2026-09-24",
+   "announcemt_date": "2026-09-17",
+   "issue_date": "2026-09-30",
+   "offering_amt": "44000000000",
+   "high_yield": "5.0850",
+   "bid_to_cover_ratio": "2.420000",
+   "high_discnt_rate": "null"
+  },
+  {
+   "cusip": "91282CRN3",
+   "security_type": "Note",
+   "security_term": "5-Year",
+   "auction_date": "2026-09-23",
+   "announcemt_date": "2026-09-17",
+   "issue_date": "2026-09-30",
+   "offering_amt": "70000000000",
+   "high_yield": "5.0330",
+   "bid_to_cover_ratio": "2.210000",
+   "high_discnt_rate": "null"
+  },
+  {
+   "cusip": "91282CRD5",
+   "security_type": "Note",
+   "security_term": "1-Year 10-Month",
+   "auction_date": "2026-09-23",
+   "announcemt_date": "2026-09-17",
+   "issue_date": "2026-09-25",
+   "offering_amt": "28000000000",
+   "high_yield": "null",
+   "bid_to_cover_ratio": "2.630000",
+   "high_discnt_rate": "null"
+  }
+ ]
+}

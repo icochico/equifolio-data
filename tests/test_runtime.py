@@ -175,7 +175,9 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "ingest:earnings-due", "ingest:earnings-bulk", "derive:business-peers", "derive:named-competitors", "derive:ticker-epochs", "derive:listings", "derive:prospectus-financials", "derive:segment-financials", "repair:13f-units",
                             "ingest:company-guidance", "ingest:company-guidance-all", "ingest:deals",
                             "ingest:organic-growth", "ingest:organic-growth-all",
-                            "classify:8k",
+                            "classify:8k", "news:filings", "news:filings-sweep",
+                            "news:macro", "news:macro-calendar", "news:gdelt", "news:earnings-comment",
+                            "news:why", "news:why-premarket",
                             "ingest:13f-bulk", "ingest:nport", "ingest:activist",
                             "ops:health", "ops:archive-bronze", "load:all", "compute:metrics", "compute:price-analytics", "compute:ratings",
                             "ingest:earnings-flash", "ingest:earnings-sweep", "ingest:private-funds", "ingest:sixk-results",
@@ -306,3 +308,17 @@ def test_a_market_fear_greed_run_that_writes_nothing_fails(monkeypatch):
     monkeypatch.setattr("src.transform.market_fear_greed.build", lambda *_a, **_k: 0)
     with pytest.raises(RuntimeError):
         runtime._compute_market_fear_greed(object())
+
+
+def test_news_filings_runners_poll_the_live_feed_and_sweep_four_days(monkeypatch):
+    from datetime import date, timedelta
+
+    from src.news import filings
+    calls = []
+    monkeypatch.setattr(filings, "poll", lambda ch, now, **kw: calls.append(("poll", ch, now.tzinfo)) or 2)
+    monkeypatch.setattr(filings, "run", lambda ch, since, **kw: calls.append(("run", ch, since, kw)) or 3)
+    runners = runtime.default_runners(ch_client="CH")
+    assert runners["news:filings"]() == 2
+    assert runners["news:filings-sweep"]() == 3
+    assert calls[0] == ("poll", "CH", None)                                  # naive UTC
+    assert calls[1] == ("run", "CH", date.today() - timedelta(days=4), {"retry_empty": True})

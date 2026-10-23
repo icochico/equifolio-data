@@ -164,15 +164,16 @@ def gemini_completion(model: str = "gemini-2.0-flash") -> Completion | None:
     def _complete(prompt: str) -> str:
         import httpx
 
+        # The key goes in a header: httpx logs every request URL at INFO.
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}"
-            f":generateContent?key={key}"
+            ":generateContent"
         )
         r = httpx.post(
             url,
             json={"contents": [{"parts": [{"text": prompt}]}]},
             timeout=60,
-            headers={"content-type": "application/json"},
+            headers={"content-type": "application/json", "x-goog-api-key": key},
         )
         r.raise_for_status()
         data = r.json()

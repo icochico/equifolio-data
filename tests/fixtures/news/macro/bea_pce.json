@@ -1,0 +1,171 @@
+{
+ "BEAAPI": {
+  "Request": {
+   "RequestParam": [
+    {
+     "ParameterName": "DATASETNAME",
+     "ParameterValue": "NIPA"
+    },
+    {
+     "ParameterName": "FREQUENCY",
+     "ParameterValue": "M"
+    },
+    {
+     "ParameterName": "RESULTFORMAT",
+     "ParameterValue": "JSON"
+    },
+    {
+     "ParameterName": "TABLENAME",
+     "ParameterValue": "T20804"
+    },
+    {
+     "ParameterName": "YEAR",
+     "ParameterValue": "2025,2026"
+    },
+    {
+     "ParameterName": "METHOD",
+     "ParameterValue": "GETDATA"
+    }
+   ]
+  },
+  "Results": {
+   "Statistic": "NIPA Table",
+   "UTCProductionTime": "2026-10-29T12:30:44.101",
+   "Dimensions": [],
+   "Data": [
+    {
+     "TableName": "T20804",
+     "SeriesCode": "DPCERG",
+     "LineNumber": "1",
+     "LineDescription": "Personal consumption expenditures (PCE)",
+     "TimePeriod": "2026M06",
+     "METRIC_NAME": "Current Dollars",
+     "CL_UNIT": "Index",
+     "UNIT_MULT": "0",
+     "DataValue": "126.100"
+    },
+    {
+     "TableName": "T20804",
+     "SeriesCode": "DPCCRG",
+     "LineNumber": "25",
+     "LineDescription": "PCE excluding food and energy",
+     "TimePeriod": "2026M06",
+     "METRIC_NAME": "Current Dollars",
+     "CL_UNIT": "Index",
+     "UNIT_MULT": "0",
+     "DataValue": "126.400"
+    },
+    {
+     "TableName": "T20804",
+     "SeriesCode": "DGDSRG",
+     "LineNumber": "2",
+     "LineDescription": "Goods",
+     "TimePeriod": "2026M06",
+     "METRIC_NAME": "Current Dollars",
+     "CL_UNIT": "Index",
+     "UNIT_MULT": "0",
+     "DataValue": "101.000"
+    },
+    {
+     "TableName": "T20804",
+     "SeriesCode": "DPCERG",
+     "LineNumber": "1",
+     "LineDescription": "Personal consumption expenditures (PCE)",
+     "TimePeriod": "2026M07",
+     "METRIC_NAME": "Current Dollars",
+     "CL_UNIT": "Index",
+     "UNIT_MULT": "0",
+     "DataValue": "126.350"
+    },
+    {
+     "TableName": "T20804",
+     "SeriesCode": "DPCCRG",
+     "LineNumber": "25",
+     "LineDescription": "PCE excluding food and energy",
+     "TimePeriod": "2026M07",
+     "METRIC_NAME": "Current Dollars",
+     "CL_UNIT": "Index",
+     "UNIT_MULT": "0",
+     "DataValue": "126.620"
+    },
+    {
+     "TableName": "T20804",
+     "SeriesCode": "DGDSRG",
+     "LineNumber": "2",
+     "LineDescription": "Goods",
+     "TimePeriod": "2026M07",
+     "METRIC_NAME": "Current Dollars",
+     "CL_UNIT": "Index",
+     "UNIT_MULT": "0",
+     "DataValue": "101.000"
+    },
+    {
+     "TableName": "T20804",
+     "SeriesCode": "DPCERG",
+     "LineNumber": "1",
+     "LineDescription": "Personal consumption expenditures (PCE)",
+     "TimePeriod": "2026M08",
+     "METRIC_NAME": "Current Dollars",
+     "CL_UNIT": "Index",
+     "UNIT_MULT": "0",
+     "DataValue": "126.700"
+    },
+    {
+     "TableName": "T20804",
+     "SeriesCode": "DPCCRG",
+     "LineNumber": "25",
+     "LineDescription": "PCE excluding food and energy",
+     "TimePeriod": "2026M08",
+     "METRIC_NAME": "Current Dollars",
+     "CL_UNIT": "Index",
+     "UNIT_MULT": "0",
+     "DataValue": "126.900"
+    },
+    {
+     "TableName": "T20804",
+     "SeriesCode": "DGDSRG",
+     "LineNumber": "2",
+     "LineDescription": "Goods",
+     "TimePeriod": "2026M08",
+     "METRIC_NAME": "Current Dollars",
+     "CL_UNIT": "Index",
+     "UNIT_MULT": "0",
+     "DataValue": "101.000"
+    },
+    {
+     "TableName": "T20804",
+     "SeriesCode": "DPCERG",
+     "LineNumber": "1",
+     "LineDescription": "Personal consumption expenditures (PCE)",
+     "TimePeriod": "2026M09",
+     "METRIC_NAME": "Current Dollars",
+     "CL_UNIT": "Index",
+     "UNIT_MULT": "0",
+     "DataValue": "126.950"
+    },
+    {
+     "TableName": "T20804",
+     "SeriesCode": "DPCCRG",
+     "LineNumber": "25",
+     "LineDescription": "PCE excluding food and energy",
+     "TimePeriod": "2026M09",
+     "METRIC_NAME": "Current Dollars",
+     "CL_UNIT": "Index",
+     "UNIT_MULT": "0",
+     "DataValue": "127.200"
+    },
+    {
+     "TableName": "T20804",
+     "SeriesCode": "DGDSRG",
+     "LineNumber": "2",
+     "LineDescription": "Goods",
+     "TimePeriod": "2026M09",
+     "METRIC_NAME": "Current Dollars",
+     "CL_UNIT": "Index",
+     "UNIT_MULT": "0",
+     "DataValue": "101.000"
+    }
+   ]
+  }
+ }
+}

@@ -19,12 +19,12 @@ def test_weekday_schedule_matches_only_on_weekdays():
 
 def test_due_selects_the_eod_ingest_on_a_weekday_evening():
     # the 5-min real-time poller, the 2-min earnings poll and the 15-min
-    # health check also fire at :30
+    # health check and the 10-min filings news job also fire at :30
     assert set(due(TUE_2230)) == {"ingest:eod", "ingest:realtime", "ingest:earnings-flash",
-                                  "ops:health"}
+                                  "ops:health", "news:filings", "news:gdelt"}
     # eod/realtime skip weekends; the health check deliberately does not
-    assert due(SAT_2230) == ["ops:health"]
-    assert set(due(SUN_0600)) == {"ingest:symbols", "ops:health"}  # weekly refresh
+    assert set(due(SAT_2230)) == {"ops:health", "news:gdelt"}  # news:filings is weekdays only; GDELT runs daily
+    assert set(due(SUN_0600)) == {"ingest:symbols", "ops:health", "news:macro-calendar", "news:gdelt"}  # weekly refresh
 
 
 def test_tick_records_ok_and_error_and_skips_unwired_jobs():
@@ -127,3 +127,86 @@ def test_market_fear_greed_runs_after_the_load_on_the_mornings_after_a_session()
     assert j.weekdays == frozenset({1, 2, 3, 4, 5})
     # Saturday's run to Tuesday's is 72 hours: a weekend must not read as stale.
     assert SLA_MINUTES["compute:market-fear-greed"] >= 72 * 60
+
+
+def test_news_filings_jobs_are_scheduled_wired_and_watched():
+    from src.api.health import SLA_MINUTES
+    from src.runtime import default_runners
+    from src.scheduler import JOBS, WEEKDAYS
+
+    live, sweep = JOBS["news:filings"], JOBS["news:filings-sweep"]
+    assert (live.hour, live.every_minutes, live.until_hour, live.weekdays) == (10, 10, 24, WEEKDAYS)
+    assert (sweep.hour, sweep.minute, sweep.every_minutes) == (7, 30, None)
+    assert SLA_MINUTES["news:filings-sweep"] == 36 * 60
+    runners = default_runners(ch_client=object())
+    assert "news:filings" in runners and "news:filings-sweep" in runners
+
+
+def test_news_macro_jobs_are_scheduled_wired_and_watched():
+    from src.api.health import SLA_MINUTES
+    from src.runtime import default_runners
+    from src.scheduler import JOBS, WEEKDAYS
+
+    live, cal = JOBS["news:macro"], JOBS["news:macro-calendar"]
+    assert (live.hour, live.every_minutes, live.until_hour, live.weekdays) == (12, 5, 21, WEEKDAYS)
+    assert (cal.hour, cal.minute, cal.every_minutes) == (6, 0, None)
+    assert SLA_MINUTES["news:macro-calendar"] == 36 * 60
+    # weekdays only: Friday evening to Monday midday is ~63h, so neither reads stale
+    assert SLA_MINUTES["news:macro"] == 96 * 60 and SLA_MINUTES["news:filings"] == 96 * 60
+    runners = default_runners(ch_client=object())
+    assert "news:macro" in runners and "news:macro-calendar" in runners
+
+
+def test_news_gdelt_job_is_scheduled_wired_and_watched():
+    from src.api.health import SLA_MINUTES
+    from src.runtime import default_runners
+    from src.scheduler import JOBS
+
+    j = JOBS["news:gdelt"]
+    assert (j.hour, j.every_minutes, j.until_hour, j.weekdays) == (0, 15, 24, None)   # every 15 min, every day
+    assert SLA_MINUTES["news:gdelt"] == 3 * 60
+    assert "news:gdelt" in default_runners(ch_client=object())
+
+
+def test_news_earnings_comment_job_is_scheduled_wired_and_watched():
+    from src.api.health import SLA_MINUTES
+    from src.runtime import default_runners
+    from src.scheduler import JOBS
+
+    j = JOBS["news:earnings-comment"]
+    assert (j.hour, j.minute, j.every_minutes) == (11, 0, None)
+    assert SLA_MINUTES["news:earnings-comment"] == 36 * 60
+    assert "news:earnings-comment" in default_runners(ch_client=object())
+
+
+def test_news_why_jobs_are_scheduled_wired_and_watched():
+    from src.api.health import SLA_MINUTES
+    from src.runtime import default_runners
+    from src.scheduler import JOBS, WEEKDAYS
+
+    close, pre = JOBS["news:why"], JOBS["news:why-premarket"]
+    assert (close.hour, close.minute, close.every_minutes, close.weekdays) == (8, 30, None,
+                                                                               frozenset({1, 2, 3, 4, 5}))
+    assert (pre.hour, pre.minute, pre.every_minutes, pre.weekdays) == (12, 15, None, WEEKDAYS)
+    assert SLA_MINUTES["news:why"] == 96 * 60 and SLA_MINUTES["news:why-premarket"] == 96 * 60
+    runners = default_runners(ch_client=object())
+    assert "news:why" in runners and "news:why-premarket" in runners
+
+
+def _fires_on(job: str, day: datetime) -> list[datetime]:
+    from src.scheduler import JOBS
+    start = day.replace(hour=0, minute=0)
+    return [start + timedelta(minutes=i) for i in range(24 * 60)
+            if JOBS[job].matches(start + timedelta(minutes=i))]
+
+
+def test_news_jobs_that_read_loaded_rows_fire_after_load_all_the_same_day():
+    """eod_bars and eightk_events reach ClickHouse at load:all: why-it-moved and the filings
+    sweep read them, so each fires after load:all on the same UTC day."""
+    for day in (datetime(2026, 10, 20), datetime(2026, 10, 24)):      # a Tuesday, a Saturday
+        load = _fires_on("load:all", day)
+        assert len(load) == 1
+        for job in ("news:why", "news:filings-sweep"):
+            fires = _fires_on(job, day)
+            assert len(fires) == 1 and fires[0] > load[0], job
+    assert _fires_on("news:why", datetime(2026, 10, 19)) == []          # Monday: no session since Friday's

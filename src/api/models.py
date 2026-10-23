@@ -4,6 +4,9 @@ handlers' behavior. Rows with dynamic metric-name keys (screen/compare) keep a
 typed envelope with flexible row objects."""
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict
 
 
@@ -981,3 +984,80 @@ class FundamentalsResponse(BaseModel):
     """Trailing-twelve-month fundamentals from filed statements."""
 
     items: list[FundamentalsItem]
+
+
+class NewsLink(BaseModel):
+    url: str
+    domain: str
+    at: datetime | None = None
+
+
+class NewsItem(BaseModel):
+    id: str
+    kind: str
+    symbols: list[str]
+    occurred_at: datetime
+    title: str
+    summary: str
+    source: str
+    links: list[NewsLink]
+    importance: int
+    author: str
+    #: Macro items only: the released figures and "scheduled" | "released".
+    figures: dict | None = None
+    status: str | None = None
+
+
+class WhySentence(BaseModel):
+    text: str
+    cites: list[str]
+
+
+class Why(BaseModel):
+    session: str
+    ret: float
+    spx_ret: float
+    peer_ret: float | None = None
+    large: bool
+    explained: bool
+    sentences: list[WhySentence]
+    author: Literal["equifolio"] = "equifolio"
+
+
+class EarningsComment(BaseModel):
+    period_end: str
+    filed: str
+    text: str
+    author: Literal["equifolio"] = "equifolio"
+
+
+class NewsResponse(BaseModel):
+    symbol: str
+    kind: Literal["company", "fund"]
+    why: Why | None = None
+    fund_line: str | None = None
+    earnings_comment: EarningsComment | None = None
+    items: list[NewsItem]
+    credits: list[str]
+    withheld: list[str]
+
+
+class Mover(BaseModel):
+    symbol: str
+    ret: float
+    why: Why | None = None
+
+
+class MarketNewsResponse(BaseModel):
+    session: str | None
+    gainers: list[Mover] | None = None
+    losers: list[Mover] | None = None
+    macro: list[NewsItem]
+    geo: list[NewsItem]
+    credits: list[str]
+    withheld: list[str]
+
+
+class MacroResponse(BaseModel):
+    items: list[NewsItem]
+    credits: list[str]
