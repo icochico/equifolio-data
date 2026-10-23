@@ -864,6 +864,15 @@ def _news_filings(ch_client, days: int, *, retry_empty: bool) -> int:
     return filings.run(ch_client, date.today() - timedelta(days=days), retry_empty=retry_empty)
 
 
+def _news_earnings_comment(ch_client) -> int:
+    """Comment on the latest quarter of each company that has none (news/earnings_comment.py)."""
+    from datetime import date
+
+    from src.news import earnings_comment
+
+    return earnings_comment.run(ch_client, date.today())
+
+
 def _news_macro(ch_client) -> int:
     """Release the macro items that came due (news/macro.py)."""
     from datetime import datetime, timezone
@@ -1202,6 +1211,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["news:macro"] = lambda: _news_macro(ch_client)
         runners["news:macro-calendar"] = lambda: _news_macro_calendar(ch_client)
         runners["news:gdelt"] = lambda: _news_gdelt(ch_client)
+        runners["news:earnings-comment"] = lambda: _news_earnings_comment(ch_client)
         runners["bootstrap:cusip"] = lambda: _bootstrap_cusip(pg_conn, ch_client)
         runners["backfill:ownership-symbols"] = lambda: _remap_ownership_symbols(
             pg_conn, ch_client)

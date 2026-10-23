@@ -184,3 +184,22 @@ def test_run_survives_a_filing_whose_documents_cannot_be_fetched(ch):
         raise OSError("no network")
     assert filings.run(ch, date(2026, 10, 20), complete=_ok(), docs=docs) == 2
     assert all(i.summary == "" for i in items.read_items(ch))
+
+
+def test_earnings_item_triggers_the_comment_for_its_symbols(ch, monkeypatch):
+    from src.news import earnings_comment
+    calls = []
+    monkeypatch.setattr(earnings_comment, "run",
+                        lambda c, today, symbols=None, complete=None: calls.append((sorted(symbols), complete)))
+    done = _ok()
+    filings.run(ch, date(2026, 10, 20), complete=done, docs=lambda c, a: DOCS)
+    assert calls == [(["GOOG", "GOOGL"], done)]   # the "Other Events" 8-K is not earnings
+
+
+def test_a_failing_comment_hook_does_not_fail_the_filings_run(ch, monkeypatch):
+    from src.news import earnings_comment
+
+    def boom(*a, **k):
+        raise RuntimeError("down")
+    monkeypatch.setattr(earnings_comment, "run", boom)
+    assert filings.run(ch, date(2026, 10, 20), complete=_ok(), docs=lambda c, a: DOCS) == 2

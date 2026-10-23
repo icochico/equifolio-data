@@ -12,6 +12,7 @@ from datetime import date, datetime, time, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from src.news import earnings_comment
 from src.news import items as news_items
 from src.news import writer
 from src.news.items import Item, Link, item_id
@@ -209,4 +210,11 @@ def run(ch, since: date, complete=writer.DEFAULT, *, docs=None, data_dir: str | 
         if text:
             it.summary = summarise(it, text, complete, ch)
         out.append(it)
-    return news_items.write_items(ch, out)
+    written = news_items.write_items(ch, out)
+    symbols = sorted({s for it in out if it.kind == "earnings" for s in it.symbols})
+    if symbols:
+        try:
+            earnings_comment.run(ch, date.today(), symbols=symbols, complete=complete)
+        except Exception as exc:  # noqa: BLE001 - the comment must not fail the filings run
+            _log.warning("news filings: earnings comment failed: %s", type(exc).__name__)
+    return written
