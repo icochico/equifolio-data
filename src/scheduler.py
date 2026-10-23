@@ -121,14 +121,14 @@ JOBS: dict[str, Schedule] = {
     # Daily, unlike the rest: an event feed a day stale is not an event feed.
     # The rolling window re-reads recent days, so a missed run self-heals.
     "ingest:8k": Schedule(hour=2, minute=0),
+    # News feed: an item per 8-K in eightk_events, summarised from the filing text.
+    # The sweep re-covers three days and retries summaries the model failed.
+    "news:filings": Schedule(hour=10, every_minutes=10, until_hour=24, weekdays=WEEKDAYS),
+    "news:filings-sweep": Schedule(hour=3, minute=0),
     # Earnings releases off the live 8-K feed, every two minutes from 10:00 UTC
     # (06:00 ET, the earliest pre-market releases) to midnight (8pm ET, past the
     # after-close ones). Then a morning sweep of the 8-K events, after ingest:8k
     # has read them, for anything filed while the scheduler was down.
-    # News feed: an item per 8-K in eightk_events, summarised from the filing text.
-    # The sweep re-covers three days (filings missed, summaries the model failed).
-    "news:filings": Schedule(hour=10, every_minutes=10, until_hour=24, weekdays=WEEKDAYS),
-    "news:filings-sweep": Schedule(hour=3, minute=0),
     "ingest:earnings-flash": Schedule(hour=10, every_minutes=2, until_hour=24, weekdays=WEEKDAYS),
     "ingest:earnings-sweep": Schedule(hour=3, minute=30),
     # A foreign private issuer's quarters, off its 6-K results exhibits and

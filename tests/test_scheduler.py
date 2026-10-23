@@ -140,5 +140,3 @@ def test_news_filings_jobs_are_scheduled_wired_and_watched():
     assert SLA_MINUTES["news:filings-sweep"] == 36 * 60
     runners = default_runners(ch_client=object())
     assert "news:filings" in runners and "news:filings-sweep" in runners
-    runners = default_runners(ch_client=object())
-    assert "news:filings" in runners and "news:filings-sweep" in runners

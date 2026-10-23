@@ -93,11 +93,14 @@ def importance(items_text: str) -> int:
 
 
 def _occurred_at(accepted_at, filed) -> datetime:
-    """Naive UTC: EDGAR's acceptance time, else the filing date at 00:00 Eastern."""
+    """Naive UTC: EDGAR's acceptance time (naive = Eastern), else the filing date at 00:00 Eastern."""
     if accepted_at:
         if isinstance(accepted_at, str):
             accepted_at = datetime.fromisoformat(accepted_at)
-        return accepted_at.astimezone(timezone.utc).replace(tzinfo=None) if accepted_at.tzinfo else accepted_at
+        # EDGAR's acceptance time is US Eastern local time; the header carries no zone.
+        if not accepted_at.tzinfo:
+            accepted_at = accepted_at.replace(tzinfo=_ET)
+        return accepted_at.astimezone(timezone.utc).replace(tzinfo=None)
     if isinstance(filed, str):
         filed = date.fromisoformat(filed)
     return datetime.combine(filed, time(0), tzinfo=_ET).astimezone(timezone.utc).replace(tzinfo=None)
@@ -173,21 +176,24 @@ def _rows(ch, since: date) -> list[dict]:
             for a, c, co, f, acc, it, u, s in res]
 
 
-def _summarised(ch, ids: list[str]) -> set[str]:
+def _stored(ch, ids: list[str], *, summarised_only: bool) -> set[str]:
     if not ids:
         return set()
     return {r[0] for r in ch.query(
-        "SELECT id FROM news_items FINAL WHERE source = 'sec' AND summary != '' "
-        "AND id IN {ids:Array(String)}", parameters={"ids": ids}).result_rows}
+        "SELECT id FROM news_items FINAL WHERE source = 'sec' "
+        + ("AND summary != '' " if summarised_only else "")
+        + "AND id IN {ids:Array(String)}", parameters={"ids": ids}).result_rows}
 
 
-def run(ch, since: date, complete=writer.DEFAULT, *, docs=None, data_dir: str | None = None) -> int:
+def run(ch, since: date, complete=writer.DEFAULT, *, docs=None, data_dir: str | None = None,
+        retry_empty: bool = True) -> int:
     """Store an item for each 8-K filed since `since` that has none, or none with a summary.
     `docs(cik, accession)` returns the filing's (name, text) documents; it defaults to the
-    eightk_classify cache, fetching through src.ingest.sec on a miss."""
+    eightk_classify cache, fetching through src.ingest.sec on a miss. With `retry_empty` False
+    (the frequent live job) a stored item is final, so a failing model is not called every run."""
     rows = _rows(ch, since)
     by_cik = _symbols_by_cik(ch)
-    done = _summarised(ch, [item_id("sec", r["accession"]) for r in rows])
+    done = _stored(ch, [item_id("sec", r["accession"]) for r in rows], summarised_only=retry_empty)
     docs = docs or _default_docs(data_dir)
     out = []
     for r in rows:

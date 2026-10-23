@@ -855,13 +855,13 @@ def _compute_market_fear_greed(ch_client) -> int:
     return n
 
 
-def _news_filings(ch_client, days: int) -> int:
+def _news_filings(ch_client, days: int, *, retry_empty: bool) -> int:
     """Items for the 8-Ks filed in the last `days` days (news/filings.py)."""
     from datetime import date, timedelta
 
     from src.news import filings
 
-    return filings.run(ch_client, date.today() - timedelta(days=days))
+    return filings.run(ch_client, date.today() - timedelta(days=days), retry_empty=retry_empty)
 
 
 def _repair_13f_units(ch_client) -> int:
@@ -1170,8 +1170,8 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["compute:ratings"] = lambda: _compute_ratings(ch_client)
         runners["compute:market-snapshot"] = lambda: _compute_market_snapshot(ch_client)
         runners["compute:market-fear-greed"] = lambda: _compute_market_fear_greed(ch_client)
-        runners["news:filings"] = lambda: _news_filings(ch_client, 1)
-        runners["news:filings-sweep"] = lambda: _news_filings(ch_client, 3)
+        runners["news:filings"] = lambda: _news_filings(ch_client, 1, retry_empty=False)
+        runners["news:filings-sweep"] = lambda: _news_filings(ch_client, 3, retry_empty=True)
         runners["bootstrap:cusip"] = lambda: _bootstrap_cusip(pg_conn, ch_client)
         runners["backfill:ownership-symbols"] = lambda: _remap_ownership_symbols(
             pg_conn, ch_client)

@@ -18,7 +18,7 @@ DOCS = [("8-K", "Item 2.02 results."), ("EX-99.1", RELEASE)]
 
 def _row(**kw):
     base = dict(symbols=["MU"], cik=723125, company="Micron", accession="0000723125-26-000001",
-                filed=date(2026, 10, 21), accepted_at=datetime(2026, 10, 21, 20, 5, 3),
+                filed=date(2026, 10, 21), accepted_at=datetime(2026, 10, 21, 20, 5, 3),  # EDGAR time: naive US Eastern,
                 items=RESULTS, url="https://www.sec.gov/Archives/edgar/data/723125/x-index.htm")
     base.update(kw)
     return base
@@ -48,7 +48,9 @@ def test_results_8k_becomes_an_earnings_item_with_sec_wording():
     assert it.links[0].url.startswith("https://www.sec.gov/")
     assert it.id == items.item_id("sec", "0000723125-26-000001")
     assert it.symbols == ["MU"] and it.source == "sec" and it.importance == 3
-    assert it.occurred_at == datetime(2026, 10, 21, 20, 5, 3)
+    assert it.occurred_at == datetime(2026, 10, 22, 0, 5, 3)   # 20:05 EDT -> UTC
+    est = _item(accepted_at=datetime(2026, 12, 1, 20, 5), filed=date(2026, 12, 1))
+    assert est.occurred_at == datetime(2026, 12, 2, 1, 5)
 
 
 def test_other_8k_is_a_filing_item_and_filed_date_falls_back_to_midnight_eastern():
@@ -160,6 +162,21 @@ def test_run_retries_items_stored_without_a_summary(ch):
     assert all(i.summary == "" for i in items.read_items(ch))
     assert filings.run(ch, date(2026, 10, 20), complete=_ok(), docs=lambda c, a: DOCS) == 2
     assert all(i.summary for i in items.read_items(ch))
+
+
+def test_live_run_does_not_retry_stored_empty_summaries(ch):
+    assert filings.run(ch, date(2026, 10, 20), complete=None, docs=lambda c, a: DOCS) == 2
+    calls = []
+
+    def docs(c, a):
+        calls.append(a)
+        return DOCS
+    model = []
+    out = filings.run(ch, date(2026, 10, 20), complete=lambda p: model.append(p) or _ok()(p),
+                      docs=docs, retry_empty=False)
+    assert (out, calls, model) == (0, [], [])
+    assert filings.run(ch, date(2026, 10, 20), complete=_ok(), docs=docs, retry_empty=True) == 2
+    assert len(calls) == 2
 
 
 def test_run_survives_a_filing_whose_documents_cannot_be_fetched(ch):
