@@ -1182,3 +1182,21 @@ def test_a_restated_balance_sheet_still_supersedes():
     }}}
     eq = [r for r in norm.standardize_company(cf) if r["field"] == "stockholders_equity"]
     assert [r["value"] for r in eq] == [470]
+
+
+def test_a_usd_convenience_translation_does_not_hide_later_filings_in_the_home_currency():
+    """Lexin tags one year's revenue in USD as a convenience translation;
+    every later 20-F reports it in RMB only. Those must not be lost."""
+    from src.transform.fx import FxRates
+
+    fx = FxRates([("USD", "2023-01-01", 1.0), ("CNY", "2023-01-01", 7.0),
+                  ("USD", "2023-12-31", 1.0), ("CNY", "2023-12-31", 7.0)])
+    cf = {"cik": 1708259, "facts": {"us-gaap": {"Revenues": {"units": {
+        "USD": [_sec_point("2022-01-01", "2022-12-31", 1_500_000_000, "20-F", "2023-04-20", "FY")],
+        "CNY": [_sec_point("2022-01-01", "2022-12-31", 10_500_000_000, "20-F", "2023-04-20", "FY"),
+                _sec_point("2023-01-01", "2023-12-31", 13_057_082_000, "20-F", "2026-04-29", "FY")],
+    }}}}}
+    rev = {r["period_end"]: r["value"] for r in norm.standardize_company(cf, fx=fx)
+           if r["field"] == "revenue" and r["period_type"] == "annual"}
+    assert rev["2022-12-31"] == 1_500_000_000       # the filer's own USD figure stands
+    assert abs(rev["2023-12-31"] - 13_057_082_000 / 7.0) < 1   # the later RMB year is kept

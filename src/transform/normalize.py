@@ -107,16 +107,23 @@ def _points_any_currency(source: dict, tag: str, unit_key: str, fx) -> list[tupl
     """
     units = {u: [p for p in pts if not _is_proxy(p)]
              for u, pts in source.get(tag, {}).get("units", {}).items()}
-    if unit_key in units:
-        return [(p, "USD") for p in units[unit_key]]
+    usd = [(p, "USD") for p in units.get(unit_key, [])]
     if fx is None:
-        return []
+        return usd
+    # The filer's own currency fills every period and filing the USD points do
+    # not. Taking USD whenever any existed dropped the rest: Lexin's 20-Fs
+    # carry a USD convenience translation of one year, so every later filing's
+    # RMB revenue was lost and its 2023 total ($1.84B) gave way to a narrower
+    # tag ($1.18B).
+    covered = {(p.get("start"), p.get("end"), p.get("filed")) for p, _ in usd}
     known = fx.currencies()
     for unit, pts in units.items():
         ccy = _currency_of(unit, unit_key)
         if ccy and ccy != "USD" and ccy in known:
-            return [(p, ccy) for p in pts]
-    return []
+            usd += [(p, ccy) for p in pts
+                    if (p.get("start"), p.get("end"), p.get("filed")) not in covered]
+            break
+    return usd
 
 
 def _duration_ok(p: dict, period_type: str) -> bool:
