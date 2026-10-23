@@ -62,3 +62,22 @@ def test_a_company_is_audited_against_the_archive(tmp_path):
     kinds = {(x["check"], x["field"]) for x in out}
     assert ("drift.superseding", "net_income") in kinds
     assert not any(x["field"] == "revenue" for x in out)
+
+
+def test_identity_candidates_come_back_verified_and_named(tmp_path):
+    cf = {"cik": 2, "facts": {"us-gaap": {
+        "Revenues": {"units": {"USD": [
+            _pt("2025-01-01", "2025-12-31", 400_000_000),
+            _pt("2025-10-01", "2025-12-31", 100_000_000, form="10-K")]}},
+    }}}
+    zpath = tmp_path / "companyfacts.zip"
+    with zipfile.ZipFile(zpath, "w") as z:
+        z.writestr("CIK0000000002.json", json.dumps(cf))
+    A._init(str(zpath), None)
+    # Our year is not the filed one: a defect of ours, on the annual figure.
+    cand = {"check": "identity.quarters_sum", "symbol": "BBB", "period_end": "2025-12-31",
+            "period_type": "annual", "field": "revenue", "annual": 450_000_000,
+            "quarters": [("2025-12-31", 100_000_000)]}
+    out = A.audit_company((2, "2021-01-01", "2026-10-19", [], [cand]))
+    hit = [x for x in out if x["check"] == "identity.quarters_sum"]
+    assert [(x["symbol"], x["field"]) for x in hit] == [("BBB", "revenue:annual")]

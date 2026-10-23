@@ -162,7 +162,7 @@ def audit_company(task: tuple) -> list[dict]:
         if verdict:
             out.append(_f(c["check"], c["symbol"], verdict, c["period_end"],
                           **{k: v for k, v in c.items()
-                             if k not in ("check", "symbol", "period_end")}))
+                             if k not in ("check", "symbol", "period_end", "field")}))
     return out
 
 
