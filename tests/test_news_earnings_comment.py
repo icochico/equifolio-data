@@ -13,7 +13,7 @@ def _q(**kw):
     base = dict(symbol="NVDA", period_end=date(2026, 7, 27), filed=date(2026, 8, 26), fy=2027, fq=2,
                 values={"revenue": 46.7e9, "operating_income": 28.4e9, "net_income": 26.4e9, "eps_diluted": 1.08},
                 year_ago={"revenue": 30.0e9, "operating_income": 18.6e9, "net_income": 16.6e9, "eps_diluted": 0.67},
-                prior={}, guidance={})
+                guidance={})
     base.update(kw)
     return ec.QuarterFacts(**base)
 

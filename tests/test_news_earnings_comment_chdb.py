@@ -130,7 +130,7 @@ def test_rerun_writes_nothing_new(ch):
 def test_new_quarter_gets_its_own_comment(ch):
     _both(ch)
     ec.run(ch, TODAY, complete=_ok)
-    _fin(ch, "NVDA", date(2026, 10, 25), date(2026, 10, 21), 2027, "Q3",
+    _fin(ch, "NVDA", date(2026, 10, 20), date(2026, 10, 21), 2027, "Q3",
          {"revenue": 50.0e9, "operating_income": 30.0e9, "net_income": 28.0e9, "eps_diluted": 1.1})
     level = lambda p: json.dumps({"sentences": [{"text": "Revenue was $50.0 billion.", "cites": ["rev_level"]}]})
     assert ec.run(ch, TODAY, complete=level) == 1   # no year-ago quarter stored: levels only
@@ -146,4 +146,128 @@ def test_nothing_written_when_model_gives_nothing(ch):
 def test_universe_is_the_last_400_days_only(ch):
     _fin(ch, "OLD", date(2024, 1, 31), date(2024, 3, 1), 2024, "Q1", {"revenue": 1e9})
     _both(ch)
-    assert ec._universe(ch, TODAY) == ["NVDA"]
+    assert [c[0] for c in ec._candidates(ch, TODAY, None)] == ["NVDA"]
+
+
+# --- fix round 1 ---------------------------------------------------------------
+
+_GCOLS = ["symbol", "cik", "accession", "filed", "metric", "basis", "scope", "fiscal_year",
+          "fiscal_quarter", "period_end", "unit", "low", "high", "prior_low", "prior_high", "evidence", "url"]
+
+
+def _guide(ch, sym, fy, fq, period_end, lo=45.5e9, hi=47.5e9, filed=date(2026, 5, 28), acc="a1"):
+    ch.insert("company_guidance", [[sym, 1, acc, filed, "revenue", "", "quarter", fy, fq, period_end,
+                                    "usd", lo, hi, None, None, "e", "u"]], _GCOLS)
+
+
+def test_guidance_matches_on_period_end_when_fiscal_labels_differ(ch):
+    _both(ch)   # financials_std says fy 2027 Q2, quarter ends 07-27
+    _guide(ch, "NVDA", 2026, 2, date(2026, 7, 31))        # guidance ingest labels it fiscal 2026
+    assert ec.latest_quarter(ch, "NVDA").guidance == {"revenue": (45.5e9, 47.5e9)}
+
+
+def test_guidance_falls_back_to_fiscal_labels(ch):
+    _both(ch)
+    _guide(ch, "NVDA", 2027, 2, date(2026, 9, 30))        # period_end far off, labels agree
+    assert ec.latest_quarter(ch, "NVDA").guidance == {"revenue": (45.5e9, 47.5e9)}
+
+
+def test_restated_quarter_is_regenerated_once(ch):
+    _both(ch)
+    assert ec.run(ch, TODAY, complete=_ok) == 1
+    _fin(ch, "NVDA", date(2026, 7, 27), date(2026, 9, 15), 2027, "Q2", {"revenue": 47.0e9})
+    restated = lambda p: json.dumps({"sentences": [{"text": "Revenue rose year on year.", "cites": ["rev_yoy"]}]})
+    assert ec.run(ch, TODAY, complete=restated) == 1
+    [(filed, figs)] = ch.query("SELECT filed, figures FROM news_earnings_comment FINAL").result_rows
+    assert filed == date(2026, 9, 15)
+    assert ec.run(ch, TODAY, complete=lambda p: pytest.fail("called")) == 0
+
+
+def test_latest_filed_wins_for_a_restated_period(ch):
+    _both(ch)
+    _fin(ch, "NVDA", date(2026, 7, 27), date(2026, 9, 15), 2027, "Q2", {"revenue": 47.0e9})
+    _fin(ch, "NVDA", date(2026, 7, 27), date(2026, 9, 1), 2027, "Q2", {"revenue": 46.0e9})
+    q = ec.latest_quarter(ch, "NVDA")
+    assert q.values["revenue"] == 47.0e9 and q.filed == date(2026, 9, 15)
+
+
+def test_ten_k_only_fourth_quarter_is_selected(ch):
+    _fin(ch, "ZZ", date(2025, 12, 31), date(2026, 2, 20), 2025, "FY", {"revenue": 10e9})
+    _guide(ch, "ZZ", 2025, 4, date(2025, 12, 31), 9e9, 11e9, filed=date(2025, 11, 1))
+    q = ec.latest_quarter(ch, "ZZ")
+    assert (q.period_end, q.fy, q.fq) == (date(2025, 12, 31), 2025, 4)
+    assert q.guidance == {"revenue": (9e9, 11e9)}
+
+
+def test_quarter_after_today_is_ignored(ch):
+    _both(ch)
+    _fin(ch, "NVDA", date(2026, 10, 25), date(2026, 10, 21), 2027, "Q3", {"revenue": 50e9})
+    assert ec.latest_quarter(ch, "NVDA", TODAY).period_end == date(2026, 7, 27)
+
+
+def test_cap_limits_model_calls(ch):
+    for s in ("A", "B", "C"):
+        _both(ch, s)
+    calls = []
+    assert ec.run(ch, TODAY, complete=lambda p: calls.append(1) or _ok(p), max_calls=2) == 2
+    assert len(calls) == 2
+    assert ec.run(ch, TODAY, complete=_ok, max_calls=2) == 1     # the third, next run
+
+
+def test_rows_written_before_a_crash_are_kept(ch, monkeypatch):
+    monkeypatch.setattr(ec, "BATCH", 2)
+    for s in ("A", "B", "C", "D", "E"):
+        _both(ch, s)
+    n = []
+
+    def model(p):
+        n.append(1)
+        if len(n) == 4:
+            raise SystemExit
+        return _ok(p)
+    with pytest.raises(SystemExit):
+        ec.run(ch, TODAY, complete=model)
+    assert ch.query("SELECT count() FROM news_earnings_comment FINAL").result_rows == [(3,)]
+
+
+def test_recent_rejection_skips_the_pair(ch):
+    _both(ch)
+    bad = lambda p: json.dumps({"sentences": [{"text": "Shares fell because revenue grew.", "cites": ["rev_yoy"]}]})
+    assert ec.run(ch, TODAY, complete=bad) == 0
+    [(subject,)] = ch.query("SELECT subject FROM news_rejections WHERE task = 'earnings_comment'").result_rows
+    assert subject == "NVDA:2026-07-27"
+    def reject(at):
+        ch.sess.query("TRUNCATE TABLE news_rejections")
+        ch.insert("news_rejections", [["earnings_comment", "NVDA:2026-07-27", ["x"], "raw", at]],
+                  ["task", "subject", "reasons", "raw", "at"])
+    reject(datetime(2026, 10, 20))
+    assert ec.run(ch, TODAY, complete=lambda p: pytest.fail("called")) == 0
+    reject(datetime(2026, 10, 1))
+    assert ec.run(ch, TODAY, complete=_ok) == 1
+
+
+def test_up_to_date_run_makes_no_per_symbol_queries(ch):
+    for s in ("A", "B", "C", "D", "E"):
+        _both(ch, s)
+    ec.run(ch, TODAY, complete=_ok)
+    seen = []
+    orig = ch.query
+    ch.query = lambda sql, parameters=None: (seen.append(sql), orig(sql, parameters))[1]
+    assert ec.run(ch, TODAY, complete=lambda p: pytest.fail("called")) == 0
+    assert len(seen) <= 4
+
+
+def test_guidance_figures_use_the_units_of_the_text(ch):
+    _both(ch)
+    _guide(ch, "NVDA", 2027, 2, date(2026, 7, 31), 400e6, 450e6)
+    q = ec.latest_quarter(ch, "NVDA")
+    g = {f.id: f for f in ec.facts(q)}["rev_guidance"]
+    assert g.figures == {"guidance_low": 400.0, "guidance_high": 450.0} and "$400.0 million" in g.text
+
+
+def test_no_model_is_logged_once(ch, caplog):
+    for s in ("A", "B"):
+        _both(ch, s)
+    with caplog.at_level("WARNING"):
+        assert ec.run(ch, TODAY, complete=None) == 0
+    assert sum("no model" in r.message for r in caplog.records) == 1

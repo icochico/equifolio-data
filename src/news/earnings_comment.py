@@ -11,9 +11,10 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
 from src.news import writer
+from src.transform import analyst_llm
 from src.news.writer import Fact
 
 _log = logging.getLogger(__name__)
@@ -22,6 +23,10 @@ STALE_DAYS = 120
 LOOKBACK_DAYS = 400
 MAX_SENTENCES = 3
 MAX_CHARS = 220
+BATCH = 100
+MAX_CALLS = 500
+REJECT_DAYS = 7
+GUIDANCE_WINDOW_DAYS = 10
 STALE_TAIL = f" These figures are more than {STALE_DAYS} days old."
 TASK = "earnings_comment"
 
@@ -49,7 +54,6 @@ class QuarterFacts:
     fq: int
     values: dict[str, float]
     year_ago: dict[str, float] = field(default_factory=dict)
-    prior: dict[str, float] = field(default_factory=dict)
     guidance: dict[str, tuple[float, float]] = field(default_factory=dict)
 
 
@@ -63,14 +67,20 @@ def lead(q: QuarterFacts, today: date) -> str:
     return f"Quarter ended {_day(q.period_end)} (filed {_day(q.filed)}): "
 
 
-def _money(v: float) -> str:
+def _scale(v: float) -> tuple[float, str]:
     a = abs(v)
+    return (1e9, " billion") if a >= 1e9 else (1e6, " million") if a >= 1e6 else (1.0, "")
+
+
+def _money(v: float) -> str:
+    div, word = _scale(v)
     sign = "-" if v < 0 else ""
-    if a >= 1e9:
-        return f"{sign}${a / 1e9:.1f} billion"
-    if a >= 1e6:
-        return f"{sign}${a / 1e6:.1f} million"
-    return f"{sign}${a:,.0f}"
+    return f"{sign}${abs(v) / div:.1f}{word}" if word else f"{sign}${abs(v):,.0f}"
+
+
+def _in_text_units(v: float) -> float:
+    """`v` as the number its text form shows ($400.0 million -> 400.0)."""
+    return round(v / _scale(v)[0], 1) if _scale(v)[1] else round(v, 0)
 
 
 def _eps(v: float) -> str:
@@ -133,7 +143,7 @@ def facts(q: QuarterFacts) -> list[Fact]:
         out.append(Fact("rev_guidance",
                         f"Revenue of {_money(rev)} was {pos} the company's own guidance range of "
                         f"{_money(lo)} to {_money(hi)} for the quarter.",
-                        {"guidance_low": round(lo / 1e9, 1), "guidance_high": round(hi / 1e9, 1)},
+                        {"guidance_low": _in_text_units(lo), "guidance_high": _in_text_units(hi)},
                         "earnings_context"))
     return out
 
@@ -144,7 +154,7 @@ def comment(q: QuarterFacts, today: date, complete, ch) -> str | None:
     fs = facts(q)
     if not fs:
         return None
-    sentences = writer.write(TASK, q.symbol, _INSTRUCTIONS, fs, max_sentences=MAX_SENTENCES,
+    sentences = writer.write(TASK, f"{q.symbol}:{q.period_end}", _INSTRUCTIONS, fs, max_sentences=MAX_SENTENCES,
                              max_chars=MAX_CHARS, complete=complete, ch=ch)
     if not sentences:
         return None
@@ -165,7 +175,7 @@ def _d(v) -> date:
     return v.date() if hasattr(v, "date") else v
 
 
-def latest_quarter(ch, symbol: str) -> QuarterFacts | None:
+def latest_quarter(ch, symbol: str, today: date | None = None) -> QuarterFacts | None:
     rows = ch.query(
         "SELECT period_end, field, argMax(value, filed), max(filed), argMax(fy, filed), argMax(fp, filed) "
         "FROM financials_std WHERE symbol = {s:String} AND period_type = 'quarterly' "
@@ -173,6 +183,8 @@ def latest_quarter(ch, symbol: str) -> QuarterFacts | None:
     ).result_rows
     by_end: dict[date, dict[str, tuple]] = {}
     for pe, fld, val, filed, fy, fp in rows:
+        if today is not None and _d(pe) > today:
+            continue
         by_end.setdefault(_d(pe), {})[fld] = (float(val), _d(filed), int(fy), fp)
     if not by_end:
         return None
@@ -188,53 +200,100 @@ def latest_quarter(ch, symbol: str) -> QuarterFacts | None:
     filed = max(v[1] for v in cur.values())
     fy = next((v[2] for v in cur.values() if v[2]), 0)
     fq = next((_fq(v[3]) for v in cur.values() if _fq(v[3])), 0)
-    guidance: dict[str, tuple[float, float]] = {}
-    if fy and fq:
-        for lo, hi in ch.query(
-                "SELECT argMax(low, filed), argMax(high, filed) FROM company_guidance "
-                "WHERE symbol = {s:String} AND scope = 'quarter' AND metric = {m:String} AND basis = '' "
-                "AND unit = 'usd' AND fiscal_year = {fy:UInt16} AND fiscal_quarter = {fq:UInt8} "
-                "AND filed <= {filed:Date} HAVING count() > 0",
-                parameters={"s": symbol, "m": GUIDANCE_METRIC, "fy": fy, "fq": fq, "filed": filed}).result_rows:
-            if lo is not None and hi is not None and (lo or hi):
-                guidance[GUIDANCE_METRIC] = (float(lo), float(hi))
+    guidance = _guidance(ch, symbol, end, filed, fy, fq)
+    if not guidance:
+        _log.debug("earnings comment: no like-for-like revenue guidance for %s quarter ending %s", symbol, end)
     return QuarterFacts(symbol, end, filed, fy, fq, {k: v[0] for k, v in cur.items()},
-                        near(350, 380), near(80, 100), guidance)
+                        near(350, 380), guidance)
 
 
-def _universe(ch, today: date) -> list[str]:
-    return sorted(r[0] for r in ch.query(
-        "SELECT DISTINCT symbol FROM financials_std WHERE period_type = 'quarterly' "
-        "AND period_end >= {since:Date}", parameters={"since": today - timedelta(days=LOOKBACK_DAYS)}
-    ).result_rows)
+_GUIDE_SQL = ("SELECT low, high FROM company_guidance WHERE symbol = {s:String} AND scope = 'quarter' "
+              "AND metric = {m:String} AND basis = '' AND unit = 'usd' AND filed <= {filed:Date} AND ")
 
 
-def run(ch, today: date, symbols: list[str] | None = None, complete=writer.DEFAULT) -> int:
-    """Write a comment for each symbol whose latest quarter has none. Funds are skipped.
-    A model that gives nothing writes no row, so that quarter is tried again next run."""
-    syms = sorted(set(symbols)) if symbols is not None else _universe(ch, today)
-    if not syms:
+def _guidance(ch, symbol, end, filed, fy, fq) -> dict[str, tuple[float, float]]:
+    """Newest like-for-like revenue guidance for the quarter: by period end (the guidance ingest's
+    fiscal-year labels can differ from financials_std's), else by fiscal labels."""
+    p = {"s": symbol, "m": GUIDANCE_METRIC, "filed": filed}
+    tail = " ORDER BY filed DESC, ingested_at DESC LIMIT 1"
+    rows = ch.query(_GUIDE_SQL + "period_end BETWEEN {a:Date} AND {b:Date}" + tail,
+                    parameters=p | {"a": end - timedelta(days=GUIDANCE_WINDOW_DAYS),
+                                    "b": end + timedelta(days=GUIDANCE_WINDOW_DAYS)}).result_rows
+    if not rows and fy and fq:
+        rows = ch.query(_GUIDE_SQL + "fiscal_year = {fy:UInt16} AND fiscal_quarter = {fq:UInt8}" + tail,
+                        parameters=p | {"fy": fy, "fq": fq}).result_rows
+    return {GUIDANCE_METRIC: (float(rows[0][0]), float(rows[0][1]))} if rows and (rows[0][0] or rows[0][1]) else {}
+
+
+def _candidates(ch, today: date, symbols: list[str] | None) -> list[tuple[str, date, date]]:
+    """(symbol, latest quarterly period_end <= today, its latest filed) for non-funds, in one query."""
+    where = "AND symbol IN {s:Array(String)} " if symbols is not None else ""
+    rows = ch.query(
+        "SELECT symbol, period_end, max(filed) FROM financials_std "
+        "WHERE period_type = 'quarterly' AND field IN {f:Array(String)} "
+        "AND period_end >= {since:Date} AND period_end <= {today:Date} " + where +
+        "AND symbol NOT IN (SELECT ticker FROM fund_tickers) "
+        "GROUP BY symbol, period_end ORDER BY symbol, period_end DESC LIMIT 1 BY symbol",
+        parameters={"f": list(FIELDS), "since": today - timedelta(days=LOOKBACK_DAYS), "today": today,
+                    "s": sorted(set(symbols or []))}).result_rows
+    return [(r[0], _d(r[1]), _d(r[2])) for r in rows]
+
+
+def run(ch, today: date, symbols: list[str] | None = None, complete=writer.DEFAULT,
+        max_calls: int | None = MAX_CALLS) -> int:
+    """Write a comment for each non-fund symbol whose latest quarter has none, or whose stored
+    comment predates the quarter's latest filing (a restatement). At most `max_calls` model calls
+    (None: no cap). A model that gives nothing, or a recent rejection, writes no row."""
+    if symbols is not None and not symbols:
         return 0
-    funds = {r[0] for r in ch.query("SELECT DISTINCT ticker FROM fund_tickers "
-                                    "WHERE ticker IN {s:Array(String)}", parameters={"s": syms}).result_rows}
-    have = {(r[0], _d(r[1])) for r in ch.query(
-        "SELECT symbol, period_end FROM news_earnings_comment FINAL WHERE symbol IN {s:Array(String)}",
-        parameters={"s": syms}).result_rows}
-    rows = []
-    for sym in syms:
-        if sym in funds:
-            continue
-        try:
-            q = latest_quarter(ch, sym)
-            if q is None or (sym, q.period_end) in have:
+    if complete is writer.DEFAULT:
+        complete = analyst_llm.gemini_completion(writer.NEWS_MODEL)
+    if complete is None:
+        _log.warning("earnings comment: no model available, nothing written")
+        return 0
+    cands = _candidates(ch, today, symbols)
+    stored = {(r[0], _d(r[1])): _d(r[2]) for r in ch.query(
+        "SELECT symbol, period_end, filed FROM news_earnings_comment FINAL").result_rows}
+    rejected = {r[0] for r in ch.query(
+        "SELECT DISTINCT subject FROM news_rejections WHERE task = {t:String} AND at >= {since:DateTime}",
+        parameters={"t": TASK, "since": datetime.combine(today - timedelta(days=REJECT_DAYS), time())}).result_rows}
+    written = failed = skipped = capped = calls = 0
+    rows: list = []
+
+    def flush():
+        nonlocal rows
+        if rows:
+            ch.insert("news_earnings_comment", rows,
+                      column_names=["symbol", "period_end", "filed", "text", "figures"])
+            rows = []
+
+    try:
+        for sym, pe, filed in cands:
+            if stored.get((sym, pe), date.min) >= filed or f"{sym}:{pe}" in rejected:
+                skipped += 1
                 continue
-            text = comment(q, today, complete, ch)
-        except Exception as exc:  # noqa: BLE001 - one symbol must not stop the run
-            _log.warning("earnings comment: %s failed: %s", sym, type(exc).__name__)
-            continue
-        if text:
-            figs = {f.id: f.figures for f in facts(q)}
-            rows.append([sym, q.period_end, q.filed, text, json.dumps(figs, sort_keys=True)])
-    if rows:
-        ch.insert("news_earnings_comment", rows, column_names=["symbol", "period_end", "filed", "text", "figures"])
-    return len(rows)
+            if max_calls is not None and calls >= max_calls:
+                capped += 1
+                continue
+            try:
+                q = latest_quarter(ch, sym, today)
+                fs = facts(q) if q else []
+                if not fs:
+                    skipped += 1
+                    continue
+                calls += 1
+                text = comment(q, today, complete, ch)
+            except Exception as exc:  # noqa: BLE001 - one symbol must not stop the run
+                _log.warning("earnings comment: %s failed: %s", sym, type(exc).__name__)
+                failed += 1
+                continue
+            if text:
+                rows.append([sym, q.period_end, q.filed, text,
+                             json.dumps({f.id: f.figures for f in fs}, sort_keys=True)])
+                written += 1
+                if len(rows) >= BATCH:
+                    flush()
+    finally:
+        flush()
+    _log.info("earnings comment: written %d, failed %d, skipped %d, capped %d", written, failed, skipped, capped)
+    return written
