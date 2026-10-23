@@ -111,17 +111,20 @@ def _init(zip_path: str, fx) -> None:
     _ZIP, _FX = zipfile.ZipFile(zip_path), fx
 
 
-def _expected(args: tuple[int, str]) -> tuple[int, list[tuple] | None]:
-    """The current normalizer's rows for one company, from the bulk archive."""
+def _expected(args: tuple[int, str]) -> tuple[int, list[tuple] | None, set[str]]:
+    """The current normalizer's rows for one company, from the bulk archive,
+    and every filing date companyfacts holds for it."""
     cik, since = args
     from src.transform import normalize
     try:
         cf = json.load(io.BytesIO(_ZIP.read(f"CIK{cik:010d}.json")))
     except KeyError:
-        return cik, None
+        return cik, None, set()
+    dates = {p["filed"] for tax in (cf.get("facts") or {}).values() for c in tax.values()
+             for pts in (c.get("units") or {}).values() for p in pts if p.get("filed")}
     rows = normalize.standardize_company(cf, fx=_FX)
     return cik, [(r["field"], r["period_end"], r["period_type"], r["value"], r["filed"], r["tag"])
-                 for r in rows if r["period_end"] >= since]
+                 for r in rows if r["period_end"] >= since], dates
 
 
 def check_drift(ch, zip_path: str, since: str, zip_date: str) -> None:
@@ -132,11 +135,12 @@ def check_drift(ch, zip_path: str, since: str, zip_date: str) -> None:
     print(f"[drift] {len(ciks):,} companies", flush=True)
     t0 = time.time()
     expected: dict[int, list[tuple] | None] = {}
+    filed_on: dict[int, set[str]] = {}
     with ProcessPoolExecutor(max_workers=max(2, (os.cpu_count() or 4) - 2),
                              initializer=_init, initargs=(zip_path, fx)) as pool:
-        for i, (cik, rows) in enumerate(pool.map(_expected, [(c, since) for c in ciks],
-                                                 chunksize=16), 1):
-            expected[cik] = rows
+        for i, (cik, rows, dates) in enumerate(pool.map(_expected, [(c, since) for c in ciks],
+                                                        chunksize=16), 1):
+            expected[cik], filed_on[cik] = rows, dates
             if i % 1000 == 0:
                 print(f"[drift] normalized {i:,} in {time.time() - t0:.0f}s", flush=True)
     for b in range(BATCHES):
@@ -154,8 +158,10 @@ def check_drift(ch, zip_path: str, since: str, zip_date: str) -> None:
             for sym, got in syms.items():
                 for key, (v, f, tag) in got.items():
                     fl, pe, pt = key
-                    if ":" in tag or f > zip_date:
+                    if ":" in tag or f > zip_date or f not in filed_on[cik]:
                         continue        # read from a filing directly, or newer than the archive
+                    if tag == "EntityCommonStockSharesOutstanding":
+                        continue        # a cover-page count, dated on the cover: not a statement
                     w = want.get(key)
                     if w is None:
                         add("drift.extra", sym, field=fl, period_end=pe, period_type=pt,
@@ -201,8 +207,9 @@ def check_identities(ch, since: str) -> None:
             if None not in (ta, tl, eq) and ta > 0:
                 gap = ta - tl - eq - (mi or 0.0)
                 # Mezzanine equity (redeemable preferred, NCI) sits between the
-                # two and is not tagged uniformly: only a gap over 10% is a finding.
-                if abs(gap) > 0.10 * ta:
+                # two and is not tagged uniformly: only a gap over 10% is a
+                # finding, and equity may already include minority interest.
+                if abs(gap) > 0.10 * ta and abs(ta - tl - eq) > 0.10 * ta:
                     add("identity.balance_sheet", sym, period_end=pe, period_type=pt,
                         total_assets=ta, total_liabilities=tl, equity=eq, gap=gap)
             base = nic if nic is not None else ni
