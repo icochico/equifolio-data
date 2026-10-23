@@ -583,9 +583,16 @@ def run(ch, now: datetime, fetch=httpx_get) -> int:
     if not bea_key and not _BEA_KEY_WARNED and any(i.meta["release"] in ("gdp", "pce") for i in due):
         _BEA_KEY_WARNED = True
         _log.warning("news macro: BEA_API_KEY is not set; BEA releases stay scheduled")
-    out, memo = [], {}
+    out = _resolve(due, fetch, bea_key, {})
+    return news_items.write_items(ch, out)
+
+
+def _resolve(due: list[Item], fetch, bea_key: str, memo: dict) -> list[Item]:
+    """Fetch and parse each scheduled item; the released ones. A failed source or a release that
+    is not out leaves the item out. All BLS items share one request. BEA needs `bea_key`."""
+    out = []
     bls_due = [i for i in due if RELEASES[i.meta["release"]].source == "bls"]
-    if bls_due:
+    if bls_due and "bls" not in memo:
         try:
             memo["bls"] = _bls_fetch(bls_due, fetch)
         except Exception as exc:  # noqa: BLE001
@@ -603,7 +610,7 @@ def run(ch, now: datetime, fetch=httpx_get) -> int:
             continue
         if released is not None:
             out.append(released)
-    return news_items.write_items(ch, out)
+    return out
 
 
 def _payload(key: str, it: Item, fetch, bea_key: str, memo: dict):
@@ -625,3 +632,65 @@ def _payload(key: str, it: Item, fetch, bea_key: str, memo: dict):
             "sort": "-auction_date", "page[size]": "200",
             "fields": "cusip,security_type,security_term,auction_date,high_yield,bid_to_cover_ratio"})
     return memo["auctions"]
+
+
+# --- backfill --------------------------------------------------------------
+
+def _auction_history(fetch, lo: date, hi: date) -> tuple[list[Item], dict]:
+    """Past coupon auctions in [lo, hi) from fiscaldata's results table, as scheduled items (the
+    same ids the live calendar uses), and the payload they were built from."""
+    params = {"filter": f"auction_date:gte:{lo.isoformat()},auction_date:lt:{hi.isoformat()}",
+              "sort": "auction_date", "page[size]": "10000",
+              "fields": "cusip,security_type,security_term,auction_date,high_yield,bid_to_cover_ratio"}
+    payload = _as_json(fetch(AUCTIONS, params))
+    out = []
+    for r in payload.get("data", []):
+        if r.get("security_type") not in _COUPON:
+            continue
+        d = date.fromisoformat(r["auction_date"])
+        out.append(_scheduled("auction", f"{r['cusip']}:{r['auction_date']}", _utc_naive(d, time(13, 0)),
+                              f"{r['security_term']} {r['security_type']} auction",
+                              cusip=r["cusip"], auction_date=r["auction_date"]))
+    return out, payload
+
+
+def _memoised(fetch):
+    """`fetch` that answers an identical request once (BLS and BEA calls repeat across items)."""
+    seen: dict = {}
+
+    def get(url, params=None, json=None):
+        k = (url, _json.dumps(params, sort_keys=True), _json.dumps(json, sort_keys=True))
+        if k not in seen:
+            seen[k] = fetch(url, params, json=json)
+        return seen[k]
+    return get
+
+
+def backfill(ch, start: date, end: date, fetch=httpx_get) -> int:
+    """Write the released macro items for releases dated `start` to `end` inclusive. Past release
+    dates come from BLS's iCalendar (its year), the FOMC calendar page (its listed years),
+    BEA's schedule page (the current year only, and only with BEA_API_KEY set) and fiscaldata's
+    auction results; each item is then fetched and parsed as in `run`, whatever its window. The
+    ids match the live ones, so a run is idempotent. A source that fails is logged and skipped;
+    the figures are the sources' current vintage. Returns the number of items written."""
+    lo, hi = start, end + timedelta(days=1)
+    fetch = _memoised(fetch)
+    bea_key = os.environ.get("BEA_API_KEY", "").strip()
+    memo: dict = {}
+    found: list[Item] = []
+    builders = [("bls", _bls_calendar), ("fed", _fomc_calendar)]
+    if bea_key:
+        builders.append(("bea", _bea_calendar))
+    else:
+        _log.warning("news macro backfill: BEA_API_KEY is not set; BEA releases skipped")
+    for name, build in builders:
+        try:
+            found += build(fetch, lo, hi)
+        except Exception as exc:  # noqa: BLE001 - one agency down must not hide the others
+            _log.warning("news macro backfill: %s calendar failed: %s", name, type(exc).__name__)
+    try:
+        auctions, memo["auctions"] = _auction_history(fetch, lo, hi)
+        found += auctions
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("news macro backfill: treasury failed: %s", type(exc).__name__)
+    return news_items.write_items(ch, _resolve(found, fetch, bea_key, memo))

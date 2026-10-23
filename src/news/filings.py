@@ -166,12 +166,14 @@ def _accepted(v) -> datetime | None:
     return v if v and v.year > 1970 else None
 
 
-def _rows(ch, since: date) -> list[dict]:
+def _rows(ch, since: date, until: date | None = None) -> list[dict]:
     res = ch.query(
         "SELECT accession, any(cik), any(company), toString(any(filed)), "
         "toString(any(accepted_at)), any(items), any(url), groupUniqArray(symbol) "
         "FROM eightk_events FINAL WHERE filed >= {since:Date} AND symbol != '' "
-        "GROUP BY accession ORDER BY accession", parameters={"since": since}).result_rows
+        + ("AND filed < {until:Date} " if until else "")
+        + "GROUP BY accession ORDER BY accession",
+        parameters={"since": since, **({"until": until} if until else {})}).result_rows
     return [dict(accession=a, cik=int(c), company=co, filed=date.fromisoformat(f[:10]),
                  accepted_at=_accepted(acc), items=it, url=u, event_symbols=sorted(s))
             for a, c, co, f, acc, it, u, s in res]
@@ -187,12 +189,12 @@ def _stored(ch, ids: list[str], *, summarised_only: bool) -> set[str]:
 
 
 def run(ch, since: date, complete=writer.DEFAULT, *, docs=None, data_dir: str | None = None,
-        retry_empty: bool = True) -> int:
-    """Store an item for each 8-K filed since `since` that has none, or none with a summary.
+        retry_empty: bool = True, until: date | None = None) -> int:
+    """Store an item for each 8-K filed from `since` (up to but not including `until`, when given) that has none, or none with a summary.
     `docs(cik, accession)` returns the filing's (name, text) documents; it defaults to the
     eightk_classify cache, fetching through src.ingest.sec on a miss. With `retry_empty` False
     (the frequent live job) a stored item is final, so a failing model is not called every run."""
-    rows = _rows(ch, since)
+    rows = _rows(ch, since, until)
     by_cik = _symbols_by_cik(ch)
     done = _stored(ch, [item_id("sec", r["accession"]) for r in rows], summarised_only=retry_empty)
     docs = docs or _default_docs(data_dir)

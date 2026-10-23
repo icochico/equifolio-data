@@ -491,3 +491,52 @@ def test_refresh_calendar_survives_one_source_down(ch):
             raise RuntimeError("down")
         return ok(url, params, json)
     assert macro.refresh_calendar(ch, date(2026, 10, 12), fetch=fetch) > 0
+
+
+# --- backfill ----------------------------------------------------------------
+
+def _backfill_fetch():
+    return _fetch_for(**{"bls.gov/schedule": _text("bls.ics"),
+                         "api.bls.gov": _json("bls_cpi.json"),
+                         "bea.gov/news/schedule": _text("bea_schedule.htm"),
+                         "apps.bea.gov": _json("bea_pce.json"),
+                         "fomccalendars": _text("fomc_calendar.htm"),
+                         "pressreleases/monetary20260916a": _text("fomc_statement_raise.htm"),
+                         "feeds/press_monetary": _text("fed_monetary.xml"),
+                         "auctions_query": _json("treasury_auctions.json")})
+
+
+def test_backfill_writes_past_released_items_with_live_ids(ch, monkeypatch):
+    monkeypatch.delenv("BEA_API_KEY", raising=False)
+    fetch = _backfill_fetch()
+    n = macro.backfill(ch, date(2026, 9, 1), date(2026, 10, 14), fetch=fetch)
+    got = {i.id: i for i in items.read_items(ch, kinds=("macro",), limit=500)}
+    assert n == len(got) >= 3
+    assert all(i.meta["status"] == "released" for i in got.values())
+    assert got[items.item_id("bls", "cpi:2026-09")].title.startswith("CPI")
+    assert items.item_id("fed", "fomc_statement:2026-09-16") in got
+    assert items.item_id("treasury", "auction:91282CRN3:2026-09-23") in got
+    urls = [c[0] for c in fetch.calls]
+    assert sum("api.bls.gov" in u for u in urls) == 1            # every BLS release shares one request
+    assert not any("apps.bea.gov" in u or "bea.gov/news" in u for u in urls)   # no key: BEA skipped
+
+
+def test_backfill_is_idempotent_and_skips_a_failing_source(ch, monkeypatch):
+    monkeypatch.delenv("BEA_API_KEY", raising=False)
+    routes = {"bls.gov/schedule": RuntimeError("down"), "fomccalendars": _text("fomc_calendar.htm"),
+              "pressreleases/monetary20260916a": _text("fomc_statement_raise.htm"),
+              "feeds/press_monetary": _text("fed_monetary.xml"),
+              "auctions_query": _json("treasury_auctions.json")}
+    macro.backfill(ch, date(2026, 9, 1), date(2026, 10, 14), fetch=_fetch_for(**routes))
+    first = items.read_items(ch, kinds=("macro",), limit=500)
+    assert first and not any(i.meta["release"] == "cpi" for i in first)
+    macro.backfill(ch, date(2026, 9, 1), date(2026, 10, 14), fetch=_fetch_for(**routes))
+    assert len(items.read_items(ch, kinds=("macro",), limit=500)) == len(first)
+
+
+def test_backfill_with_bea_key_fetches_bea(ch, monkeypatch):
+    monkeypatch.setenv("BEA_API_KEY", "k")
+    macro.backfill(ch, date(2026, 9, 1), date(2026, 10, 30), fetch=_backfill_fetch())
+    got = items.read_items(ch, kinds=("macro",), limit=500)
+    pce = [i for i in got if i.meta["release"] == "pce"]
+    assert [i.title for i in pce] == ["PCE prices +0.2% m/m, core +0.2% m/m in September"]

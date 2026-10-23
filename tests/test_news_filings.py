@@ -203,3 +203,9 @@ def test_a_failing_comment_hook_does_not_fail_the_filings_run(ch, monkeypatch):
         raise RuntimeError("down")
     monkeypatch.setattr(earnings_comment, "run", boom)
     assert filings.run(ch, date(2026, 10, 20), complete=_ok(), docs=lambda c, a: DOCS) == 2
+
+
+def test_until_bounds_the_window_exclusively(ch):
+    kw = dict(complete=None, docs=lambda c, a: DOCS)
+    assert filings.run(ch, date(2026, 10, 10), until=date(2026, 10, 21), **kw) == 0   # filed 21st: out
+    assert filings.run(ch, date(2026, 10, 10), until=date(2026, 10, 22), **kw) == 2
