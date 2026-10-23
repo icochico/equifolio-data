@@ -267,3 +267,38 @@ def test_real_cache_does_not_leak_why_to_resellable_plan(ch, monkeypatch):
     assert _get(ch, "/v1/news/NVDA", "internal").json()["why"] is not None
     assert store
     assert _get(ch, "/v1/news/NVDA", "pro").json()["why"] is None
+
+
+def test_a_why_without_sentences_is_null_but_still_ranks(ch):
+    b = _get(ch, "/v1/news/market", "internal").json()
+    msft = next(m for m in b["gainers"] if m["symbol"] == "MSFT")         # stored with no sentences
+    assert msft["ret"] == 0.01 and msft["why"] is None
+    assert _get(ch, "/v1/news/MSFT", "internal").json()["why"] is None
+    _why(ch, "QQQ", 0.004, [], large=0, explained=0)
+    assert _get(ch, "/v1/news/QQQ", "internal").json()["fund_line"] is None
+
+
+def test_timestamps_are_utc_with_a_z(ch):
+    items.write_items(ch, [_item("l1", "geo", [], datetime(2026, 10, 22, 10, 0), "gdelt",
+                                 meta={"score": 50, "articles": 50},
+                                 links=[Link("https://example.com/b", "example.com", datetime(2026, 10, 22, 9, 59, 30))])])
+    b = _get(ch, "/v1/news/NVDA", "internal").json()
+    assert b["items"][0]["occurred_at"] == "2026-10-21T20:05:00Z"
+    geo = _get(ch, "/v1/news/market", "internal").json()["geo"]
+    assert geo[0]["occurred_at"] == "2026-10-22T10:00:00Z"
+    assert geo[0]["links"][0]["at"] == "2026-10-22T09:59:30Z"
+
+
+STALE = " These figures are more than 120 days old."
+
+
+def test_stale_notice_is_added_when_served(ch):
+    ch.insert("news_earnings_comment", [["OLDCO", date(2026, 6, 23), date(2026, 7, 20), "Revenue fell.", "{}"],
+                                        ["TAILCO", date(2026, 5, 31), date(2026, 7, 1), "Revenue rose." + STALE, "{}"],
+                                        ["EDGE", date(2026, 6, 24), date(2026, 7, 20), "Flat.", "{}"]],
+              ["symbol", "period_end", "filed", "text", "figures"])
+    # NOW is 2026-10-22 in New York: 121, 144 and 120 days after the period ends
+    assert _get(ch, "/v1/news/OLDCO", "internal").json()["earnings_comment"]["text"] == "Revenue fell." + STALE
+    assert _get(ch, "/v1/news/TAILCO", "internal").json()["earnings_comment"]["text"] == "Revenue rose." + STALE
+    assert _get(ch, "/v1/news/EDGE", "internal").json()["earnings_comment"]["text"] == "Flat."
+    assert _get(ch, "/v1/news/NVDA", "internal").json()["earnings_comment"]["text"] == "Revenue grew."

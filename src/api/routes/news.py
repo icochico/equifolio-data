@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from src.api import auth, cache, licensing, models
 from src.api.deps import get_client, require_plan
 from src.api.routes.data import _rows
+from src.news import earnings_comment
 from src.news import items as news_items
 from src.news.items import CREDITS, Item
 
@@ -65,10 +66,19 @@ def _next_session(d: date) -> date:
     return d
 
 
+def _utc_z(dt: datetime | None) -> str | None:
+    """A stored (naive UTC) time as ISO 8601 with a Z, so no client reads it as local time."""
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(_UTC).replace(tzinfo=None)
+    return dt.isoformat(timespec="seconds") + "Z"
+
+
 def _item(i: Item) -> dict:
-    out = {"id": i.id, "kind": i.kind, "symbols": i.symbols, "occurred_at": i.occurred_at,
+    out = {"id": i.id, "kind": i.kind, "symbols": i.symbols, "occurred_at": _utc_z(i.occurred_at),
            "title": i.title, "summary": i.summary, "source": i.source,
-           "links": [{"url": l.url, "domain": l.domain, "at": l.at} for l in i.links],
+           "links": [{"url": l.url, "domain": l.domain, "at": _utc_z(l.at)} for l in i.links],
            "importance": i.importance, "author": i.author}
     if i.kind == "macro":
         out["figures"] = i.meta.get("figures")
@@ -96,10 +106,13 @@ def _cited_sources(client, rows: list[tuple]) -> list:
     return [SimpleNamespace(id=r[0], source=r[1]) for r in rows]
 
 
-def _why(row: tuple) -> dict:
-    """A news_why row (symbol, session, ret, spx_ret, peer_ret, large, explained, sentences)."""
+def _why(row: tuple) -> dict | None:
+    """A news_why row (symbol, session, ret, spx_ret, peer_ret, large, explained, sentences); None
+    when it has no sentences (the model could not explain the move yet: the row only ranks movers)."""
     sentences = [{"text": s["text"], "cites": list(s.get("cites", []))}
                  for s in json.loads(row[7] or "[]")]
+    if not sentences:
+        return None
     return {"session": str(row[1]), "ret": row[2], "spx_ret": row[3], "peer_ret": row[4],
             "large": bool(row[5]), "explained": bool(row[6]), "sentences": sentences,
             "author": "equifolio"}
@@ -235,9 +248,8 @@ def symbol_news(symbol: str, limit: int = Query(50, ge=1, le=200),
             merged = _merge(own, _macro_on(client, session) if session else [],
                             _geo_top(client, now))[:limit]
             line = None
-            if servable and row is not None:
-                sentences = _why(row)["sentences"]
-                line = sentences[0]["text"] if sentences else None
+            if servable and row is not None and (w := _why(row)) is not None:
+                line = w["sentences"][0]["text"]
             return {"symbol": sym, "kind": "fund", "why": None, "fund_line": line,
                     "earnings_comment": None, "items": [_item(i) for i in merged],
                     "credits": _credits(merged, price=line is not None), "withheld": withheld}
@@ -250,9 +262,10 @@ def symbol_news(symbol: str, limit: int = Query(50, ge=1, le=200),
         merged = _merge(own, macro)[:limit]
         ec = _rows(client, "SELECT period_end, filed, text FROM news_earnings_comment FINAL "
                            "WHERE symbol = {s:String} ORDER BY period_end DESC LIMIT 1", {"s": sym})
-        comment = ({"period_end": str(ec[0][0]), "filed": str(ec[0][1]), "text": ec[0][2],
+        comment = ({"period_end": str(ec[0][0]), "filed": str(ec[0][1]),
+                    "text": earnings_comment.with_stale_notice(ec[0][2], ec[0][0], _et_today(now)),
                     "author": "equifolio"} if ec else None)
-        shown_why = row if servable and row is not None else None
+        shown_why = row if servable and row is not None and _why(row) is not None else None
         cited = _cited_sources(client, [shown_why]) if shown_why is not None else []
         return {"symbol": sym, "kind": "company",
                 "why": _why(shown_why) if shown_why is not None else None,

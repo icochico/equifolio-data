@@ -3,7 +3,7 @@
 The comment opens with a deterministic lead that dates the quarter and the filing, then
 model sentences that may only describe the reported figures (growth, margin, position
 against the company's own guidance). It never says why a share price moved, and a quarter
-more than STALE_DAYS old says so.
+more than STALE_DAYS old says so when served (`with_stale_notice`).
 """
 from __future__ import annotations
 
@@ -158,10 +158,17 @@ def comment(q: QuarterFacts, today: date, complete, ch) -> str | None:
                              max_chars=MAX_CHARS, complete=complete, ch=ch)
     if not sentences:
         return None
-    text = lead(q, today) + " ".join(s.text for s in sentences)
-    if (today - q.period_end).days > STALE_DAYS:
-        text += STALE_TAIL
-    return text
+    # Stored without the stale notice: the API adds it when served (`with_stale_notice`),
+    # so a comment written while fresh does not stay "fresh" forever.
+    return lead(q, today) + " ".join(s.text for s in sentences)
+
+
+def with_stale_notice(text: str, period_end: date, today: date) -> str:
+    """`text` with STALE_TAIL when the quarter ended more than STALE_DAYS before `today`. A tail
+    already stored (rows written before the notice moved to serve time) is dropped first."""
+    if text.endswith(STALE_TAIL):
+        text = text[:-len(STALE_TAIL)]
+    return text + STALE_TAIL if (today - period_end).days > STALE_DAYS else text
 
 
 # --- store ---------------------------------------------------------------------

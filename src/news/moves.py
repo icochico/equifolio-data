@@ -4,7 +4,10 @@ A move is large when it is at least SIGMA_MULT times the stock's 60-session stan
 and at least MIN_ABS_RET. The explanation may rest only on the stock's own items since the
 previous close (8-Ks, earnings, GDELT coverage), on macro releases that day when the market moved
 too, and on our own comparison with the S&P 500 and the stock's business peers. When none of
-these explains the move it says so plainly, without a model call. Prices are the vendor's daily
+these explains the move it says so plainly, without a model call, but only once the live filings
+poll has completed a read after the session's close (`fresh`): before that an 8-K may simply not
+have reached us. Every target gets its stats row; one the model could not explain has no sentences
+(the API serves no why for it, and the premarket run retries it). Prices are the vendor's daily
 closes (eod_bars), so every row records PRICE_SOURCE and stays internal until resellable prices land.
 """
 from __future__ import annotations
@@ -16,7 +19,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from src.news import items, writer
+from src.news import filings, items, writer
 from src.news.writer import Fact
 from src.transform import analyst_llm
 
@@ -250,18 +253,32 @@ def _row(m: MoveStats, explained: bool, sentences: list[dict], cited: list[str])
             "sentences": json.dumps(sentences), "cited_items": cited, "price_source": PRICE_SOURCE}
 
 
-def _no_cause(m: MoveStats) -> dict:
+def _unwritten(m: MoveStats, prior: dict | None) -> dict:
+    """`prior` when there is one, else the stats row with no sentences (no why is served for it)."""
+    return prior if prior is not None else _row(m, False, [], [])
+
+
+def _no_cause(m: MoveStats, fresh: bool, prior: dict | None) -> dict:
+    if not fresh:
+        return _unwritten(m, prior)
     return _row(m, False, [{"text": no_cause_sentence(m), "cites": []}], [])
 
 
+def fresh_for(ch, session: date) -> bool:
+    """The live filings poll completed a read after the session's 16:00 ET close (news_marks)."""
+    at = items.last_mark(ch, filings.LIVE_MARK)
+    return at is not None and at >= _utc(session, _CLOSE)
+
+
 def why(ch, m: MoveStats, now: datetime, complete, prior: dict | None, *,
-        prev_session: date | None = None) -> dict | None:
-    """The news_why row for `m`; `prior` (or None) when the model is unavailable or its text is rejected."""
+        prev_session: date | None = None, fresh: bool = True) -> dict:
+    """The news_why row for `m`. When the model is unavailable or its text is rejected: `prior`, or
+    the stats row with no sentences. The no-cause sentence needs `fresh` (see `fresh_for`)."""
     prev = prev_session or _prev_session(ch, m.session)
     facts = candidates(ch, m, _utc(prev, _CLOSE), _naive(now))
     item_facts = [f for f in facts if f.kind != "market"]
     if not item_facts and not market_explains(m):
-        return _no_cause(m)
+        return _no_cause(m, fresh, prior)
     subject = (f"{m.symbol} moved {_pct(m.ret)} on {m.session.strftime('%A')} {_md(m.session)}")
     if item_facts:
         instructions, offered, limit = _INSTRUCTIONS.format(subject=subject), facts, MAX_SENTENCES
@@ -270,9 +287,9 @@ def why(ch, m: MoveStats, now: datetime, complete, prior: dict | None, *,
     sentences = writer.write(TASK, f"{m.symbol}:{m.session}", instructions, offered,
                              max_sentences=limit, max_chars=MAX_CHARS, complete=complete, ch=ch)
     if sentences is None:
-        return prior
+        return _unwritten(m, prior)
     if not sentences:
-        return _no_cause(m)
+        return _no_cause(m, fresh, prior)
     item_ids = {f.id for f in item_facts}
     cited = list(dict.fromkeys(c for s in sentences for c in s.cites if c in item_ids))
     return _row(m, True, [{"text": s.text, "cites": list(s.cites)} for s in sentences], cited)
@@ -353,15 +370,19 @@ def _stats_from_row(r: dict) -> MoveStats:
 def _whys(ch, targets: list[MoveStats], now: datetime, complete, priors: dict[str, dict], prev: date) -> list[dict]:
     out: list[dict] = []
     failed = 0
+    fresh = fresh_for(ch, targets[0].session) if targets else False
+    if targets and not fresh:
+        _log.warning("why: no completed filings poll since the %s close; unexplained moves stay unwritten",
+                     targets[0].session)
     for m in targets:
         prior = priors.get(m.symbol)
         try:
-            row = why(ch, m, now, complete, prior, prev_session=prev)
+            row = why(ch, m, now, complete, prior, prev_session=prev, fresh=fresh)
         except Exception as exc:  # noqa: BLE001 - one symbol must not stop the run
             _log.warning("why: %s failed: %s", m.symbol, type(exc).__name__)
             failed += 1
-            continue
-        if row is not None and row is not prior:
+            row = _unwritten(m, prior)
+        if row is not prior:
             out.append(row)
     if failed:
         _log.warning("why: %d symbols failed", failed)
@@ -404,25 +425,33 @@ def _close(ch, now: datetime, session: date, complete) -> int:
     prev, spx, stats, targets = got
     rows = _whys(ch, targets, now, complete, _priors(ch, session, sorted(m.symbol for m in targets)), prev)
 
-    spx_ret = _ret(spx)
-    for sym, series in sorted(_bars(ch, None, prev, session).items()):
-        closes = _on(series, session, prev)
-        if closes is None:
-            continue
-        line = fund_line(sym, session, closes, spx)
-        rows.append({"symbol": sym, "session": session, "ret": _ret(closes), "sigma60": 0.0, "spx_ret": spx_ret,
-                     "peer_ret": None, "peers_n": 0, "large": 0, "explained": 0,
-                     "sentences": json.dumps([{"text": line, "cites": []}]), "cited_items": [],
-                     "price_source": PRICE_SOURCE})
+    rows += _fund_rows(ch, session, prev, spx)
     n = _write(ch, rows)
     _log.info("why: session %s, %d stocks with stats, %d whys asked, %d rows written",
               session, len(stats), len(targets), n)
     return n
 
 
+def _fund_rows(ch, session: date, prev: date, spx: list[float], skip: set[str] = frozenset()) -> list[dict]:
+    """A line per fund with bars on the session and the one before, except those in `skip`."""
+    spx_ret = _ret(spx)
+    out = []
+    for sym, series in sorted(_bars(ch, None, prev, session).items()):
+        closes = _on(series, session, prev)
+        if sym in skip or closes is None:
+            continue
+        line = fund_line(sym, session, closes, spx)
+        out.append({"symbol": sym, "session": session, "ret": _ret(closes), "sigma60": 0.0, "spx_ret": spx_ret,
+                    "peer_ret": None, "peers_n": 0, "large": 0, "explained": 0,
+                    "sentences": json.dumps([{"text": line, "cites": []}]), "cited_items": [],
+                    "price_source": PRICE_SOURCE})
+    return out
+
+
 def _premarket(ch, now: datetime, session: date, complete) -> int:
-    """Recompute the rows a new in-window item reached since they were written, and write the
-    session's targets that have no row (the close run had no model, or its text was rejected)."""
+    """Recompute the rows a new in-window item reached since they were written and the rows with no
+    sentences (the close run had no model, its text was rejected, or the filings poll had not yet
+    read past the close), write the session's targets that have no row, and any missing fund line."""
     prev = _prev_session(ch, session)
     rows = ch.query(
         f"SELECT {', '.join(_COLUMNS)}, ingested_at FROM news_why FINAL WHERE session = {{d:Date}} "
@@ -439,10 +468,18 @@ def _premarket(ch, now: datetime, session: date, complete) -> int:
             parameters={"k": list(HARD_KINDS), "a": since, "h": hard, "c": cov_until,
                         "s": sorted(stored)}).result_rows}
         due = sorted(s for s, at in fresh.items() if at > stored[s]["ingested_at"])
+    empty = [s for s, r in stored.items() if not json.loads(r["sentences"] or "[]")]
+    due = sorted({*due, *empty})
     targets = [_stats_from_row(stored[s]) for s in due]
     got = _universe_moves(ch, session)
     missing = [m for m in got[3] if m.symbol not in stored] if got else []
-    n = _write(ch, _whys(ch, targets + missing, now, complete, stored, prev))
+    rows = _whys(ch, targets + missing, now, complete, stored, prev)
+    if got:
+        have = {r[0] for r in ch.query(
+            "SELECT symbol FROM news_why FINAL WHERE session = {d:Date} "
+            "AND symbol IN (SELECT ticker FROM fund_tickers)", parameters={"d": session}).result_rows}
+        rows += _fund_rows(ch, session, got[0], got[1], skip=have)
+    n = _write(ch, rows)
     _log.info("why premarket: session %s, %d symbols with new items, %d movers without a row, %d rows written",
               session, len(due), len(missing), n)
     return n

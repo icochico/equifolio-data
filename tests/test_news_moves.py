@@ -132,15 +132,27 @@ def test_model_says_unsupported_gives_the_no_cause_sentence(monkeypatch):
     assert json.loads(row["sentences"])[0]["text"] == moves.no_cause_sentence(m)
 
 
-def test_model_unavailable_keeps_prior_or_null(monkeypatch):
+def test_model_unavailable_keeps_prior_or_writes_the_stats_row(monkeypatch):
     m = _stats()
     monkeypatch.setattr(moves, "candidates", lambda ch, m, a, b: [_filing("f1"), _market(m)])
     prior = {"symbol": "NVDA", "session": TUE, "explained": 1, "sentences": "[]"}
-    assert moves.why(None, m, NOW, None, prior, prev_session=MON) is prior
-    assert moves.why(None, m, NOW, None, None, prev_session=MON) is None
     bad = _reply(("NVDA fell 9.9% after results.", ["f1"]))     # number not in the facts: rejected
-    assert moves.why(None, m, NOW, bad, prior, prev_session=MON) is prior
-    assert moves.why(None, m, NOW, bad, None, prev_session=MON) is None
+    for complete in (None, bad):
+        assert moves.why(None, m, NOW, complete, prior, prev_session=MON) is prior
+        row = moves.why(None, m, NOW, complete, None, prev_session=MON)
+        assert (row["explained"], json.loads(row["sentences"]), row["large"]) == (0, [], 1)
+        assert row["ret"] == -0.062 and row["sigma60"] == 0.025
+
+
+def test_no_cause_sentence_waits_for_a_fresh_filings_poll(monkeypatch):
+    m = _stats()
+    monkeypatch.setattr(moves, "candidates", lambda ch, m, a, b: [_market(m)])
+    stale = moves.why(None, m, NOW, None, None, prev_session=MON, fresh=False)
+    assert json.loads(stale["sentences"]) == [] and stale["explained"] == 0
+    row = moves.why(None, m, NOW, None, None, prev_session=MON, fresh=True)
+    assert json.loads(row["sentences"])[0]["text"] == moves.no_cause_sentence(m)
+    unsupported = moves.why(None, m, NOW, lambda _p: '{"sentences": []}', None, prev_session=MON, fresh=False)
+    assert json.loads(unsupported["sentences"]) == []
 
 
 # --- fund lines and movers ---------------------------------------------------------

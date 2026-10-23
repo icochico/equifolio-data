@@ -67,7 +67,7 @@ def ch():
     s.query("USE news_m")
     for f in ("001_core.sql", "008_etf_holdings.sql", "022_business_peers.sql", "023_business_peers_misfit.sql",
               "034_market_snapshot.sql", "035_market_snapshot_split_factor.sql",
-              "036_market_snapshot_book_lens.sql", "045_news.sql"):
+              "036_market_snapshot_book_lens.sql", "045_news.sql", "047_news_marks.sql"):
         for stmt in migrate.statements(f"{migrate.DDL_DIR}/{f}"):
             s.query(stmt)
     return _Client(s)
@@ -110,8 +110,14 @@ def _filing(ch, sym, at, acc="acc1", text="Item 2.02 Results of Operations and F
     return it.id
 
 
-def _market(ch):
-    """NVDA -6.2% on a 1% sd with two flat peers; AMD -0.5%, KO +0.2%; the S&P 500 -0.4%; QQQ a fund."""
+AFTER_CLOSE_POLL = datetime(2026, 10, 20, 21, 0)    # 17:00 ET on the session day
+
+
+def _market(ch, polled=True):
+    """NVDA -6.2% on a 1% sd with two flat peers; AMD -0.5%, KO +0.2%; the S&P 500 -0.4%; QQQ a fund.
+    `polled`: the live filings poll completed after the session's close."""
+    if polled:
+        items.mark(ch, "filings_live", AFTER_CLOSE_POLL)
     _bars(ch, "^GSPC", -0.004, step=0.005)
     _bars(ch, "NVDA", -0.062)
     _bars(ch, "AMD", -0.005)
@@ -258,6 +264,7 @@ def test_premarket_recomputes_only_symbols_with_new_items(ch):
         return json.dumps({"sentences": [{"text": "Reports said AMD was in talks over a chip supply deal.",
                                           "cites": [cov]}]})
     _why_row(ch, "NVDA", datetime(2100, 1, 1))
+    _why_row(ch, "QQQ", datetime(2100, 1, 1))
     assert moves.run(ch, PREMARKET_RUN, "premarket", complete=complete) == 1
     rows = _rows(ch)
     assert rows["AMD"]["explained"] == 1 and rows["AMD"]["cited"] == [cov]
@@ -300,7 +307,7 @@ def test_coverage_cannot_crowd_out_filings(ch, monkeypatch):
 
 def test_premarket_ignores_a_post_close_8k(ch):
     _market(ch)
-    for sym in ("NVDA", "AMD", "KO"):
+    for sym in ("NVDA", "AMD", "KO", "QQQ"):
         _why_row(ch, sym, datetime(2026, 10, 20, 23, 20))
     _filing(ch, "AMD", datetime(2026, 10, 20, 20, 5), "acc-late")              # 16:05 ET, loaded overnight
     calls = []
@@ -311,7 +318,7 @@ def test_premarket_ignores_a_post_close_8k(ch):
 
 def test_premarket_picks_up_an_intraday_8k_loaded_overnight(ch):
     _market(ch)
-    for sym in ("NVDA", "AMD", "KO"):
+    for sym in ("NVDA", "AMD", "KO", "QQQ"):
         _why_row(ch, sym, datetime(2026, 10, 20, 23, 20))
     fid = _filing(ch, "AMD", datetime(2026, 10, 20, 19, 30), "acc-intra")      # 15:30 ET
     n = moves.run(ch, PREMARKET_RUN, "premarket",
@@ -324,7 +331,7 @@ def test_premarket_retries_movers_the_close_run_could_not_write(ch):
     fid = _filing(ch, "NVDA", datetime(2026, 10, 20, 13, 0))
     complete = _model(fid, "NVDA fell 6.2% after it reported quarterly results.")
     moves.run(ch, CLOSE_RUN, "close", complete=None)
-    assert "NVDA" not in _rows(ch)
+    assert _rows(ch)["NVDA"]["sentences"] == [] and _rows(ch)["NVDA"]["explained"] == 0   # stats only
     assert moves.run(ch, PREMARKET_RUN, "premarket", complete=complete) >= 1
     assert _rows(ch)["NVDA"]["explained"] == 1 and _rows(ch)["NVDA"]["cited"] == [fid]
 
@@ -336,3 +343,47 @@ def test_a_missing_previous_bar_gives_no_move(ch):
     moves.run(ch, CLOSE_RUN, "close", complete=None)
     assert "GAP" not in _rows(ch)
 
+
+
+
+# --- stats rows without a why, the freshness guard, fund lines ---------------------
+
+def test_a_rejected_model_still_writes_the_stats_row(ch):
+    _market(ch)
+    _filing(ch, "NVDA", datetime(2026, 10, 19, 21, 30))
+    moves.run(ch, CLOSE_RUN, "close", complete=lambda p: "not json")
+    r = _rows(ch)["NVDA"]
+    assert (r["large"], r["explained"], r["sentences"], r["cited"]) == (1, 0, [], [])
+
+
+def test_a_failing_symbol_still_gets_its_stats_row(ch, monkeypatch):
+    _market(ch)
+    real = moves.candidates
+
+    def boom(ch_, m, *a, **kw):
+        if m.symbol == "NVDA":
+            raise RuntimeError("down")
+        return real(ch_, m, *a, **kw)
+    monkeypatch.setattr(moves, "candidates", boom)
+    moves.run(ch, CLOSE_RUN, "close", complete=None)
+    assert _rows(ch)["NVDA"]["sentences"] == [] and _rows(ch)["NVDA"]["large"] == 1
+
+
+def test_no_cause_is_said_only_after_a_filings_poll_past_the_close(ch):
+    _market(ch, polled=False)
+    moves.run(ch, CLOSE_RUN, "close", complete=None)
+    assert _rows(ch)["KO"]["sentences"] == [] and _rows(ch)["NVDA"]["sentences"] == []
+    items.mark(ch, "filings_live", datetime(2026, 10, 20, 19, 50))       # 15:50 ET: before the close
+    moves.run(ch, CLOSE_RUN, "close", complete=None)
+    assert _rows(ch)["KO"]["sentences"] == []
+    items.mark(ch, "filings_live", AFTER_CLOSE_POLL)
+    moves.run(ch, PREMARKET_RUN, "premarket", complete=None)              # retries the empty rows
+    assert _rows(ch)["KO"]["sentences"][0]["text"] == \
+        "No filing, release or report in our sources explains Tuesday's 0.2% rise."
+
+
+def test_premarket_writes_a_missing_fund_line(ch):
+    _market(ch)
+    moves.run(ch, PREMARKET_RUN, "premarket", complete=None)
+    assert _rows(ch)["QQQ"]["sentences"] == [{"text": "QQQ -2.1% vs S&P 500 -0.4% on Oct 20.", "cites": []}]
+    assert moves.run(ch, PREMARKET_RUN, "premarket", complete=None) == 0     # nothing left to write

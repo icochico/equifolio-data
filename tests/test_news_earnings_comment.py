@@ -28,14 +28,20 @@ def test_lead_names_quarter_and_filing_date():
         == "Quarter ended Jun 30, 2026 (filed Aug 6, 2026): "
 
 
-def test_old_quarter_says_so():
+def test_stored_comment_has_no_stale_tail():
     ok = _model([("Revenue grew 55.7% year on year.", ["rev_yoy"])])
     old = _q(period_end=date(2026, 5, 31))          # 144 days before today
-    assert ec.comment(old, TODAY, ok, None).endswith(" These figures are more than 120 days old.")
+    assert "120 days" not in ec.comment(old, TODAY, ok, None)     # added when served, so it never freezes
     fresh = ec.comment(_q(), TODAY, ok, None)
-    assert "120 days" not in fresh
     assert fresh.startswith("Quarter ended Jul 27, 2026 (filed Aug 26, 2026): Revenue grew 55.7%")
-    assert ec.comment(_q(period_end=date(2026, 6, 24)), TODAY, ok, None).count("120 days") == 0  # exactly 120
+
+
+def test_stale_notice_is_added_at_serve_time_once():
+    tail = " These figures are more than 120 days old."
+    assert ec.with_stale_notice("Revenue fell.", date(2026, 5, 31), TODAY) == "Revenue fell." + tail
+    assert ec.with_stale_notice("Revenue fell." + tail, date(2026, 5, 31), TODAY) == "Revenue fell." + tail
+    assert ec.with_stale_notice("Revenue fell.", date(2026, 6, 24), TODAY) == "Revenue fell."      # exactly 120
+    assert ec.with_stale_notice("Revenue fell." + tail, date(2026, 7, 27), TODAY) == "Revenue fell."
 
 
 def test_facts_compute_growth_and_margin():
