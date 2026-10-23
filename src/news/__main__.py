@@ -87,6 +87,8 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO)
+    from src.observability import quiet_http_clients
+    quiet_http_clients()      # request URLs can carry API keys
     args = _parser().parse_args(argv)
     return args.fn(args)
 

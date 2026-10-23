@@ -68,3 +68,13 @@ def test_there_is_no_gdelt_backfill_and_bad_args_exit():
         cli.main(["why", "--session", "not-a-date"])
     with pytest.raises(SystemExit):
         cli.main([])
+
+
+def test_cli_silences_httpx_request_lines(monkeypatch):
+    import logging
+    monkeypatch.setattr(earnings_comment, "run", lambda *a, **kw: 0)
+    logging.getLogger("httpx").setLevel(logging.NOTSET)
+    logging.getLogger("httpcore").setLevel(logging.NOTSET)
+    assert cli.main(["backfill", "earnings-comments"]) == 0
+    assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING
+    assert logging.getLogger("httpcore").getEffectiveLevel() >= logging.WARNING

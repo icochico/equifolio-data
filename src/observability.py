@@ -77,6 +77,14 @@ def configure_logging() -> None:
         lg.propagate = True
     # Requests are logged by the middleware below, with their ID and timing.
     logging.getLogger("uvicorn.access").disabled = True
+    quiet_http_clients()
+
+
+def quiet_http_clients() -> None:
+    """httpx logs every request URL at INFO, and some sources take their key in the
+    query string (BEA's UserID): keep its request lines out of the logs."""
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 def init_sentry(component: str) -> bool:

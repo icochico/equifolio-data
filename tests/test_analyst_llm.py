@@ -124,3 +124,28 @@ def test_merge_prefers_the_deterministic_read():
     same = [p for p in merged if p.category == "Observability Platforms" and p.year == 2025]
     assert len(same) == 1, "the same placement from both passes must not double-count"
     assert same[0].confidence > 0.6, "kept the regex read, which copied the page verbatim"
+
+
+def test_gemini_key_travels_in_a_header_not_the_url(monkeypatch):
+    import httpx
+
+    from src.transform import analyst_llm as al
+    seen = {}
+
+    class _R:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
+
+    def post(url, json=None, timeout=None, headers=None):
+        seen.update(url=url, headers=headers or {})
+        return _R()
+
+    monkeypatch.setenv("GEMINI_API_KEY", "sekret-123")
+    monkeypatch.setattr(httpx, "post", post)
+    assert al.gemini_completion("m1")("hi") == "ok"
+    assert "key=" not in seen["url"] and "sekret-123" not in seen["url"]
+    assert seen["url"] == "https://generativelanguage.googleapis.com/v1beta/models/m1:generateContent"
+    assert seen["headers"]["x-goog-api-key"] == "sekret-123"
