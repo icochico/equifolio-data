@@ -48,6 +48,20 @@ def test_cpi_title_from_bls_payload():
     assert it.id == items.item_id("bls", "cpi:2026-09")
 
 
+def test_cpi_yy_uses_the_not_seasonally_adjusted_index():
+    payload = _json("bls_cpi.json")
+    assert macro.CPI_NSA == "CUUR0000SA0"
+    assert macro.RELEASES["cpi"].series == ("CUSR0000SA0", "CUSR0000SA0L1E")
+    nsa = next(s for s in payload["Results"]["series"] if s["seriesID"] == "CUUR0000SA0")
+    for d in nsa["data"]:
+        if (d["year"], d["period"]) == ("2026", "M09"):
+            d["value"] = "340.000"                      # 340.0 / 324.8 = +4.7% y/y
+    it = macro.parse_cpi(payload, _sched("cpi", "2026-09", ref="2026-09"))
+    assert it.title == "CPI +0.6% m/m, 4.7% y/y in September (prior +0.4% m/m)"
+    payload["Results"]["series"] = [s for s in payload["Results"]["series"] if s is not nsa]
+    assert macro.parse_cpi(payload, _sched("cpi", "2026-09", ref="2026-09")) is None
+
+
 def test_period_not_out_yet_returns_none():
     # the CPI payload with its latest month (September) taken out: latest is August
     payload = _json("bls_cpi.json")
@@ -90,6 +104,19 @@ def test_bea_payload_older_than_the_release_is_not_yet_the_release():
     stale = _json("bea_gdp.json")
     stale["BEAAPI"]["Results"]["UTCProductionTime"] = "2026-09-24T21:00:00.000"
     assert macro.parse_gdp(stale, g) is None
+
+
+def test_bea_vintage_gate_is_midnight_eastern_of_the_release_day():
+    g = _sched("gdp", "2026Q2:third", at=datetime(2026, 9, 25, 12, 30), ref="2026Q2", estimate="third")
+    early = _json("bea_gdp.json")
+    early["BEAAPI"]["Results"]["UTCProductionTime"] = "2026-09-25T11:45:00.000"   # 07:45 EDT, release day
+    assert macro.parse_gdp(early, g) is not None
+    prev = _json("bea_gdp.json")
+    prev["BEAAPI"]["Results"]["UTCProductionTime"] = "2026-09-25T03:59:00.000"    # 23:59 EDT the day before
+    assert macro.parse_gdp(prev, g) is None
+    edge = _json("bea_gdp.json")
+    edge["BEAAPI"]["Results"]["UTCProductionTime"] = "2026-09-25T04:00:00.000"    # 00:00 EDT
+    assert macro.parse_gdp(edge, g) is not None
 
 
 def test_bea_items_carry_bea_source():
@@ -245,7 +272,7 @@ def test_run_releases_a_due_scheduled_item(ch):
     (it,) = items.read_items(ch, kinds=("macro",))
     assert it.meta["status"] == "released" and it.title.startswith("CPI +0.6%")
     url, params, body = fetch.calls[0]
-    assert body["seriesid"] == ["CUSR0000SA0", "CUSR0000SA0L1E"] and body["startyear"] == "2025"
+    assert body["seriesid"] == ["CUSR0000SA0", "CUSR0000SA0L1E", "CUUR0000SA0"] and body["startyear"] == "2025"
     # a second run finds nothing scheduled
     assert macro.run(ch, NOW, fetch=fetch) == 0
 
@@ -269,18 +296,15 @@ def test_run_ignores_items_not_due_or_past_the_window(ch):
     assert fetch.calls == []
 
 
-def test_one_failing_fetch_does_not_stop_the_run(ch):
-    _seed(ch, _sched("ppi", "2026-09", ref="2026-09"),
+def test_one_failing_source_does_not_stop_the_run(ch):
+    _seed(ch, _sched("fomc_statement", "2026-10-14", at=datetime(2026, 10, 14, 12, 30)),
           _sched("cpi", "2026-09", ref="2026-09"))
-    calls = []
 
     def fetch(url, params=None, json=None):
-        calls.append(json["seriesid"])
-        if json["seriesid"] == ["WPSFD4"]:
+        if "federalreserve" in url:
             raise RuntimeError("boom")
         return _json("bls_cpi.json")
     assert macro.run(ch, NOW, fetch=fetch) == 1
-    assert len(calls) == 2
 
 
 def test_bls_key_selects_v2(ch, monkeypatch):
@@ -297,14 +321,16 @@ def test_bls_key_selects_v2(ch, monkeypatch):
     assert "/v1/" in fetch2.calls[0][0] and "registrationkey" not in fetch2.calls[0][2]
 
 
-def test_missing_bea_key_keeps_bea_releases_scheduled_and_logs_once(ch, monkeypatch, caplog):
+def test_missing_bea_key_keeps_bea_releases_scheduled_and_logs_once_per_process(ch, monkeypatch, caplog):
     monkeypatch.delenv("BEA_API_KEY", raising=False)
+    monkeypatch.setattr(macro, "_BEA_KEY_WARNED", False)
     at = datetime(2026, 10, 29, 12, 30)
     _seed(ch, _sched("gdp", "2026Q3:advance", at=at, ref="2026Q3", estimate="advance"),
           _sched("pce", "2026-09", at=at, ref="2026-09"))
     fetch = _fetch_for()
     with caplog.at_level(logging.INFO, logger="src.news.macro"):
         assert macro.run(ch, at + timedelta(minutes=10), fetch=fetch) == 0
+        assert macro.run(ch, at + timedelta(minutes=15), fetch=fetch) == 0
     assert fetch.calls == []
     assert sum("BEA_API_KEY" in r.getMessage() for r in caplog.records) == 1
     assert all(i.meta["status"] == "scheduled" for i in items.read_items(ch, kinds=("macro",)))
@@ -398,3 +424,70 @@ def ch():
     for stmt in migrate.statements(f"{migrate.DDL_DIR}/045_news.sql"):
         s.query(stmt)
     return _Client(s)
+
+
+# --- BLS quota ---------------------------------------------------------------
+
+def test_never_arriving_cpi_backs_off_over_six_hours(ch):
+    _seed(ch, _sched("cpi", "2026-09", at=datetime(2026, 10, 14, 12, 30), ref="2026-09"))
+    payload = _json("bls_cpi.json")
+    for s in payload["Results"]["series"]:
+        s["data"] = [d for d in s["data"] if not (d["year"] == "2026" and d["period"] == "M09")]
+    fetch = _fetch_for(**{"api.bls.gov": payload})
+    t = datetime(2026, 10, 14, 12, 30)
+    while t <= datetime(2026, 10, 14, 18, 30):
+        assert macro.run(ch, t, fetch=fetch) == 0
+        t += timedelta(minutes=5)
+    # every tick for the first 30 minutes (12:30-12:55: 6), then hourly at :00 until the
+    # window closes (13:00, 14:00, ..., 17:00, 18:00: 6; 18:30 is the window's end, excluded)
+    assert len(fetch.calls) == 12 <= 16
+
+
+def test_two_due_bls_releases_share_one_request(ch):
+    _seed(ch, _sched("cpi", "2026-09", ref="2026-09"), _sched("ppi", "2026-09", ref="2026-09"),
+          _sched("payrolls", "2026-09", ref="2026-09"))
+    payload = _json("bls_cpi.json")
+    payload["Results"]["series"] += _json("bls_ppi.json")["Results"]["series"]
+    payload["Results"]["series"] += _json("bls_payrolls.json")["Results"]["series"]
+    fetch = _fetch_for(**{"api.bls.gov": payload})
+    assert macro.run(ch, NOW, fetch=fetch) == 3
+    assert len(fetch.calls) == 1
+    body = fetch.calls[0][2]
+    assert set(body["seriesid"]) == {"CUSR0000SA0", "CUSR0000SA0L1E", "CUUR0000SA0", "WPSFD4",
+                                     "CES0000000001", "LNS14000000"}
+
+
+def test_auction_window_is_72_hours(ch):
+    for hours, tag in ((71, "a"), (73, "b")):
+        at = datetime(2026, 10, 20, 16, 0)
+        _seed(ch, _sched("auction", f"X{tag}:2026-10-20", at=at, cusip=f"X{tag}", auction_date="2026-10-20"))
+    fetch = _fetch_for(**{"auctions_query": {"data": []}})
+    macro.run(ch, datetime(2026, 10, 20, 16, 0) + timedelta(hours=71), fetch=fetch)
+    assert len(fetch.calls) == 1
+    macro.run(ch, datetime(2026, 10, 20, 16, 0) + timedelta(hours=73), fetch=fetch)
+    assert len(fetch.calls) == 1                                   # past the window: not retried
+
+
+def test_a_run_that_releases_nothing_does_not_raise(ch):
+    assert macro.run(ch, NOW, fetch=_fetch_for()) == 0             # nothing scheduled at all
+
+
+def test_refresh_calendar_raises_when_every_source_fails(ch):
+    def down(url, params=None, json=None):
+        raise RuntimeError("down")
+    with pytest.raises(RuntimeError):
+        macro.refresh_calendar(ch, date(2026, 10, 12), fetch=down)
+    empty = _fetch_for(**{"bls.gov/schedule": "", "bea.gov/news/schedule": "",
+                          "fomccalendars": "", "upcoming_auctions": {"data": []}})
+    with pytest.raises(RuntimeError):
+        macro.refresh_calendar(ch, date(2026, 10, 12), fetch=empty)
+
+
+def test_refresh_calendar_survives_one_source_down(ch):
+    ok = _refresh_fetch()
+
+    def fetch(url, params=None, json=None):
+        if "upcoming_auctions" in url:
+            raise RuntimeError("down")
+        return ok(url, params, json)
+    assert macro.refresh_calendar(ch, date(2026, 10, 12), fetch=fetch) > 0

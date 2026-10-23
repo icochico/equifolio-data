@@ -34,6 +34,9 @@ SLA_MINUTES: dict[str, int] = {
     "compute:market-fear-greed": 96 * 60,
     "news:filings-sweep": 36 * 60,
     "news:macro-calendar": 36 * 60,
+    # Weekdays only (Friday evening to Monday midday is ~63h); a day with no releases is normal.
+    "news:filings": 96 * 60,
+    "news:macro": 96 * 60,
     "ingest:symbols": 8 * 24 * 60,   # weekly
     "bootstrap:cusip": 8 * 24 * 60,  # weekly
 }

@@ -37,6 +37,12 @@ _UTC = timezone.utc
 
 CALENDAR_DAYS = 45
 DEFAULT_WINDOW = timedelta(hours=6)
+RETRY_EVERY_TICK = timedelta(minutes=30)   # after this, an unreleased item is retried hourly
+
+#: The not seasonally adjusted all-items CPI index: BLS's published 12-month change is
+#: computed on it. Requested with the CPI series in the same BLS call.
+CPI_NSA = "CUUR0000SA0"
+_BEA_KEY_WARNED = False
 
 BLS_V1 = "https://api.bls.gov/publicAPI/v1/timeseries/data/"
 BLS_V2 = "https://api.bls.gov/publicAPI/v2/timeseries/data/"
@@ -197,12 +203,14 @@ def _bls_series(payload, series_id: str, *periods: str) -> list[float] | None:
 def parse_cpi(payload, scheduled: Item) -> Item | None:
     ref = scheduled.meta["ref"]
     head, core = RELEASES["cpi"].series
-    cur = _bls_series(payload, head, ref, _prev_month(ref), _month_back(ref, 12), _month_back(ref, 2))
+    cur = _bls_series(payload, head, ref, _prev_month(ref), _month_back(ref, 2))
     cor = _bls_series(payload, core, ref, _prev_month(ref))
-    if cur is None or cor is None:
+    nsa = _bls_series(payload, CPI_NSA, ref, _month_back(ref, 12))
+    if cur is None or cor is None or nsa is None:
         return None
-    now, prev, year_ago, prev2 = cur
-    mm, yy, pmm = _rnd(_pct(now, prev), 1), _rnd(_pct(now, year_ago), 1), _rnd(_pct(prev, prev2), 1)
+    now, prev, prev2 = cur
+    mm, pmm = _rnd(_pct(now, prev), 1), _rnd(_pct(prev, prev2), 1)
+    yy = _rnd(_pct(nsa[0], nsa[1]), 1)
     title = f"CPI {mm:+.1f}% m/m, {yy:.1f}% y/y in {_month_name(ref)} (prior {pmm:+.1f}% m/m)"
     return _released(scheduled, title, {"mm": mm, "yy": yy, "pmm": pmm,
                                         "core_mm": _rnd(_pct(cor[0], cor[1]), 1)})
@@ -241,9 +249,16 @@ def parse_jolts(payload, scheduled: Item) -> Item | None:
     return _released(scheduled, title, {"openings": o, "prior": po})
 
 
-def _bls_fetch(release: Release, scheduled: Item, fetch) -> dict:
-    year = int(scheduled.meta["ref"][:4])
-    body = {"seriesid": list(release.series), "startyear": str(year - 1), "endyear": str(year)}
+def _bls_fetch(due: list[Item], fetch) -> dict:
+    """One BLS request for every due BLS release's series (the API's quota counts requests)."""
+    series: list[str] = []
+    for it in due:
+        key = it.meta["release"]
+        for sid in RELEASES[key].series + ((CPI_NSA,) if key == "cpi" else ()):
+            if sid not in series:
+                series.append(sid)
+    years = [int(it.meta["ref"][:4]) for it in due]
+    body = {"seriesid": series, "startyear": str(min(years) - 1), "endyear": str(max(years))}
     key = os.environ.get("BLS_API_KEY", "").strip()
     if key:
         body["registrationkey"] = key
@@ -265,14 +280,17 @@ def _bea_values(payload, line: int) -> tuple[dict[str, float], str | None]:
 
 
 def _bea_current(produced: str | None, scheduled: Item) -> bool:
-    """False when the data was produced before the release time: a revised quarter or month
-    already has a value, and that value is the previous vintage's. Unknown time passes."""
+    """False when the data was produced before the release day began (00:00 Eastern): a
+    revised quarter or month already has a value, and that value is the previous vintage's.
+    Unknown time passes."""
     if not produced:
         return True
     try:
-        return datetime.fromisoformat(produced.rstrip("Z")) >= scheduled.occurred_at
+        made = datetime.fromisoformat(produced.rstrip("Z"))
     except ValueError:
         return True
+    day = scheduled.occurred_at.replace(tzinfo=_UTC).astimezone(_ET).date()
+    return made >= _utc_naive(day, time(0))
 
 
 def _prev_quarter(q: str) -> str:
@@ -512,12 +530,16 @@ def refresh_calendar(ch, today: date, fetch=httpx_get) -> int:
     that fails is logged and skipped; items already released are left alone."""
     lo, hi = today, today + timedelta(days=CALENDAR_DAYS)
     found: list[Item] = []
+    failed = 0
     for name, build in (("bls", _bls_calendar), ("bea", _bea_calendar),
                         ("fed", _fomc_calendar), ("treasury", _auction_calendar)):
         try:
             found += build(fetch, lo, hi)
         except Exception as exc:  # noqa: BLE001 - one agency down must not hide the others
+            failed += 1
             _log.warning("news macro calendar: %s failed: %s", name, type(exc).__name__)
+    if not found:
+        raise RuntimeError(f"news macro calendar: no releases found ({failed} of 4 sources failed)")
     released = {i.id for i in news_items.read_items(
         ch, kinds=("macro",), since=_utc_naive(lo, time(0)) - timedelta(days=1),
         until=_utc_naive(hi, time(0)) + timedelta(days=1), limit=5000) if i.meta.get("status") == "released"}
@@ -534,10 +556,18 @@ def calendar(ch, start: date, end: date) -> list[Item]:
 
 # --- run -------------------------------------------------------------------
 
+def _worth_trying(it: Item, now: datetime) -> bool:
+    """Every tick for the first 30 minutes after the release time, then on the hour only."""
+    return now - it.occurred_at < RETRY_EVERY_TICK or now.minute == 0
+
+
 def run(ch, now: datetime, fetch=httpx_get) -> int:
-    """Try every scheduled item that came due within its window (6 hours; 72 for auctions):
+    """Try the scheduled items that came due within their window (6 hours; 72 for auctions):
     fetch, parse and, when the numbers are out, write the released item over it. Returns the
-    number released. A failed fetch or a release not out yet leaves the item scheduled."""
+    number released (0 is a normal, successful run). A failed fetch or a release not out yet
+    leaves the item scheduled; it is retried every tick for 30 minutes and then hourly, which
+    keeps a keyless BLS client (25 requests a day) inside its quota. All due BLS releases
+    share one request per tick."""
     now = _to_naive_utc(now)
     recent = news_items.read_items(
         ch, kinds=("macro",), since=now - max(r.window for r in RELEASES.values()),
@@ -545,12 +575,22 @@ def run(ch, now: datetime, fetch=httpx_get) -> int:
     due = []
     for it in recent:
         rel = RELEASES.get(it.meta.get("release", ""))
-        if rel and it.meta.get("status") == "scheduled" and now - it.occurred_at <= rel.window:
+        if (rel and it.meta.get("status") == "scheduled" and now - it.occurred_at <= rel.window
+                and _worth_trying(it, now)):
             due.append(it)
     bea_key = os.environ.get("BEA_API_KEY", "").strip()
-    if not bea_key and any(i.meta["release"] in ("gdp", "pce") for i in due):
+    global _BEA_KEY_WARNED
+    if not bea_key and not _BEA_KEY_WARNED and any(i.meta["release"] in ("gdp", "pce") for i in due):
+        _BEA_KEY_WARNED = True
         _log.warning("news macro: BEA_API_KEY is not set; BEA releases stay scheduled")
     out, memo = [], {}
+    bls_due = [i for i in due if RELEASES[i.meta["release"]].source == "bls"]
+    if bls_due:
+        try:
+            memo["bls"] = _bls_fetch(bls_due, fetch)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("news macro: BLS fetch failed: %s", type(exc).__name__)
+            due = [i for i in due if i not in bls_due]
     for it in sorted(due, key=lambda i: i.occurred_at):
         key = it.meta["release"]
         if RELEASES[key].source == "bea" and not bea_key:
@@ -569,7 +609,7 @@ def run(ch, now: datetime, fetch=httpx_get) -> int:
 def _payload(key: str, it: Item, fetch, bea_key: str, memo: dict):
     rel = RELEASES[key]
     if rel.source == "bls":
-        return _bls_fetch(rel, it, fetch)
+        return memo["bls"]
     if rel.source == "bea":
         return _bea_fetch(key, it, fetch, bea_key)
     if key == "fomc_statement":

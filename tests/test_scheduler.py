@@ -151,6 +151,7 @@ def test_news_macro_jobs_are_scheduled_wired_and_watched():
     assert (live.hour, live.every_minutes, live.until_hour, live.weekdays) == (12, 5, 21, WEEKDAYS)
     assert (cal.hour, cal.minute, cal.every_minutes) == (6, 0, None)
     assert SLA_MINUTES["news:macro-calendar"] == 36 * 60
-    assert "news:macro" not in SLA_MINUTES      # a day with no releases is normal
+    # weekdays only: Friday evening to Monday midday is ~63h, so neither reads stale
+    assert SLA_MINUTES["news:macro"] == 96 * 60 and SLA_MINUTES["news:filings"] == 96 * 60
     runners = default_runners(ch_client=object())
     assert "news:macro" in runners and "news:macro-calendar" in runners
