@@ -136,7 +136,7 @@ def test_news_filings_jobs_are_scheduled_wired_and_watched():
 
     live, sweep = JOBS["news:filings"], JOBS["news:filings-sweep"]
     assert (live.hour, live.every_minutes, live.until_hour, live.weekdays) == (10, 10, 24, WEEKDAYS)
-    assert (sweep.hour, sweep.minute, sweep.every_minutes) == (3, 0, None)
+    assert (sweep.hour, sweep.minute, sweep.every_minutes) == (7, 30, None)
     assert SLA_MINUTES["news:filings-sweep"] == 36 * 60
     runners = default_runners(ch_client=object())
     assert "news:filings" in runners and "news:filings-sweep" in runners
@@ -185,10 +185,28 @@ def test_news_why_jobs_are_scheduled_wired_and_watched():
     from src.scheduler import JOBS, WEEKDAYS
 
     close, pre = JOBS["news:why"], JOBS["news:why-premarket"]
-    assert (close.hour, close.minute, close.every_minutes, close.weekdays) == (23, 15, None, WEEKDAYS)
+    assert (close.hour, close.minute, close.every_minutes, close.weekdays) == (8, 30, None,
+                                                                               frozenset({1, 2, 3, 4, 5}))
     assert (pre.hour, pre.minute, pre.every_minutes, pre.weekdays) == (12, 15, None, WEEKDAYS)
-    eod = JOBS["ingest:eod"]
-    assert (eod.hour, eod.minute) < (close.hour, close.minute)      # after the day's bars land
-    assert SLA_MINUTES["news:why"] == 96 * 60
+    assert SLA_MINUTES["news:why"] == 96 * 60 and SLA_MINUTES["news:why-premarket"] == 96 * 60
     runners = default_runners(ch_client=object())
     assert "news:why" in runners and "news:why-premarket" in runners
+
+
+def _fires_on(job: str, day: datetime) -> list[datetime]:
+    from src.scheduler import JOBS
+    start = day.replace(hour=0, minute=0)
+    return [start + timedelta(minutes=i) for i in range(24 * 60)
+            if JOBS[job].matches(start + timedelta(minutes=i))]
+
+
+def test_news_jobs_that_read_loaded_rows_fire_after_load_all_the_same_day():
+    """eod_bars and eightk_events reach ClickHouse at load:all: why-it-moved and the filings
+    sweep read them, so each fires after load:all on the same UTC day."""
+    for day in (datetime(2026, 10, 20), datetime(2026, 10, 24)):      # a Tuesday, a Saturday
+        load = _fires_on("load:all", day)
+        assert len(load) == 1
+        for job in ("news:why", "news:filings-sweep"):
+            fires = _fires_on(job, day)
+            assert len(fires) == 1 and fires[0] > load[0], job
+    assert _fires_on("news:why", datetime(2026, 10, 19)) == []          # Monday: no session since Friday's

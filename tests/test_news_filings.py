@@ -131,7 +131,7 @@ def ch():
     s.query("DROP DATABASE IF EXISTS news_f")
     s.query("CREATE DATABASE news_f ENGINE = Atomic")
     s.query("USE news_f")
-    for f in ("006_company_profiles.sql", "011_eightk_events.sql", "045_news.sql"):
+    for f in ("006_company_profiles.sql", "011_eightk_events.sql", "045_news.sql", "047_news_marks.sql"):
         for stmt in migrate.statements(f"{migrate.DDL_DIR}/{f}"):
             s.query(stmt)
     c = _Client(s)
@@ -209,3 +209,111 @@ def test_until_bounds_the_window_exclusively(ch):
     kw = dict(complete=None, docs=lambda c, a: DOCS)
     assert filings.run(ch, date(2026, 10, 10), until=date(2026, 10, 21), **kw) == 0   # filed 21st: out
     assert filings.run(ch, date(2026, 10, 10), until=date(2026, 10, 22), **kw) == 2
+
+
+# --- the live poll: EDGAR's current 8-K feed ---------------------------------------
+
+NEW_ACC = "0000723125-26-000077"
+POLL_AT = datetime(2026, 10, 22, 20, 10)
+HEADER = """<pre>&lt;ACCEPTANCE-DATETIME&gt;20261022160512
+CONFORMED SUBMISSION TYPE:\t8-K
+ITEM INFORMATION:\t\tResults of Operations and Financial Condition
+ITEM INFORMATION:\t\tFinancial Statements and Exhibits
+COMPANY CONFORMED NAME:\t\t\tMICRON TECHNOLOGY INC</pre>"""
+
+
+def _entry(acc=NEW_ACC, cik="0000723125", form="8-K"):
+    return {"form": form, "company": "MICRON TECHNOLOGY INC", "cik": cik, "accession": acc,
+            "filed": "2026-10-22", "items": ["2.02", "9.01"], "updated": "2026-10-22T16:05:12-04:00"}
+
+
+def _feed(*pages):
+    calls = []
+
+    def feed(count, start):
+        calls.append(start)
+        i = start // count
+        return list(pages[i]) if i < len(pages) else []
+    feed.calls = calls
+    return feed
+
+
+def _header(text=HEADER):
+    calls = []
+
+    def header(cik, acc):
+        calls.append(acc)
+        if isinstance(text, Exception):
+            raise text
+        return text
+    header.calls = calls
+    return header
+
+
+def test_live_poll_turns_a_feed_8k_into_an_item_within_one_run(ch):
+    hdr = _header()
+    n = filings.poll(ch, POLL_AT, complete=_ok(), feed=_feed([_entry()]), header=hdr,
+                     docs=lambda c, a: DOCS)
+    assert n == 1 and hdr.calls == [NEW_ACC]
+    it = next(i for i in items.read_items(ch) if i.id == items.item_id("sec", NEW_ACC))
+    assert it.kind == "earnings" and it.symbols == ["MU"] and it.source == "sec" and it.author == "sec"
+    assert it.title == "Results of Operations and Financial Condition · Financial Statements and Exhibits"
+    assert it.occurred_at == datetime(2026, 10, 22, 20, 5, 12)          # 16:05:12 EDT
+    assert it.summary == "The company reported its quarterly results."
+    assert it.links[0].url == "https://www.sec.gov/Archives/edgar/data/723125/000072312526000077/" \
+                              "0000723125-26-000077-index.htm"
+    assert items.last_mark(ch, filings.LIVE_MARK) == POLL_AT
+
+
+def test_live_poll_does_not_refetch_a_stored_accession(ch):
+    filings.run(ch, date(2026, 10, 20), complete=None, docs=lambda c, a: DOCS)   # the daily-index items
+    hdr = _header()
+    feed = [_entry(), _entry(acc="0000723125-26-000001")]
+    assert filings.poll(ch, POLL_AT, complete=None, feed=_feed(feed), header=hdr, docs=lambda c, a: DOCS) == 1
+    assert filings.poll(ch, POLL_AT, complete=None, feed=_feed(feed), header=hdr, docs=lambda c, a: DOCS) == 0
+    assert hdr.calls == [NEW_ACC]
+
+
+def test_live_poll_skips_uncovered_filers_and_other_forms(ch):
+    hdr = _header()
+    feed = [_entry(acc="0000000001-26-000001", cik="0000000001"), _entry(acc="0000723125-26-000088", form="8-K/A")]
+    assert filings.poll(ch, POLL_AT, complete=None, feed=_feed(feed), header=hdr, docs=lambda c, a: DOCS) == 0
+    assert hdr.calls == []
+    assert items.last_mark(ch, filings.LIVE_MARK) == POLL_AT          # the feed was read: a success
+
+
+def test_live_poll_reads_further_pages_until_a_stored_accession(ch):
+    filings.run(ch, date(2026, 10, 20), complete=None, docs=lambda c, a: DOCS)
+    older = _entry(acc="0000723125-26-000070")
+    feed = _feed([_entry()], [older, _entry(acc="0000723125-26-000001")], [_entry(acc="0000723125-26-000060")])
+    hdr = _header()
+    assert filings.poll(ch, POLL_AT, complete=None, feed=feed, header=hdr, docs=lambda c, a: DOCS, count=1) == 2
+    assert feed.calls == [0, 1]
+    assert sorted(hdr.calls) == ["0000723125-26-000070", NEW_ACC]
+
+
+def test_a_failed_poll_records_no_mark_and_is_retried(ch):
+    assert filings.poll(ch, POLL_AT, complete=None, feed=_feed([]), header=_header(),
+                        docs=lambda c, a: DOCS) == 0
+    assert items.last_mark(ch, filings.LIVE_MARK) is None                # an empty feed is a failed read
+    assert filings.poll(ch, POLL_AT, complete=None, feed=_feed([_entry()]), header=_header(OSError("sec down")),
+                        docs=lambda c, a: DOCS) == 0
+    assert items.last_mark(ch, filings.LIVE_MARK) is None and items.read_items(ch) == []
+    assert filings.poll(ch, POLL_AT, complete=None, feed=_feed([_entry()]), header=_header(),
+                        docs=lambda c, a: DOCS) == 1
+    assert items.last_mark(ch, filings.LIVE_MARK) == POLL_AT
+
+
+def test_the_later_sweep_keeps_the_summary_the_live_poll_wrote(ch):
+    filings.poll(ch, POLL_AT, complete=_ok(), feed=_feed([_entry()]), header=_header(), docs=lambda c, a: DOCS)
+    ch.insert("eightk_events", [["MU", 723125, "Micron", NEW_ACC, date(2026, 10, 22), None,
+                                 datetime(2026, 10, 22, 16, 5, 12), RESULTS + " · Financial Statements and Exhibits",
+                                 "https://www.sec.gov/x", datetime(2026, 10, 23)]],
+              ["symbol", "cik", "company", "accession", "filed", "period", "accepted_at",
+               "items", "url", "fetched_at"])
+    model = []
+    filings.run(ch, date(2026, 10, 19), complete=lambda p: model.append(p) or _ok("Other words.")(p),
+                docs=lambda c, a: DOCS, retry_empty=True)
+    it = next(i for i in items.read_items(ch) if i.id == items.item_id("sec", NEW_ACC))
+    assert it.summary == "The company reported its quarterly results."
+    assert not any(NEW_ACC in p for p in model) and len(model) == 2      # only the two daily-index 8-Ks

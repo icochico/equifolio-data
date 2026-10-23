@@ -106,3 +106,15 @@ def test_log_rejection_stores_a_row(ch):
 
 def test_write_nothing_is_a_noop(ch):
     assert items.write_items(ch, []) == 0
+
+
+def test_rejections_expire_after_90_days(ch):
+    path = f"{migrate.DDL_DIR}/046_news_rejections_ttl.sql"
+    stmts = migrate.statements(path)
+    assert stmts and all(s.startswith("ALTER TABLE news_rejections") for s in stmts)
+    for stmt in stmts:
+        ch.sess.query(stmt)
+    for stmt in stmts:          # re-applying is harmless
+        ch.sess.query(stmt)
+    ddl = str(ch.sess.query("SHOW CREATE TABLE news_rejections", "TabSeparatedRaw"))
+    assert "TTL at + toIntervalDay(90)" in ddl

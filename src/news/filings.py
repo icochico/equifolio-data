@@ -188,12 +188,38 @@ def _stored(ch, ids: list[str], *, summarised_only: bool) -> set[str]:
         + "AND id IN {ids:Array(String)}", parameters={"ids": ids}).result_rows}
 
 
+def _build(r: dict, complete, docs, ch) -> Item:
+    """The item for one 8-K row (symbols set), summarised from its documents when they can be read."""
+    it = to_item(r)
+    try:
+        text = "\n\n".join(t for _, t in docs(r["cik"], r["accession"]))
+    except Exception as exc:  # noqa: BLE001 - one filing must not stop the run
+        _log.warning("news filings: no documents for %s: %s", r["accession"], type(exc).__name__)
+        text = ""
+    if text:
+        it.summary = summarise(it, text, complete, ch)
+    return it
+
+
+def _store(ch, out: list[Item], complete) -> int:
+    """Write the items, then comment on the quarters their results 8-Ks report."""
+    written = news_items.write_items(ch, out)
+    symbols = sorted({s for it in out if it.kind == "earnings" for s in it.symbols})
+    if symbols:
+        try:
+            earnings_comment.run(ch, date.today(), symbols=symbols, complete=complete)
+        except Exception as exc:  # noqa: BLE001 - the comment must not fail the filings run
+            _log.warning("news filings: earnings comment failed: %s", type(exc).__name__)
+    return written
+
+
 def run(ch, since: date, complete=writer.DEFAULT, *, docs=None, data_dir: str | None = None,
         retry_empty: bool = True, until: date | None = None) -> int:
     """Store an item for each 8-K filed from `since` (up to but not including `until`, when given) that has none, or none with a summary.
     `docs(cik, accession)` returns the filing's (name, text) documents; it defaults to the
     eightk_classify cache, fetching through src.ingest.sec on a miss. With `retry_empty` False
-    (the frequent live job) a stored item is final, so a failing model is not called every run."""
+    a stored item is final, so a failing model is not called every run. This is the daily-index
+    path (eightk_events); the live path is `poll`, and both give an 8-K the same item id."""
     rows = _rows(ch, since, until)
     by_cik = _symbols_by_cik(ch)
     done = _stored(ch, [item_id("sec", r["accession"]) for r in rows], summarised_only=retry_empty)
@@ -203,20 +229,93 @@ def run(ch, since: date, complete=writer.DEFAULT, *, docs=None, data_dir: str | 
         if item_id("sec", r["accession"]) in done:
             continue
         r["symbols"] = by_cik.get(r["cik"]) or r["event_symbols"]
-        it = to_item(r)
+        out.append(_build(r, complete, docs, ch))
+    return _store(ch, out, complete)
+
+
+# --- the live path: EDGAR's current 8-K feed ----------------------------------------
+
+#: news_marks name the live poll records once it has read the feed and stored every new 8-K on it.
+LIVE_MARK = "filings_live"
+FEED_COUNT = 100
+FEED_PAGES = 5
+
+
+def _default_feed(count: int, start: int) -> list[dict]:  # pragma: no cover - network
+    from src.ingest import realtime
+    return realtime.fetch_current("8-K", count, start)
+
+
+def _default_header(cik: int, accession: str) -> str:  # pragma: no cover - network
+    from src.ingest import eightk, sec
+    return sec.get_text(eightk.header_url(str(cik), accession))
+
+
+def _feed_rows(feed, ch, count: int) -> tuple[list[dict], bool]:
+    """(the 8-K entries on the feed's newest pages, whether the feed was read). Pages are read until
+    one is short or holds an 8-K already stored, as `realtime.fetch_since_seen` does."""
+    out: list[dict] = []
+    for page in range(FEED_PAGES):
+        rows = feed(count, page * count)
+        out += rows
+        stored = _stored(ch, [item_id("sec", r["accession"]) for r in rows if r.get("accession")],
+                         summarised_only=False)
+        if len(rows) < count or stored:
+            break
+    return out, bool(out)
+
+
+def poll(ch, now: datetime, complete=writer.DEFAULT, *, feed=None, header=None, docs=None,
+         count: int = FEED_COUNT, data_dir: str | None = None) -> int:
+    """Store an item for each new 8-K on EDGAR's current feed filed by a company we cover, minutes
+    after it is accepted: the daily index (`run`) holds a filing only two days later. Each item takes
+    the SEC's item wording and acceptance time from the filing's own header (fetched through
+    src.ingest.sec, throttled), and the same id as the daily-index path, so the sweep never duplicates
+    it and rewrites it only while its summary is empty. An 8-K already stored is not fetched again.
+
+    `feed(count, start)` lists the feed's entries (realtime.fetch_current) and `header(cik, accession)`
+    returns a filing's header page. When the feed was read and every new 8-K stored, LIVE_MARK is
+    recorded at `now`: why-it-moved relies on it before saying no filing explains a move."""
+    feed = feed or _default_feed
+    header = header or _default_header
+    docs = docs or _default_docs(data_dir)
+    entries, read = _feed_rows(feed, ch, count)
+    if not read:
+        _log.warning("news filings: the current 8-K feed was empty or unreadable")
+        return 0
+    by_cik = _symbols_by_cik(ch)
+    seen: set[str] = set()
+    fresh = []
+    for e in entries:
+        acc = e.get("accession") or ""
+        if e.get("form", "").upper() != "8-K" or not acc or acc in seen:
+            continue
+        seen.add(acc)
+        cik = int(e.get("cik") or 0)
+        if cik in by_cik:
+            fresh.append((cik, acc, e))
+    done = _stored(ch, [item_id("sec", acc) for _, acc, _ in fresh], summarised_only=False)
+    from src.ingest import eightk
+
+    out, failed = [], 0
+    for cik, acc, e in fresh:
+        if item_id("sec", acc) in done:
+            continue
         try:
-            text = "\n\n".join(t for _, t in docs(r["cik"], r["accession"]))
-        except Exception as exc:  # noqa: BLE001 - one filing must not stop the run
-            _log.warning("news filings: no documents for %s: %s", r["accession"], type(exc).__name__)
-            text = ""
-        if text:
-            it.summary = summarise(it, text, complete, ch)
-        out.append(it)
-    written = news_items.write_items(ch, out)
-    symbols = sorted({s for it in out if it.kind == "earnings" for s in it.symbols})
-    if symbols:
-        try:
-            earnings_comment.run(ch, date.today(), symbols=symbols, complete=complete)
-        except Exception as exc:  # noqa: BLE001 - the comment must not fail the filings run
-            _log.warning("news filings: earnings comment failed: %s", type(exc).__name__)
+            info = eightk.parse_header(header(cik, acc))
+        except Exception as exc:  # noqa: BLE001 - one filing must not stop the poll; it is retried
+            _log.warning("news filings: no header for %s: %s", acc, type(exc).__name__)
+            failed += 1
+            continue
+        if not info["items"]:
+            continue          # an 8-K naming no item: the daily-index path skips it too
+        accepted = info["accepted_at"] or None
+        row = dict(accession=acc, cik=cik, company=info["company"] or e.get("company", ""),
+                   filed=date.fromisoformat(e.get("filed") or (accepted or "")[:10] or now.date().isoformat()),
+                   accepted_at=accepted, items=" · ".join(info["items"]),
+                   url=eightk.filing_url(str(cik), acc), symbols=by_cik[cik])
+        out.append(_build(row, complete, docs, ch))
+    written = _store(ch, out, complete)
+    if not failed:
+        news_items.mark(ch, LIVE_MARK, now)
     return written

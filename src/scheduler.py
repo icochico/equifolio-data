@@ -121,10 +121,12 @@ JOBS: dict[str, Schedule] = {
     # Daily, unlike the rest: an event feed a day stale is not an event feed.
     # The rolling window re-reads recent days, so a missed run self-heals.
     "ingest:8k": Schedule(hour=2, minute=0),
-    # News feed: an item per 8-K in eightk_events, summarised from the filing text.
-    # The sweep re-covers three days and retries summaries the model failed.
+    # News feed: an item per 8-K, summarised from the filing text. The live job reads EDGAR's
+    # current 8-K feed (the daily index behind eightk_events is two days late) and records a
+    # mark why-it-moved relies on. The sweep, once load:all has brought in the night's
+    # eightk_events, re-covers four days: 8-Ks the feed scrolled past and summaries the model failed.
     "news:filings": Schedule(hour=10, every_minutes=10, until_hour=24, weekdays=WEEKDAYS),
-    "news:filings-sweep": Schedule(hour=3, minute=0),
+    "news:filings-sweep": Schedule(hour=7, minute=30),
     # Macro releases: the releases land at 8:30-14:00 ET (12:30-19:00 UTC), auctions at
     # 13:00 ET, so every five minutes from 12:00 to 21:00 UTC picks each up within minutes.
     # A day with no release is normal, so this job has no SLA. The calendar refresh reads
@@ -136,11 +138,12 @@ JOBS: dict[str, Schedule] = {
     # Comment on the latest quarter of every company that reported, once per quarter. The
     # filings job also calls it for the symbols of a results 8-K as soon as it lands.
     "news:earnings-comment": Schedule(hour=11, minute=0),
-    # Why it moved: after the close, once ingest:eod (22:30) has the day's bars, for the large
-    # movers and the top movers among the 500 largest companies, plus a line per fund. The
-    # premarket run (08:15 ET in summer) recomputes the stocks an overnight 8-K or report
-    # reached; Mon-Fri, so Monday's picks up Friday's session.
-    "news:why": Schedule(hour=23, minute=15, weekdays=WEEKDAYS),
+    # Why it moved, for the large movers and the top movers among the 500 largest companies, plus
+    # a line per fund. eod_bars reach ClickHouse only at load:all (07:00), so the close run is at
+    # 08:30 the next morning, Tuesday to Saturday (Saturday's covers Friday's session). The
+    # premarket run (08:15 ET in summer) recomputes the stocks an overnight 8-K or report reached,
+    # retries rows the model could not write and adds any missing fund line; Mon-Fri.
+    "news:why": Schedule(hour=8, minute=30, weekdays=frozenset({1, 2, 3, 4, 5})),
     "news:why-premarket": Schedule(hour=12, minute=15, weekdays=WEEKDAYS),
     # Earnings releases off the live 8-K feed, every two minutes from 10:00 UTC
     # (06:00 ET, the earliest pre-market releases) to midnight (8pm ET, past the

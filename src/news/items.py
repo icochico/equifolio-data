@@ -109,3 +109,18 @@ def credits_for(items: list[Item]) -> list[str]:
 def log_rejection(ch, task: str, subject: str, reasons: list[str], raw: str) -> None:
     ch.insert("news_rejections", [[task, subject, list(reasons), raw]],
               column_names=["task", "subject", "reasons", "raw"])
+
+
+def mark(ch, name: str, at: datetime) -> None:
+    """Record that job `name` completed a read at `at` (news_marks)."""
+    ch.insert("news_marks", [[name, _naive_utc(at)]], column_names=["name", "at"])
+
+
+def last_mark(ch, name: str) -> datetime | None:
+    """The latest `at` recorded for `name`, naive UTC, or None."""
+    rows = ch.query("SELECT max(at), count() FROM news_marks WHERE name = {n:String}",
+                    parameters={"n": name}).result_rows
+    if not rows or not rows[0][1]:
+        return None
+    at = rows[0][0]
+    return datetime.fromisoformat(at) if isinstance(at, str) else at

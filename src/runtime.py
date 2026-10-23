@@ -855,8 +855,17 @@ def _compute_market_fear_greed(ch_client) -> int:
     return n
 
 
+def _news_filings_live(ch_client) -> int:
+    """Items for the new 8-Ks on EDGAR's current feed, minutes after they are filed (news/filings.py)."""
+    from datetime import datetime, timezone
+
+    from src.news import filings
+
+    return filings.poll(ch_client, datetime.now(timezone.utc).replace(tzinfo=None))
+
+
 def _news_filings(ch_client, days: int, *, retry_empty: bool) -> int:
-    """Items for the 8-Ks filed in the last `days` days (news/filings.py)."""
+    """Items for the 8-Ks in eightk_events filed in the last `days` days (news/filings.py)."""
     from datetime import date, timedelta
 
     from src.news import filings
@@ -1215,8 +1224,8 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["compute:ratings"] = lambda: _compute_ratings(ch_client)
         runners["compute:market-snapshot"] = lambda: _compute_market_snapshot(ch_client)
         runners["compute:market-fear-greed"] = lambda: _compute_market_fear_greed(ch_client)
-        runners["news:filings"] = lambda: _news_filings(ch_client, 1, retry_empty=False)
-        runners["news:filings-sweep"] = lambda: _news_filings(ch_client, 3, retry_empty=True)
+        runners["news:filings"] = lambda: _news_filings_live(ch_client)
+        runners["news:filings-sweep"] = lambda: _news_filings(ch_client, 4, retry_empty=True)
         runners["news:macro"] = lambda: _news_macro(ch_client)
         runners["news:macro-calendar"] = lambda: _news_macro_calendar(ch_client)
         runners["news:gdelt"] = lambda: _news_gdelt(ch_client)
