@@ -1056,3 +1056,19 @@ def test_claims_incurred_read_the_reserve_rollforward_line_too():
     row = _std_field(_cf(LiabilityForUnpaidClaimsAndClaimsAdjustmentExpenseIncurredClaims1=420_000_000),
                      "claims_incurred_net")
     assert row is not None and row["value"] == 420_000_000
+
+
+def test_a_proxy_statement_never_replaces_the_audited_figure():
+    """Doximity's July proxy repeats fiscal 2026 net income, rounded, in its
+    pay-versus-performance table. Filed after the 10-K it was the latest value
+    and won: $196.1M against $196,051K."""
+    cf = {"cik": 1516513, "facts": {"us-gaap": {"NetIncomeLoss": {"units": {"USD": [
+        {"start": "2025-04-01", "end": "2026-03-31", "fp": "FY", "fy": 2026,
+         "form": "10-K", "filed": "2026-05-19", "val": 196_051_000},
+        {"start": "2025-04-01", "end": "2026-03-31", "fp": "FY", "fy": 2026,
+         "form": "DEF 14A", "filed": "2026-07-15", "val": 196_100_000},
+    ]}}}}}
+    rows = [r for r in norm.standardize_company(cf) if r["field"] == "net_income"]
+    assert [(r["period_type"], r["value"]) for r in rows] == [("annual", 196_051_000)]
+    assert rows[0]["filed"] == "2026-05-19"
+

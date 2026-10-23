@@ -63,8 +63,22 @@ def _period_type(fp: str | None, p: dict | None = None) -> str | None:
     return None  # ignore cumulative/other frames
 
 
+def _is_proxy(p: dict) -> bool:
+    """A point from a proxy or information statement (DEF 14A, DEFA14A,
+    PRE 14A, DEF 14C ...), not from the financial statements.
+
+    Since 2022 a proxy carries XBRL for its pay-versus-performance table, which
+    restates net income — rounded. Filed after the 10-K, it was the latest
+    figure and replaced the audited one: Doximity's fiscal 2026 net income read
+    $196.1M from its July proxy against $196,051K in its 10-K, and the derived
+    fourth quarter moved with it. A proxy reports nothing the statements do not.
+    """
+    form = (p.get("form") or "").upper()
+    return form.endswith("14A") or form.endswith("14C")
+
+
 def _points(source: dict, tag: str, unit_key: str) -> list[dict]:
-    return source.get(tag, {}).get("units", {}).get(unit_key, [])
+    return [p for p in source.get(tag, {}).get("units", {}).get(unit_key, []) if not _is_proxy(p)]
 
 
 def _currency_of(unit: str, unit_key: str) -> str | None:
@@ -90,7 +104,8 @@ def _points_any_currency(source: dict, tag: str, unit_key: str, fx) -> list[tupl
     reports nothing, while recording its figures unconverted would report them as
     dollars.
     """
-    units = source.get(tag, {}).get("units", {})
+    units = {u: [p for p in pts if not _is_proxy(p)]
+             for u, pts in source.get(tag, {}).get("units", {}).items()}
     if unit_key in units:
         return [(p, "USD") for p in units[unit_key]]
     if fx is None:
