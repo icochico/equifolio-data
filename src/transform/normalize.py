@@ -586,6 +586,9 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
             continue
         best.setdefault((r["field"], r["period_end"], r["period_type"]), r)
 
+    balance = {f["field"] for f in gmap if f.get("statement") == "balance"}
+    _align_instants(best, balance)
+
     # When each period's figure first became public. Every 10-Q and 10-K
     # repeats earlier periods as comparatives, so the winner above carries the
     # LAST filing date — a median 404 days after the period ended. The earliest
@@ -897,7 +900,7 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
     by_period: dict[tuple, dict[str, float]] = {}
     covers: list[tuple[date, float]] = []
     for r in rows:
-        if r["field"] in ("net_income", "eps_diluted"):
+        if r["field"] in ("net_income", "net_income_to_common", "eps_diluted"):
             by_period.setdefault((r["period_end"], r["period_type"]), {})[r["field"]] = r["value"]
         elif r["field"] == "shares_outstanding" and r["value"] > 0:
             try:
@@ -931,7 +934,13 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
             out.append(r)
             continue
         facts = by_period.get((r["period_end"], r["period_type"]), {})
-        ni, eps = facts.get("net_income"), facts.get("eps_diluted")
+        # EPS divides income available to common holders, not net income: with
+        # large preferred dividends the two differ by 2x and more. Wheeler REIT's
+        # September 2023 quarter: -$30.0M to common over -$11,019.82 is exactly
+        # the 2,724 shares filed, where net income implied 1,276 — and the count
+        # was "corrected" to 2.7 million.
+        ni = facts.get("net_income_to_common") or facts.get("net_income")
+        eps = facts.get("eps_diluted")
         cover = None
         try:
             end = date.fromisoformat(r["period_end"])
@@ -1038,6 +1047,29 @@ _IDENTITY_TOLERANCE = 0.005
 #: How far apart two tags must be, on every period both report, before they
 #: count as different concepts rather than two names for one figure.
 _CONCEPT_TOLERANCE = 0.10
+
+
+def _align_instants(best: dict, balance: set[str]) -> None:
+    """One balance-sheet figure per date, whichever period type it is filed under.
+
+    A balance at 31 December is the same fact in a 10-Q's comparative and in
+    the 10-K, and the one filed later is the better figure: a restatement, or a
+    recast after a merger. Kept per period type, the two drifted apart — Banc of
+    California's December 2022 quarter read $9.2B of assets from the 10-Q while
+    its year read $41.2B from the 10-K recast to PacWest, and quarterly
+    readers paired the old balance sheet with recast flows.
+    """
+    by_date: dict[tuple, list[tuple]] = defaultdict(list)
+    for key in best:
+        if key[0] in balance:
+            by_date[(key[0], key[1])].append(key)
+    for keys in by_date.values():
+        if len(keys) < 2:
+            continue
+        latest = max((best[k] for k in keys), key=lambda r: r["filed"])
+        for k in keys:
+            if best[k] is not latest and best[k]["value"] != latest["value"]:
+                best[k] = {**latest, "period_type": k[2]}
 
 
 #: Balance-sheet figures an equity roll-forward repeats at earlier period ends.
