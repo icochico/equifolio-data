@@ -211,6 +211,9 @@ def load(client, dataset: str, date: str, data_dir: str | None = None,
     dest_schema = [(r[0], r[1]) for r in client.query(f"DESCRIBE TABLE {table}").result_rows]
     total = 0
     for path in files:
+        # The marker takes the part's time as read: a part rewritten while it
+        # loads is then newer than its marker and loads again next time.
+        written = os.path.getmtime(path)
         tbl = pq.read_table(path)
         if tbl.num_rows == 0:
             continue
@@ -224,6 +227,7 @@ def load(client, dataset: str, date: str, data_dir: str | None = None,
         del rows
         with open(loaded_marker(path), "w"):
             pass
+        os.utime(loaded_marker(path), (written, written))
     return total
 
 

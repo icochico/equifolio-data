@@ -291,10 +291,18 @@ def eod_universe(pg_conn, ch_client=None) -> list[str]:
     (`fund_tickers`) carries them, alongside ~23,000 mutual-fund share classes
     that trade once a day at NAV; those follow the five-letter-ending-in-X
     convention and are left out.
+
+    Both SEC lists trail new listings by weeks, so the exchanges' own symbol
+    directories are added too (`symbols.fetch_exchange_listed`).
     """
     from src.db import pg
+    from src.ingest import symbols
 
     tickers = {s["ticker"] for s in pg.all_symbols(pg_conn)}
+    try:
+        tickers |= set(symbols.fetch_exchange_listed())
+    except Exception as exc:  # noqa: BLE001 - SEC's lists alone still price nearly everything
+        print(f"[eod] exchange symbol directories unavailable: {exc}", flush=True)
     try:
         ch = ch_client or lazy_ch_client()
         rows = ch.query("SELECT ticker FROM fund_tickers WHERE NOT match(ticker, '^[A-Z]{4,5}X$')").result_rows

@@ -204,6 +204,41 @@ def test_revenue_keeps_the_asc606_tag_when_it_is_the_larger_one():
     assert row["value"] == 61_372_000
 
 
+def test_revenue_takes_the_statement_total_in_a_near_tie():
+    """AEP's ASC 606 note read $19.97B for 2024 against $19.72B of filed total
+    revenue. Within 10% of each other the larger figure is a disaggregation
+    note, and `Revenues` the income statement's line."""
+    row = _revenue(_cf(
+        RevenueFromContractWithCustomerExcludingAssessedTax=19_970_000_000,
+        Revenues=19_721_000_000,
+    ))
+    assert row["value"] == 19_721_000_000
+    assert row["tag"] == "Revenues"
+
+
+def test_a_year_and_its_quarters_stay_on_one_revenue_concept():
+    """Value ranking chose per period: AEP's 2025 year and Q2-Q3 came from
+    `Revenues` but Q1 from the ASC 606 note, so the quarters did not add up to
+    the year. In a near-tie every period now takes the same tag."""
+    def pts(vals):
+        return [{"start": s, "end": e, "fp": fp, "fy": 2025, "form": form, "filed": f, "val": v}
+                for (s, e, fp, form, f), v in zip(periods, vals)]
+    periods = [("2025-01-01", "2025-03-31", "Q1", "10-Q", "2025-05-01"),
+               ("2025-04-01", "2025-06-30", "Q2", "10-Q", "2025-08-01"),
+               ("2025-07-01", "2025-09-30", "Q3", "10-Q", "2025-11-01"),
+               ("2025-01-01", "2025-12-31", "FY", "10-K", "2026-02-12")]
+    cf = {"cik": 4904, "facts": {"us-gaap": {
+        "Revenues": {"units": {"USD": pts([5_463, 5_087, 6_010, 21_876])}},
+        "RevenueFromContractWithCustomerExcludingAssessedTax":
+            {"units": {"USD": pts([5_631, 5_055, 5_962, 21_702])}},
+    }}}
+    rows = [r for r in norm.standardize_company(cf) if r["field"] == "revenue"]
+    assert all(r["tag"].startswith("Revenues") for r in rows), [r["tag"] for r in rows]
+    quarters = sum(r["value"] for r in rows if r["period_type"] == "quarterly")
+    year = next(r["value"] for r in rows if r["period_type"] == "annual")
+    assert quarters == year
+
+
 def test_select_max_does_not_reach_outside_the_registry_candidates():
     """Largest-of-the-candidates, not largest-on-the-page.
 
@@ -1228,3 +1263,62 @@ def test_a_share_count_is_refereed_on_income_to_common_not_net_income():
     ]
     dil = next(r for r in norm._rescale_share_counts(rows) if r["field"] == "shares_diluted")
     assert dil["value"] == 2_724
+
+
+# --- primary concept: opt-in, and kept across period types ---------------------
+
+def _dur(start, end, val, filed, fp="FY", form="10-K"):
+    return {"start": start, "end": end, "val": val, "filed": filed, "fp": fp, "fy": int(end[:4]),
+            "form": form}
+
+
+def test_a_stale_first_ranked_tag_does_not_pin_a_field_without_primary_concept():
+    """Hayward files a negative `InterestExpense` component beside its real
+    `InterestExpenseDebt`; once the two disagreed in one 10-K, the first tag's
+    old row pinned every year, and 2023 read -$7.1M against $73.6M."""
+    cf = {"cik": 1834622, "facts": {"us-gaap": {
+        "InterestExpense": {"units": {"USD": [
+            _dur("2023-01-01", "2023-12-31", -7_084_000, "2024-02-29")]}},
+        "InterestExpenseDebt": {"units": {"USD": [
+            _dur("2023-01-01", "2023-12-31", 73_584_000, "2024-02-29"),
+            _dur("2023-01-01", "2023-12-31", 73_584_000, "2026-02-25")]}},
+    }}}
+    row = next(r for r in norm.standardize_company(cf)
+               if r["field"] == "interest_expense" and r["period_type"] == "annual")
+    assert row["value"] == 73_584_000
+
+
+def test_parent_equity_survives_a_later_total_equity_repeat_under_another_period_type():
+    """INNOVATE's later 10-Qs repeat its 2019 equity as total equity and label
+    the date fiscal-year, so it sat under the annual key, filed later than the
+    quarter's own balance sheet; aligning the keys by filing date alone served
+    $430.8M of total equity against $329.9M attributable to the parent."""
+    end = "2019-06-30"
+    inst = lambda val, filed, fp, form="10-Q": {"end": end, "val": val, "filed": filed, "fp": fp,
+                                                "fy": 2019, "form": form}
+    cf = {"cik": 1006837, "facts": {"us-gaap": {
+        "Assets": {"units": {"USD": [inst(6_883_200_000, "2019-08-08", "Q2")]}},
+        "MinorityInterest": {"units": {"USD": [inst(100_900_000, "2019-08-08", "Q2")]}},
+        "StockholdersEquity": {"units": {"USD": [inst(329_900_000, "2019-08-08", "Q2")]}},
+        "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest": {"units": {"USD": [
+            inst(430_800_000, "2019-08-08", "Q2"), inst(430_800_000, "2020-11-09", "FY")]}},
+    }}}
+    rows = [r for r in norm.standardize_company(cf)
+            if r["field"] == "stockholders_equity" and r["period_end"] == end]
+    assert rows and {r["value"] for r in rows} == {329_900_000}, rows
+
+
+def test_a_cash_fallback_that_names_the_same_line_is_not_overruled():
+    """Only restricted-cash-inclusive cash is another concept. Bank of Marin's
+    10-K tags a parent-only `Cash` of $3.8M beside $26.3M of `CashAndDueFromBanks`;
+    pinning the higher-ranked tag served the $3.8M for the bank."""
+    inst = lambda val, filed, form="10-K": {"end": "2015-12-31", "val": val, "filed": filed,
+                                            "fp": "FY", "fy": 2015, "form": form}
+    cf = {"cik": 1403475, "facts": {"us-gaap": {
+        "Assets": {"units": {"USD": [inst(2_031_134_000, "2016-03-11"), inst(2_031_134_000, "2017-03-14")]}},
+        "Cash": {"units": {"USD": [inst(3_800_000, "2016-03-11")]}},
+        "CashAndDueFromBanks": {"units": {"USD": [inst(26_343_000, "2016-03-11"),
+                                                  inst(26_343_000, "2017-03-14")]}},
+    }}}
+    rows = [r for r in norm.standardize_company(cf) if r["field"] == "cash_and_equivalents"]
+    assert rows and {r["value"] for r in rows} == {26_343_000}

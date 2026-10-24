@@ -40,6 +40,11 @@ def build() -> list[dict]:
                 **({"select": f["select"]} if f.get("select") else {}),
                 # Tags that win outright when filed, ahead of `select`.
                 **({"prefer": f["prefer"]} if f.get("prefer") else {}),
+                # The fallback tags are a different concept: see
+                # `_prefer_primary_concept` in normalize.py.
+                **({"primary_concept": list(f["primary_concept"])} if f.get("primary_concept") else {}),
+                # The tag that wins a near-tie under `select: max`.
+                **({"near_max": f["near_max"]} if f.get("near_max") else {}),
                 # IFRS equivalents, read from the `ifrs-full` taxonomy for
                 # foreign private issuers filing 20-F/40-F.
                 **({"ifrs_tags": f["ifrs"]} if f.get("ifrs") else {}),

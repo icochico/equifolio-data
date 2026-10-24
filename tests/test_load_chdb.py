@@ -130,3 +130,31 @@ def test_load_all_never_reinserts_a_part_it_already_loaded(tmp_path):
                            skip_loaded=True) == 0
     # A full replay still loads it.
     assert clickhouse.load(client, "financials_std", "2026-10-20", data_dir=str(tmp_path)) == 1
+
+
+def test_a_part_rewritten_after_it_was_read_loads_again(tmp_path):
+    """The marker carries the part's time as read, not the time the insert
+    finished, so a rewrite during the load is not taken for loaded."""
+    import os
+
+    from chdb import session as chs
+
+    sess = chs.Session()
+    sess.query(
+        "CREATE TABLE financials_std (symbol String, cik UInt64, period_end Date, "
+        "period_type String, field String, value Float64, filed Date, "
+        "ingested_at DateTime DEFAULT now()) ENGINE=MergeTree "
+        "ORDER BY (symbol, period_end, field)")
+    part = tmp_path / "silver" / "financials_std" / "dt=2026-10-20"
+    part.mkdir(parents=True)
+    path = part / "part-0000.parquet"
+    pl.DataFrame({"symbol": ["AAA"], "period_end": ["2026-06-30"], "period_type": ["quarterly"],
+                  "field": ["revenue"], "value": [1.0], "filed": ["2026-08-01"]}).write_parquet(path)
+    os.utime(path, (1_000, 1_000))
+    client = _ChdbClient(sess)
+    assert clickhouse.load(client, "financials_std", "2026-10-20", data_dir=str(tmp_path),
+                           skip_loaded=True) == 1
+    assert os.path.getmtime(clickhouse.loaded_marker(str(path))) == 1_000
+    os.utime(path, (1_001, 1_001))     # rewritten after the read
+    assert clickhouse.load(client, "financials_std", "2026-10-20", data_dir=str(tmp_path),
+                           skip_loaded=True) == 1

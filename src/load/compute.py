@@ -387,10 +387,12 @@ def _quarterly_snapshot_sql() -> str:
                 # Same rule as total_debt: one missing side must not erase the
         # figure. `debt_current + debt_noncurrent` is NULL if either is
         # absent, which silently dropped net_debt for thousands of
-        # filers that report only long-term debt.
+        # filers that report only long-term debt. Cash missing beside filed
+        # debt counts as none: NULL here made EV fall back to the debt-free
+        # rule, market cap less cash, and drop the debt altogether.
         "    (coalesce(greatest(coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total),\n"
         "              coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total)\n"
-        "       - cash_and_equivalents) AS net_debt,\n"
+        "       - coalesce(cash_and_equivalents, 0)) AS net_debt,\n"
         # Beside net_debt for the market snapshot, which reads a company that
         # files no debt line as debt-free rather than as having no EV.
         "    cash_and_equivalents,\n"
@@ -476,7 +478,7 @@ def _annual_snapshot_sql(capable_sql: str) -> str:
         f"    {_SHARES} AS shares_outstanding,\n"
         "    (coalesce(greatest(coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total),\n"
         "              coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total)\n"
-        "       - cash_and_equivalents) AS net_debt,\n"
+        "       - coalesce(cash_and_equivalents, 0)) AS net_debt,\n"
         # Beside net_debt for the market snapshot, which reads a company that
         # files no debt line as debt-free rather than as having no EV.
         "    cash_and_equivalents,\n"

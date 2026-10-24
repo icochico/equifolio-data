@@ -275,6 +275,7 @@ def test_eod_universe_always_prices_the_market_series(monkeypatch):
     a registrant in the symbols master, so they must be added explicitly — and
     still be added when the fund list cannot be read."""
     monkeypatch.setattr("src.db.pg.all_symbols", lambda conn: [{"ticker": "AAPL"}])
+    monkeypatch.setattr("src.ingest.symbols.fetch_exchange_listed", lambda: ["TSLL"])
 
     class _NoCH:
         def query(self, *_a, **_k):
@@ -282,6 +283,21 @@ def test_eod_universe_always_prices_the_market_series(monkeypatch):
 
     out = runtime.eod_universe(object(), ch_client=_NoCH())
     assert set(runtime.MARKET_SERIES) <= set(out) and "AAPL" in out
+    assert "TSLL" in out, "a listing SEC's files do not carry yet"
+
+
+def test_eod_universe_survives_unreachable_exchange_directories(monkeypatch):
+    monkeypatch.setattr("src.db.pg.all_symbols", lambda conn: [{"ticker": "AAPL"}])
+
+    def down():
+        raise OSError("unreachable")
+    monkeypatch.setattr("src.ingest.symbols.fetch_exchange_listed", down)
+
+    class _NoCH:
+        def query(self, *_a, **_k):
+            raise RuntimeError("down")
+
+    assert "AAPL" in runtime.eod_universe(object(), ch_client=_NoCH())
 
 
 def test_market_fear_greed_is_wired_with_clickhouse():

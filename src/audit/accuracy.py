@@ -348,7 +348,9 @@ def run(ch, zip_path: str, *, since: str = "2021-01-01", as_of: date | None = No
     with zipfile.ZipFile(zip_path) as zf:
         findings += behind_sec(ch, zf, archive_date)
     if store:
-        ch.command(f"ALTER TABLE audit_findings DELETE WHERE run_date = '{as_of}'")
+        # Synchronous, so a same-day rerun never shows its rows beside the old ones.
+        ch.command(f"ALTER TABLE audit_findings DELETE WHERE run_date = '{as_of}'",
+                   settings={"mutations_sync": 1})
         out = [(as_of, x["check"], x["field"], x["symbol"], x["period_end"], x["detail"])
                for x in findings]
         cols = ["run_date", "check_id", "field", "symbol", "period_end", "detail"]

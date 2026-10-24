@@ -17,6 +17,9 @@
   - OperatingIncomeLoss
   components_verify: true
   select: max
+  near_max:
+    tag: Revenues
+    within: 0.1
   ifrs_tags:
   - Revenue
   - RevenueFromContractsWithCustomers
@@ -56,6 +59,8 @@
   taxonomy: us-gaap
   tags:
   - NetIncomeLoss
+  - ProfitLoss
+  primary_concept:
   - ProfitLoss
   ifrs_tags:
   - ProfitLossAttributableToOwnersOfParent
@@ -268,6 +273,8 @@
   tags:
   - ShareBasedCompensation
   - AllocatedShareBasedCompensationExpense
+  primary_concept:
+  - AllocatedShareBasedCompensationExpense
   ifrs_tags:
   - AdjustmentsForSharebasedPayments
 - field: debt_repaid
@@ -365,6 +372,9 @@
   tags:
   - StockholdersEquity
   - StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest
+  primary_concept:
+  - StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest
+  - Equity
   ifrs_tags:
   - EquityAttributableToOwnersOfParent
   - Equity
@@ -396,6 +406,8 @@
   - CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents
   - Cash
   - CashAndDueFromBanks
+  primary_concept:
+  - CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents
   ifrs_tags:
   - CashAndCashEquivalents
   - Cash

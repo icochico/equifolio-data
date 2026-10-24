@@ -548,9 +548,14 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     # to choose among approximations of it.
     preferred = {(f["field"], t) for f in gmap for t in f.get("prefer") or []}
 
+    # A `near_max` tag within its margin of a filing's largest candidate wins
+    # that filing's period (see revenue in metrics/registry/facts.yaml).
+    leads = _near_max_leads(raw, {f["field"]: f["near_max"] for f in gmap
+                                  if f.get("near_max") and f["field"] in max_select})
+
     def _rank(r: dict) -> tuple:
         within = r["value"] if r["field"] in max_select else -r["tag_rank"]
-        return ((r["field"], r["tag"]) in preferred, within)
+        return ((r["field"], r["tag"]) in preferred, id(r) in leads, within)
 
     best: dict[tuple, dict] = {}
     for r in sorted(raw, key=lambda x: (x["filed"], _rank(x))):
@@ -558,7 +563,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     _reconcile_ifrs_debt(best, raw)
 
     _prefer_primary_tag_quarters(best, raw, derived_rows, max_select)
-    _prefer_primary_concept(best, raw, max_select)
+    _prefer_primary_concept(best, raw, {f["field"]: set(f["primary_concept"])
+                                        for f in gmap if f.get("primary_concept")})
 
     # Derived values go in last and only where nothing was reported, so a real
     # tag always wins regardless of which was filed later — and only for fields
@@ -587,7 +593,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         best.setdefault((r["field"], r["period_end"], r["period_type"]), r)
 
     balance = {f["field"] for f in gmap if f.get("statement") == "balance"}
-    _align_instants(best, balance)
+    _align_instants(best, balance,
+                    {(r["period_end"], r["filed"]) for r in raw if r["field"] == "total_assets"})
 
     # When each period's figure first became public. Every 10-Q and 10-K
     # repeats earlier periods as comparatives, so the winner above carries the
@@ -1049,7 +1056,7 @@ _IDENTITY_TOLERANCE = 0.005
 _CONCEPT_TOLERANCE = 0.10
 
 
-def _align_instants(best: dict, balance: set[str]) -> None:
+def _align_instants(best: dict, balance: set[str], sheets: set[tuple[str, str]]) -> None:
     """One balance-sheet figure per date, whichever period type it is filed under.
 
     A balance at 31 December is the same fact in a 10-Q's comparative and in
@@ -1058,6 +1065,15 @@ def _align_instants(best: dict, balance: set[str]) -> None:
     California's December 2022 quarter read $9.2B of assets from the 10-Q while
     its year read $41.2B from the 10-K recast to PacWest, and quarterly
     readers paired the old balance sheet with recast flows.
+
+    A row `_prefer_primary_concept` chose beats a later one: otherwise a 10-Q
+    repeating a year-end balance as total equity put it back over the 10-K's
+    parent equity (INNOVATE's 2019 quarters, $100M of minority interest apart).
+    So does, for the fields an equity roll-forward repeats, a row from a filing
+    with that date's balance sheet (`sheets`: (date, filed) pairs reporting
+    total assets), as `_from_balance_sheets` requires within one period type:
+    INNOVATE's later 10-Qs label the repeats fiscal-year, which put them under
+    the annual key where no balance sheet competed.
     """
     by_date: dict[tuple, list[tuple]] = defaultdict(list)
     for key in best:
@@ -1066,7 +1082,10 @@ def _align_instants(best: dict, balance: set[str]) -> None:
     for keys in by_date.values():
         if len(keys) < 2:
             continue
-        latest = max((best[k] for k in keys), key=lambda r: r["filed"])
+        latest = max((best[k] for k in keys), key=lambda r: (
+            bool(r.get("primary")),
+            r["field"] not in _ROLL_FORWARD or (r["period_end"], r["filed"]) in sheets,
+            r["filed"]))
         for k in keys:
             if best[k] is not latest and best[k]["value"] != latest["value"]:
                 best[k] = {**latest, "period_type": k[2]}
@@ -1104,6 +1123,26 @@ def _from_balance_sheets(raw: list[dict]) -> list[dict]:
             if r["field"] not in _ROLL_FORWARD
             or (r["field"], r["period_end"], r["period_type"]) not in anchored
             or r["filed"] in sheets.get(r["period_end"], ())]
+
+
+def _near_max_leads(raw: list[dict], near: dict[str, dict]) -> set[int]:
+    """ids of the rows a `near_max` rule lifts above the value ranking: per
+    filing and period, the named tag where it is positive and within the
+    margin of the largest candidate."""
+    if not near:
+        return set()
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for r in raw:
+        if r["field"] in near:
+            groups[(r["field"], r["period_end"], r["period_type"], r["filed"])].append(r)
+    leads: set[int] = set()
+    for (field, *_), rows in groups.items():
+        rule = near[field]
+        top = max(r["value"] for r in rows)
+        for r in rows:
+            if r["tag"] == rule["tag"] and 0 < r["value"] and r["value"] >= (1 - rule["within"]) * top:
+                leads.add(id(r))
+    return leads
 
 
 def _prefer_primary_tag_quarters(best: dict, raw: list[dict], derived_rows: list[dict],
@@ -1164,9 +1203,17 @@ def _prefer_primary_tag_quarters(best: dict, raw: list[dict], derived_rows: list
 _CONCEPT_WITNESS = {"stockholders_equity": "minority_interest"}
 
 
-def _prefer_primary_concept(best: dict, raw: list[dict], max_select: set[str]) -> None:
+def _prefer_primary_concept(best: dict, raw: list[dict], fields: dict[str, set[str]]) -> None:
     """Keep a field on the map's first-ranked concept where the filer proves the
     lesser tag is a different one.
+
+    Only for `fields` (registry `primary_concept: [tags]`), and only over the
+    fallback tags listed there, which are known to be other concepts. Applied
+    to every field and tag, it took two tags merely
+    disagreeing once as proof, and pinned the first tag's stale row over later
+    restatements: Hayward's interest expense read -$0.4M from a negative
+    component line against $51.4M of `InterestExpenseDebt`, and T3 Defense's
+    diluted shares the 14.0M from before its reverse split against 1.75M.
 
     A later filing wins the point-in-time dedupe even from a lesser tag, so that
     a restatement replaces the number it corrects. But some fallbacks are not
@@ -1180,14 +1227,14 @@ def _prefer_primary_concept(best: dict, raw: list[dict], max_select: set[str]) -
     The proof is the filer's own: one filing reporting both tags for the same
     period with different values. Then the first-ranked tag's latest value wins
     every period it reports. Without such a filing nothing changes, so a
-    restatement under a lesser tag still supersedes. `select: max` fields
-    choose by value and are left to that rule.
+    restatement under a lesser tag still supersedes. A row chosen here is
+    marked `primary`, so `_align_instants` keeps it across period types.
     """
     by_filing: dict[tuple, dict[str, float]] = defaultdict(dict)
     # (field, period_end, period_type) -> tag -> that tag's latest-filed row
     latest: dict[tuple, dict[str, dict]] = defaultdict(dict)
     for r in sorted(raw, key=lambda x: x["filed"]):
-        if r["field"] in max_select:
+        if r["field"] not in fields:
             continue
         filing = (r["field"], r["period_end"], r["period_type"], r["filed"])
         by_filing[filing][r["tag"]] = r["value"]
@@ -1202,7 +1249,7 @@ def _prefer_primary_concept(best: dict, raw: list[dict], max_select: set[str]) -
                     distinct.update({(field, a, b), (field, b, a)})
     for key, cur in list(best.items()):
         field, period_end, period_type = key
-        if field in max_select or cur.get("arithmetic"):
+        if cur["tag"] not in fields.get(field, ()) or cur.get("arithmetic"):
             continue
         # The second proof: the filer's own figure for what separates the two.
         # Minority interest reported for the period means total equity is not
@@ -1215,7 +1262,7 @@ def _prefer_primary_concept(best: dict, raw: list[dict], max_select: set[str]) -
                   if r["tag_rank"] < cur["tag_rank"]
                   and (witnessed or (field, t, cur["tag"]) in distinct)]
         if better:
-            best[key] = min(better, key=lambda r: r["tag_rank"])
+            best[key] = {**min(better, key=lambda r: r["tag_rank"]), "primary": True}
 
 
 def _validated_derived(best: dict, derived_rows: list[dict],

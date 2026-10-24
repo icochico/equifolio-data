@@ -29,6 +29,17 @@
   # every other candidate — Wells Fargo, American Express, Goldman Sachs, Fannie
   # and Freddie had NO revenue at all without it, not merely an understated one.
   select: max
+  # ...except in a near-tie. Where `Revenues` is within 10% of the largest
+  # candidate in the same filing, it is the income statement's total and the
+  # larger figure a disaggregation note: AEP's ASC 606 note read $19.97B for
+  # 2024 against a filed $19.72B, Benchmark Electronics' $2.97B against $2.84B.
+  # Of 10-Ks since 2021 where the two disagree by under 10% and gross profit
+  # plus cost of revenue settles which is the statement's line, `Revenues` is
+  # it 173 times to 41; beyond 10% the larger tag is, 216 to 19 — the smaller
+  # there is one stream (MARA), which is what `select: max` exists for.
+  # Taking one tag in near-ties also keeps a year and its quarters on the
+  # same concept, so the quarters add up to the year.
+  near_max: {tag: Revenues, within: 0.10}
   # IFRS filers (20-F/40-F) use the `ifrs-full` taxonomy, where the top line is
   # simply `Revenue`. Cameco, Novartis, GSK and RELX had no revenue at all.
   ifrs: [Revenue, RevenueFromContractsWithCustomers]
@@ -81,6 +92,10 @@
   xbrl: [NetIncomeLoss, ProfitLoss]
   ifrs: [ProfitLossAttributableToOwnersOfParent, ProfitLoss]
   sign: as_reported
+  # `ProfitLoss` includes minority interests: not another name for the parent
+  # figure, so where the filer shows the two differ the parent tag is kept
+  # (`_prefer_primary_concept`). Lists the fallbacks that are other concepts.
+  primary_concept: [ProfitLoss]
   notes: "NetIncomeLoss is attributable-to-parent; ProfitLoss includes NCI."
 
 - id: net_income_to_common
@@ -281,6 +296,8 @@
   xbrl: [ShareBasedCompensation, AllocatedShareBasedCompensationExpense]
   ifrs: [AdjustmentsForSharebasedPayments]
   sign: abs
+  # The fallback is often a footnote slice (Sonic Foundry: $4K against $150K).
+  primary_concept: [AllocatedShareBasedCompensationExpense]
   notes: "The non-cash add-back in operating cash flow. Operating cash flow adds
     stock-based pay back as though it cost nothing, so free cash flow built from
     it overstates what owners receive — most in technology, where it can be a
@@ -374,6 +391,8 @@
   xbrl: [StockholdersEquity, StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest]
   ifrs: [EquityAttributableToOwnersOfParent, Equity]
   sign: as_reported
+  # The fallback is total equity, a different concept (`_prefer_primary_concept`).
+  primary_concept: [StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest, Equity]
 
 - id: aoci
   name: Accumulated Other Comprehensive Income
@@ -405,6 +424,12 @@
          Cash, CashAndDueFromBanks]
   ifrs: [CashAndCashEquivalents, Cash]
   sign: as_reported
+  # The second tag includes restricted cash: another figure, not another name.
+  # Only that one: `Cash` and `CashAndDueFromBanks` are names for the same line
+  # where they are the only one, and pinning across them served Bank of Marin's
+  # parent-only $3.8M `Cash` against $26.3M due from banks, and a shell's
+  # filed-as-0 cash against $2,991 of `Cash` equal to its total assets.
+  primary_concept: [CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents]
 
 - id: short_term_investments
   name: Short-term Investments
