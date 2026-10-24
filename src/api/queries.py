@@ -1657,7 +1657,8 @@ def fair_values(symbols: list[str], source: str) -> tuple[str, dict]:
 
 
 def value_quality(limit: int, max_age_days: int, model_version: int) -> tuple[str, dict]:
-    """Scored, reliable, current-model fair values (the model's own, never a review's) computed within max_age_days,
+    """Scored, reliable, current-model fair values (the model's own, never a review's)
+    computed within max_age_days,
     best vq_score first, upside breaking ties."""
     return (f"SELECT {_FAIR_VALUE_COLS} FROM fair_values FINAL "
             "WHERE deleted = 0 AND source = 'model' AND vq_score IS NOT NULL AND reliable = 1 "
