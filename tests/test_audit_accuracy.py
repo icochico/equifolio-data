@@ -81,3 +81,14 @@ def test_identity_candidates_come_back_verified_and_named(tmp_path):
     out = A.audit_company((2, "2021-01-01", "2026-10-19", [], [cand]))
     hit = [x for x in out if x["check"] == "identity.quarters_sum"]
     assert [(x["symbol"], x["field"]) for x in hit] == [("BBB", "revenue:annual")]
+
+
+def test_the_filers_balance_figure_comes_from_its_balance_sheet():
+    cf = {"facts": {"us-gaap": {
+        "Assets": {"units": {"USD": [
+            _pt(None, "2023-09-30", 30_790_733, "10-Q", "2023-11-20", "Q3")]}},
+        "StockholdersEquity": {"units": {"USD": [
+            _pt(None, "2023-09-30", -23_119_668, "10-Q", "2023-11-20", "Q3"),
+            _pt(None, "2023-09-30", -286_665_526, "10-Q", "2024-11-13", "Q3")]}},
+    }}}
+    assert A.sec_value(cf, "stockholders_equity", "2023-09-30", "quarterly") == -23_119_668

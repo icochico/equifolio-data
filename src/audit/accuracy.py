@@ -106,6 +106,14 @@ def sec_value(cf: dict, field: str, period_end: str, period_type: str) -> float 
         if field not in INSTANT:
             lo, hi = (80, 100) if period_type == "quarterly" else (350, 380)
             pts = [p for p in pts if (d := _days(p)) is not None and lo <= d <= hi]
+        else:
+            # The figure from a balance sheet, as the normalizer takes it: an
+            # equity roll-forward filed later repeats the date's equity, recast
+            # after a merger (ZCAR: -$286.7M a year on, -$23.1M on the
+            # quarter's own balance sheet).
+            sheets = {a.get("filed") for a in gaap.get("Assets", {}).get("units", {}).get("USD", [])
+                      if a.get("end") == period_end}
+            pts = [p for p in pts if p.get("filed") in sheets] or pts
         if pts:
             return max(pts, key=lambda p: p["filed"])["val"]
     return None
