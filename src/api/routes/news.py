@@ -320,7 +320,10 @@ def _iso(v):
 
 
 def _stored(s: ondemand.Stored) -> dict:
-    return {"status": "stored", "task": s.task, "subject": s.subject, "text": s.text,
+    text = s.text
+    if s.task == "earnings_comment" and s.extra.get("period_end"):
+        text = earnings_comment.with_stale_notice(text, s.extra["period_end"], _et_today(_now()))
+    return {"status": "stored", "task": s.task, "subject": s.subject, "text": text,
             "sentences": s.sentences, "model": s.model, "written_at": _utc_z(s.written_at),
             "author": "equifolio",
             **{k: [str(x) for x in v] if isinstance(v, list) else _iso(v) for k, v in s.extra.items()}}

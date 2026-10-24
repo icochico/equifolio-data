@@ -495,3 +495,13 @@ def test_earnings_comment_latest_quarter_flag(ch):
     assert ec["written_at"] == "2026-07-31T12:00:00Z"
     assert b["writable"] == ["earnings_comment"]
     assert _get(ch, "/v1/news/AMZN", "pro").json()["writable"] == []
+
+
+def test_write_result_carries_the_stale_notice_for_an_old_quarter(monkeypatch):
+    from src.news import ondemand
+    monkeypatch.setattr(routes, "_now", lambda: datetime(2026, 10, 22, 18, 0))
+    def stored(period_end):
+        return ondemand.Stored("earnings_comment", "OLDCO", "Revenue fell.", [], "m", None,
+                               {"period_end": period_end, "filed": date(2026, 7, 20)})
+    assert routes._stored(stored(date(2026, 6, 23)))["text"] == "Revenue fell." + STALE
+    assert routes._stored(stored(date(2026, 6, 24)))["text"] == "Revenue fell."

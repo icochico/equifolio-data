@@ -107,6 +107,12 @@ def test_peer_line_with_peers():
     assert moves.peer_line(up) == "Moved +4.0% as the median of its 3 business peers rose 3.0%; the S&P 500 rose 0.2%."
 
 
+def test_peer_line_says_flat_for_a_zero_return():
+    m = _stats(ret=-0.06, spx=0.0004, peer=-0.0002, n=8)
+    assert moves.peer_line(m) == "Moved -6.0% as the median of its 8 business peers was flat; the S&P 500 was flat."
+    assert moves.peer_line(_stats(ret=-0.06, spx=0.0)) == "Moved -6.0% as the S&P 500 was flat."
+
+
 def test_peer_line_without_peers():
     m = _stats(ret=-0.06, spx=-0.04)
     assert moves.peer_line(m) == "Moved -6.0% as the S&P 500 fell 4.0%."

@@ -189,7 +189,7 @@ def test_geo_title_event_cluster():
     c = _cluster(countries=("ISR", "IRN"), articles=41, root_code="19",
                  seen={f"https://d{i}.com/s": datetime(2026, 10, 23, 0, 0) for i in range(17)})
     c.urls = list(c.seen)
-    assert gdelt.geo_title(c) == ("Elevated reporting on fight involving Israel and Iran: "
+    assert gdelt.geo_title(c) == ("Elevated reporting on fighting involving Israel and Iran: "
                                   "41 articles from 17 news sites")
 
 
@@ -216,6 +216,19 @@ def test_geo_title_capped_at_140():
     t = gdelt.geo_title(c)
     assert len(t) <= gdelt.MAX_CHARS and t.startswith("Elevated reporting on armed conflict")
     assert t.endswith("123456 articles from 4 news sites") and "Congo" not in t
+
+
+@pytest.mark.parametrize("code,noun", [("16", "reduced relations"), ("17", "coercion"), ("18", "assaults"),
+                                       ("19", "fighting"), ("20", "mass violence"), ("99", "conflict")])
+def test_geo_title_uses_a_noun_for_the_event_root(code, noun):
+    t = gdelt.geo_title(_cluster(countries=("ISR", "IRN"), root_code=code))
+    assert t.startswith(f"Elevated reporting on {noun} involving Israel and Iran:")
+
+
+def test_geo_title_over_length_drops_the_countries_before_cutting_words():
+    c = _cluster(countries=("Democratic Republic of the Congo", "Central African Republic"), root_code="20",
+                 articles=123456)
+    assert gdelt.geo_title(c) == "Elevated reporting on mass violence: 123456 articles from 4 news sites"
 
 
 def test_country_names_cover_the_usual_actors():

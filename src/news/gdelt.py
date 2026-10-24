@@ -50,6 +50,10 @@ CAMEO_ROOTS = {
     "18": "assault", "19": "fight", "20": "use unconventional mass violence",
 }
 
+#: The same roots as nouns, for titles ("reporting on fighting"); CAMEO_ROOTS stays verb phrases.
+CAMEO_NOUNS = {"16": "reduced relations", "17": "coercion", "18": "assaults", "19": "fighting",
+               "20": "mass violence"}
+
 #: GKG theme names, checked against GDELT's LOOKUP-GKGTHEMES.TXT (the armed conflict theme
 #: is ARMEDCONFLICT, one word).
 GEO_THEMES = ("SANCTIONS", "ECON_TRADE_DISPUTE", "BLOCKADE", "ARMEDCONFLICT")
@@ -442,9 +446,12 @@ def geo_title(c: GeoCluster) -> str:
             if len(title) <= MAX_CHARS:
                 return title
         return title[:MAX_CHARS]
-    word = CAMEO_ROOTS.get(c.root_code, "conflict").lower()
+    word = CAMEO_NOUNS.get(c.root_code, "conflict")
     names = " and ".join(dict.fromkeys(COUNTRY_NAMES.get(x, x) for x in c.countries if x))
-    return f"Elevated reporting on {word} involving {names}{tail}"[:MAX_CHARS]
+    for title in (f"Elevated reporting on {word} involving {names}{tail}", f"Elevated reporting on {word}{tail}"):
+        if len(title) <= MAX_CHARS:
+            return title
+    return title[:MAX_CHARS].rsplit(" ", 1)[0]
 
 
 def coverage_title(h: CoverageHit) -> str:

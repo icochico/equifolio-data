@@ -132,16 +132,15 @@ def no_cause_sentence(m: MoveStats) -> str:
 
 def peer_line(m: MoveStats) -> str:
     """The templated line for a move the market explains: our own numbers, no causal words."""
-    def verb(r: float) -> str:
-        return "rose" if r > 0 else "fell"
-
-    def mag(r: float) -> str:
-        return f"{abs(round(r * 100, 1)):.1f}%"
-    spx = f"the S&P 500 {verb(m.spx_ret)} {mag(m.spx_ret)}"
+    def move(r: float) -> str:
+        if round(r * 100, 1) == 0:
+            return "was flat"
+        return f"{'rose' if r > 0 else 'fell'} {abs(round(r * 100, 1)):.1f}%"
+    spx = f"the S&P 500 {move(m.spx_ret)}"
     if m.peer_ret is None:
         return f"Moved {_pct(m.ret)} as {spx}."
     return (f"Moved {_pct(m.ret)} as the median of its {m.peers_n} business peers "
-            f"{verb(m.peer_ret)} {mag(m.peer_ret)}; {spx}.")
+            f"{move(m.peer_ret)}; {spx}.")
 
 
 def fund_line(symbol: str, session: date, closes: list[float], spx: list[float]) -> str:

@@ -135,13 +135,11 @@ JOBS: dict[str, Schedule] = {
     "news:macro-calendar": Schedule(hour=6, minute=0),
     # GDELT publishes a file pair every 15 minutes, every day. The job catches up on slots it missed.
     "news:gdelt": Schedule(hour=0, every_minutes=15),
-    # Comment on the latest quarter of every company that reported, once per quarter. The
-    # filings job also calls it for the symbols of a results 8-K as soon as it lands.
     # Why it moved, for the large movers and the top movers among the 500 largest companies, plus
     # a line per fund. eod_bars reach ClickHouse only at load:all (07:00), so the close run is at
     # 08:30 the next morning, Tuesday to Saturday (Saturday's covers Friday's session). The
     # premarket run (08:15 ET in summer) recomputes the stocks an overnight 8-K or report reached,
-    # retries rows the model could not write and adds any missing fund line; Mon-Fri.
+    # refreshes the rows whose window gained items and adds any missing fund line; Mon-Fri.
     "news:why": Schedule(hour=8, minute=30, weekdays=frozenset({1, 2, 3, 4, 5})),
     "news:why-premarket": Schedule(hour=12, minute=15, weekdays=WEEKDAYS),
     # Earnings releases off the live 8-K feed, every two minutes from 10:00 UTC
