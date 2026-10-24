@@ -1,6 +1,7 @@
-"""Model writer for the news feed.
+"""Prompt, fingerprint and checks for the news feed's model-written text.
 
-Every model-written sentence passes through ``validate``: it must cite supplied
+No code here calls a model: the app's model writes on request (src.news.ondemand), and every
+model-written sentence passes through ``validate``: it must cite supplied
 fact ids, its numbers must match those facts, it may not assert causes for
 earnings context, coverage-only claims must be hedged, and it may not copy
 source text.
@@ -9,20 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import re
 from dataclasses import dataclass, field
-
-from src.news import items
-from src.transform import analyst_llm
-from src.transform.analyst_llm import Completion
-
-_log = logging.getLogger(__name__)
-
-NEWS_MODEL = "gemini-3.5-flash"
-
-#: Sentinel: resolve ``complete`` to the Gemini completion for NEWS_MODEL.
-DEFAULT = object()
 
 CAUSAL = ("because", "due to", "driven by", "as a result", "after", "following",
           "on news", "sent", "pushed")
@@ -196,22 +185,3 @@ def check(raw: str, facts: list[Fact], *, max_sentences: int,
         return None, reasons
     return sentences, []
 
-
-def write(task: str, subject: str, instructions: str, facts: list[Fact], *,
-          max_sentences: int, max_chars: int, complete=DEFAULT, ch=None) -> list[Sentence] | None:
-    """Validated sentences; [] when unsupported; None on no model, parse failure or rejection."""
-    if complete is DEFAULT:
-        complete = analyst_llm.gemini_completion(NEWS_MODEL)
-    if complete is None:
-        return None
-    raw = ""
-    try:
-        raw = complete(prompt(instructions, facts))
-    except Exception as exc:  # never log exc text: httpx messages carry the API key URL
-        _log.warning("news writer: model call failed: %s", type(exc).__name__)
-        return None
-
-    sentences, reasons = check(raw, facts, max_sentences=max_sentences, max_chars=max_chars)
-    if sentences is None and ch is not None:
-        items.log_rejection(ch, task, subject, reasons, raw)
-    return sentences

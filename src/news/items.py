@@ -20,7 +20,7 @@ CREDITS: dict[str, str] = {
 }
 
 _COLUMNS = ("id", "kind", "symbols", "occurred_at", "title", "summary", "source",
-            "links", "importance", "author", "meta")
+            "links", "importance", "author", "meta", "summary_model", "summary_at")
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,8 @@ class Item:
     importance: int
     author: str          # "sec" | "template" | "model"
     meta: dict = field(default_factory=dict)
+    summary_model: str = ""              # the model that wrote `summary` on request; "" for none
+    summary_at: datetime | None = None   # when it was written (naive UTC)
 
 
 def item_id(source: str, key: str) -> str:
@@ -68,7 +70,8 @@ def write_items(ch, items: list[Item]) -> int:
     if not items:
         return 0
     rows = [[i.id, i.kind, list(i.symbols), _naive_utc(i.occurred_at), i.title, i.summary, i.source,
-             _links_json(i.links), int(i.importance), i.author, json.dumps(i.meta, sort_keys=True)]
+             _links_json(i.links), int(i.importance), i.author, json.dumps(i.meta, sort_keys=True),
+             i.summary_model, _naive_utc(i.summary_at) if i.summary_at else None]
             for i in items]
     ch.insert("news_items", rows, column_names=list(_COLUMNS))
     return len(rows)
@@ -94,10 +97,24 @@ def read_items(ch, *, symbol: str | None = None, kinds: tuple[str, ...] | None =
     sql = (f"SELECT {', '.join(_COLUMNS)} FROM news_items FINAL"
            + (" WHERE " + " AND ".join(where) if where else "")
            + " ORDER BY occurred_at DESC, id DESC LIMIT {lim:UInt32}")
-    return [Item(id=r[0], kind=r[1], symbols=list(r[2]), occurred_at=r[3], title=r[4], summary=r[5],
-                 source=r[6], links=_links_from_json(r[7]), importance=int(r[8]), author=r[9],
-                 meta=json.loads(r[10] or "{}"))
-            for r in ch.query(sql, parameters=params).result_rows]
+    return [_item(r) for r in ch.query(sql, parameters=params).result_rows]
+
+
+def read_item(ch, item_id_: str) -> Item | None:
+    """The item with this id, or None."""
+    rows = ch.query(f"SELECT {', '.join(_COLUMNS)} FROM news_items FINAL WHERE id = {{id:String}}",
+                    parameters={"id": item_id_}).result_rows
+    return _item(rows[0]) if rows else None
+
+
+def _at(v) -> datetime | None:
+    return datetime.fromisoformat(v) if isinstance(v, str) and v else v or None
+
+
+def _item(r) -> Item:
+    return Item(id=r[0], kind=r[1], symbols=list(r[2]), occurred_at=r[3], title=r[4], summary=r[5],
+                source=r[6], links=_links_from_json(r[7]), importance=int(r[8]), author=r[9],
+                meta=json.loads(r[10] or "{}"), summary_model=r[11] or "", summary_at=_at(r[12]))
 
 
 def credits_for(items: list[Item]) -> list[str]:

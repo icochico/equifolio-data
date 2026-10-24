@@ -72,7 +72,7 @@ def ch(monkeypatch):
     s.query("USE news_r")
     for f in ("001_core.sql", "008_etf_holdings.sql", "022_business_peers.sql", "023_business_peers_misfit.sql",
               "034_market_snapshot.sql", "035_market_snapshot_split_factor.sql",
-              "036_market_snapshot_book_lens.sql", "045_news.sql"):
+              "036_market_snapshot_book_lens.sql", "045_news.sql", "049_news_on_request.sql"):
         for stmt in migrate.statements(f"{migrate.DDL_DIR}/{f}"):
             s.query(stmt)
     c = _Client(s)

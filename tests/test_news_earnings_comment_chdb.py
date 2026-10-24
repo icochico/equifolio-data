@@ -61,7 +61,8 @@ def ch():
     s.query("DROP DATABASE IF EXISTS news_e")
     s.query("CREATE DATABASE news_e ENGINE = Atomic")
     s.query("USE news_e")
-    for f in ("002_gold.sql", "008_etf_holdings.sql", "024_company_guidance.sql", "045_news.sql"):
+    for f in ("002_gold.sql", "008_etf_holdings.sql", "024_company_guidance.sql", "045_news.sql",
+              "049_news_on_request.sql"):
         for stmt in migrate.statements(f"{migrate.DDL_DIR}/{f}"):
             s.query(stmt)
     return _Client(s)

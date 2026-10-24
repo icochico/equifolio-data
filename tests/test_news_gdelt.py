@@ -313,7 +313,7 @@ def ch():
     s.query("DROP DATABASE IF EXISTS gdelt_t")
     s.query("CREATE DATABASE gdelt_t ENGINE = Atomic")
     s.query("USE gdelt_t")
-    for f in ("006_company_profiles.sql", "045_news.sql"):
+    for f in ("006_company_profiles.sql", "045_news.sql", "049_news_on_request.sql"):
         for stmt in migrate.statements(f"{migrate.DDL_DIR}/{f}"):
             s.query(stmt)
     c = _Client(s)
@@ -402,12 +402,10 @@ def test_rerun_rewrites_the_same_ids_as_a_cluster_grows(ch):
 
 def test_run_never_calls_a_model(ch, monkeypatch):
     from src.transform import analyst_llm
-    from src.news import writer
 
     def boom(*a, **k):
         raise AssertionError("a model was reached")
     monkeypatch.setattr(analyst_llm, "gemini_completion", boom)
-    monkeypatch.setattr(writer, "write", boom)
     ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
     n = gdelt.run(ch, datetime(2026, 10, 23, 0, 20), fetch=_fetcher(), state={})
     assert n > 0 and not hasattr(gdelt, "writer")

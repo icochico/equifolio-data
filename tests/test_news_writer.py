@@ -1,14 +1,10 @@
-"""News writer: per-sentence validation and the model path."""
+"""News writer: per-sentence validation, prompt, fingerprint and check."""
 from __future__ import annotations
-
-import json
-
-import logging
 
 import pytest
 
 from src.news import writer
-from src.news.writer import Fact, Sentence, validate, write
+from src.news.writer import Fact, Sentence, validate
 
 F = [Fact("e1", "8-K filed Oct 21: export licence requirement for H20 chips", kind="filing"),
      Fact("m1", "NVDA -6.2%; S&P 500 -0.4%", figures={"ret": -6.2, "spx": -0.4}, kind="market"),
@@ -89,52 +85,6 @@ def test_empty_list_rejected_by_validate():
     assert _has(_v([]), "shape")
 
 
-def test_write_returns_none_without_a_model():
-    assert write("t", "NVDA", "Explain.", F, max_sentences=2, max_chars=220, complete=None) is None
-
-
-class FakeCH:
-    def __init__(self):
-        self.calls = []
-
-    def insert(self, table, rows, column_names=None):
-        self.calls.append((table, rows, column_names))
-
-
-def test_write_logs_rejection_and_returns_none():
-    ch = FakeCH()
-    raw = json.dumps({"sentences": [{"text": "NVDA fell 6.2%.", "cites": []}]})
-    out = write("explain", "NVDA", "Explain.", F, max_sentences=2, max_chars=220,
-                complete=lambda p: raw, ch=ch)
-    assert out is None
-    table, rows, _ = ch.calls[0]
-    assert table == "news_rejections"
-    assert rows[0][0] == "explain" and rows[0][1] == "NVDA" and rows[0][2]
-
-
-def test_write_returns_sentences_on_success_and_fenced_json():
-    raw = "```json\n" + json.dumps({"sentences": [{"text": "NVDA fell 6.2%.", "cites": ["m1"]}]}) + "\n```"
-    seen = []
-    out = write("t", "NVDA", "Explain.", F, max_sentences=2, max_chars=220,
-                complete=lambda p: seen.append(p) or raw)
-    assert out == [Sentence("NVDA fell 6.2%.", ["m1"])]
-    assert "Use only these facts." in seen[0] and '"id": "m1"' in seen[0]
-
-
-def test_write_empty_sentences_means_unsupported():
-    ch = FakeCH()
-    out = write("t", "NVDA", "Explain.", F, max_sentences=2, max_chars=220,
-                complete=lambda p: '{"sentences":[]}', ch=ch)
-    assert out == [] and ch.calls == []
-
-
-def test_write_parse_failure_returns_none_and_logs():
-    ch = FakeCH()
-    out = write("t", "NVDA", "Explain.", F, max_sentences=2, max_chars=220,
-                complete=lambda p: "not json", ch=ch)
-    assert out is None and ch.calls
-
-
 @pytest.mark.parametrize("text,cites", [
     ("NVDA fell 21% after the 8-K.", ["e1"]),
     ("NVDA fell 20% on H20 rules.", ["e1"]),
@@ -169,15 +119,6 @@ def test_filing_backed_causal_passes():
     assert _v(s) == []
 
 
-def test_write_does_not_log_exception_text(caplog):
-    def bad(prompt):
-        raise RuntimeError("https://x/?key=SECRET")
-    with caplog.at_level(logging.DEBUG):
-        out = write("t", "NVDA", "i", F, max_sentences=2, max_chars=220, complete=bad, ch=FakeCH())
-    assert out is None
-    assert "SECRET" not in caplog.text
-
-
 @pytest.mark.parametrize("text", [
     "Revenue grew 56%, which caused the stock to jump.",
     "Revenue grew 56% due  to demand.",
@@ -194,13 +135,6 @@ def test_after_hours_is_not_causal():
 
 def test_blank_sentence_rejected():
     assert _has(_v([Sentence("   ", ["m1"])]), "shape")
-
-
-def test_default_resolves_via_gemini_completion(monkeypatch):
-    seen = []
-    monkeypatch.setattr(writer.analyst_llm, "gemini_completion", lambda m: seen.append(m))
-    assert write("t", "NVDA", "i", F, max_sentences=2, max_chars=220, complete=writer.DEFAULT) is None
-    assert seen == ["gemini-3.5-flash"]
 
 
 @pytest.mark.parametrize("text", [
