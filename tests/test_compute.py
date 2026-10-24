@@ -25,7 +25,7 @@ FACTS = {
                 net_income=50, total_assets=8000, stockholders_equity=1500,
                 operating_cash_flow=120, capex=70, interest_expense=30, pretax_income=70,
                 income_tax_expense=20, debt_current=300, debt_noncurrent=2000,
-                cash_and_equivalents=200, shares_diluted=50, eps_diluted=1),
+                shares_diluted=50, eps_diluted=1),   # no cash line: see the EV assertion
 }
 
 _DDL = [
@@ -174,6 +174,11 @@ def test_materialize_produces_metrics_and_scores():
     # ev = market_cap + net_debt (100+900-500=500) = 5500
     assert float(q("SELECT value FROM metric_values WHERE metric='enterprise_value' "
                    "AND symbol='AAA'")) == 5500.0
+    # BBB files debt but no cash line: its debt still counts. A NULL net debt
+    # sent EV to the debt-free rule, market cap less cash, which dropped it.
+    mc_bbb = float(q("SELECT value FROM metric_values WHERE metric='market_cap' AND symbol='BBB'"))
+    assert float(q("SELECT value FROM metric_values WHERE metric='enterprise_value' "
+                   "AND symbol='BBB'")) == mc_bbb + 2300
     assert int(q("SELECT count(*) FROM metric_values WHERE metric='market_cap'")) == 2
 
 
