@@ -29,6 +29,17 @@
   # every other candidate — Wells Fargo, American Express, Goldman Sachs, Fannie
   # and Freddie had NO revenue at all without it, not merely an understated one.
   select: max
+  # ...except in a near-tie. Where `Revenues` is within 10% of the largest
+  # candidate in the same filing, it is the income statement's total and the
+  # larger figure a disaggregation note: AEP's ASC 606 note read $19.97B for
+  # 2024 against a filed $19.72B, Benchmark Electronics' $2.97B against $2.84B.
+  # Of 10-Ks since 2021 where the two disagree by under 10% and gross profit
+  # plus cost of revenue settles which is the statement's line, `Revenues` is
+  # it 173 times to 41; beyond 10% the larger tag is, 216 to 19 — the smaller
+  # there is one stream (MARA), which is what `select: max` exists for.
+  # Taking one tag in near-ties also keeps a year and its quarters on the
+  # same concept, so the quarters add up to the year.
+  near_max: {tag: Revenues, within: 0.10}
   # IFRS filers (20-F/40-F) use the `ifrs-full` taxonomy, where the top line is
   # simply `Revenue`. Cameco, Novartis, GSK and RELX had no revenue at all.
   ifrs: [Revenue, RevenueFromContractsWithCustomers]

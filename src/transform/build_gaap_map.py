@@ -40,6 +40,8 @@ def build() -> list[dict]:
                 **({"select": f["select"]} if f.get("select") else {}),
                 # Tags that win outright when filed, ahead of `select`.
                 **({"prefer": f["prefer"]} if f.get("prefer") else {}),
+                # The tag that wins a near-tie under `select: max`.
+                **({"near_max": f["near_max"]} if f.get("near_max") else {}),
                 # IFRS equivalents, read from the `ifrs-full` taxonomy for
                 # foreign private issuers filing 20-F/40-F.
                 **({"ifrs_tags": f["ifrs"]} if f.get("ifrs") else {}),

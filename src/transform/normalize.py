@@ -548,9 +548,14 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     # to choose among approximations of it.
     preferred = {(f["field"], t) for f in gmap for t in f.get("prefer") or []}
 
+    # A `near_max` tag within its margin of a filing's largest candidate wins
+    # that filing's period (see revenue in metrics/registry/facts.yaml).
+    leads = _near_max_leads(raw, {f["field"]: f["near_max"] for f in gmap
+                                  if f.get("near_max") and f["field"] in max_select})
+
     def _rank(r: dict) -> tuple:
         within = r["value"] if r["field"] in max_select else -r["tag_rank"]
-        return ((r["field"], r["tag"]) in preferred, within)
+        return ((r["field"], r["tag"]) in preferred, id(r) in leads, within)
 
     best: dict[tuple, dict] = {}
     for r in sorted(raw, key=lambda x: (x["filed"], _rank(x))):
@@ -1104,6 +1109,26 @@ def _from_balance_sheets(raw: list[dict]) -> list[dict]:
             if r["field"] not in _ROLL_FORWARD
             or (r["field"], r["period_end"], r["period_type"]) not in anchored
             or r["filed"] in sheets.get(r["period_end"], ())]
+
+
+def _near_max_leads(raw: list[dict], near: dict[str, dict]) -> set[int]:
+    """ids of the rows a `near_max` rule lifts above the value ranking: per
+    filing and period, the named tag where it is positive and within the
+    margin of the largest candidate."""
+    if not near:
+        return set()
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for r in raw:
+        if r["field"] in near:
+            groups[(r["field"], r["period_end"], r["period_type"], r["filed"])].append(r)
+    leads: set[int] = set()
+    for (field, *_), rows in groups.items():
+        rule = near[field]
+        top = max(r["value"] for r in rows)
+        for r in rows:
+            if r["tag"] == rule["tag"] and 0 < r["value"] and r["value"] >= (1 - rule["within"]) * top:
+                leads.add(id(r))
+    return leads
 
 
 def _prefer_primary_tag_quarters(best: dict, raw: list[dict], derived_rows: list[dict],

@@ -17,6 +17,9 @@
   - OperatingIncomeLoss
   components_verify: true
   select: max
+  near_max:
+    tag: Revenues
+    within: 0.1
   ifrs_tags:
   - Revenue
   - RevenueFromContractsWithCustomers

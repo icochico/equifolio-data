@@ -204,6 +204,41 @@ def test_revenue_keeps_the_asc606_tag_when_it_is_the_larger_one():
     assert row["value"] == 61_372_000
 
 
+def test_revenue_takes_the_statement_total_in_a_near_tie():
+    """AEP's ASC 606 note read $19.97B for 2024 against $19.72B of filed total
+    revenue. Within 10% of each other the larger figure is a disaggregation
+    note, and `Revenues` the income statement's line."""
+    row = _revenue(_cf(
+        RevenueFromContractWithCustomerExcludingAssessedTax=19_970_000_000,
+        Revenues=19_721_000_000,
+    ))
+    assert row["value"] == 19_721_000_000
+    assert row["tag"] == "Revenues"
+
+
+def test_a_year_and_its_quarters_stay_on_one_revenue_concept():
+    """Value ranking chose per period: AEP's 2025 year and Q2-Q3 came from
+    `Revenues` but Q1 from the ASC 606 note, so the quarters did not add up to
+    the year. In a near-tie every period now takes the same tag."""
+    def pts(vals):
+        return [{"start": s, "end": e, "fp": fp, "fy": 2025, "form": form, "filed": f, "val": v}
+                for (s, e, fp, form, f), v in zip(periods, vals)]
+    periods = [("2025-01-01", "2025-03-31", "Q1", "10-Q", "2025-05-01"),
+               ("2025-04-01", "2025-06-30", "Q2", "10-Q", "2025-08-01"),
+               ("2025-07-01", "2025-09-30", "Q3", "10-Q", "2025-11-01"),
+               ("2025-01-01", "2025-12-31", "FY", "10-K", "2026-02-12")]
+    cf = {"cik": 4904, "facts": {"us-gaap": {
+        "Revenues": {"units": {"USD": pts([5_463, 5_087, 6_010, 21_876])}},
+        "RevenueFromContractWithCustomerExcludingAssessedTax":
+            {"units": {"USD": pts([5_631, 5_055, 5_962, 21_702])}},
+    }}}
+    rows = [r for r in norm.standardize_company(cf) if r["field"] == "revenue"]
+    assert all(r["tag"].startswith("Revenues") for r in rows), [r["tag"] for r in rows]
+    quarters = sum(r["value"] for r in rows if r["period_type"] == "quarterly")
+    year = next(r["value"] for r in rows if r["period_type"] == "annual")
+    assert quarters == year
+
+
 def test_select_max_does_not_reach_outside_the_registry_candidates():
     """Largest-of-the-candidates, not largest-on-the-page.
 
