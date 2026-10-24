@@ -2,7 +2,6 @@
 
     python -m src.news backfill filings [--days 90]
     python -m src.news backfill macro [--months 12]
-    python -m src.news backfill earnings-comments
     python -m src.news why --session YYYY-MM-DD
 
 There is no GDELT backfill: its feed is not kept for history.
@@ -13,7 +12,7 @@ import argparse
 import logging
 from datetime import date, datetime, time, timedelta, timezone
 
-from src.news import earnings_comment, filings, macro, moves
+from src.news import filings, macro, moves
 
 CHUNK_DAYS = 10
 
@@ -53,12 +52,6 @@ def _macro(args) -> int:
     return 0
 
 
-def _earnings_comments(args) -> int:
-    n = earnings_comment.run(_ch_client(), _today(), symbols=None, max_calls=None)
-    print(f"earnings comments: {n} written")
-    return 0
-
-
 def _why(args) -> int:
     # 23:15 UTC is after the New York close all year, so last_session resolves to this date
     # (or to the session before it when the date was not a trading day).
@@ -78,7 +71,6 @@ def _parser() -> argparse.ArgumentParser:
     m = bf.add_parser("macro")
     m.add_argument("--months", type=int, default=12)
     m.set_defaults(fn=_macro)
-    bf.add_parser("earnings-comments").set_defaults(fn=_earnings_comments)
     w = sub.add_parser("why")
     w.add_argument("--session", type=date.fromisoformat, required=True, metavar="YYYY-MM-DD")
     w.set_defaults(fn=_why)

@@ -897,15 +897,6 @@ def _news_filings(ch_client, days: int) -> int:
     return filings.run(ch_client, date.today() - timedelta(days=days))
 
 
-def _news_earnings_comment(ch_client) -> int:
-    """Comment on the latest quarter of each company that has none (news/earnings_comment.py)."""
-    from datetime import date
-
-    from src.news import earnings_comment
-
-    return earnings_comment.run(ch_client, date.today())
-
-
 def _news_macro(ch_client) -> int:
     """Release the macro items that came due (news/macro.py)."""
     from datetime import datetime, timezone
@@ -1254,7 +1245,6 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["news:macro"] = lambda: _news_macro(ch_client)
         runners["news:macro-calendar"] = lambda: _news_macro_calendar(ch_client)
         runners["news:gdelt"] = lambda: _news_gdelt(ch_client)
-        runners["news:earnings-comment"] = lambda: _news_earnings_comment(ch_client)
         runners["news:why"] = lambda: _news_why(ch_client, "close")
         runners["news:why-premarket"] = lambda: _news_why(ch_client, "premarket")
         runners["bootstrap:cusip"] = lambda: _bootstrap_cusip(pg_conn, ch_client)

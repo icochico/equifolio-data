@@ -165,11 +165,6 @@ def test_run_has_no_model_or_retry_parameters():
 
 
 def test_results_8k_does_not_write_earnings_comment(ch, monkeypatch):
-    from src.news import earnings_comment
-
-    def boom(*a, **k):
-        raise AssertionError("earnings_comment was called")
-    monkeypatch.setattr(earnings_comment, "run", boom)
     assert filings.run(ch, date(2026, 10, 20)) == 2
     assert not hasattr(filings, "earnings_comment")
 

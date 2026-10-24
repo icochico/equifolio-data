@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from src.news import __main__ as cli
-from src.news import earnings_comment, filings, macro, moves
+from src.news import filings, macro, moves
 
 TODAY = date(2026, 10, 22)
 
@@ -44,13 +44,10 @@ def test_backfill_macro_months(monkeypatch):
     assert calls == [("CH", date(2025, 10, 22), TODAY)]
 
 
-def test_backfill_earnings_comments_has_no_call_cap(monkeypatch):
-    calls = []
-    monkeypatch.setattr(earnings_comment, "run", lambda ch, today, **kw: calls.append((ch, today, kw)) or 7)
-    assert cli.main(["backfill", "earnings-comments"]) == 0
-    ch, today, kw = calls[0]
-    assert (ch, today) == ("CH", TODAY)
-    assert kw["symbols"] is None and kw["max_calls"] is None
+def test_backfill_earnings_comments_is_gone():
+    with pytest.raises(SystemExit) as e:
+        cli.main(["backfill", "earnings-comments"])
+    assert e.value.code == 2
 
 
 def test_why_runs_close_mode_after_that_sessions_close(monkeypatch):
@@ -72,9 +69,9 @@ def test_there_is_no_gdelt_backfill_and_bad_args_exit():
 
 def test_cli_silences_httpx_request_lines(monkeypatch):
     import logging
-    monkeypatch.setattr(earnings_comment, "run", lambda *a, **kw: 0)
+    monkeypatch.setattr(macro, "backfill", lambda *a, **kw: 0)
     logging.getLogger("httpx").setLevel(logging.NOTSET)
     logging.getLogger("httpcore").setLevel(logging.NOTSET)
-    assert cli.main(["backfill", "earnings-comments"]) == 0
+    assert cli.main(["backfill", "macro"]) == 0
     assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING
     assert logging.getLogger("httpcore").getEffectiveLevel() >= logging.WARNING

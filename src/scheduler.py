@@ -137,7 +137,6 @@ JOBS: dict[str, Schedule] = {
     "news:gdelt": Schedule(hour=0, every_minutes=15),
     # Comment on the latest quarter of every company that reported, once per quarter. The
     # filings job also calls it for the symbols of a results 8-K as soon as it lands.
-    "news:earnings-comment": Schedule(hour=11, minute=0),
     # Why it moved, for the large movers and the top movers among the 500 largest companies, plus
     # a line per fund. eod_bars reach ClickHouse only at load:all (07:00), so the close run is at
     # 08:30 the next morning, Tuesday to Saturday (Saturday's covers Friday's session). The

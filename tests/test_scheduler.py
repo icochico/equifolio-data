@@ -168,15 +168,14 @@ def test_news_gdelt_job_is_scheduled_wired_and_watched():
     assert "news:gdelt" in default_runners(ch_client=object())
 
 
-def test_news_earnings_comment_job_is_scheduled_wired_and_watched():
+def test_scheduler_has_no_earnings_comment_job():
     from src.api.health import SLA_MINUTES
     from src.runtime import default_runners
     from src.scheduler import JOBS
 
-    j = JOBS["news:earnings-comment"]
-    assert (j.hour, j.minute, j.every_minutes) == (11, 0, None)
-    assert SLA_MINUTES["news:earnings-comment"] == 36 * 60
-    assert "news:earnings-comment" in default_runners(ch_client=object())
+    assert "news:earnings-comment" not in JOBS
+    assert "news:earnings-comment" not in SLA_MINUTES
+    assert "news:earnings-comment" not in default_runners(ch_client=object())
 
 
 def test_news_why_jobs_are_scheduled_wired_and_watched():

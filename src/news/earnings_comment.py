@@ -1,31 +1,26 @@
 """The earnings comment: two or three sentences on a company's latest reported quarter.
 
-The comment opens with a deterministic lead that dates the quarter and the filing, then
-model sentences that may only describe the reported figures (growth, margin, position
-against the company's own guidance). It never says why a share price moved, and a quarter
-more than STALE_DAYS old says so when served (`with_stale_notice`).
+No job writes it. When a user asks, the app's model writes it from `task_for` (the latest
+quarter and its facts) under INSTRUCTIONS; the stored comment opens with the deterministic
+`lead` that dates the quarter and the filing, then sentences that may only describe the
+reported figures (growth, margin, position against the company's own guidance). It never says
+why a share price moved, and a quarter more than STALE_DAYS old says so when served
+(`with_stale_notice`).
 """
 from __future__ import annotations
 
-import json
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import date, timedelta
 
-from src.news import writer
-from src.transform import analyst_llm
 from src.news.writer import Fact
 
 _log = logging.getLogger(__name__)
 
 STALE_DAYS = 120
-LOOKBACK_DAYS = 400
 MAX_SENTENCES = 3
 MAX_CHARS = 220
-BATCH = 100
-MAX_CALLS = 500
-REJECT_DAYS = 7
 GUIDANCE_WINDOW_DAYS = 10
 STALE_TAIL = f" These figures are more than {STALE_DAYS} days old."
 TASK = "earnings_comment"
@@ -34,7 +29,7 @@ FIELDS = ("revenue", "operating_income", "net_income", "eps_diluted")
 #: Guidance is compared like for like: the GAAP revenue figure against guidance with basis ''.
 GUIDANCE_METRIC = "revenue"
 
-_INSTRUCTIONS = (
+INSTRUCTIONS = (
     "Write 2 or 3 short sentences (each under 200 characters) describing a company's latest "
     "reported quarter from the facts below: revenue, operating income, net income and diluted "
     "EPS growth against the same quarter a year earlier, operating margin and where revenue "
@@ -148,19 +143,14 @@ def facts(q: QuarterFacts) -> list[Fact]:
     return out
 
 
-# --- comment -------------------------------------------------------------------
+# --- on-request task -----------------------------------------------------------
 
-def comment(q: QuarterFacts, today: date, complete, ch) -> str | None:
-    fs = facts(q)
-    if not fs:
-        return None
-    sentences = writer.write(TASK, f"{q.symbol}:{q.period_end}", _INSTRUCTIONS, fs, max_sentences=MAX_SENTENCES,
-                             max_chars=MAX_CHARS, complete=complete, ch=ch)
-    if not sentences:
-        return None
-    # Stored without the stale notice: the API adds it when served (`with_stale_notice`),
-    # so a comment written while fresh does not stay "fresh" forever.
-    return lead(q, today) + " ".join(s.text for s in sentences)
+def task_for(ch, symbol: str, today: date) -> tuple[QuarterFacts, list[Fact]] | None:
+    """The latest quarter and its facts for the on-request writer; None when there is no quarter
+    or no figure to describe."""
+    q = latest_quarter(ch, symbol.upper(), today)
+    fs = facts(q) if q else []
+    return (q, fs) if fs else None
 
 
 def with_stale_notice(text: str, period_end: date, today: date) -> str:
@@ -230,77 +220,3 @@ def _guidance(ch, symbol, end, filed, fy, fq) -> dict[str, tuple[float, float]]:
         rows = ch.query(_GUIDE_SQL + "fiscal_year = {fy:UInt16} AND fiscal_quarter = {fq:UInt8}" + tail,
                         parameters=p | {"fy": fy, "fq": fq}).result_rows
     return {GUIDANCE_METRIC: (float(rows[0][0]), float(rows[0][1]))} if rows and (rows[0][0] or rows[0][1]) else {}
-
-
-def _candidates(ch, today: date, symbols: list[str] | None) -> list[tuple[str, date, date]]:
-    """(symbol, latest quarterly period_end <= today, its latest filed) for non-funds, in one query."""
-    where = "AND symbol IN {s:Array(String)} " if symbols is not None else ""
-    rows = ch.query(
-        "SELECT symbol, period_end, max(filed) FROM financials_std "
-        "WHERE period_type = 'quarterly' AND field IN {f:Array(String)} "
-        "AND period_end >= {since:Date} AND period_end <= {today:Date} " + where +
-        "AND symbol NOT IN (SELECT ticker FROM fund_tickers) "
-        "GROUP BY symbol, period_end ORDER BY symbol, period_end DESC LIMIT 1 BY symbol",
-        parameters={"f": list(FIELDS), "since": today - timedelta(days=LOOKBACK_DAYS), "today": today,
-                    "s": sorted(set(symbols or []))}).result_rows
-    return [(r[0], _d(r[1]), _d(r[2])) for r in rows]
-
-
-def run(ch, today: date, symbols: list[str] | None = None, complete=writer.DEFAULT,
-        max_calls: int | None = MAX_CALLS) -> int:
-    """Write a comment for each non-fund symbol whose latest quarter has none, or whose stored
-    comment predates the quarter's latest filing (a restatement). At most `max_calls` model calls
-    (None: no cap). A model that gives nothing, or a recent rejection, writes no row."""
-    if symbols is not None and not symbols:
-        return 0
-    if complete is writer.DEFAULT:
-        complete = analyst_llm.gemini_completion(writer.NEWS_MODEL)
-    if complete is None:
-        _log.warning("earnings comment: no model available, nothing written")
-        return 0
-    cands = _candidates(ch, today, symbols)
-    stored = {(r[0], _d(r[1])): _d(r[2]) for r in ch.query(
-        "SELECT symbol, period_end, filed FROM news_earnings_comment FINAL").result_rows}
-    rejected = {r[0] for r in ch.query(
-        "SELECT DISTINCT subject FROM news_rejections WHERE task = {t:String} AND at >= {since:DateTime}",
-        parameters={"t": TASK, "since": datetime.combine(today - timedelta(days=REJECT_DAYS), time())}).result_rows}
-    written = failed = skipped = capped = calls = 0
-    rows: list = []
-
-    def flush():
-        nonlocal rows
-        if rows:
-            ch.insert("news_earnings_comment", rows,
-                      column_names=["symbol", "period_end", "filed", "text", "figures"])
-            rows = []
-
-    try:
-        for sym, pe, filed in cands:
-            if stored.get((sym, pe), date.min) >= filed or f"{sym}:{pe}" in rejected:
-                skipped += 1
-                continue
-            if max_calls is not None and calls >= max_calls:
-                capped += 1
-                continue
-            try:
-                q = latest_quarter(ch, sym, today)
-                fs = facts(q) if q else []
-                if not fs:
-                    skipped += 1
-                    continue
-                calls += 1
-                text = comment(q, today, complete, ch)
-            except Exception as exc:  # noqa: BLE001 - one symbol must not stop the run
-                _log.warning("earnings comment: %s failed: %s", sym, type(exc).__name__)
-                failed += 1
-                continue
-            if text:
-                rows.append([sym, q.period_end, q.filed, text,
-                             json.dumps({f.id: f.figures for f in fs}, sort_keys=True)])
-                written += 1
-                if len(rows) >= BATCH:
-                    flush()
-    finally:
-        flush()
-    _log.info("earnings comment: written %d, failed %d, skipped %d, capped %d", written, failed, skipped, capped)
-    return written

@@ -1,7 +1,6 @@
 """Earnings comment: the lead, the facts and the writer's limits. No ClickHouse here."""
 from __future__ import annotations
 
-import json
 from datetime import date
 
 from src.news import earnings_comment as ec
@@ -18,22 +17,10 @@ def _q(**kw):
     return ec.QuarterFacts(**base)
 
 
-def _model(sentences):
-    return lambda prompt: json.dumps({"sentences": [{"text": t, "cites": c} for t, c in sentences]})
-
-
 def test_lead_names_quarter_and_filing_date():
     assert ec.lead(_q(), TODAY) == "Quarter ended Jul 27, 2026 (filed Aug 26, 2026): "
     assert ec.lead(_q(period_end=date(2026, 6, 30), filed=date(2026, 8, 6)), TODAY) \
         == "Quarter ended Jun 30, 2026 (filed Aug 6, 2026): "
-
-
-def test_stored_comment_has_no_stale_tail():
-    ok = _model([("Revenue grew 55.7% year on year.", ["rev_yoy"])])
-    old = _q(period_end=date(2026, 5, 31))          # 144 days before today
-    assert "120 days" not in ec.comment(old, TODAY, ok, None)     # added when served, so it never freezes
-    fresh = ec.comment(_q(), TODAY, ok, None)
-    assert fresh.startswith("Quarter ended Jul 27, 2026 (filed Aug 26, 2026): Revenue grew 55.7%")
 
 
 def test_stale_notice_is_added_at_serve_time_once():
@@ -69,17 +56,12 @@ def test_guidance_position():
     assert "rev_guidance" not in {f.id for f in ec.facts(_q())}
 
 
-def test_comment_never_causal():
-    bad = _model([("Shares fell because revenue grew 55.7%.", ["rev_yoy"])])
-    assert ec.comment(_q(), TODAY, bad, None) is None
-
-
-def test_no_comment_when_model_gives_nothing():
-    assert ec.comment(_q(), TODAY, _model([]), None) is None
-    assert ec.comment(_q(), TODAY, None, None) is None
+def test_writer_is_gone_but_its_pieces_remain():
+    for name in ("run", "comment", "_candidates", "BATCH", "MAX_CALLS", "REJECT_DAYS", "_INSTRUCTIONS"):
+        assert not hasattr(ec, name)
+    assert (ec.MAX_SENTENCES, ec.MAX_CHARS, ec.TASK) == (3, 220, "earnings_comment")
 
 
 def test_instructions_forbid_causes_and_price():
-    seen = []
-    ec.comment(_q(), TODAY, lambda p: seen.append(p) or "{}", None)
-    assert "never" in seen[0].lower() and "stock" in seen[0].lower()
+    low = ec.INSTRUCTIONS.lower()
+    assert "never" in low and "stock" in low and "because" in low
