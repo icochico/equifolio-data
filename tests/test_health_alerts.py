@@ -63,6 +63,16 @@ def test_expected_jobs_with_no_history_are_reported_not_omitted():
     assert len(rep2["checks"]) == 1 and rep2["healthy"] is True
 
 
+def test_retired_job_history_is_not_a_problem_when_expected_is_given():
+    rows = [_row("ingest:fx"), _row("news:earnings-comment", status="error", message="boom"),
+            _row("news:retired-old")]
+    succ = {"ingest:fx": NOW, "news:earnings-comment": NOW - timedelta(days=30),
+            "news:retired-old": NOW - timedelta(days=30)}
+    rep = health.evaluate(rows, succ, now=NOW, expected=["ingest:fx"])
+    assert [c["job"] for c in rep["checks"]] == ["ingest:fx"]
+    assert rep["healthy"] is True and rep["status"] == "ok" and rep["problems"] == []
+
+
 def test_changed_states_only_reports_transitions():
     checks = [{"job": "a", "state": "failing"}, {"job": "b", "state": "ok"}]
     # 'a' was already failing -> not re-reported; 'b' recovered -> reported

@@ -66,13 +66,17 @@ def evaluate(job_rows: list[dict], last_success: dict, now: datetime | None = No
              slas: dict[str, int] | None = None, expected: list[str] | None = None) -> dict:
     """job_rows: [{job, last_status, last_rows, last_finished, message}] (latest run
     per job). last_success: {job: datetime of last ok}. `expected` names jobs that
-    SHOULD have run — any with no history is reported 'unknown' rather than silently
-    omitted, so a scheduler that never started doesn't look healthy.
+    SHOULD have run: history of any other job (a retired name) is ignored, and any with
+    no history is reported 'unknown' rather than silently omitted, so a scheduler that never started doesn't look healthy.
     Returns a health report."""
     now = now or datetime.now(UTC)
     slas = slas or SLA_MINUTES
     checks: list[dict] = []
 
+    if expected is not None:
+        # History of jobs no longer scheduled (retired names stay in job_runs) is not a problem.
+        want = set(expected)
+        job_rows = [r for r in job_rows if r["job"] in want]
     seen = {r["job"] for r in job_rows}
     rows = list(job_rows) + [{"job": j, "last_status": None, "last_rows": None,
                               "last_finished": None, "message": None}
