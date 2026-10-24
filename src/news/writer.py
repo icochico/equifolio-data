@@ -7,6 +7,7 @@ source text.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -144,7 +145,7 @@ def validate(sentences: list[Sentence], facts: list[Fact], *,
     return reasons
 
 
-def _prompt(instructions: str, facts: list[Fact]) -> str:
+def prompt(instructions: str, facts: list[Fact]) -> str:
     lines = [json.dumps({"id": f.id, "kind": f.kind, "text": f.text, "figures": f.figures})
              for f in facts]
     return (instructions + "\n\n" + "\n".join(lines) + "\n\n"
@@ -173,6 +174,29 @@ def _parse(raw: str) -> list[Sentence] | None:
         return None
 
 
+def fingerprint(instructions: str, facts: list[Fact]) -> str:
+    """sha256 hex of a canonical JSON of the instructions and each fact's id, kind, text and figures."""
+    canon = {"instructions": instructions,
+             "facts": [{"id": f.id, "kind": f.kind, "text": f.text,
+                        "figures": sorted(f.figures.items())} for f in facts]}
+    return hashlib.sha256(json.dumps(canon, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def check(raw: str, facts: list[Fact], *, max_sentences: int,
+          max_chars: int) -> tuple[list[Sentence] | None, list[str]]:
+    """Parse and validate a model reply: (sentences, []) when valid ([] = facts do not support),
+    (None, reasons) when unreadable or rejected. Does not log; the caller does."""
+    sentences = _parse(raw)
+    if sentences is None:
+        return None, ["parse: unreadable model response"]
+    if not sentences:
+        return [], []
+    reasons = validate(sentences, facts, max_sentences=max_sentences, max_chars=max_chars)
+    if reasons:
+        return None, reasons
+    return sentences, []
+
+
 def write(task: str, subject: str, instructions: str, facts: list[Fact], *,
           max_sentences: int, max_chars: int, complete=DEFAULT, ch=None) -> list[Sentence] | None:
     """Validated sentences; [] when unsupported; None on no model, parse failure or rejection."""
@@ -182,21 +206,12 @@ def write(task: str, subject: str, instructions: str, facts: list[Fact], *,
         return None
     raw = ""
     try:
-        raw = complete(_prompt(instructions, facts))
+        raw = complete(prompt(instructions, facts))
     except Exception as exc:  # never log exc text: httpx messages carry the API key URL
         _log.warning("news writer: model call failed: %s", type(exc).__name__)
         return None
 
-    sentences = _parse(raw)
-    if sentences is None:
-        if ch is not None:
-            items.log_rejection(ch, task, subject, ["parse: unreadable model response"], raw)
-        return None
-    if not sentences:
-        return []
-    reasons = validate(sentences, facts, max_sentences=max_sentences, max_chars=max_chars)
-    if reasons:
-        if ch is not None:
-            items.log_rejection(ch, task, subject, reasons, raw)
-        return None
+    sentences, reasons = check(raw, facts, max_sentences=max_sentences, max_chars=max_chars)
+    if sentences is None and ch is not None:
+        items.log_rejection(ch, task, subject, reasons, raw)
     return sentences

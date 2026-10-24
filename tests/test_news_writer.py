@@ -215,3 +215,52 @@ def test_market_only_non_causal_passes():
     m = Fact("m2", "NVDA -6.2%; peers -5.0%", figures={"ret": -6.2, "peer": -5.0}, kind="market")
     s = [Sentence("NVDA fell 6.2% as chip peers fell 5.0%.", ["m2"])]
     assert validate(s, [m], max_sentences=2, max_chars=220) == []
+
+
+# --- prompt / fingerprint / check (on-request path) ---
+
+_CF = [Fact("rev", "Revenue grew 12.0%", {"g": 12.0}, "earnings")]
+_OK = '{"sentences":[{"text":"Revenue rose 12.0%.","cites":["rev"]}]}'
+
+
+def _chk(raw, facts=None):
+    return writer.check(raw, facts or _CF, max_sentences=3, max_chars=220)
+
+
+def test_fingerprint_is_stable_and_order_insensitive_for_figures():
+    a = [Fact("x", "t", {"a": 1.0, "b": 2.0}, "k")]
+    b = [Fact("x", "t", {"b": 2.0, "a": 1.0}, "k")]
+    c = [Fact("x", "t2", {"a": 1.0, "b": 2.0}, "k")]
+    assert writer.fingerprint("ins", a) == writer.fingerprint("ins", b)
+    assert writer.fingerprint("ins", a) != writer.fingerprint("ins", c)
+    assert len(writer.fingerprint("ins", a)) == 64
+
+
+def test_fingerprint_changes_with_instructions():
+    assert writer.fingerprint("one", _CF) != writer.fingerprint("two", _CF)
+
+
+def test_prompt_is_public_and_carries_instructions_and_facts():
+    p = writer.prompt("Do it.", _CF)
+    assert p.startswith("Do it.") and '"id": "rev"' in p
+
+
+def test_check_valid_reply():
+    assert _chk(_OK) == ([Sentence("Revenue rose 12.0%.", ["rev"])], [])
+
+
+def test_check_fenced_reply_parses():
+    assert _chk("```json\n" + _OK + "\n```") == ([Sentence("Revenue rose 12.0%.", ["rev"])], [])
+
+
+def test_check_unparseable():
+    assert _chk("Sorry, I can't") == (None, ["parse: unreadable model response"])
+
+
+def test_check_invalid_number():
+    s, reasons = _chk('{"sentences":[{"text":"Revenue rose 13.5%.","cites":["rev"]}]}')
+    assert s is None and reasons and reasons[0].startswith("numbers")
+
+
+def test_check_empty_sentences():
+    assert _chk('{"sentences":[]}') == ([], [])
