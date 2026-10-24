@@ -36,9 +36,14 @@ class _FakeCH:
 def ch(monkeypatch):
     monkeypatch.setenv("ADMIN_TOKEN", "s3cret")
     fake = _FakeCH()
+    # test_api_app installs a module-level override at import; put back whatever was there.
+    prev = app.dependency_overrides.get(deps.get_client)
     app.dependency_overrides[deps.get_client] = lambda: fake
     yield fake
-    app.dependency_overrides.pop(deps.get_client, None)
+    if prev is None:
+        app.dependency_overrides.pop(deps.get_client, None)
+    else:
+        app.dependency_overrides[deps.get_client] = prev
 
 
 def _review(**kw):
