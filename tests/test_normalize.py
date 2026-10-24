@@ -1306,3 +1306,19 @@ def test_parent_equity_survives_a_later_total_equity_repeat_under_another_period
     rows = [r for r in norm.standardize_company(cf)
             if r["field"] == "stockholders_equity" and r["period_end"] == end]
     assert rows and {r["value"] for r in rows} == {329_900_000}, rows
+
+
+def test_a_cash_fallback_that_names_the_same_line_is_not_overruled():
+    """Only restricted-cash-inclusive cash is another concept. Bank of Marin's
+    10-K tags a parent-only `Cash` of $3.8M beside $26.3M of `CashAndDueFromBanks`;
+    pinning the higher-ranked tag served the $3.8M for the bank."""
+    inst = lambda val, filed, form="10-K": {"end": "2015-12-31", "val": val, "filed": filed,
+                                            "fp": "FY", "fy": 2015, "form": form}
+    cf = {"cik": 1403475, "facts": {"us-gaap": {
+        "Assets": {"units": {"USD": [inst(2_031_134_000, "2016-03-11"), inst(2_031_134_000, "2017-03-14")]}},
+        "Cash": {"units": {"USD": [inst(3_800_000, "2016-03-11")]}},
+        "CashAndDueFromBanks": {"units": {"USD": [inst(26_343_000, "2016-03-11"),
+                                                  inst(26_343_000, "2017-03-14")]}},
+    }}}
+    rows = [r for r in norm.standardize_company(cf) if r["field"] == "cash_and_equivalents"]
+    assert rows and {r["value"] for r in rows} == {26_343_000}

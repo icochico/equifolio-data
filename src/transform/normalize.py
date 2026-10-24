@@ -563,7 +563,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     _reconcile_ifrs_debt(best, raw)
 
     _prefer_primary_tag_quarters(best, raw, derived_rows, max_select)
-    _prefer_primary_concept(best, raw, {f["field"] for f in gmap if f.get("primary_concept")})
+    _prefer_primary_concept(best, raw, {f["field"]: set(f["primary_concept"])
+                                        for f in gmap if f.get("primary_concept")})
 
     # Derived values go in last and only where nothing was reported, so a real
     # tag always wins regardless of which was filed later — and only for fields
@@ -1202,12 +1203,13 @@ def _prefer_primary_tag_quarters(best: dict, raw: list[dict], derived_rows: list
 _CONCEPT_WITNESS = {"stockholders_equity": "minority_interest"}
 
 
-def _prefer_primary_concept(best: dict, raw: list[dict], fields: set[str]) -> None:
+def _prefer_primary_concept(best: dict, raw: list[dict], fields: dict[str, set[str]]) -> None:
     """Keep a field on the map's first-ranked concept where the filer proves the
     lesser tag is a different one.
 
-    Only for `fields` (registry `primary_concept: true`), whose fallbacks are
-    known to be other concepts. Applied to every field, it took two tags merely
+    Only for `fields` (registry `primary_concept: [tags]`), and only over the
+    fallback tags listed there, which are known to be other concepts. Applied
+    to every field and tag, it took two tags merely
     disagreeing once as proof, and pinned the first tag's stale row over later
     restatements: Hayward's interest expense read -$0.4M from a negative
     component line against $51.4M of `InterestExpenseDebt`, and T3 Defense's
@@ -1247,7 +1249,7 @@ def _prefer_primary_concept(best: dict, raw: list[dict], fields: set[str]) -> No
                     distinct.update({(field, a, b), (field, b, a)})
     for key, cur in list(best.items()):
         field, period_end, period_type = key
-        if field not in fields or cur.get("arithmetic"):
+        if cur["tag"] not in fields.get(field, ()) or cur.get("arithmetic"):
             continue
         # The second proof: the filer's own figure for what separates the two.
         # Minority interest reported for the period means total equity is not
