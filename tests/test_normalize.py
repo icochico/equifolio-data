@@ -1263,3 +1263,46 @@ def test_a_share_count_is_refereed_on_income_to_common_not_net_income():
     ]
     dil = next(r for r in norm._rescale_share_counts(rows) if r["field"] == "shares_diluted")
     assert dil["value"] == 2_724
+
+
+# --- primary concept: opt-in, and kept across period types ---------------------
+
+def _dur(start, end, val, filed, fp="FY", form="10-K"):
+    return {"start": start, "end": end, "val": val, "filed": filed, "fp": fp, "fy": int(end[:4]),
+            "form": form}
+
+
+def test_a_stale_first_ranked_tag_does_not_pin_a_field_without_primary_concept():
+    """Hayward files a negative `InterestExpense` component beside its real
+    `InterestExpenseDebt`; once the two disagreed in one 10-K, the first tag's
+    old row pinned every year, and 2023 read -$7.1M against $73.6M."""
+    cf = {"cik": 1834622, "facts": {"us-gaap": {
+        "InterestExpense": {"units": {"USD": [
+            _dur("2023-01-01", "2023-12-31", -7_084_000, "2024-02-29")]}},
+        "InterestExpenseDebt": {"units": {"USD": [
+            _dur("2023-01-01", "2023-12-31", 73_584_000, "2024-02-29"),
+            _dur("2023-01-01", "2023-12-31", 73_584_000, "2026-02-25")]}},
+    }}}
+    row = next(r for r in norm.standardize_company(cf)
+               if r["field"] == "interest_expense" and r["period_type"] == "annual")
+    assert row["value"] == 73_584_000
+
+
+def test_parent_equity_survives_a_later_total_equity_repeat_under_another_period_type():
+    """INNOVATE's later 10-Qs repeat its 2019 equity as total equity and label
+    the date fiscal-year, so it sat under the annual key, filed later than the
+    quarter's own balance sheet; aligning the keys by filing date alone served
+    $430.8M of total equity against $329.9M attributable to the parent."""
+    end = "2019-06-30"
+    inst = lambda val, filed, fp, form="10-Q": {"end": end, "val": val, "filed": filed, "fp": fp,
+                                                "fy": 2019, "form": form}
+    cf = {"cik": 1006837, "facts": {"us-gaap": {
+        "Assets": {"units": {"USD": [inst(6_883_200_000, "2019-08-08", "Q2")]}},
+        "MinorityInterest": {"units": {"USD": [inst(100_900_000, "2019-08-08", "Q2")]}},
+        "StockholdersEquity": {"units": {"USD": [inst(329_900_000, "2019-08-08", "Q2")]}},
+        "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest": {"units": {"USD": [
+            inst(430_800_000, "2019-08-08", "Q2"), inst(430_800_000, "2020-11-09", "FY")]}},
+    }}}
+    rows = [r for r in norm.standardize_company(cf)
+            if r["field"] == "stockholders_equity" and r["period_end"] == end]
+    assert rows and {r["value"] for r in rows} == {329_900_000}, rows

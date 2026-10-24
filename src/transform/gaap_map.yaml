@@ -60,6 +60,7 @@
   tags:
   - NetIncomeLoss
   - ProfitLoss
+  primary_concept: true
   ifrs_tags:
   - ProfitLossAttributableToOwnersOfParent
   - ProfitLoss
@@ -271,6 +272,7 @@
   tags:
   - ShareBasedCompensation
   - AllocatedShareBasedCompensationExpense
+  primary_concept: true
   ifrs_tags:
   - AdjustmentsForSharebasedPayments
 - field: debt_repaid
@@ -368,6 +370,7 @@
   tags:
   - StockholdersEquity
   - StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest
+  primary_concept: true
   ifrs_tags:
   - EquityAttributableToOwnersOfParent
   - Equity
@@ -399,6 +402,7 @@
   - CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents
   - Cash
   - CashAndDueFromBanks
+  primary_concept: true
   ifrs_tags:
   - CashAndCashEquivalents
   - Cash
