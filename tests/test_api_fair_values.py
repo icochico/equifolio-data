@@ -69,8 +69,8 @@ def test_put_inserts_rows(ch):
     table, data, cols = ch.inserts[0]
     assert table == "fair_values"
     assert cols == ["symbol", "source", "review_id", "payload", "fair_value", "upside_pct",
-                    "verdict", "confidence", "reliable", "model_version", "vq_score", "vq_fifth", "deleted",
-                    "computed_at"]
+                    "verdict", "confidence", "reliable", "model_version", "vq_score", "vq_fifth",
+                    "deleted", "computed_at"]
     by = [dict(zip(cols, d, strict=True)) for d in data]
     assert [b["symbol"] for b in by] == ["MSFT", "AAPL"]
     assert by[0]["reliable"] == 1 and by[1]["reliable"] == 0

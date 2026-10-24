@@ -86,6 +86,7 @@ def test_value_quality_filters_and_orders(s):
     _put(s, "UNREL", 1, vq=99, reliable=0)
     _put(s, "OLDMV", 1, vq=99, version=2)
     _put(s, "STALE", 10, vq=99)
+    _put(s, "REVIEWED", 1, vq=99, source="review")
     _put(s, "GONE", 3, vq=99)
     _put(s, "GONE", 1, vq=99, deleted=1)
     rows = _run(s, *queries.value_quality(10, 7, 3))
