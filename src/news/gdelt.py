@@ -9,19 +9,18 @@ file. We read the two for each new slot and keep only what we need:
 * *coverage*: a company named (exactly, by alias) in the GKG organizations of at least two
   domains on a UTC day becomes one item per (CIK, day).
 
-An item's title is a one-line note written by our model from facts we build (see
-`news/writer.py`); it is never a publisher headline. Publisher titles (GKG `<PAGE_TITLE>`) go to
-the model as `source_text` facts only and are stored nowhere. An item without our own line is
-not stored. Links carry a URL, its domain and the time GDELT saw it, and no title.
+An item's title is templated from our counts and GDELT codes only (`geo_title`, `coverage_title`);
+no model is called and publisher titles (GKG `<PAGE_TITLE>`) are never read or stored. Links carry
+a URL, its domain and the time GDELT saw it, and no title.
 
 Clusters grow across runs. `run` keeps them in `state` (in memory) and seeds from the stored
-item's meta when the process starts cold, so the same id is rewritten with bigger counts.
+item's meta when the process starts cold, so the same id is rewritten with bigger counts and a
+title recomputed from them.
 
 `fetch(url) -> bytes` is injectable and raises `NotFound` for a 404. The default is `httpx_get`.
 """
 from __future__ import annotations
 
-import html
 import io
 import logging
 import re
@@ -32,7 +31,6 @@ from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 from src.news import items as news_items
-from src.news import writer
 from src.news.items import Item, Link, item_id
 
 _log = logging.getLogger(__name__)
@@ -46,7 +44,7 @@ MAX_BACK = timedelta(hours=8)
 FRESH = timedelta(hours=2)
 
 CONFLICT_ROOTS = ("16", "17", "18", "19", "20")
-#: CAMEO root codes (GDELT 2.0 event codebook) as plain words for the model.
+#: CAMEO root codes (GDELT 2.0 event codebook) as plain words.
 CAMEO_ROOTS = {
     "15": "exhibit military posture", "16": "reduce relations", "17": "coerce",
     "18": "assault", "19": "fight", "20": "use unconventional mass violence",
@@ -58,6 +56,29 @@ GEO_THEMES = ("SANCTIONS", "ECON_TRADE_DISPUTE", "BLOCKADE", "ARMEDCONFLICT")
 THEME_WORDS = {"SANCTIONS": "sanctions", "ECON_TRADE_DISPUTE": "trade disputes",
                "BLOCKADE": "blockades", "ARMEDCONFLICT": "armed conflict"}
 
+#: GDELT actor country codes (CAMEO, mostly ISO-3166 alpha-3) as English short names.
+COUNTRY_NAMES = {
+    "USA": "United States", "CHN": "China", "RUS": "Russia", "UKR": "Ukraine", "ISR": "Israel", "IRN": "Iran",
+    "TWN": "Taiwan", "SAU": "Saudi Arabia", "GBR": "United Kingdom", "KOR": "South Korea",
+    "PRK": "North Korea", "JPN": "Japan", "IND": "India", "PAK": "Pakistan", "DEU": "Germany",
+    "FRA": "France", "ITA": "Italy", "CAN": "Canada", "AUS": "Australia", "BRA": "Brazil",
+    "MEX": "Mexico", "ARG": "Argentina", "IDN": "Indonesia", "TUR": "Turkey", "ZAF": "South Africa",
+    "EGY": "Egypt", "IRQ": "Iraq", "SYR": "Syria", "LBN": "Lebanon", "YEM": "Yemen", "JOR": "Jordan",
+    "ARE": "United Arab Emirates", "QAT": "Qatar", "KWT": "Kuwait", "OMN": "Oman", "BHR": "Bahrain",
+    "PSE": "Palestine", "AFG": "Afghanistan", "BLR": "Belarus", "POL": "Poland", "ESP": "Spain",
+    "NLD": "Netherlands", "BEL": "Belgium", "SWE": "Sweden", "NOR": "Norway", "FIN": "Finland",
+    "DNK": "Denmark", "CHE": "Switzerland", "AUT": "Austria", "GRC": "Greece", "ROU": "Romania",
+    "HUN": "Hungary", "CZE": "Czechia", "SRB": "Serbia", "GEO": "Georgia", "ARM": "Armenia",
+    "AZE": "Azerbaijan", "KAZ": "Kazakhstan", "UZB": "Uzbekistan", "VNM": "Vietnam", "THA": "Thailand",
+    "PHL": "Philippines", "MYS": "Malaysia", "SGP": "Singapore", "MMR": "Myanmar", "BGD": "Bangladesh",
+    "LKA": "Sri Lanka", "NPL": "Nepal", "NZL": "New Zealand", "VEN": "Venezuela", "COL": "Colombia",
+    "CHL": "Chile", "PER": "Peru", "CUB": "Cuba", "NGA": "Nigeria", "ETH": "Ethiopia", "KEN": "Kenya",
+    "SDN": "Sudan", "SSD": "South Sudan", "SOM": "Somalia", "LBY": "Libya", "DZA": "Algeria",
+    "MAR": "Morocco", "TUN": "Tunisia", "COD": "Democratic Republic of the Congo", "AGO": "Angola",
+    "MLI": "Mali", "NER": "Niger", "BFA": "Burkina Faso", "TCD": "Chad", "ERI": "Eritrea",
+    "IRL": "Ireland", "PRT": "Portugal", "HKG": "Hong Kong", "MNG": "Mongolia",
+}
+
 MIN_GEO_DOMAINS = 3
 MIN_COVERAGE_DOMAINS = 2
 #: A one-word alias is likelier to be a common word, so it needs more independent domains.
@@ -65,11 +86,8 @@ MIN_SINGLE_TOKEN_DOMAINS = 3
 TOP_GEO_PER_DAY = 3
 MAX_LINKS = 3
 MAX_CHARS = 140
-MAX_TITLES = 5
 META_URLS = 10
 KEEP_DAYS = 3
-#: A stored line is rewritten once its cluster is this much bigger than when it was written.
-REWRITE_GROWTH = 1.5
 
 SUFFIXES = {"inc", "corp", "corporation", "co", "ltd", "plc", "holdings", "group", "sa", "nv", "ag"}
 #: Ordinary words and names that are also companies: an exact match proves nothing.
@@ -88,7 +106,7 @@ STOPLIST = {
 _EVENT_COLS = {"SQLDATE": 1, "Actor1CountryCode": 7, "Actor2CountryCode": 17, "IsRootEvent": 25,
                "EventRootCode": 28, "QuadClass": 29, "NumArticles": 33, "DATEADDED": 59, "SOURCEURL": 60}
 _GKG_COLS = {"DATE": 1, "SourceCommonName": 3, "DocumentIdentifier": 4, "Themes": 7,
-             "V2Locations": 10, "V2Organizations": 14, "Extras": 26}
+             "V2Locations": 10, "V2Organizations": 14}
 
 
 class NotFound(Exception):
@@ -219,7 +237,6 @@ class CoverageHit:
     symbols: list[str]
     day: date
     urls: list[str]
-    titles: list[str]       # publisher page titles: model input only, never stored
     seen: dict[str, datetime] = field(default_factory=dict)
     need: int = MIN_COVERAGE_DOMAINS      # distinct domains required (3 when only a one-word alias matched)
 
@@ -346,9 +363,6 @@ def aliases(profiles: list[tuple[str, int, str]]) -> dict[str, int]:
     return {a: next(iter(c)) for a, c in by_alias.items() if len(c) == 1}
 
 
-_TITLE_RE = re.compile(r"<PAGE_TITLE>(.*?)</PAGE_TITLE>", re.S)
-
-
 def _group_coverage(rows: list[dict], alias_map: dict[str, int],
                     symbols_by_cik: dict[int, list[str]]) -> dict[tuple[int, date], CoverageHit]:
     out: dict[tuple[int, date], CoverageHit] = {}
@@ -357,20 +371,16 @@ def _group_coverage(rows: list[dict], alias_map: dict[str, int],
         if stamp is None or not _url_ok(url) or not r["V2Organizations"]:
             continue
         names = {o.rsplit(",", 1)[0].strip().lower() for o in r["V2Organizations"].split(";") if o}
-        title = _TITLE_RE.search(r["Extras"] or "")
-        title = " ".join(html.unescape(title.group(1)).split()) if title else ""
         for name in names:
             cik = alias_map.get(name)
             syms = symbols_by_cik.get(cik) if cik is not None else None
             if not syms:
                 continue
             need = MIN_COVERAGE_DOMAINS if len(name.split()) >= 2 else MIN_SINGLE_TOKEN_DOMAINS
-            h = out.setdefault((cik, stamp.date()), CoverageHit(cik, sorted(syms), stamp.date(), [], [], {}, need))
+            h = out.setdefault((cik, stamp.date()), CoverageHit(cik, sorted(syms), stamp.date(), [], {}, need))
             h.need = min(h.need, need)
             if url not in h.seen or stamp < h.seen[url]:
                 h.seen[url] = stamp
-            if title and title not in h.titles:
-                h.titles.append(title)
     for h in out.values():
         h.urls = _order(h.seen)
     return out
@@ -389,8 +399,8 @@ def _merge_cov(a: CoverageHit | None, b: CoverageHit) -> CoverageHit:
     seen = dict(a.seen)
     for u, t in b.seen.items():
         seen[u] = min(t, seen[u]) if u in seen else t
-    return CoverageHit(a.cik, b.symbols or a.symbols, a.day, _order(seen),
-                       list(dict.fromkeys(a.titles + b.titles)), seen, min(a.need, b.need))
+    return CoverageHit(a.cik, b.symbols or a.symbols, a.day, _order(seen), seen,
+                       min(a.need, b.need))
 
 
 # --- items -----------------------------------------------------------------------
@@ -422,102 +432,45 @@ def _countries_text(c: GeoCluster) -> str:
     return " and ".join(dict.fromkeys(x for x in (a, b) if x))
 
 
-def _geo_facts(c: GeoCluster) -> list[writer.Fact]:
-    nd = len(c.domains)
+def geo_title(c: GeoCluster) -> str:
+    """A one-line title from our counts and GDELT codes only, at most MAX_CHARS (places dropped first)."""
+    tail = f": {c.articles} articles from {len(c.domains)} news sites"
     if c.root_code in THEME_WORDS:
-        text = f"GDELT tagged {c.articles} articles from {nd} news domains with the theme {THEME_WORDS[c.root_code]}."
-        if c.places:
-            text += f" Places mentioned most: {', '.join(c.places)}."
-    else:
-        text = (f"GDELT recorded {c.articles} articles from {nd} news domains on conflict events of type "
-                f"'{CAMEO_ROOTS.get(c.root_code, 'conflict')}' involving {_countries_text(c)} "
-                "(country codes are three-letter ISO-style codes).")
-    return [writer.Fact("g1", text, {"articles": c.articles, "domains": nd}, "geo")]
+        word = THEME_WORDS[c.root_code]
+        for places in (c.places, ()):
+            title = f"Elevated reporting on {word}{' in ' + ', '.join(places) if places else ''}{tail}"
+            if len(title) <= MAX_CHARS:
+                return title
+        return title[:MAX_CHARS]
+    word = CAMEO_ROOTS.get(c.root_code, "conflict").lower()
+    names = " and ".join(dict.fromkeys(COUNTRY_NAMES.get(x, x) for x in c.countries if x))
+    return f"Elevated reporting on {word} involving {names}{tail}"[:MAX_CHARS]
 
 
-_GEO_INSTRUCTIONS = (
-    "Task: write ONE line of at most 140 characters for a news feed, in plain neutral wording, saying what "
-    "the GDELT data below shows: which countries or topic, what kind of events, and that reporting on them "
-    "is elevated today. Say only what the fact says. Write country names, not codes. Do not state causes, "
-    "motives, casualties or outcomes, do not predict, and do not name people or outlets. Cite fact g1."
-)
-
-_COVERAGE_INSTRUCTIONS = (
-    "Task: write ONE hedged line of at most 140 characters for a news feed saying that news sites carried "
-    "coverage mentioning the company with the given ticker symbols. The sentence must contain the exact "
-    "phrase 'reports said', 'according to reports', 'was reported' or 'reportedly'. Say no more than the "
-    "facts support: do not say why the company was in the news, do not give causes or market reactions, "
-    "and do not copy wording of the source_text headlines (you may describe their broad topic in your own "
-    "words). Cite fact c1."
-)
+def coverage_title(h: CoverageHit) -> str:
+    return f"{' / '.join(h.symbols)} was named in reports on {len(h.domains)} news sites"
 
 
-def _write_line(task: str, subject: str, instructions: str, facts, complete, ch) -> str | None:
-    sentences = writer.write(task, subject, instructions, facts, max_sentences=1, max_chars=MAX_CHARS,
-                             complete=complete, ch=ch)
-    return sentences[0].text if sentences else None
-
-
-def _geo_base(c: GeoCluster, title: str, lined: int) -> Item:
+def geo_item(c: GeoCluster) -> Item:
     meta = {"key": c.key, "day": c.day.isoformat(), "countries": list(c.countries), "root_code": c.root_code,
             "articles": c.articles, "domains": len(c.domains), "score": score(c), "places": list(c.places),
-            "lined_articles": lined, "urls": _meta_urls(c.seen)}
+            "urls": _meta_urls(c.seen)}
     return Item(id=item_id("gdelt", c.key), kind="geo", symbols=[], occurred_at=min(c.seen.values()),
-                title=title, summary="", source="gdelt", links=_links(c.seen), importance=2,
-                author="model", meta=meta)
+                title=geo_title(c), summary="", source="gdelt", links=_links(c.seen), importance=2,
+                author="equifolio", meta=meta)
 
 
-def geo_item(c: GeoCluster, complete, ch) -> Item | None:
-    """An item for a geo cluster with a model-written line, or None when there is no valid line."""
-    title = _write_line(GEO_TASK, c.key, _GEO_INSTRUCTIONS, _geo_facts(c), complete, ch)
-    return _geo_base(c, title, c.articles) if title else None
-
-
-def _cov_facts(h: CoverageHit) -> list[writer.Fact]:
-    nd = len(h.domains)
-    facts = [writer.Fact("c1", f"{nd} different news domains published articles that mention the company "
-                               f"with ticker symbols {', '.join(h.symbols)}.", {"domains": nd}, "coverage")]
-    for i, t in enumerate(h.titles[:MAX_TITLES], 1):
-        facts.append(writer.Fact(f"t{i}", t[:200], {}, "source_text"))
-    return facts
-
-
-def _cov_base(h: CoverageHit, title: str) -> Item:
+def coverage_item(h: CoverageHit) -> Item:
     meta = {"cik": h.cik, "day": h.day.isoformat(), "domains": len(h.domains), "need": h.need,
             "urls": _meta_urls(h.seen)}
     return Item(id=item_id("gdelt", f"cov:{h.cik}:{h.day.isoformat()}"), kind="coverage",
-                symbols=list(h.symbols), occurred_at=min(h.seen.values()), title=title, summary="",
-                source="gdelt", links=_links(h.seen), importance=1, author="model", meta=meta)
-
-
-def coverage_subject(cik: int, day: date) -> str:
-    """The news_rejections subject of a coverage line (task GEO_TASK's subject is the cluster key)."""
-    return f"{cik}:{day.isoformat()}"
-
-
-def coverage_item(h: CoverageHit, complete, ch) -> Item | None:
-    """An item for a coverage hit with a hedged model-written line, or None. Publisher titles are
-    shown to the model and kept nowhere."""
-    title = _write_line(COVERAGE_TASK, coverage_subject(h.cik, h.day), _COVERAGE_INSTRUCTIONS, _cov_facts(h),
-                        complete, ch)
-    return _cov_base(h, title) if title else None
+                symbols=list(h.symbols), occurred_at=min(h.seen.values()), title=coverage_title(h), summary="",
+                source="gdelt", links=_links(h.seen), importance=1, author="equifolio", meta=meta)
 
 
 # --- run ---------------------------------------------------------------------------
 
 _STATE: dict = {}
-GEO_TASK, COVERAGE_TASK = "gdelt:geo", "gdelt:coverage"
-#: Model calls one run may make: a burst of new clusters waits for later runs, not the bill.
-MAX_CALLS = 200
-#: A key whose line was rejected this recently is not asked again: the facts barely change in a slot.
-REJECT_SKIP = timedelta(hours=6)
-
-
-def _recently_rejected(ch, now: datetime) -> set[tuple[str, str]]:
-    rows = ch.query("SELECT DISTINCT task, subject FROM news_rejections WHERE task IN {t:Array(String)} "
-                    "AND at >= {since:DateTime}",
-                    parameters={"t": [GEO_TASK, COVERAGE_TASK], "since": now - REJECT_SKIP}).result_rows
-    return {(r[0], r[1]) for r in rows}
 
 
 def _profiles(ch) -> list[tuple[str, int, str]]:
@@ -561,23 +514,15 @@ def _seed_cov(it: Item) -> CoverageHit | None:
     m = it.meta
     try:
         seen = {u: datetime.fromisoformat(t) for u, t in m["urls"].items()}
-        return CoverageHit(int(m["cik"]), list(it.symbols), date.fromisoformat(m["day"]), _order(seen), [], seen,
+        return CoverageHit(int(m["cik"]), list(it.symbols), date.fromisoformat(m["day"]), _order(seen), seen,
                            int(m.get("need", MIN_COVERAGE_DOMAINS)))
     except (KeyError, ValueError, TypeError):
         return None
 
 
-def run(ch, now: datetime, fetch=httpx_get, complete=writer.DEFAULT, state: dict | None = None,
-        max_calls: int = MAX_CALLS) -> int:
-    """Ingest the due slots and write the geo and coverage items. Returns the items written. At most
-    `max_calls` model calls are made, and a geo key or coverage (cik, day) whose line was rejected in
-    the last REJECT_SKIP is not asked again (a stored item keeps its line)."""
-    if complete is writer.DEFAULT:
-        from src.transform import analyst_llm
-        complete = analyst_llm.gemini_completion(writer.NEWS_MODEL)
-    if complete is None:
-        _log.warning("gdelt: no model configured; slots left for a later run")
-        return 0
+def run(ch, now: datetime, fetch=httpx_get, state: dict | None = None) -> int:
+    """Ingest the due slots and write the geo and coverage items. Returns the items written. Titles are
+    templated, so no model is involved and a cluster whose counts changed is simply rewritten."""
     st = _STATE if state is None else state
     now = _naive(now)
 
@@ -611,12 +556,12 @@ def run(ch, now: datetime, fetch=httpx_get, complete=writer.DEFAULT, state: dict
 
     written = 0
     if done:
-        written = _process(ch, now, events, gkg, complete, st, done, max_calls)
+        written = _process(ch, now, events, gkg, st, done)
     return written
 
 
-def _process(ch, now: datetime, events: list[dict], gkg: list[dict], complete, st: dict,
-             done: list[tuple[datetime, int]], max_calls: int = MAX_CALLS) -> int:
+def _process(ch, now: datetime, events: list[dict], gkg: list[dict], st: dict,
+             done: list[tuple[datetime, int]]) -> int:
     geo_state: dict[str, GeoCluster] = st.setdefault("geo", {})
     cov_state: dict[tuple[int, date], CoverageHit] = st.setdefault("cov", {})
     new_geo = {**_group_events(events), **_group_themes(gkg)}
@@ -650,46 +595,8 @@ def _process(ch, now: datetime, events: list[dict], gkg: list[dict], complete, s
         cov[key] = _merge_cov(cov.get(key), h)
         touched_cov.add(key)
 
-    rejected = _recently_rejected(ch, now)
-    budget = {"left": max_calls, "skipped": 0}
-
-    def may_ask(task: str, subject: str) -> bool:
-        if (task, subject) in rejected:
-            return False
-        if budget["left"] <= 0:
-            budget["skipped"] += 1
-            return False
-        budget["left"] -= 1
-        return True
-
-    out: list[Item] = []
-    for c in top_per_day(list(geo.values())):
-        if c.key not in touched_geo:
-            continue
-        old = stored.get(item_id("gdelt", c.key))
-        lined = int(old.meta.get("lined_articles", 0)) if old else 0
-        if old and c.articles < REWRITE_GROWTH * max(lined, 1):
-            out.append(_geo_base(c, old.title, lined))
-            continue
-        it = geo_item(c, complete, ch) if may_ask(GEO_TASK, c.key) else None
-        if it is None and old:
-            it = _geo_base(c, old.title, lined)
-        if it:
-            out.append(it)
-    for key in sorted(touched_cov):
-        h = cov[key]
-        if len(h.domains) < h.need:
-            continue
-        old = stored.get(item_id("gdelt", f"cov:{h.cik}:{h.day.isoformat()}"))
-        if old:
-            it = _cov_base(h, old.title)
-        else:
-            it = coverage_item(h, complete, ch) if may_ask(COVERAGE_TASK, coverage_subject(h.cik, h.day)) else None
-        if it:
-            out.append(it)
-    if budget["skipped"]:
-        _log.warning("gdelt: model-call cap of %d reached; %d lines left for later runs", max_calls,
-                     budget["skipped"])
+    out: list[Item] = [geo_item(c) for c in top_per_day(list(geo.values())) if c.key in touched_geo]
+    out += [coverage_item(cov[k]) for k in sorted(touched_cov) if len(cov[k].domains) >= cov[k].need]
 
     written = news_items.write_items(ch, out)
     # Progress before state: if it cannot be recorded the slots are redone and state must not already hold them.

@@ -7,6 +7,7 @@ columns blanked) and the real lastupdate.txt. Nothing here touches the network.
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import io
 import json
 import re
@@ -42,21 +43,20 @@ def _ev(a1="USA", a2="CHN", root="19", domain="a.com", n=1, root_event="1", quad
             "SOURCEURL": f"https://{domain}/story"}
 
 
-def _gkg(org="alphabet", domains=("a.com", "b.com"), titles=None, themes="", date_="20261023001500"):
+def _gkg(org="alphabet", domains=("a.com", "b.com"), themes="", date_="20261023001500", extras=""):
     rows = []
     for i, d in enumerate(domains):
-        t = (titles or {}).get(d)
         rows.append({"DATE": date_, "SourceCommonName": d, "DocumentIdentifier": f"https://{d}/x{i}",
                      "Themes": themes, "V2Locations": "", "V2Organizations": f"{org},10;other,99",
-                     "Extras": f"<PAGE_TITLE>{t}</PAGE_TITLE>" if t else ""})
+                     "Extras": extras})
     return rows
 
 
-def _hit(titles=("Nvidia shares tumble as rules tighten",), cik=1045810, symbols=("NVDA",),
+def _hit(cik=1045810, symbols=("NVDA",),
          domains=("a.com", "b.com", "c.com", "d.com")):
     seen = {f"https://{d}/s": datetime(2026, 10, 23, 0, i) for i, d in enumerate(domains)}
     return gdelt.CoverageHit(cik=cik, symbols=list(symbols), day=date(2026, 10, 23), urls=list(seen),
-                             titles=list(titles), seen=seen)
+                             seen=seen)
 
 
 def _cluster(**kw):
@@ -66,11 +66,6 @@ def _cluster(**kw):
                 articles=12, urls=list(seen), seen=seen)
     base.update(kw)
     return gdelt.GeoCluster(**base)
-
-
-def _fake_model(text, cites=("c1",)):
-    raw = json.dumps({"sentences": [{"text": text, "cites": list(cites)}]})
-    return lambda prompt: raw
 
 
 def _zip(name, text):
@@ -180,70 +175,93 @@ def test_coverage_matches_names_exactly_and_one_hit_per_cik_and_day():
     assert len(hits) == 1 and len(hits[0].urls) == 5
 
 
-def test_coverage_on_real_rows_takes_titles_from_extras():
+def test_coverage_on_real_rows_groups_by_company():
     am = {"netflix": 1065280, "walmart": 104169, "walt disney": 1744489}
     hits = {h.cik: h for h in gdelt.coverage(_gkg_fixture(), am, {1065280: ["NFLX"], 104169: ["WMT"], 1744489: ["DIS"]})}
     assert set(hits) == {1065280, 1744489, 104169}
     assert hits[1065280].symbols == ["NFLX"] and len({gdelt.domain_of(u) for u in hits[1065280].urls}) == 3
-    assert all(t and "<" not in t for h in hits.values() for t in h.titles)
+    assert not hasattr(hits[1065280], "titles")
 
 
 # --- items -----------------------------------------------------------------------
 
-def test_items_never_store_titles():
-    it = gdelt.coverage_item(_hit(titles=["Nvidia shares tumble as rules tighten"]),
-                             _fake_model("Reports said Nvidia drew wide coverage this week."), None)
-    assert "tumble" not in json.dumps(dataclasses.asdict(it), default=str)
-    assert it.title == "Reports said Nvidia drew wide coverage this week."
-    assert it.summary == "" and it.source == "gdelt" and it.author == "model" and it.kind == "coverage"
+def test_geo_title_event_cluster():
+    c = _cluster(countries=("ISR", "IRN"), articles=41, root_code="19",
+                 seen={f"https://d{i}.com/s": datetime(2026, 10, 23, 0, 0) for i in range(17)})
+    c.urls = list(c.seen)
+    assert gdelt.geo_title(c) == ("Elevated reporting on fight involving Israel and Iran: "
+                                  "41 articles from 17 news sites")
+
+
+def test_geo_title_theme_cluster_with_and_without_places():
+    c = _cluster(countries=("", ""), root_code="SANCTIONS", places=("Russia", "Ukraine"), articles=9)
+    assert gdelt.geo_title(c) == "Elevated reporting on sanctions in Russia, Ukraine: 9 articles from 4 news sites"
+    c.places = ()
+    assert gdelt.geo_title(c) == "Elevated reporting on sanctions: 9 articles from 4 news sites"
+
+
+def test_geo_title_unknown_code_kept():
+    t = gdelt.geo_title(_cluster(countries=("USA", "ZZZ")))
+    assert "involving United States and ZZZ:" in t
+
+
+def test_geo_title_single_country_and_same_country_twice():
+    assert "involving Iran:" in gdelt.geo_title(_cluster(countries=("IRN", "")))
+    assert "involving United States:" in gdelt.geo_title(_cluster(countries=("USA", "USA")))
+
+
+def test_geo_title_capped_at_140():
+    c = _cluster(countries=("", ""), root_code="ARMEDCONFLICT", articles=123456,
+                 places=("Democratic Republic of the Congo", "Central African Republic", "Papua New Guinea"))
+    t = gdelt.geo_title(c)
+    assert len(t) <= gdelt.MAX_CHARS and t.startswith("Elevated reporting on armed conflict")
+    assert t.endswith("123456 articles from 4 news sites") and "Congo" not in t
+
+
+def test_country_names_cover_the_usual_actors():
+    for code, name in (("USA", "United States"), ("CHN", "China"), ("RUS", "Russia"), ("UKR", "Ukraine"),
+                       ("ISR", "Israel"), ("IRN", "Iran"), ("TWN", "Taiwan"), ("SAU", "Saudi Arabia"),
+                       ("GBR", "United Kingdom"), ("KOR", "South Korea"), ("PRK", "North Korea")):
+        assert gdelt.COUNTRY_NAMES[code] == name
+
+
+def test_coverage_title():
+    assert gdelt.coverage_title(_hit(domains=("a.com",) + tuple(f"d{i}.com" for i in range(5)))) == \
+        "NVDA was named in reports on 6 news sites"
+    assert gdelt.coverage_title(_hit(symbols=("GOOG", "GOOGL"))).startswith("GOOG / GOOGL was named in reports on")
+
+
+def test_coverage_title_has_hedge():
+    assert "reports" in gdelt.coverage_title(_hit())
+
+
+def test_geo_and_coverage_items_are_templated_and_ours():
+    it = gdelt.coverage_item(_hit())
+    assert it.title == gdelt.coverage_title(_hit()) and it.summary == ""
+    assert it.source == "gdelt" and it.author == "equifolio" and it.kind == "coverage"
     assert it.symbols == ["NVDA"] and it.id == items.item_id("gdelt", "cov:1045810:2026-10-23")
     assert len(it.links) == 3 and len({l.domain for l in it.links}) == 3
     assert all(l.at is not None for l in it.links) and it.occurred_at == datetime(2026, 10, 23, 0, 0)
+    g = gdelt.geo_item(_cluster())
+    assert g.kind == "geo" and g.symbols == [] and g.author == "equifolio" and g.source == "gdelt"
+    assert g.id == items.item_id("gdelt", "USA|CHN|19|2026-10-23") and g.summary == ""
+    assert g.title == gdelt.geo_title(_cluster())
+    assert [l.domain for l in g.links] == ["b.com", "a.com", "c.com"]   # earliest seen first, 3 domains
+    assert g.meta["articles"] == 12 and g.meta["root_code"] == "19" and "lined_articles" not in g.meta
 
 
-def test_coverage_line_must_be_hedged_and_cite_a_fact():
-    ch = _Rejects()
-    assert gdelt.coverage_item(_hit(), _fake_model("Nvidia drew wide coverage this week."), ch) is None
-    assert ch.rows and "hedge_coverage" in ch.rows[0][2][0]
-    assert gdelt.coverage_item(_hit(), _fake_model("Reports said Nvidia drew coverage.", cites=("nope",)), None) is None
-
-
-def test_item_without_our_line_is_not_stored():
-    assert gdelt.coverage_item(_hit(), None, None) is None
-    assert gdelt.geo_item(_cluster(), None, None) is None
-    assert gdelt.geo_item(_cluster(), lambda p: '{"sentences": []}', None) is None
-
-
-def test_geo_item_cites_a_geo_fact_and_prefers_distinct_domains():
-    seen = {}
-
-    def model(prompt):
-        seen["p"] = prompt
-        return json.dumps({"sentences": [{"text": "GDELT shows heightened fighting between the USA and CHN.",
-                                          "cites": ["g1"]}]})
-    it = gdelt.geo_item(_cluster(), model, None)
-    assert it.kind == "geo" and it.symbols == [] and it.author == "model" and it.source == "gdelt"
-    assert it.id == items.item_id("gdelt", "USA|CHN|19|2026-10-23") and it.summary == ""
-    assert [l.domain for l in it.links] == ["b.com", "a.com", "c.com"]   # earliest seen first, 3 domains
-    assert '"kind": "geo"' in seen["p"] and "'fight'" in seen["p"] and "USA" in seen["p"]
-    assert it.meta["articles"] == 12 and it.meta["root_code"] == "19"
-
-
-def test_geo_line_over_140_chars_is_rejected():
-    assert gdelt.geo_item(_cluster(), _fake_model("x " * 80, cites=("g1",)), None) is None
+def test_no_publisher_title_stored():
+    rows = _gkg(org="alphabet", domains=("a.com", "b.com", "c.com"),
+                extras="<PAGE_TITLE>Scoop headline</PAGE_TITLE>")
+    [h] = gdelt.coverage(rows, {"alphabet": 1}, {1: ["GOOG"]})
+    it = gdelt.coverage_item(h)
+    assert "Scoop headline" not in json.dumps(dataclasses.asdict(it), default=str)
+    assert "Extras" not in gdelt._GKG_COLS
+    assert "Extras" not in gdelt.parse_gkg(["\t".join([""] * 14 + ["org,1"] + [""] * 11 + ["<PAGE_TITLE>x</PAGE_TITLE>"])])[0]
 
 
 def test_feed_items_credit_gdelt():
-    it = gdelt.coverage_item(_hit(), _fake_model("Reports said Nvidia drew wide coverage."), None)
-    assert items.credits_for([it]) == [items.CREDITS["gdelt"]]
-
-
-class _Rejects:
-    def __init__(self):
-        self.rows = []
-
-    def insert(self, table, data, column_names, settings=None):
-        self.rows += data
+    assert items.credits_for([gdelt.coverage_item(_hit())]) == [items.CREDITS["gdelt"]]
 
 
 # --- run ---------------------------------------------------------------------------
@@ -305,12 +323,6 @@ def ch():
     return c
 
 
-def _model(prompt):
-    if '"kind": "geo"' in prompt:
-        return json.dumps({"sentences": [{"text": "GDELT shows heightened conflict reporting.", "cites": ["g1"]}]})
-    return json.dumps({"sentences": [{"text": "Reports said the company drew wide coverage today.", "cites": ["c1"]}]})
-
-
 def _fetcher(missing=(), lastupdate=None, calls=None):
     export, gkg = _text("20261023000000.export.CSV"), _text("20261023000000.gkg.csv")
 
@@ -334,13 +346,13 @@ def _progress(ch):
 
 def test_run_writes_top_three_geo_and_coverage_items_and_records_the_slot(ch):
     ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
-    n = gdelt.run(ch, datetime(2026, 10, 23, 0, 20), fetch=_fetcher(), complete=_model, state={})
+    n = gdelt.run(ch, datetime(2026, 10, 23, 0, 20), fetch=_fetcher(), state={})
     got = items.read_items(ch)
     geo = [i for i in got if i.kind == "geo"]
     cov = {i.symbols[0]: i for i in got if i.kind == "coverage"}
     assert n == len(got) and len(geo) == 3 and set(cov) == {"NFLX", "DIS", "WMT"}
     assert _progress(ch) == [(datetime(2026, 10, 22, 23, 45), 2), (datetime(2026, 10, 23, 0, 0), 2)]
-    assert all(i.source == "gdelt" and i.author == "model" and i.summary == "" for i in got)
+    assert all(i.source == "gdelt" and i.author == "equifolio" and i.summary == "" for i in got)
     blob = json.dumps([dataclasses.asdict(i) for i in got], default=str)
     assert "<PAGE_TITLE>" not in blob and "Halloweentown" not in blob
 
@@ -352,47 +364,66 @@ def test_run_does_not_refetch_done_slots_and_missing_files_are_skipped(ch):
     lu = "1 x http://data.gdeltproject.org/gdeltv2/20261023044500.export.CSV.zip\n"
     # 23:30 was never published (old 404: recorded and moved past), 23:45 and 00:00 are fine
     gdelt.run(ch, now, fetch=_fetcher(missing=("20261022233000",), lastupdate=lu, calls=calls),
-              complete=_model, state={})
+              state={})
     slots = [s for s, _ in _progress(ch)]
     assert datetime(2026, 10, 22, 23, 30) in slots and dict(_progress(ch))[datetime(2026, 10, 22, 23, 30)] == 0
     assert datetime(2026, 10, 23, 4, 45) in slots and datetime(2026, 10, 23, 5, 45) not in slots
     calls.clear()
-    gdelt.run(ch, now, fetch=_fetcher(lastupdate=lu, calls=calls), complete=_model, state={})
+    gdelt.run(ch, now, fetch=_fetcher(lastupdate=lu, calls=calls), state={})
     assert not [c for c in calls if "20261022233000" in c or "20261023000000" in c]
 
 
 def test_a_fresh_missing_file_stops_the_run_and_is_retried_next_time(ch):
     ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
     now = datetime(2026, 10, 23, 0, 40)
-    gdelt.run(ch, now, fetch=_fetcher(missing=("20261023000000",)), complete=_model, state={})
+    gdelt.run(ch, now, fetch=_fetcher(missing=("20261023000000",)), state={})
     assert [s for s, _ in _progress(ch)] == [datetime(2026, 10, 22, 23, 45)]
-    gdelt.run(ch, now, fetch=_fetcher(), complete=_model, state={})
+    gdelt.run(ch, now, fetch=_fetcher(), state={})
     assert datetime(2026, 10, 23, 0, 0) in [s for s, _ in _progress(ch)]
 
 
 def test_rerun_rewrites_the_same_ids_as_a_cluster_grows(ch):
     st = {}
     ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
-    gdelt.run(ch, datetime(2026, 10, 23, 0, 20), fetch=_fetcher(), complete=_model, state=st)
+    gdelt.run(ch, datetime(2026, 10, 23, 0, 20), fetch=_fetcher(), state=st)
     first = {i.id: i for i in items.read_items(ch)}
     # the same events seen again in a later slot: ids unchanged, article counts grow
-    gdelt.run(ch, datetime(2026, 10, 23, 0, 40), fetch=_fetcher(), complete=_model, state=st)
+    gdelt.run(ch, datetime(2026, 10, 23, 0, 40), fetch=_fetcher(), state=st)
     second = {i.id: i for i in items.read_items(ch)}
     assert set(second) == set(first)
     geo1 = {i.id: i.meta["articles"] for i in first.values() if i.kind == "geo"}
     assert all(second[k].meta["articles"] == 2 * v for k, v in geo1.items())
     # a fresh process (empty state) continues from what is stored, not from zero
     lu = "1 x http://data.gdeltproject.org/gdeltv2/20261023004500.export.CSV.zip\n"
-    gdelt.run(ch, datetime(2026, 10, 23, 0, 50), fetch=_fetcher(lastupdate=lu), complete=_model, state={})
+    gdelt.run(ch, datetime(2026, 10, 23, 0, 50), fetch=_fetcher(lastupdate=lu), state={})
     third = {i.id: i for i in items.read_items(ch)}
     assert all(third[k].meta["articles"] == 3 * v for k, v in geo1.items())
 
 
-def test_run_without_a_model_fetches_nothing_and_leaves_the_slots_for_later(ch):
-    calls = []
+def test_run_never_calls_a_model(ch, monkeypatch):
+    from src.transform import analyst_llm
+    from src.news import writer
+
+    def boom(*a, **k):
+        raise AssertionError("a model was reached")
+    monkeypatch.setattr(analyst_llm, "gemini_completion", boom)
+    monkeypatch.setattr(writer, "write", boom)
     ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
-    assert gdelt.run(ch, datetime(2026, 10, 23, 0, 20), fetch=_fetcher(calls=calls), complete=None, state={}) == 0
-    assert items.read_items(ch) == [] and len(_progress(ch)) == 1 and calls == []
+    n = gdelt.run(ch, datetime(2026, 10, 23, 0, 20), fetch=_fetcher(), state={})
+    assert n > 0 and not hasattr(gdelt, "writer")
+    assert "complete" not in inspect.signature(gdelt.run).parameters
+
+
+def test_retitle_when_counts_change(ch):
+    st = {}
+    ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
+    gdelt.run(ch, datetime(2026, 10, 23, 0, 20), fetch=_fetcher(), state=st)
+    first = {i.id: i for i in items.read_items(ch)}
+    gdelt.run(ch, datetime(2026, 10, 23, 0, 40), fetch=_fetcher(), state=st)
+    second = {i.id: i for i in items.read_items(ch)}
+    geo = [k for k, i in first.items() if i.kind == "geo"]
+    assert geo and all(second[k].title != first[k].title for k in geo)
+    assert all(f"{second[k].meta['articles']} articles" in second[k].title for k in geo)
 
 
 def test_theme_clusters_name_the_most_mentioned_places():
@@ -419,9 +450,9 @@ def test_a_slot_with_a_late_gkg_is_not_counted_twice(ch):
     st = {}
     ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
     now = datetime(2026, 10, 23, 0, 40)
-    gdelt.run(ch, now, fetch=_partial_fetcher({"20261023001500"}), complete=_model, state=st)
+    gdelt.run(ch, now, fetch=_partial_fetcher({"20261023001500"}), state=st)
     assert [s for s, _ in _progress(ch)][-1] == datetime(2026, 10, 23, 0, 0)      # 00:15 not accepted
-    gdelt.run(ch, now, fetch=_fetcher(), complete=_model, state=st)
+    gdelt.run(ch, now, fetch=_fetcher(), state=st)
     got = {i.id: i for i in items.read_items(ch)}
     once = {**gdelt._group_events(_events()), **gdelt._group_themes(_gkg_fixture())}
     geo = [i for i in got.values() if i.kind == "geo"]
@@ -444,7 +475,7 @@ def test_state_is_not_committed_when_progress_cannot_be_recorded(ch):
     ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
     st = {}
     with pytest.raises(RuntimeError):
-        gdelt.run(Broken(ch), datetime(2026, 10, 23, 0, 20), fetch=_fetcher(), complete=_model, state=st)
+        gdelt.run(Broken(ch), datetime(2026, 10, 23, 0, 20), fetch=_fetcher(), state=st)
     assert not st.get("geo") and not st.get("cov")
 
 
@@ -476,7 +507,7 @@ def test_geo_clusters_rank_by_distinct_domains_not_raw_counts(ch):
     assert gdelt.score(many_domains) == 6 and gdelt.score(big_articles) == 3
     top = gdelt.top_per_day([big_articles, many_domains, *filler])
     assert top[0].key == many_domains.key and len(top) == 3
-    assert gdelt._geo_base(many_domains, "t", 6).meta["score"] == 6
+    assert gdelt.geo_item(many_domains).meta["score"] == 6
 
 
 def test_meta_keeps_at_most_ten_urls_distinct_domains_first():
@@ -484,56 +515,3 @@ def test_meta_keeps_at_most_ten_urls_distinct_domains_first():
     seen["https://z.com/x"] = datetime(2026, 10, 23, 5)
     m = gdelt._meta_urls(seen)
     assert len(m) == 10 and "https://z.com/x" in m
-
-
-# --- model-call budget and recent rejections --------------------------------------------
-
-RUN_AT = datetime(2026, 10, 23, 0, 20)
-
-
-def _counting(model=None):
-    calls = []
-
-    def complete(prompt):
-        calls.append(prompt)
-        return (model or _model)(prompt)
-    complete.calls = calls
-    return complete
-
-
-def test_run_caps_its_model_calls(ch):
-    ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
-    model = _counting()
-    gdelt.run(ch, RUN_AT, fetch=_fetcher(), complete=model, state={}, max_calls=2)
-    assert len(model.calls) == 2
-    assert len(items.read_items(ch)) == 2
-
-
-def test_rejection_subjects_match_the_skip_keys(ch):
-    ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
-    gdelt.run(ch, RUN_AT, fetch=_fetcher(), complete=lambda p: "not json", state={})
-    got = {(r[0], r[1]) for r in ch.query("SELECT task, subject FROM news_rejections").result_rows}
-    assert ("gdelt:coverage", gdelt.coverage_subject(1065280, date(2026, 10, 23))) in got
-    assert {t for t, _ in got} == {"gdelt:geo", "gdelt:coverage"}
-
-
-def test_keys_rejected_in_the_last_six_hours_are_not_asked_again(ch):
-    ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
-    first = _counting()
-    gdelt.run(ch, RUN_AT, fetch=_fetcher(), complete=first, state={})
-    geo_keys = [i.meta["key"] for i in items.read_items(ch, kinds=("geo",))]
-    ch.sess.query("TRUNCATE TABLE news_items")
-    ch.sess.query("TRUNCATE TABLE news_gdelt_progress")
-    ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
-    rows = [["gdelt:coverage", gdelt.coverage_subject(1065280, date(2026, 10, 23)), ["x"], "raw",
-             RUN_AT - timedelta(hours=1)],                                                # NFLX: recent, skipped
-            ["gdelt:coverage", gdelt.coverage_subject(1744489, date(2026, 10, 23)), ["x"], "raw",
-             RUN_AT - timedelta(hours=7)],                                                # DIS: too old to skip
-            ["gdelt:geo", geo_keys[0], ["x"], "raw", RUN_AT - timedelta(hours=2)]]
-    ch.insert("news_rejections", rows, ["task", "subject", "reasons", "raw", "at"])
-    again = _counting()
-    gdelt.run(ch, RUN_AT, fetch=_fetcher(), complete=again, state={})
-    assert len(again.calls) == len(first.calls) - 2
-    cov = {i.symbols[0] for i in items.read_items(ch, kinds=("coverage",))}
-    assert "NFLX" not in cov and "DIS" in cov
-    assert geo_keys[0] not in [i.meta["key"] for i in items.read_items(ch, kinds=("geo",))]
