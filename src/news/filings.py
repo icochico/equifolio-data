@@ -1,8 +1,9 @@
 """Filing and earnings items from 8-Ks.
 
 An 8-K is a legal notice, so the item is the SEC's own wording (the triggering
-items) with a link to the filing. The one-sentence summary is model-written
-from the filing text, validated by `writer`, and never repeats the release.
+items) with a link to the filing. No job writes a summary: it is written on
+request (see `summary_facts`, `SUMMARY_INSTRUCTIONS`), validated by `writer`,
+and never repeats the release.
 """
 from __future__ import annotations
 
@@ -12,7 +13,6 @@ from datetime import date, datetime, time, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from src.news import earnings_comment
 from src.news import items as news_items
 from src.news import writer
 from src.news.items import Item, Link, item_id
@@ -124,19 +124,29 @@ def to_item(row: dict) -> Item:
     )
 
 
-_INSTRUCTIONS = (
+SUMMARY_INSTRUCTIONS = (
     "Write one neutral sentence of at most 160 characters saying what this SEC Form 8-K reports. "
     "Put it in your own words: never reuse the release's headline or wording. Use only facts given; "
     "no figures unless they appear in the facts; no opinion, forecast or cause. "
     "Cite the fact ids you rely on.")
 
 
-def summarise(item: Item, doc_text: str, complete, ch) -> str:
-    facts = [writer.Fact("source", (doc_text or "")[:EXCERPT_CHARS], kind="source_text"),
-             writer.Fact("filing", item.title, kind="filing")]
-    out = writer.write("filing_summary", item.id, _INSTRUCTIONS, facts, max_sentences=1,
-                       max_chars=MAX_SUMMARY_CHARS, complete=complete, ch=ch)
-    return out[0].text if out else ""
+def summary_facts(item: Item, doc_text: str) -> list[writer.Fact]:
+    """The facts a filing summary is written from: the filing's text (cut) and the SEC's item wording."""
+    return [writer.Fact("source", (doc_text or "")[:EXCERPT_CHARS], kind="source_text"),
+            writer.Fact("filing", item.title, kind="filing")]
+
+
+def documents_text(cik: int, accession: str, docs=None, data_dir: str | None = None) -> str:
+    """The filing's documents joined, or "" when they cannot be read. `docs(cik, accession)` returns
+    (name, text) documents; it defaults to the eightk_classify cache, fetching through
+    src.ingest.sec on a miss."""
+    docs = docs or _default_docs(data_dir)
+    try:
+        return "\n\n".join(t for _, t in docs(cik, accession))
+    except Exception as exc:  # noqa: BLE001 - one filing must not stop the caller
+        _log.warning("news filings: no documents for %s: %s", accession, type(exc).__name__)
+        return ""
 
 
 def _cache_dir(data_dir: str | None = None) -> Path:  # pragma: no cover
@@ -179,58 +189,29 @@ def _rows(ch, since: date, until: date | None = None) -> list[dict]:
             for a, c, co, f, acc, it, u, s in res]
 
 
-def _stored(ch, ids: list[str], *, summarised_only: bool) -> set[str]:
+def _stored(ch, ids: list[str]) -> set[str]:
     if not ids:
         return set()
     return {r[0] for r in ch.query(
-        "SELECT id FROM news_items FINAL WHERE source = 'sec' "
-        + ("AND summary != '' " if summarised_only else "")
-        + "AND id IN {ids:Array(String)}", parameters={"ids": ids}).result_rows}
+        "SELECT id FROM news_items FINAL WHERE source = 'sec' AND id IN {ids:Array(String)}",
+        parameters={"ids": ids}).result_rows}
 
 
-def _build(r: dict, complete, docs, ch) -> Item:
-    """The item for one 8-K row (symbols set), summarised from its documents when they can be read."""
-    it = to_item(r)
-    try:
-        text = "\n\n".join(t for _, t in docs(r["cik"], r["accession"]))
-    except Exception as exc:  # noqa: BLE001 - one filing must not stop the run
-        _log.warning("news filings: no documents for %s: %s", r["accession"], type(exc).__name__)
-        text = ""
-    if text:
-        it.summary = summarise(it, text, complete, ch)
-    return it
-
-
-def _store(ch, out: list[Item], complete) -> int:
-    """Write the items, then comment on the quarters their results 8-Ks report."""
-    written = news_items.write_items(ch, out)
-    symbols = sorted({s for it in out if it.kind == "earnings" for s in it.symbols})
-    if symbols:
-        try:
-            earnings_comment.run(ch, date.today(), symbols=symbols, complete=complete)
-        except Exception as exc:  # noqa: BLE001 - the comment must not fail the filings run
-            _log.warning("news filings: earnings comment failed: %s", type(exc).__name__)
-    return written
-
-
-def run(ch, since: date, complete=writer.DEFAULT, *, docs=None, data_dir: str | None = None,
-        retry_empty: bool = True, until: date | None = None) -> int:
-    """Store an item for each 8-K filed from `since` (up to but not including `until`, when given) that has none, or none with a summary.
-    `docs(cik, accession)` returns the filing's (name, text) documents; it defaults to the
-    eightk_classify cache, fetching through src.ingest.sec on a miss. With `retry_empty` False
-    a stored item is final, so a failing model is not called every run. This is the daily-index
+def run(ch, since: date, *, until: date | None = None) -> int:
+    """Store an item for each 8-K filed from `since` (up to but not including `until`, when given)
+    that has none. The item carries the SEC's wording and no summary, and no model is called; a
+    stored item is final, so an on-request summary is never rewritten. This is the daily-index
     path (eightk_events); the live path is `poll`, and both give an 8-K the same item id."""
     rows = _rows(ch, since, until)
     by_cik = _symbols_by_cik(ch)
-    done = _stored(ch, [item_id("sec", r["accession"]) for r in rows], summarised_only=retry_empty)
-    docs = docs or _default_docs(data_dir)
+    done = _stored(ch, [item_id("sec", r["accession"]) for r in rows])
     out = []
     for r in rows:
         if item_id("sec", r["accession"]) in done:
             continue
         r["symbols"] = by_cik.get(r["cik"]) or r["event_symbols"]
-        out.append(_build(r, complete, docs, ch))
-    return _store(ch, out, complete)
+        out.append(to_item(r))
+    return news_items.write_items(ch, out)
 
 
 # --- the live path: EDGAR's current 8-K feed ----------------------------------------
@@ -258,27 +239,24 @@ def _feed_rows(feed, ch, count: int) -> tuple[list[dict], bool]:
     for page in range(FEED_PAGES):
         rows = feed(count, page * count)
         out += rows
-        stored = _stored(ch, [item_id("sec", r["accession"]) for r in rows if r.get("accession")],
-                         summarised_only=False)
+        stored = _stored(ch, [item_id("sec", r["accession"]) for r in rows if r.get("accession")])
         if len(rows) < count or stored:
             break
     return out, bool(out)
 
 
-def poll(ch, now: datetime, complete=writer.DEFAULT, *, feed=None, header=None, docs=None,
-         count: int = FEED_COUNT, data_dir: str | None = None) -> int:
+def poll(ch, now: datetime, *, feed=None, header=None, count: int = FEED_COUNT) -> int:
     """Store an item for each new 8-K on EDGAR's current feed filed by a company we cover, minutes
     after it is accepted: the daily index (`run`) holds a filing only two days later. Each item takes
     the SEC's item wording and acceptance time from the filing's own header (fetched through
     src.ingest.sec, throttled), and the same id as the daily-index path, so the sweep never duplicates
-    it and rewrites it only while its summary is empty. An 8-K already stored is not fetched again.
+    it. No summary is written. An 8-K already stored is not fetched again.
 
     `feed(count, start)` lists the feed's entries (realtime.fetch_current) and `header(cik, accession)`
     returns a filing's header page. When the feed was read and every new 8-K stored, LIVE_MARK is
     recorded at `now`: why-it-moved relies on it before saying no filing explains a move."""
     feed = feed or _default_feed
     header = header or _default_header
-    docs = docs or _default_docs(data_dir)
     entries, read = _feed_rows(feed, ch, count)
     if not read:
         _log.warning("news filings: the current 8-K feed was empty or unreadable")
@@ -294,7 +272,7 @@ def poll(ch, now: datetime, complete=writer.DEFAULT, *, feed=None, header=None, 
         cik = int(e.get("cik") or 0)
         if cik in by_cik:
             fresh.append((cik, acc, e))
-    done = _stored(ch, [item_id("sec", acc) for _, acc, _ in fresh], summarised_only=False)
+    done = _stored(ch, [item_id("sec", acc) for _, acc, _ in fresh])
     from src.ingest import eightk
 
     out, failed = [], 0
@@ -314,8 +292,8 @@ def poll(ch, now: datetime, complete=writer.DEFAULT, *, feed=None, header=None, 
                    filed=date.fromisoformat(e.get("filed") or (accepted or "")[:10] or now.date().isoformat()),
                    accepted_at=accepted, items=" · ".join(info["items"]),
                    url=eightk.filing_url(str(cik), acc), symbols=by_cik[cik])
-        out.append(_build(row, complete, docs, ch))
-    written = _store(ch, out, complete)
+        out.append(to_item(row))
+    written = news_items.write_items(ch, out)
     if not failed:
         news_items.mark(ch, LIVE_MARK, now)
     return written

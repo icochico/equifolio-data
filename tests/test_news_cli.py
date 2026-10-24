@@ -27,7 +27,7 @@ def test_backfill_filings_runs_nine_ten_day_chunks(monkeypatch):
     sinces = [c[1] for c in calls]
     untils = [c[2]["until"] for c in calls]
     assert untils[:-1] == sinces[1:] and untils[-1] is None        # contiguous; the last runs to today
-    assert all(c[0] == "CH" and c[2]["retry_empty"] is True for c in calls)
+    assert all(c[0] == "CH" for c in calls)
 
 
 def test_backfill_filings_default_is_90_days(monkeypatch):

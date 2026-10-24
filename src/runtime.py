@@ -888,13 +888,13 @@ def _news_filings_live(ch_client) -> int:
     return filings.poll(ch_client, datetime.now(timezone.utc).replace(tzinfo=None))
 
 
-def _news_filings(ch_client, days: int, *, retry_empty: bool) -> int:
+def _news_filings(ch_client, days: int) -> int:
     """Items for the 8-Ks in eightk_events filed in the last `days` days (news/filings.py)."""
     from datetime import date, timedelta
 
     from src.news import filings
 
-    return filings.run(ch_client, date.today() - timedelta(days=days), retry_empty=retry_empty)
+    return filings.run(ch_client, date.today() - timedelta(days=days))
 
 
 def _news_earnings_comment(ch_client) -> int:
@@ -1250,7 +1250,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["compute:market-snapshot"] = lambda: _compute_market_snapshot(ch_client)
         runners["compute:market-fear-greed"] = lambda: _compute_market_fear_greed(ch_client)
         runners["news:filings"] = lambda: _news_filings_live(ch_client)
-        runners["news:filings-sweep"] = lambda: _news_filings(ch_client, 4, retry_empty=True)
+        runners["news:filings-sweep"] = lambda: _news_filings(ch_client, 4)
         runners["news:macro"] = lambda: _news_macro(ch_client)
         runners["news:macro-calendar"] = lambda: _news_macro_calendar(ch_client)
         runners["news:gdelt"] = lambda: _news_gdelt(ch_client)

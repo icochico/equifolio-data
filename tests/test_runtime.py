@@ -322,4 +322,4 @@ def test_news_filings_runners_poll_the_live_feed_and_sweep_four_days(monkeypatch
     assert runners["news:filings"]() == 2
     assert runners["news:filings-sweep"]() == 3
     assert calls[0] == ("poll", "CH", None)                                  # naive UTC
-    assert calls[1] == ("run", "CH", date.today() - timedelta(days=4), {"retry_empty": True})
+    assert calls[1] == ("run", "CH", date.today() - timedelta(days=4), {})

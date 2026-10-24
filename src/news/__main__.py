@@ -39,7 +39,7 @@ def _filings(args) -> int:
     total = 0
     for i, lo in enumerate(starts):
         until = starts[i + 1] if i + 1 < len(starts) else None      # the last chunk runs to today
-        n = filings.run(ch, lo, retry_empty=True, until=until)
+        n = filings.run(ch, lo, until=until)
         print(f"filings {lo} to {until or 'today'}: {n} items")
         total += n
     print(f"filings: {total} items")
