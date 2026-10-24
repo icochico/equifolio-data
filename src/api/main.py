@@ -8,6 +8,7 @@ from fastapi.responses import HTMLResponse
 
 from src.api.dashboard import DASHBOARD_HTML
 from src.api.routes.admin import router as admin_router
+from src.api.routes.ai_review import router as ai_review_router
 from src.api.routes.billing import router as billing_router
 from src.api.routes.data import router as data_router
 from src.api.routes.discover import router as discover_router
@@ -76,5 +77,7 @@ app.include_router(news_router, prefix="/v1", tags=["news"])
 app.include_router(discover_router, prefix="/v1/discover", tags=["discover"])
 # Operator-only key management (X-Admin-Token).
 app.include_router(admin_router, prefix="/v1/admin", tags=["admin"])
+# Fair values written and read by the API (X-Admin-Token).
+app.include_router(ai_review_router, prefix="/v1/admin", tags=["admin"])
 # Stripe billing webhook (signature-verified).
 app.include_router(billing_router, prefix="/v1/billing", tags=["billing"])

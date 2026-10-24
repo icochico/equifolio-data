@@ -1641,3 +1641,27 @@ def public_closes(symbol: str, interval: str = "day",
     else:
         sql = "SELECT dt, close FROM (" + daily + ") ORDER BY dt"
     return sql, params
+
+
+_FAIR_VALUE_COLS = ("symbol, source, review_id, payload, fair_value, upside_pct, verdict, "
+                    "confidence, reliable, model_version, vq_score, vq_fifth, computed_at")
+
+
+def fair_values(symbols: list[str], source: str) -> tuple[str, dict]:
+    """Latest fair-value row per symbol for one source; tombstoned symbols are absent.
+    FINAL collapses to the newest computed_at first, then `deleted = 0` hides a tombstone."""
+    return (f"SELECT {_FAIR_VALUE_COLS} FROM fair_values FINAL "
+            "WHERE symbol IN {symbols:Array(String)} AND source = {source:String} AND deleted = 0 "
+            "ORDER BY symbol",
+            {"symbols": [s.upper() for s in symbols], "source": source})
+
+
+def value_quality(limit: int, max_age_days: int, model_version: int) -> tuple[str, dict]:
+    """Scored, reliable, current-model fair values computed within max_age_days,
+    best vq_score first, upside breaking ties."""
+    return (f"SELECT {_FAIR_VALUE_COLS} FROM fair_values FINAL "
+            "WHERE deleted = 0 AND vq_score IS NOT NULL AND reliable = 1 "
+            "AND model_version = {model_version:UInt16} "
+            "AND computed_at >= now() - toIntervalDay({max_age_days:UInt32}) "
+            "ORDER BY vq_score DESC, upside_pct DESC NULLS LAST, symbol LIMIT {limit:UInt32}",
+            {"model_version": model_version, "max_age_days": max_age_days, "limit": limit})

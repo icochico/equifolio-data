@@ -1116,3 +1116,30 @@ class NewsWriteResult(BaseModel):
     #: earnings_comment only
     period_end: str | None = None
     filed: str | None = None
+
+
+class FairValueRow(BaseModel):
+    """One stored fair value (admin API). `payload` is the FairValue JSON, kept opaque."""
+    model_config = ConfigDict(extra="forbid")
+    symbol: str = Field(min_length=1, max_length=16)
+    source: Literal["model", "review"]
+    review_id: str = ""
+    payload: str
+    fair_value: float | None = None
+    upside_pct: float | None = None
+    verdict: str = ""
+    confidence: str = ""
+    reliable: bool
+    model_version: int = Field(ge=0, le=65535)
+    vq_score: int | None = None
+    vq_fifth: int | None = None
+    computed_at: datetime
+
+
+class FairValuePut(BaseModel):
+    rows: list[FairValueRow] = Field(max_length=1000)
+
+
+class FairValueDelete(BaseModel):
+    symbols: list[str] = Field(min_length=1, max_length=500)
+    source: Literal["model", "review"] = "model"
