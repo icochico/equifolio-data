@@ -21,6 +21,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from src.news import filings, items
+from src.news.items import Item
 from src.news.writer import Fact
 
 _log = logging.getLogger(__name__)
@@ -230,24 +231,24 @@ def market_fact(m: MoveStats) -> Fact:
 def candidates(ch, m: MoveStats, prev_close_at: datetime, until: datetime) -> list[Fact]:
     """The stock's filing and earnings items from the previous close to the session's close, its
     coverage items to the next open, that session's released macro items when the S&P 500 moved at
-    least MACRO_SPX_MIN, and the market fact last. Each kind has its own ITEM_LIMIT, so late coverage
+    least MACRO_SPX_MIN, all oldest first by time then id, and the market fact last. Each kind has its own ITEM_LIMIT, so late coverage
     cannot crowd out a filing. Nothing runs past `until`."""
     since, hard, cov_until = windows(m.session, prev_close_at, until)
-    out: list[Fact] = []
-    for it in reversed(items.read_items(ch, symbol=m.symbol, kinds=HARD_KINDS, since=since, until=hard,
-                                        limit=ITEM_LIMIT)):  # oldest first
+    found: list[tuple[Item, Fact]] = []
+    for it in items.read_items(ch, symbol=m.symbol, kinds=HARD_KINDS, since=since, until=hard, limit=ITEM_LIMIT):
         text = it.title.rstrip(". ")
         if it.summary:
             text += ". " + it.summary.rstrip(". ")
-        out.append(Fact(it.id, text + ".", {}, it.kind))
-    for it in reversed(items.read_items(ch, symbol=m.symbol, kinds=("coverage",), since=since, until=cov_until,
-                                        limit=ITEM_LIMIT)):
-        out.append(Fact(it.id, it.title, {}, "coverage"))
+        found.append((it, Fact(it.id, text + ".", {}, it.kind)))
+    for it in items.read_items(ch, symbol=m.symbol, kinds=("coverage",), since=since, until=cov_until,
+                               limit=ITEM_LIMIT):
+        found.append((it, Fact(it.id, it.title, {}, "coverage")))
     if abs(m.spx_ret) >= MACRO_SPX_MIN:
-        macro = items.read_items(ch, kinds=("macro",), since=since, until=hard, limit=ITEM_LIMIT)
-        for it in reversed(macro):
+        for it in items.read_items(ch, kinds=("macro",), since=since, until=hard, limit=ITEM_LIMIT):
             if it.meta.get("status") == "released":
-                out.append(Fact(it.id, it.title, _numeric(it.meta.get("figures")), "macro"))
+                found.append((it, Fact(it.id, it.title, _numeric(it.meta.get("figures")), "macro")))
+    found.sort(key=lambda p: (p[0].occurred_at, p[0].id))       # oldest first
+    out = [f for _, f in found]
     out.append(market_fact(m))
     return out
 
@@ -371,7 +372,21 @@ def _priors(ch, session: date, symbols: list[str]) -> dict[str, dict]:
     return {r[0]: dict(zip((*_COLUMNS, "ingested_at"), r)) for r in rows}
 
 
+def _drop_written(ch, rows: list[dict]) -> list[dict]:
+    """Without the rows whose stored version now holds model-written text (an on-request write may have
+    landed since the priors were read): a job never replaces written text."""
+    if not rows:
+        return rows
+    written = {(r[0], _d(r[1])) for r in ch.query(
+        "SELECT symbol, session FROM news_why FINAL WHERE model != '' AND session IN {d:Array(Date)} "
+        "AND symbol IN {s:Array(String)}",
+        parameters={"d": sorted({r["session"] for r in rows}), "s": sorted({r["symbol"] for r in rows})}
+    ).result_rows}
+    return [r for r in rows if (r["symbol"], _d(r["session"])) not in written]
+
+
 def _write(ch, rows: list[dict]) -> int:
+    rows = _drop_written(ch, rows)
     for i in range(0, len(rows), BATCH):
         ch.insert("news_why", [[r[c] for c in _COLUMNS] for r in rows[i:i + BATCH]], column_names=list(_COLUMNS))
     return len(rows)

@@ -399,3 +399,34 @@ def test_premarket_writes_a_missing_fund_line(ch):
     moves.run(ch, PREMARKET_RUN, "premarket")
     assert _rows(ch)["QQQ"]["sentences"] == [{"text": "QQQ -2.1% vs S&P 500 -0.4% on Oct 20.", "cites": []}]
     assert moves.run(ch, PREMARKET_RUN, "premarket") == 0     # nothing left to write
+
+
+def test_candidates_are_oldest_first_across_kinds(ch):
+    _market(ch)
+    cov = _cov_at(ch, "NVDA", "cov-eve", datetime(2026, 10, 19, 22, 0))        # Monday evening
+    fid = _filing(ch, "NVDA", datetime(2026, 10, 20, 13, 0), "acc-morning")    # Tuesday morning
+    m = moves.MoveStats("NVDA", TUE, -0.062, 0.01, -0.004, -0.005, 1)
+    fs = moves.candidates(ch, m, datetime(2026, 10, 19, 20, 0), CLOSE_RUN)
+    assert [f.id for f in fs[:-1]] == [cov, fid] and fs[-1].kind == "market"
+    moves.run(ch, CLOSE_RUN, "close")
+    assert _rows(ch)["NVDA"]["candidates"] == [cov, fid]
+
+
+def test_a_job_never_overwrites_text_written_after_it_read_its_priors(ch, monkeypatch):
+    _market(ch)
+    fid = _filing(ch, "NVDA", datetime(2026, 10, 19, 21, 30))
+    real = moves._priors
+
+    def priors_then_a_request_lands(ch_, session, symbols):
+        out = real(ch_, session, symbols)
+        text = json.dumps([{"text": "NVDA fell 6.2% after it reported quarterly results.", "cites": [fid]}])
+        ch_.insert("news_why", [["NVDA", TUE, -0.062, 0.01, -0.004, None, 0, 1, 1, text, [fid], "yahoo", [fid],
+                                 "gemini-x", datetime(2026, 10, 20, 23, 16), datetime(2026, 10, 20, 23, 16)]],
+                   ["symbol", "session", "ret", "sigma60", "spx_ret", "peer_ret", "peers_n", "large", "explained",
+                    "sentences", "cited_items", "price_source", "candidates", "model", "written_at",
+                    "ingested_at"])
+        return out
+    monkeypatch.setattr(moves, "_priors", priors_then_a_request_lands)
+    moves.run(ch, CLOSE_RUN, "close")
+    assert ch.query("SELECT model, explained FROM news_why FINAL WHERE symbol = 'NVDA'").result_rows == [
+        ("gemini-x", 1)]
