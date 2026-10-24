@@ -48,7 +48,7 @@ def test_too_little_history_returns_none():
 def test_prompts_state_the_character_limit():
     assert moves.MAX_CHARS == 220
     assert "under 220 characters" in moves._INSTRUCTIONS
-    assert "under 220 characters" in moves._MARKET_INSTRUCTIONS
+    assert not hasattr(moves, "_MARKET_INSTRUCTIONS")
 
 
 def test_move_stats_returns_sigma_and_peer_median():
@@ -89,70 +89,74 @@ def _filing(fid="f1"):
     return Fact(fid, "Item 2.02 Results of Operations: quarterly revenue of $30.0 billion.", {}, "earnings")
 
 
-def _raise(_prompt):
-    raise AssertionError("the model must not be called")
-
-
-def _reply(*sentences):
-    return lambda _p: json.dumps({"sentences": [{"text": t, "cites": c} for t, c in sentences]})
-
-
-def test_nothing_found_says_so_without_calling_the_model(monkeypatch):
+def test_nothing_found_says_so(monkeypatch):
     m = _stats(peer=-0.01, n=5)
     monkeypatch.setattr(moves, "candidates", lambda ch, m, a, b: [_market(m)])
-    row = moves.why(None, m, NOW, _raise, None, prev_session=MON)
+    row = moves.why(None, m, NOW, None, prev_session=MON)
     assert row["explained"] == 0 and row["large"] == 1
     assert json.loads(row["sentences"]) == [
         {"text": "No filing, release or report in our sources explains Tuesday's 6.2% drop.", "cites": []}]
     assert row["cited_items"] == [] and row["price_source"] == "yahoo"
+    assert row["candidates"] == [] and row["model"] == "" and row["written_at"] is None
 
 
-def test_market_alone_is_written_from_the_market_fact(monkeypatch):
+def test_peer_line_with_peers():
+    m = _stats(ret=-0.06, spx=-0.012, peer=-0.05, n=8)
+    assert moves.peer_line(m) == "Moved -6.0% as the median of its 8 business peers fell 5.0%; the S&P 500 fell 1.2%."
+    up = _stats(ret=0.04, spx=0.002, peer=0.03, n=3)
+    assert moves.peer_line(up) == "Moved +4.0% as the median of its 3 business peers rose 3.0%; the S&P 500 rose 0.2%."
+
+
+def test_peer_line_without_peers():
+    m = _stats(ret=-0.06, spx=-0.04)
+    assert moves.peer_line(m) == "Moved -6.0% as the S&P 500 fell 4.0%."
+
+
+def test_why_market_only_is_templated(monkeypatch):
     m = _stats(peer=-0.05, n=6)
     monkeypatch.setattr(moves, "candidates", lambda ch, m, a, b: [_market(m)])
-    row = moves.why(None, m, NOW, _reply(("NVDA fell 6.2% on Tuesday as its peers fell.", ["market"])), None,
-                    prev_session=MON)
-    assert row["explained"] == 1 and row["cited_items"] == []
-    assert json.loads(row["sentences"])[0]["text"].startswith("NVDA fell 6.2%")
+    row = moves.why(None, m, NOW, None, prev_session=MON)
+    assert row["explained"] == 1 and row["cited_items"] == [] and row["candidates"] == []
+    assert json.loads(row["sentences"]) == [{"text": moves.peer_line(m), "cites": ["market"]}]
+    assert row["model"] == "" and row["written_at"] is None
 
 
-def test_items_are_written_and_linked(monkeypatch):
+def test_why_items_in_window_lists_candidates_without_text(monkeypatch):
+    m = _stats()
+    monkeypatch.setattr(moves, "candidates", lambda ch, m, a, b: [_filing("f1"), _filing("f2"), _market(m)])
+    row = moves.why(None, m, NOW, None, prev_session=MON)
+    assert json.loads(row["sentences"]) == [] and row["explained"] == 0
+    assert row["candidates"] == ["f1", "f2"] and row["cited_items"] == []
+    assert row["model"] == "" and row["written_at"] is None
+
+
+def test_why_keeps_written_prior(monkeypatch):
     m = _stats()
     monkeypatch.setattr(moves, "candidates", lambda ch, m, a, b: [_filing("f1"), _market(m)])
-    row = moves.why(None, m, NOW, _reply(("NVDA fell 6.2% after it reported quarterly results.", ["f1", "market"])),
-                    None, prev_session=MON)
-    assert row["explained"] == 1 and row["cited_items"] == ["f1"]
+    prior = {"symbol": "NVDA", "session": TUE, "explained": 1, "sentences": "[]", "model": "gemini-x"}
+    assert moves.why(None, m, NOW, prior, prev_session=MON) is prior
+    monkeypatch.setattr(moves, "candidates", lambda ch, m, a, b: [_market(m)])
+    assert moves.why(None, m, NOW, prior, prev_session=MON) is prior
 
 
-def test_model_says_unsupported_gives_the_no_cause_sentence(monkeypatch):
+def test_why_task_offers_all_facts_or_none(monkeypatch):
     m = _stats()
-    monkeypatch.setattr(moves, "candidates", lambda ch, m, a, b: [_filing("f1"), _market(m)])
-    row = moves.why(None, m, NOW, lambda _p: '{"sentences": []}', None, prev_session=MON)
-    assert row["explained"] == 0
-    assert json.loads(row["sentences"])[0]["text"] == moves.no_cause_sentence(m)
-
-
-def test_model_unavailable_keeps_prior_or_writes_the_stats_row(monkeypatch):
-    m = _stats()
-    monkeypatch.setattr(moves, "candidates", lambda ch, m, a, b: [_filing("f1"), _market(m)])
-    prior = {"symbol": "NVDA", "session": TUE, "explained": 1, "sentences": "[]"}
-    bad = _reply(("NVDA fell 9.9% after results.", ["f1"]))     # number not in the facts: rejected
-    for complete in (None, bad):
-        assert moves.why(None, m, NOW, complete, prior, prev_session=MON) is prior
-        row = moves.why(None, m, NOW, complete, None, prev_session=MON)
-        assert (row["explained"], json.loads(row["sentences"]), row["large"]) == (0, [], 1)
-        assert row["ret"] == -0.062 and row["sigma60"] == 0.025
+    facts = [_filing("f1"), _market(m)]
+    monkeypatch.setattr(moves, "candidates", lambda ch, m, a, b: facts)
+    instructions, offered, limit = moves.why_task(None, m, NOW, MON)
+    assert offered == facts and limit == moves.MAX_SENTENCES
+    assert "NVDA moved -6.2% on Tuesday Oct 20" in instructions
+    monkeypatch.setattr(moves, "candidates", lambda ch, m, a, b: [_market(m)])
+    assert moves.why_task(None, m, NOW, MON) is None
 
 
 def test_no_cause_sentence_waits_for_a_fresh_filings_poll(monkeypatch):
     m = _stats()
     monkeypatch.setattr(moves, "candidates", lambda ch, m, a, b: [_market(m)])
-    stale = moves.why(None, m, NOW, None, None, prev_session=MON, fresh=False)
+    stale = moves.why(None, m, NOW, None, prev_session=MON, fresh=False)
     assert json.loads(stale["sentences"]) == [] and stale["explained"] == 0
-    row = moves.why(None, m, NOW, None, None, prev_session=MON, fresh=True)
+    row = moves.why(None, m, NOW, None, prev_session=MON, fresh=True)
     assert json.loads(row["sentences"])[0]["text"] == moves.no_cause_sentence(m)
-    unsupported = moves.why(None, m, NOW, lambda _p: '{"sentences": []}', None, prev_session=MON, fresh=False)
-    assert json.loads(unsupported["sentences"]) == []
 
 
 # --- fund lines and movers ---------------------------------------------------------

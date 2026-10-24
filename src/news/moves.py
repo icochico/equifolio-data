@@ -3,11 +3,12 @@
 A move is large when it is at least SIGMA_MULT times the stock's 60-session standard deviation
 and at least MIN_ABS_RET. The explanation may rest only on the stock's own items since the
 previous close (8-Ks, earnings, GDELT coverage), on macro releases that day when the market moved
-too, and on our own comparison with the S&P 500 and the stock's business peers. When none of
-these explains the move it says so plainly, without a model call, but only once the live filings
-poll has completed a read after the session's close (`fresh`): before that an 8-K may simply not
-have reached us. Every target gets its stats row; one the model could not explain has no sentences
-(the API serves no why for it, and the premarket run retries it). Prices are the vendor's daily
+too, and on our own comparison with the S&P 500 and the stock's business peers. No job calls a model.
+With items in the window the row lists them as `candidates` and has no sentences: the text is written
+on request (`why_task`) and a row with `model` set is never overwritten by a job. With none, and the
+market explaining the move, the row carries one templated line (`peer_line`). With neither it says so
+plainly, but only once the live filings poll has completed a read after the session's close (`fresh`):
+before that an 8-K may simply not have reached us. Every target gets its stats row. Prices are the vendor's daily
 closes (eod_bars), so every row records PRICE_SOURCE and stays internal until resellable prices land.
 """
 from __future__ import annotations
@@ -19,9 +20,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from src.news import filings, items, writer
+from src.news import filings, items
 from src.news.writer import Fact
-from src.transform import analyst_llm
 
 _log = logging.getLogger(__name__)
 
@@ -41,14 +41,13 @@ MAX_SENTENCES = 2
 MAX_CHARS = 220
 ITEM_LIMIT = 20
 BATCH = 200
-TASK = "why"
 MARKET_FACT = "market"
 HARD_KINDS = ("filing", "earnings")
 
 _ET = ZoneInfo("America/New_York")
 _OPEN, _CLOSE = time(9, 30), time(16, 0)
 _COLUMNS = ("symbol", "session", "ret", "sigma60", "spx_ret", "peer_ret", "peers_n", "large", "explained",
-            "sentences", "cited_items", "price_source")
+            "sentences", "cited_items", "price_source", "candidates", "model", "written_at")
 
 _INSTRUCTIONS = (
     "Explain in 1 or 2 short sentences (each under " + str(MAX_CHARS) + " characters) why {subject}, using only the facts "
@@ -58,11 +57,6 @@ _INSTRUCTIONS = (
     "move. The market fact compares the stock with the S&P 500 and its business peers: use it without "
     "causal words (for example \"as its peers fell 5.0%\"). Use each number exactly as written in the fact "
     "you cite. Do not speculate or predict. If no fact plausibly explains the move, return no sentences.")
-_MARKET_INSTRUCTIONS = (
-    "In 1 short sentence (under " + str(MAX_CHARS) + " characters), describe how {subject} moved against the S&P 500 and its "
-    "business peers, using only the market fact below and citing it. Do not use causal words such as "
-    "because, after, following, due to, driven by, sent or pushed: say the stock moved \"as\" or \"with\" "
-    "its peers or the market. Use each number exactly as written in the fact.")
 
 
 # --- statistics ------------------------------------------------------------------
@@ -133,6 +127,20 @@ def _md(d: date) -> str:
 def no_cause_sentence(m: MoveStats) -> str:
     return (f"No filing, release or report in our sources explains {m.session.strftime('%A')}'s "
             f"{abs(m.ret) * 100:.1f}% {'rise' if m.ret > 0 else 'drop'}.")
+
+
+def peer_line(m: MoveStats) -> str:
+    """The templated line for a move the market explains: our own numbers, no causal words."""
+    def verb(r: float) -> str:
+        return "rose" if r > 0 else "fell"
+
+    def mag(r: float) -> str:
+        return f"{abs(round(r * 100, 1)):.1f}%"
+    spx = f"the S&P 500 {verb(m.spx_ret)} {mag(m.spx_ret)}"
+    if m.peer_ret is None:
+        return f"Moved {_pct(m.ret)} as {spx}."
+    return (f"Moved {_pct(m.ret)} as the median of its {m.peers_n} business peers "
+            f"{verb(m.peer_ret)} {mag(m.peer_ret)}; {spx}.")
 
 
 def fund_line(symbol: str, session: date, closes: list[float], spx: list[float]) -> str:
@@ -246,11 +254,13 @@ def candidates(ch, m: MoveStats, prev_close_at: datetime, until: datetime) -> li
 
 # --- why -------------------------------------------------------------------------
 
-def _row(m: MoveStats, explained: bool, sentences: list[dict], cited: list[str]) -> dict:
+def _row(m: MoveStats, explained: bool, sentences: list[dict], cited: list[str],
+         cands: list[str] | None = None) -> dict:
     return {"symbol": m.symbol, "session": m.session, "ret": float(m.ret), "sigma60": float(m.sigma60),
             "spx_ret": float(m.spx_ret), "peer_ret": None if m.peer_ret is None else float(m.peer_ret),
             "peers_n": int(m.peers_n), "large": int(m.large), "explained": int(explained),
-            "sentences": json.dumps(sentences), "cited_items": cited, "price_source": PRICE_SOURCE}
+            "sentences": json.dumps(sentences), "cited_items": cited, "price_source": PRICE_SOURCE,
+            "candidates": cands or [], "model": "", "written_at": None}
 
 
 def _unwritten(m: MoveStats, prior: dict | None) -> dict:
@@ -270,29 +280,35 @@ def fresh_for(ch, session: date) -> bool:
     return at is not None and at >= _utc(session, _CLOSE)
 
 
-def why(ch, m: MoveStats, now: datetime, complete, prior: dict | None, *,
-        prev_session: date | None = None, fresh: bool = True) -> dict:
-    """The news_why row for `m`. When the model is unavailable or its text is rejected: `prior`, or
-    the stats row with no sentences. The no-cause sentence needs `fresh` (see `fresh_for`)."""
+def _item_facts(ch, m: MoveStats, now: datetime, prev_session: date | None) -> tuple[list[Fact], list[Fact]]:
+    """(every candidate fact, those other than the market fact), oldest first."""
     prev = prev_session or _prev_session(ch, m.session)
     facts = candidates(ch, m, _utc(prev, _CLOSE), _naive(now))
-    item_facts = [f for f in facts if f.kind != "market"]
-    if not item_facts and not market_explains(m):
-        return _no_cause(m, fresh, prior)
-    subject = (f"{m.symbol} moved {_pct(m.ret)} on {m.session.strftime('%A')} {_md(m.session)}")
+    return facts, [f for f in facts if f.kind != MARKET_FACT]
+
+
+def why(ch, m: MoveStats, now: datetime, prior: dict | None, *,
+        prev_session: date | None = None, fresh: bool = True) -> dict:
+    """The news_why row for `m`, written without a model: the items in the window as candidates (no
+    text), else the templated peer line when the market explains the move, else the no-cause sentence
+    (which needs `fresh`, see `fresh_for`). A `prior` holding model-written text is returned as is."""
+    if prior is not None and prior.get("model"):
+        return prior
+    _, item_facts = _item_facts(ch, m, now, prev_session)
     if item_facts:
-        instructions, offered, limit = _INSTRUCTIONS.format(subject=subject), facts, MAX_SENTENCES
-    else:
-        instructions, offered, limit = _MARKET_INSTRUCTIONS.format(subject=subject), facts, 1
-    sentences = writer.write(TASK, f"{m.symbol}:{m.session}", instructions, offered,
-                             max_sentences=limit, max_chars=MAX_CHARS, complete=complete, ch=ch)
-    if sentences is None:
-        return _unwritten(m, prior)
-    if not sentences:
-        return _no_cause(m, fresh, prior)
-    item_ids = {f.id for f in item_facts}
-    cited = list(dict.fromkeys(c for s in sentences for c in s.cites if c in item_ids))
-    return _row(m, True, [{"text": s.text, "cites": list(s.cites)} for s in sentences], cited)
+        return _row(m, False, [], [], [f.id for f in item_facts])
+    if market_explains(m):
+        return _row(m, True, [{"text": peer_line(m), "cites": [MARKET_FACT]}], [])
+    return _no_cause(m, fresh, prior)
+
+
+def why_task(ch, m: MoveStats, now: datetime, prev_session: date | None) -> tuple[str, list[Fact], int] | None:
+    """(instructions, facts, max_sentences) for the on-request why of `m`; None without item facts."""
+    facts, item_facts = _item_facts(ch, m, now, prev_session)
+    if not item_facts:
+        return None
+    subject = f"{m.symbol} moved {_pct(m.ret)} on {m.session.strftime('%A')} {_md(m.session)}"
+    return _INSTRUCTIONS.format(subject=subject), facts, MAX_SENTENCES
 
 
 # --- store -----------------------------------------------------------------------
@@ -367,7 +383,7 @@ def _stats_from_row(r: dict) -> MoveStats:
                      None if peer is None else float(peer), int(r["peers_n"]))
 
 
-def _whys(ch, targets: list[MoveStats], now: datetime, complete, priors: dict[str, dict], prev: date) -> list[dict]:
+def _whys(ch, targets: list[MoveStats], now: datetime, priors: dict[str, dict], prev: date) -> list[dict]:
     out: list[dict] = []
     failed = 0
     fresh = fresh_for(ch, targets[0].session) if targets else False
@@ -377,7 +393,7 @@ def _whys(ch, targets: list[MoveStats], now: datetime, complete, priors: dict[st
     for m in targets:
         prior = priors.get(m.symbol)
         try:
-            row = why(ch, m, now, complete, prior, prev_session=prev, fresh=fresh)
+            row = why(ch, m, now, prior, prev_session=prev, fresh=fresh)
         except Exception as exc:  # noqa: BLE001 - one symbol must not stop the run
             _log.warning("why: %s failed: %s", m.symbol, type(exc).__name__)
             failed += 1
@@ -418,12 +434,12 @@ def _universe_moves(ch, session: date) -> tuple[date, list[float], list[MoveStat
     return prev, spx, stats, [m for m in stats if m.symbol in picked]
 
 
-def _close(ch, now: datetime, session: date, complete) -> int:
+def _close(ch, now: datetime, session: date) -> int:
     got = _universe_moves(ch, session)
     if got is None:
         return 0
     prev, spx, stats, targets = got
-    rows = _whys(ch, targets, now, complete, _priors(ch, session, sorted(m.symbol for m in targets)), prev)
+    rows = _whys(ch, targets, now, _priors(ch, session, sorted(m.symbol for m in targets)), prev)
 
     rows += _fund_rows(ch, session, prev, spx)
     n = _write(ch, rows)
@@ -444,14 +460,13 @@ def _fund_rows(ch, session: date, prev: date, spx: list[float], skip: set[str] =
         out.append({"symbol": sym, "session": session, "ret": _ret(closes), "sigma60": 0.0, "spx_ret": spx_ret,
                     "peer_ret": None, "peers_n": 0, "large": 0, "explained": 0,
                     "sentences": json.dumps([{"text": line, "cites": []}]), "cited_items": [],
-                    "price_source": PRICE_SOURCE})
+                    "price_source": PRICE_SOURCE, "candidates": [], "model": "", "written_at": None})
     return out
 
 
-def _premarket(ch, now: datetime, session: date, complete) -> int:
+def _premarket(ch, now: datetime, session: date) -> int:
     """Recompute the rows a new in-window item reached since they were written and the rows with no
-    sentences (the close run had no model, its text was rejected, or the filings poll had not yet
-    read past the close), write the session's targets that have no row, and any missing fund line."""
+    sentences and no candidates (the filings poll had not yet read past the close), write the session's targets that have no row, and any missing fund line."""
     prev = _prev_session(ch, session)
     rows = ch.query(
         f"SELECT {', '.join(_COLUMNS)}, ingested_at FROM news_why FINAL WHERE session = {{d:Date}} "
@@ -468,12 +483,12 @@ def _premarket(ch, now: datetime, session: date, complete) -> int:
             parameters={"k": list(HARD_KINDS), "a": since, "h": hard, "c": cov_until,
                         "s": sorted(stored)}).result_rows}
         due = sorted(s for s, at in fresh.items() if at > stored[s]["ingested_at"])
-    empty = [s for s, r in stored.items() if not json.loads(r["sentences"] or "[]")]
+    empty = [s for s, r in stored.items() if not json.loads(r["sentences"] or "[]") and not r["candidates"]]
     due = sorted({*due, *empty})
     targets = [_stats_from_row(stored[s]) for s in due]
     got = _universe_moves(ch, session)
     missing = [m for m in got[3] if m.symbol not in stored] if got else []
-    rows = _whys(ch, targets + missing, now, complete, stored, prev)
+    rows = _whys(ch, targets + missing, now, stored, prev)
     if got:
         have = {r[0] for r in ch.query(
             "SELECT symbol FROM news_why FINAL WHERE session = {d:Date} "
@@ -485,18 +500,15 @@ def _premarket(ch, now: datetime, session: date, complete) -> int:
     return n
 
 
-def run(ch, now: datetime, mode: str, complete=writer.DEFAULT) -> int:
-    """Write the news_why rows for the last completed session. `mode` "close": the large movers and
-    the top movers among the 500 largest companies, and a line per fund; "premarket": the symbols
-    with a new item in the window since their row was written, and the movers that have no row."""
+def run(ch, now: datetime, mode: str) -> int:
+    """Write the news_why rows for the last completed session, without a model. `mode` "close": the
+    large movers and the top movers among the 500 largest companies, and a line per fund; "premarket":
+    the symbols with a new item in the window since their row was written, and the movers that have
+    no row."""
     if mode not in ("close", "premarket"):
         raise ValueError(f"unknown mode {mode!r}")
-    if complete is writer.DEFAULT:
-        complete = analyst_llm.gemini_completion(writer.NEWS_MODEL)
-    if complete is None:
-        _log.warning("why: no model available; only unexplained moves and fund lines are written")
     session = last_session(ch, now)
     if session is None:
         _log.warning("why: no %s session on or before %s", INDEX, now)
         return 0
-    return _close(ch, now, session, complete) if mode == "close" else _premarket(ch, now, session, complete)
+    return _close(ch, now, session) if mode == "close" else _premarket(ch, now, session)
