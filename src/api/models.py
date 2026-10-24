@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class CatalogItem(BaseModel):
@@ -1006,11 +1006,20 @@ class NewsItem(BaseModel):
     #: Macro items only: the released figures and "scheduled" | "released".
     figures: dict | None = None
     status: str | None = None
+    #: The model that wrote `summary` on request; null when no model wrote it.
+    model: str | None = None
+    #: An SEC item with no summary yet, on an internal plan: a summary may be written on request.
+    writable: bool = False
 
 
 class WhySentence(BaseModel):
     text: str
     cites: list[str]
+
+
+class WhyCandidate(BaseModel):
+    id: str
+    title: str
 
 
 class Why(BaseModel):
@@ -1021,6 +1030,11 @@ class Why(BaseModel):
     large: bool
     explained: bool
     sentences: list[WhySentence]
+    #: True once a model wrote the sentences on request (`model` names it).
+    written: bool = False
+    model: str | None = None
+    #: The items in the session's window a written why may cite, oldest first.
+    candidates: list[WhyCandidate] = []
     author: Literal["equifolio"] = "equifolio"
 
 
@@ -1028,6 +1042,9 @@ class EarningsComment(BaseModel):
     period_end: str
     filed: str
     text: str
+    model: str | None = None
+    #: Whether this comment is on the symbol's latest reported quarter.
+    latest_quarter: bool = False
     author: Literal["equifolio"] = "equifolio"
 
 
@@ -1040,6 +1057,8 @@ class NewsResponse(BaseModel):
     items: list[NewsItem]
     credits: list[str]
     withheld: list[str]
+    #: Page-level tasks a write button may offer ("why", "earnings_comment"); internal plans only.
+    writable: list[str] = []
 
 
 class Mover(BaseModel):
@@ -1061,3 +1080,35 @@ class MarketNewsResponse(BaseModel):
 class MacroResponse(BaseModel):
     items: list[NewsItem]
     credits: list[str]
+
+
+class NewsWritePrepare(BaseModel):
+    task: str
+    subject: str
+
+
+class NewsWriteAccept(BaseModel):
+    task: str
+    subject: str
+    fingerprint: str
+    raw: str
+    model: str = Field(min_length=1, max_length=200)
+
+
+class NewsWriteResult(BaseModel):
+    """A stored text ("stored"), or the prompt and fingerprint for the app's model ("ready")."""
+    status: Literal["stored", "ready"]
+    task: str
+    subject: str
+    prompt: str | None = None
+    fingerprint: str | None = None
+    text: str | None = None
+    sentences: list[WhySentence] | None = None
+    model: str | None = None
+    written_at: str | None = None
+    #: why only
+    session: str | None = None
+    cited_items: list[str] | None = None
+    #: earnings_comment only
+    period_end: str | None = None
+    filed: str | None = None

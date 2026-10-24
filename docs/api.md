@@ -487,8 +487,27 @@ peers (no item behind it). `large` is `true` when the move passed the large-move
 rule (at least 3% and at least twice the stock's 60-session standard deviation);
 a top mover that did not is still listed, with `large: false`. `explained` is
 `true` when the sentences give a reason; when nothing in our sources explains the
-move, the one sentence says so. `why` is `null` while no explanation has been
-written yet (the mover is still ranked); the morning run fills it in.
+move, the one sentence says so. A large move is served even before anything is
+written: `sentences` is then `[]` and `candidates` lists the items in the
+session's window a reason may cite (`{"id", "title"}`, oldest first). `written`
+is `true` once a model wrote the sentences, and `model` names it (`null`
+otherwise; templated sentences, such as the market comparison, are not
+`written`). A small move with no sentences has `why: null` (the mover is still
+ranked).
+
+**Model text is written only on request.** No scheduled job calls a model: a
+filing's `summary`, the earnings comment and a why's sentences written by a model
+appear only after someone asked for them through the write routes below. One
+text per subject is shown to everyone, labelled with its `model`. On an
+internal plan, a company page's `writable` lists the tasks a write button may
+offer: `"why"` when the served `why` has candidates and is not written, and
+`"earnings_comment"` when the latest reported quarter has figures but no
+comment. An item has `writable: true` when it is an SEC item with no summary
+yet; its `model` names the model that wrote its summary (`null` for none).
+`earnings_comment` carries `model` and `latest_quarter` (`false` when a newer
+quarter has been filed: the old comment stays under its own quarter). On any
+other plan, `writable` is `[]` and every item has `writable: false`; a fund
+page's `writable` is always `[]`.
 
 **Withholding.** Move sizes, rankings and fund comparisons are computed from
 vendor end-of-day bars (`news_prices`, see [Licence and permitted use](#licence-and-permitted-use)).
@@ -500,7 +519,37 @@ earnings comments are always served.
 **Credits.** `credits` lists the attribution each returned source requires (SEC,
 BLS, BEA, Federal Reserve, Treasury, GDELT); show it wherever the items appear.
 It also includes the SEC line whenever an earnings comment is present. Responses
-are cached for 60 seconds.
+are cached for 60 seconds; a newly stored text shows at once.
+
+### `POST /news/write/prepare`, `/news/write/accept` — writing news text on request
+
+**Internal plans only** — a **403** otherwise. The app's own model writes the
+text; Equifolio prepares the prompt from its facts, then checks and stores the
+reply. `task` is `filing_summary` (subject: a news item id from the SEC),
+`earnings_comment` (subject: a symbol; its latest reported quarter) or `why`
+(subject: a symbol; its large move in the market's latest session).
+
+- `POST /news/write/prepare`, body `{"task", "subject"}`:
+  - `200 {"status": "stored", ...}` when a text is already stored (shape below);
+  - `200 {"status": "ready", "task", "subject", "prompt", "fingerprint"}`: send
+    `prompt` to the model and pass its reply to accept with the `fingerprint`;
+  - `404 {"detail": "..."}` when the subject has nothing to write about (the
+    message is safe to show);
+  - `422` for an unknown task.
+- `POST /news/write/accept`, body `{"task", "subject", "fingerprint", "raw", "model"}`
+  (`raw` is the model's reply as returned, `model` the name to label it with):
+  - `200 {"status": "stored", ...}`: stored now, or the text another accept
+    stored first (the first text wins and is returned);
+  - `409 {"detail": "stale"}`: the facts changed since prepare; prepare again;
+  - `422 {"detail": "rejected", "reasons": [...]}`: the reply failed the checks
+    (cited facts, numbers, hedging, no copying) and was not stored;
+  - `404` as for prepare (for example a new session has landed), `422` for an
+    unknown task.
+
+A stored text is `{"status": "stored", "task", "subject", "text", "sentences",
+"model", "written_at"}` (UTC with a `Z`); `sentences` (`{"text", "cites"}`) is
+filled for a why only. A why adds `session` and `cited_items`, an earnings
+comment `period_end` and `filed`. The news pages show it at once.
 
 ---
 

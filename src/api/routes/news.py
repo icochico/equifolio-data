@@ -1,9 +1,12 @@
 """GET /v1/news/*: the news feed — company, fund, market and macro pages.
 
 Everything here is built from public filings, agency releases and our own
-templated or model-written text over those facts. The price-derived parts (why
-a stock moved, the movers, a fund's comparison line) come from vendor EOD bars,
-so a resellable plan gets them nulled and named in `withheld`: a 200, never a 403.
+templated or model-written text over those facts. Model text exists only once
+someone asked for it: an internal key's app calls POST /v1/news/write/prepare and
+/accept (`src.news.ondemand`), and the pages list what may be written in
+`writable`. The price-derived parts (why a stock moved, the movers, a fund's
+comparison line) come from vendor EOD bars, so a resellable plan gets them nulled
+and named in `withheld`: a 200, never a 403.
 Nothing from `eightk_classifications` is read, and an item's `meta` is served
 only as `figures` and `status` on macro items.
 """
@@ -15,11 +18,12 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 
 from src.api import auth, cache, licensing, models
 from src.api.deps import get_client, require_plan
 from src.api.routes.data import _rows
-from src.news import earnings_comment
+from src.news import earnings_comment, ondemand
 from src.news import items as news_items
 from src.news.items import CREDITS, Item
 
@@ -32,17 +36,24 @@ _BIG_INDEX_DAY = 0.01
 _GEO_TOP = 3
 _MOVERS = 5
 _TTL = 60   # seconds
+_VERSION_KEY = cache.make_key("news", "version")
+_VERSION_TTL = 86400
 
 
 def _cached(parts: list, producer):
-    """`data._cached` with the news feed's 60-second lifetime."""
-    key = cache.make_key("news", *parts)
+    """`data._cached` with the news feed's 60-second lifetime. Keys carry the store's version, which
+    every stored text bumps, so a page shows new text at once (the cache has no delete)."""
+    key = cache.make_key("news", cache.get(_VERSION_KEY) or 0, *parts)
     hit = cache.get(key)
     if hit is not None:
         return hit
     result = producer()
     cache.set(key, result, ttl=_TTL)
     return result
+
+
+def _bump_version() -> None:
+    cache.set(_VERSION_KEY, (cache.get(_VERSION_KEY) or 0) + 1, ttl=_VERSION_TTL)
 
 
 def _now() -> datetime:
@@ -75,11 +86,13 @@ def _utc_z(dt: datetime | None) -> str | None:
     return dt.isoformat(timespec="seconds") + "Z"
 
 
-def _item(i: Item) -> dict:
+def _item(i: Item, can_write: bool) -> dict:
+    """An item; `writable` when `can_write` (an internal plan) and it is an SEC item with no summary."""
     out = {"id": i.id, "kind": i.kind, "symbols": i.symbols, "occurred_at": _utc_z(i.occurred_at),
            "title": i.title, "summary": i.summary, "source": i.source,
            "links": [{"url": l.url, "domain": l.domain, "at": _utc_z(l.at)} for l in i.links],
-           "importance": i.importance, "author": i.author}
+           "importance": i.importance, "author": i.author, "model": i.summary_model or None,
+           "writable": can_write and i.source == "sec" and not i.summary}
     if i.kind == "macro":
         out["figures"] = i.meta.get("figures")
         out["status"] = i.meta.get("status")
@@ -96,25 +109,28 @@ def _credits(its: list, *, sec: bool = False, price: bool = False) -> list[str]:
     return lines
 
 
-def _cited_sources(client, rows: list[tuple]) -> list:
-    """The items cited by served `why` blocks, as objects with a `source` (for credits)."""
-    ids = sorted(set().union(*(_cites(r) for r in rows))) if rows else []
+def _referenced(client, rows: list[tuple]) -> dict[str, SimpleNamespace]:
+    """The items served `why` rows cite or list as candidates, by id, with `source` (for credits)
+    and `title` (for candidates); one query. An id with no item row is absent."""
+    ids = sorted(set().union(*(_cites(r) | set(r[9] or []) for r in rows))) if rows else []
     if not ids:
-        return []
-    rows = _rows(client, "SELECT id, source FROM news_items FINAL WHERE id IN {ids:Array(String)}",
-                 {"ids": ids})
-    return [SimpleNamespace(id=r[0], source=r[1]) for r in rows]
+        return {}
+    got = _rows(client, "SELECT id, source, title FROM news_items FINAL WHERE id IN {ids:Array(String)}",
+                {"ids": ids})
+    return {r[0]: SimpleNamespace(id=r[0], source=r[1], title=r[2]) for r in got}
 
 
-def _why(row: tuple) -> dict | None:
-    """A news_why row (symbol, session, ret, spx_ret, peer_ret, large, explained, sentences); None
-    when it has no sentences (the model could not explain the move yet: the row only ranks movers)."""
+def _why(row: tuple, refs: dict[str, SimpleNamespace]) -> dict | None:
+    """A news_why row (_WHY_COLS); None for a small move with no sentences (it only ranks movers).
+    A large move is served even before anything is written, with its `candidates`."""
     sentences = [{"text": s["text"], "cites": list(s.get("cites", []))}
                  for s in json.loads(row[7] or "[]")]
-    if not sentences:
+    if not sentences and not row[5]:
         return None
     return {"session": str(row[1]), "ret": row[2], "spx_ret": row[3], "peer_ret": row[4],
             "large": bool(row[5]), "explained": bool(row[6]), "sentences": sentences,
+            "written": bool(row[10]), "model": row[10] or None,
+            "candidates": [{"id": c, "title": refs[c].title} for c in (row[9] or []) if c in refs],
             "author": "equifolio"}
 
 
@@ -124,13 +140,9 @@ def _cites(row: tuple) -> set[str]:
             | set(row[8] or []))
 
 
-_WHY_COLS = "symbol, session, ret, spx_ret, peer_ret, large, explained, sentences, cited_items"
+_WHY_COLS = ("symbol, session, ret, spx_ret, peer_ret, large, explained, sentences, cited_items, "
+             "candidates, model")
 _NOT_FUND = "symbol NOT IN (SELECT ticker FROM fund_tickers)"
-
-
-def _market_session(client) -> date | None:
-    rows = _rows(client, f"SELECT max(session) FROM news_why FINAL WHERE {_NOT_FUND}", {})
-    return rows[0][0] if rows and rows[0][0] else None
 
 
 def _latest_why(client, sym: str) -> tuple | None:
@@ -172,13 +184,14 @@ def market_news(plan: auth.Plan = Depends(require_plan), client=Depends(get_clie
 
     def produce():
         today = _et_today(now)
-        session = _market_session(client)
+        session = ondemand.market_session(client)
         macro = news_items.read_items(
             client, kinds=("macro",), since=_et_midnight(today),
             until=_et_midnight(_next_session(today) + timedelta(days=1)), limit=200)
         geo = _geo_top(client, now)
         gainers = losers = None
         served: list[tuple] = []
+        refs: dict[str, SimpleNamespace] = {}
         withheld: list[str] = []
         if not servable:
             withheld.append("movers")
@@ -189,13 +202,16 @@ def market_news(plan: auth.Plan = Depends(require_plan), client=Depends(get_clie
                 rows = _rows(client, q.replace("{o}", order).replace("WHERE", f"WHERE {cond} AND", 1),
                              {"d": session, "n": _MOVERS})
                 served.extend(rows)
-                return [{"symbol": r[0], "ret": r[2], "why": _why(r)} for r in rows]
-            gainers, losers = movers("DESC", "ret > 0"), movers("ASC", "ret < 0")
+                return rows
+            up, down = movers("DESC", "ret > 0"), movers("ASC", "ret < 0")
+            refs = _referenced(client, served)
+            gainers, losers = ([{"symbol": r[0], "ret": r[2], "why": _why(r, refs)} for r in rows]
+                               for rows in (up, down))
         else:
             gainers, losers = [], []
-        shown = [*macro, *geo, *_cited_sources(client, served)]
+        shown = [*macro, *geo, *refs.values()]
         return {"session": str(session) if session else None, "gainers": gainers, "losers": losers,
-                "macro": [_item(i) for i in macro], "geo": [_item(i) for i in geo],
+                "macro": [_item(i, False) for i in macro], "geo": [_item(i, False) for i in geo],
                 "credits": _credits(shown, price=bool(served)), "withheld": withheld}
 
     return _cached(["market", servable], produce)
@@ -216,7 +232,7 @@ def macro_news(from_: date | None = Query(None, alias="from"), to: date | None =
     def produce():
         its = news_items.read_items(client, kinds=("macro",), since=_et_midnight(start),
                                     until=_et_midnight(end + timedelta(days=1)), limit=5000)
-        return {"items": [_item(i) for i in its], "credits": _credits(its)}
+        return {"items": [_item(i, False) for i in its], "credits": _credits(its)}
 
     return _cached(["macro", str(start), str(end)], produce)
 
@@ -232,10 +248,11 @@ def symbol_news(symbol: str, limit: int = Query(50, ge=1, le=200),
     """
     sym = symbol.strip().upper()
     servable = licensing.servable_dataset(plan, "news_prices")
+    can_write = plan.internal       # only internal keys may write; internal plans are servable
     now = _now()
 
     def produce():
-        session = _market_session(client)
+        session = ondemand.market_session(client)
         row = _latest_why(client, sym)
         fund = _is_fund(client, sym)
         # A reason older than the market's latest session would read as today's.
@@ -247,12 +264,12 @@ def symbol_news(symbol: str, limit: int = Query(50, ge=1, le=200),
             own = [i for i in news_items.read_items(client, symbol=sym, limit=limit) if i.kind != "coverage"]
             merged = _merge(own, _macro_on(client, session) if session else [],
                             _geo_top(client, now))[:limit]
-            line = None
-            if servable and row is not None and (w := _why(row)) is not None:
-                line = w["sentences"][0]["text"]
+            sentences = json.loads(row[7] or "[]") if servable and row is not None else []
+            line = sentences[0]["text"] if sentences else None
             return {"symbol": sym, "kind": "fund", "why": None, "fund_line": line,
-                    "earnings_comment": None, "items": [_item(i) for i in merged],
-                    "credits": _credits(merged, price=line is not None), "withheld": withheld}
+                    "earnings_comment": None, "items": [_item(i, can_write) for i in merged],
+                    "credits": _credits(merged, price=line is not None), "withheld": withheld,
+                    "writable": []}
         if not servable:
             withheld.append("why_it_moved")
         own = news_items.read_items(client, symbol=sym, limit=limit)
@@ -260,18 +277,84 @@ def symbol_news(symbol: str, limit: int = Query(50, ge=1, le=200),
         macro = (_macro_on(client, row[1])
                  if servable and row is not None and abs(row[3]) >= _BIG_INDEX_DAY else [])
         merged = _merge(own, macro)[:limit]
-        ec = _rows(client, "SELECT period_end, filed, text FROM news_earnings_comment FINAL "
+        today = _et_today(now)
+        ec = _rows(client, "SELECT period_end, filed, text, model FROM news_earnings_comment FINAL "
                            "WHERE symbol = {s:String} ORDER BY period_end DESC LIMIT 1", {"s": sym})
+        task = earnings_comment.task_for(client, sym, today)
+        # As ondemand: the task's quarter is written when a comment on it was filed no earlier.
+        latest = (bool(ec) and task is not None and ec[0][0] == task[0].period_end
+                  and ec[0][1] >= task[0].filed)
         comment = ({"period_end": str(ec[0][0]), "filed": str(ec[0][1]),
-                    "text": earnings_comment.with_stale_notice(ec[0][2], ec[0][0], _et_today(now)),
-                    "author": "equifolio"} if ec else None)
-        shown_why = row if servable and row is not None and _why(row) is not None else None
-        cited = _cited_sources(client, [shown_why]) if shown_why is not None else []
-        return {"symbol": sym, "kind": "company",
-                "why": _why(shown_why) if shown_why is not None else None,
+                    "text": earnings_comment.with_stale_notice(ec[0][2], ec[0][0], today),
+                    "model": ec[0][3] or None, "latest_quarter": latest, "author": "equifolio"}
+                   if ec else None)
+        refs = _referenced(client, [row]) if servable and row is not None else {}
+        why = _why(row, refs) if servable and row is not None else None
+        writable: list[str] = []
+        if can_write and why is not None and why["candidates"] and not why["written"]:
+            writable.append("why")
+        if can_write and task is not None and not latest:
+            writable.append("earnings_comment")
+        return {"symbol": sym, "kind": "company", "why": why,
                 "fund_line": None, "earnings_comment": comment,
-                "items": [_item(i) for i in merged],
-                "credits": _credits([*merged, *cited], sec=comment is not None,
-                                    price=shown_why is not None), "withheld": withheld}
+                "items": [_item(i, can_write) for i in merged],
+                "credits": _credits([*merged, *(refs.values() if why is not None else [])], sec=comment is not None,
+                                    price=why is not None), "withheld": withheld,
+                "writable": writable}
 
-    return _cached(["symbol", sym, limit, servable], produce)
+    return _cached(["symbol", sym, limit, servable, can_write], produce)
+
+
+# --- on-request writing (internal plans only) ----------------------------------------
+
+def _require_internal(plan: auth.Plan) -> None:
+    if not plan.internal:
+        raise HTTPException(403, "writing news text is for internal keys only")
+
+
+def _iso(v):
+    return v.isoformat() if isinstance(v, (date, datetime)) else v
+
+
+def _stored(s: ondemand.Stored) -> dict:
+    return {"status": "stored", "task": s.task, "subject": s.subject, "text": s.text,
+            "sentences": s.sentences, "model": s.model, "written_at": _utc_z(s.written_at),
+            **{k: [str(x) for x in v] if isinstance(v, list) else _iso(v) for k, v in s.extra.items()}}
+
+
+@router.post("/news/write/prepare", response_model=models.NewsWriteResult, response_model_exclude_unset=True)
+def write_prepare(body: models.NewsWritePrepare, plan: auth.Plan = Depends(require_plan),
+                  client=Depends(get_client)):
+    """The subject's stored text, else the prompt for the app's model and the facts' fingerprint."""
+    _require_internal(plan)
+    try:
+        got = ondemand.prepare(client, body.task, body.subject, _now())
+    except ondemand.NothingToWrite as e:
+        raise HTTPException(404, str(e)) from None
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    if isinstance(got, ondemand.Stored):
+        return _stored(got)
+    return {"status": "ready", "task": got.task, "subject": got.subject, "prompt": got.prompt,
+            "fingerprint": got.fingerprint}
+
+
+@router.post("/news/write/accept", response_model=models.NewsWriteResult, response_model_exclude_unset=True,
+             responses={409: {"description": "stale: the facts changed since prepare"},
+                        422: {"description": "rejected, with `reasons`; or an unknown task"}})
+def write_accept(body: models.NewsWriteAccept, plan: auth.Plan = Depends(require_plan),
+                 client=Depends(get_client)):
+    """Check the model's reply against facts rebuilt now and store it; a text stored first wins."""
+    _require_internal(plan)
+    try:
+        got = ondemand.accept(client, body.task, body.subject, body.fingerprint, body.raw, body.model, _now())
+    except ondemand.NothingToWrite as e:
+        raise HTTPException(404, str(e)) from None
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    if isinstance(got, ondemand.Stale):
+        raise HTTPException(409, "stale")
+    if isinstance(got, ondemand.Rejected):
+        return JSONResponse(status_code=422, content={"detail": "rejected", "reasons": list(got.reasons)})
+    _bump_version()
+    return _stored(got)
