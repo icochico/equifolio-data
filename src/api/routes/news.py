@@ -92,6 +92,7 @@ def _item(i: Item, can_write: bool) -> dict:
            "title": i.title, "summary": i.summary, "source": i.source,
            "links": [{"url": l.url, "domain": l.domain, "at": _utc_z(l.at)} for l in i.links],
            "importance": i.importance, "author": i.author, "model": i.summary_model or None,
+           "written_at": _utc_z(i.summary_at) if i.summary_model else None,
            "writable": can_write and i.source == "sec" and not i.summary}
     if i.kind == "macro":
         out["figures"] = i.meta.get("figures")
@@ -130,6 +131,7 @@ def _why(row: tuple, refs: dict[str, SimpleNamespace]) -> dict | None:
     return {"session": str(row[1]), "ret": row[2], "spx_ret": row[3], "peer_ret": row[4],
             "large": bool(row[5]), "explained": bool(row[6]), "sentences": sentences,
             "written": bool(row[10]), "model": row[10] or None,
+            "written_at": _utc_z(row[11]) if row[10] else None,
             "candidates": [{"id": c, "title": refs[c].title} for c in (row[9] or []) if c in refs],
             "author": "equifolio"}
 
@@ -141,7 +143,7 @@ def _cites(row: tuple) -> set[str]:
 
 
 _WHY_COLS = ("symbol, session, ret, spx_ret, peer_ret, large, explained, sentences, cited_items, "
-             "candidates, model")
+             "candidates, model, written_at")
 _NOT_FUND = "symbol NOT IN (SELECT ticker FROM fund_tickers)"
 
 
@@ -278,7 +280,7 @@ def symbol_news(symbol: str, limit: int = Query(50, ge=1, le=200),
                  if servable and row is not None and abs(row[3]) >= _BIG_INDEX_DAY else [])
         merged = _merge(own, macro)[:limit]
         today = _et_today(now)
-        ec = _rows(client, "SELECT period_end, filed, text, model FROM news_earnings_comment FINAL "
+        ec = _rows(client, "SELECT period_end, filed, text, model, written_at FROM news_earnings_comment FINAL "
                            "WHERE symbol = {s:String} ORDER BY period_end DESC LIMIT 1", {"s": sym})
         task = earnings_comment.task_for(client, sym, today)
         # As ondemand: the task's quarter is written when a comment on it was filed no earlier.
@@ -286,7 +288,8 @@ def symbol_news(symbol: str, limit: int = Query(50, ge=1, le=200),
                   and ec[0][1] >= task[0].filed)
         comment = ({"period_end": str(ec[0][0]), "filed": str(ec[0][1]),
                     "text": earnings_comment.with_stale_notice(ec[0][2], ec[0][0], today),
-                    "model": ec[0][3] or None, "latest_quarter": latest, "author": "equifolio"}
+                    "model": ec[0][3] or None,
+                    "written_at": _utc_z(ec[0][4]) if ec[0][3] else None, "latest_quarter": latest, "author": "equifolio"}
                    if ec else None)
         refs = _referenced(client, [row]) if servable and row is not None else {}
         why = _why(row, refs) if servable and row is not None else None
@@ -319,6 +322,7 @@ def _iso(v):
 def _stored(s: ondemand.Stored) -> dict:
     return {"status": "stored", "task": s.task, "subject": s.subject, "text": s.text,
             "sentences": s.sentences, "model": s.model, "written_at": _utc_z(s.written_at),
+            "author": "equifolio",
             **{k: [str(x) for x in v] if isinstance(v, list) else _iso(v) for k, v in s.extra.items()}}
 
 

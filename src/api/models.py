@@ -1006,8 +1006,9 @@ class NewsItem(BaseModel):
     #: Macro items only: the released figures and "scheduled" | "released".
     figures: dict | None = None
     status: str | None = None
-    #: The model that wrote `summary` on request; null when no model wrote it.
+    #: The model that wrote `summary` on request, and when (UTC, Z); null when no model wrote it.
     model: str | None = None
+    written_at: str | None = None
     #: An SEC item with no summary yet, on an internal plan: a summary may be written on request.
     writable: bool = False
 
@@ -1033,6 +1034,7 @@ class Why(BaseModel):
     #: True once a model wrote the sentences on request (`model` names it).
     written: bool = False
     model: str | None = None
+    written_at: str | None = None
     #: The items in the session's window a written why may cite, oldest first.
     candidates: list[WhyCandidate] = []
     author: Literal["equifolio"] = "equifolio"
@@ -1043,6 +1045,7 @@ class EarningsComment(BaseModel):
     filed: str
     text: str
     model: str | None = None
+    written_at: str | None = None
     #: Whether this comment is on the symbol's latest reported quarter.
     latest_quarter: bool = False
     author: Literal["equifolio"] = "equifolio"
@@ -1106,6 +1109,7 @@ class NewsWriteResult(BaseModel):
     sentences: list[WhySentence] | None = None
     model: str | None = None
     written_at: str | None = None
+    author: Literal["equifolio"] | None = None
     #: why only
     session: str | None = None
     cited_items: list[str] | None = None

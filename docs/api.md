@@ -490,8 +490,8 @@ a top mover that did not is still listed, with `large: false`. `explained` is
 move, the one sentence says so. A large move is served even before anything is
 written: `sentences` is then `[]` and `candidates` lists the items in the
 session's window a reason may cite (`{"id", "title"}`, oldest first). `written`
-is `true` once a model wrote the sentences, and `model` names it (`null`
-otherwise; templated sentences, such as the market comparison, are not
+is `true` once a model wrote the sentences, `model` names it and `written_at`
+says when (UTC, `Z`; both `null` otherwise; templated sentences, such as the market comparison, are not
 `written`). A small move with no sentences has `why: null` (the mover is still
 ranked).
 
@@ -503,8 +503,9 @@ internal plan, a company page's `writable` lists the tasks a write button may
 offer: `"why"` when the served `why` has candidates and is not written, and
 `"earnings_comment"` when the latest reported quarter has figures but no
 comment. An item has `writable: true` when it is an SEC item with no summary
-yet; its `model` names the model that wrote its summary (`null` for none).
-`earnings_comment` carries `model` and `latest_quarter` (`false` when a newer
+yet; its `model` and `written_at` name the model that wrote its summary and
+when (`null` for none; the item's `author` stays `sec`, for the SEC's title).
+`earnings_comment` carries `model`, `written_at` and `latest_quarter` (`false` when a newer
 quarter has been filed: the old comment stays under its own quarter). On any
 other plan, `writable` is `[]` and every item has `writable: false`; a fund
 page's `writable` is always `[]`.
@@ -547,7 +548,7 @@ reply. `task` is `filing_summary` (subject: a news item id from the SEC),
     unknown task.
 
 A stored text is `{"status": "stored", "task", "subject", "text", "sentences",
-"model", "written_at"}` (UTC with a `Z`); `sentences` (`{"text", "cites"}`) is
+"model", "written_at", "author": "equifolio"}` (`written_at` is UTC with a `Z`); `sentences` (`{"text", "cites"}`) is
 filled for a why only. A why adds `session` and `cited_items`, an earnings
 comment `period_end` and `filed`. The news pages show it at once.
 

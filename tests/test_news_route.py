@@ -155,6 +155,8 @@ def test_company_news_internal_plan_gets_why(ch):
     assert b["why"]["session"] == "2026-10-21" and b["why"]["ret"] == 0.05
     assert b["why"]["sentences"][0]["cites"] == ["f1"]
     assert b["why"]["written"] is False and b["why"]["model"] is None and b["why"]["candidates"] == []
+    assert b["why"]["written_at"] is None and b["earnings_comment"]["written_at"] is None
+    assert all(i["written_at"] is None for i in b["items"])
     assert b["earnings_comment"]["text"] == "Revenue grew." and b["earnings_comment"]["period_end"] == "2026-09-30"
     assert b["earnings_comment"]["model"] is None and b["earnings_comment"]["latest_quarter"] is False
     assert [i["id"] for i in b["items"]] == ["f1", "c1"]      # spx_ret 0.2%: no macro merged
@@ -382,11 +384,13 @@ def test_prepare_accept_roundtrip_internal(ch, monkeypatch):
     assert r.status_code == 200
     out = r.json()
     assert out["status"] == "stored" and out["model"] == MODEL and out["written_at"] == "2026-10-22T15:00:00Z"
+    assert out["author"] == "equifolio"
     assert out["text"] == "NVDA rose 5.0% after it reported quarterly results."
     assert out["sentences"] == [{"text": out["text"], "cites": ["f0", "market"]}]
     assert out["session"] == "2026-10-21" and out["cited_items"] == ["f0"]
     b = _get(ch, "/v1/news/NVDA", "internal").json()
     assert b["why"]["written"] is True and b["why"]["model"] == "gemini-test"
+    assert b["why"]["written_at"] == "2026-10-22T15:00:00Z"
     assert b["why"]["sentences"][0]["cites"] == ["f0", "market"] and "why" not in b["writable"]
     again = _post(ch, "/v1/news/write/prepare", {"task": "why", "subject": "NVDA"}, "internal").json()
     assert again == out
@@ -443,7 +447,8 @@ def test_written_filing_summary_carries_its_model(ch):
                                 title="8-K", summary="NVDA named a new CFO.", source="sec", links=[], importance=3,
                                 author="sec", meta={}, summary_model=MODEL, summary_at=NOW)])
     f2 = next(i for i in _get(ch, "/v1/news/NVDA", "internal").json()["items"] if i["id"] == "f2")
-    assert f2["model"] == MODEL and f2["writable"] is False
+    assert f2["model"] == MODEL and f2["writable"] is False and f2["written_at"] == "2026-10-22T15:00:00Z"
+    assert f2["author"] == "sec"
 
 
 def test_resellable_plan_gets_no_why_and_no_writable(ch):
@@ -487,5 +492,6 @@ def test_earnings_comment_latest_quarter_flag(ch):
     b = _get(ch, "/v1/news/AMZN", "internal").json()
     ec = b["earnings_comment"]
     assert ec["period_end"] == "2026-06-30" and ec["latest_quarter"] is False and ec["model"] == MODEL
+    assert ec["written_at"] == "2026-07-31T12:00:00Z"
     assert b["writable"] == ["earnings_comment"]
     assert _get(ch, "/v1/news/AMZN", "pro").json()["writable"] == []
