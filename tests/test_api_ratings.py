@@ -14,7 +14,9 @@ from src.api.main import app  # noqa: E402
 
 GROWTH_FACTORS = ('[{"key":"rev_growth_ttm","label":"TTM revenue growth","unit":"frac","value":0.4,'
                   '"pct":null,"period_end":"2026-06-30","impact":0.2,"imputed":false}]')
-ROWS = [("growth", date(2026, 10, 12), 72.0, 0.14, 1, "", GROWTH_FACTORS),
+VALUATION_FACTORS = '[{"key":"upside","impact":0.3}]'
+ROWS = [("valuation", date(2026, 10, 24), 64.0, None, 2, "", VALUATION_FACTORS),
+        ("growth", date(2026, 10, 12), 72.0, 0.14, 1, "", GROWTH_FACTORS),
         ("health", date(2026, 10, 12), 81.0, 0.02, 1, "", '[{"key":"sigma_1y","impact":-0.1}]'),
         ("valuation_inputs", date(2026, 10, 12), None, None, 1, "", '[{"key":"ps_yield","pct":0.9}]')]
 
@@ -55,6 +57,14 @@ def test_ratings_serves_the_latest_row_per_rating(ch):
     assert body["ratings"]["growth"]["score"] == 72.0
     assert body["ratings"]["growth"]["factors"][0]["key"] == "rev_growth_ttm"
     assert body["ratings"]["health"]["score"] == 81.0
+
+
+def test_ratings_returns_valuation_row(ch):
+    body = TestClient(app).get("/v1/ratings/VIAV", headers=_key("internal")).json()
+    v = body["ratings"]["valuation"]
+    assert (v["as_of"], v["score"], v["prediction"], v["model_version"]) == (
+        "2026-10-24", 64.0, None, 2)
+    assert v["factors"][0]["key"] == "upside" and v["factors"][0]["impact"] == 0.3
 
 
 def test_every_rating_reaches_customer_plans_with_its_attribution(ch):

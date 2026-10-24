@@ -4,7 +4,7 @@ handlers' behavior. Rows with dynamic metric-name keys (screen/compare) keep a
 typed envelope with flexible row objects."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -1143,3 +1143,47 @@ class FairValuePut(BaseModel):
 class FairValueDelete(BaseModel):
     symbols: list[str] = Field(min_length=1, max_length=500)
     source: Literal["model", "review"] = "model"
+
+
+class AiReviewRow(BaseModel):
+    """One AI review run (admin API). result/usage/step_timings are stored as JSON strings."""
+    model_config = ConfigDict(extra="forbid")
+    review_id: str = Field(min_length=1, max_length=64)
+    symbol: str = Field(min_length=1, max_length=16)
+    model: str
+    status: Literal["running", "done", "failed"]
+    started_at: datetime
+    finished_at: datetime | None = None
+    price_at_review: float | None = None
+    used_restricted_inputs: bool = False
+    result: dict = Field(default_factory=dict)
+    usage: dict = Field(default_factory=dict)
+    cost_usd: float | None = None
+    step_timings: dict = Field(default_factory=dict)
+    error: str = ""
+
+
+class ValuationRatingRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    symbol: str = Field(min_length=1, max_length=16)
+    as_of: date
+    score: float | None = None
+    model_version: int = Field(ge=0, le=65535)
+    not_rated_reason: str = ""
+    factors: list = Field(default_factory=list)
+
+
+class ValuationRatingPut(BaseModel):
+    rows: list[ValuationRatingRow] = Field(max_length=1000)
+
+
+class AuditFindingRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    field: str = Field(min_length=1, max_length=64)
+    symbol: str = Field(min_length=1, max_length=16)
+    period_end: str = ""
+    detail: str = ""
+
+
+class AuditFindingPost(BaseModel):
+    rows: list[AuditFindingRow] = Field(max_length=1000)

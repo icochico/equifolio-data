@@ -1666,3 +1666,24 @@ def value_quality(limit: int, max_age_days: int, model_version: int) -> tuple[st
             "AND computed_at >= now() - toIntervalDay({max_age_days:UInt32}) "
             "ORDER BY vq_score DESC, upside_pct DESC NULLS LAST, symbol LIMIT {limit:UInt32}",
             {"model_version": model_version, "max_age_days": max_age_days, "limit": limit})
+
+
+_AI_REVIEW_COLS = ("review_id, symbol, model, status, started_at, finished_at, price_at_review, "
+                   "used_restricted_inputs, result, usage, cost_usd, step_timings, error")
+
+
+def ai_reviews(symbol: str, limit: int, status: str | None) -> tuple[str, dict]:
+    """A symbol's newest reviews (one row per review_id after FINAL), optionally by status."""
+    flt = " AND status = {status:String}" if status else ""
+    params: dict = {"symbol": symbol.upper(), "limit": limit}
+    if status:
+        params["status"] = status
+    return (f"SELECT {_AI_REVIEW_COLS} FROM ai_reviews FINAL WHERE symbol = {{symbol:String}}{flt} "
+            "ORDER BY started_at DESC LIMIT {limit:UInt32}", params)
+
+
+def ai_review_timings(model: str, limit: int) -> tuple[str, dict]:
+    """Step timings of the last `limit` finished reviews by one model."""
+    return ("SELECT step_timings FROM ai_reviews FINAL WHERE model = {model:String} "
+            "AND status = 'done' ORDER BY started_at DESC LIMIT {limit:UInt32}",
+            {"model": model, "limit": limit})
