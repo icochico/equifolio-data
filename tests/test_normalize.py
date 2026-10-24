@@ -1154,3 +1154,77 @@ def test_without_minority_interest_a_later_total_is_a_restatement_and_stands():
     }}}
     eq = [r for r in norm.standardize_company(cf) if r["field"] == "stockholders_equity"]
     assert [r["value"] for r in eq] == [480]
+
+
+def test_equity_comes_from_a_balance_sheet_where_one_reports_it():
+    """A de-SPAC's later 10-Q repeats the period's equity, recast to the
+    merged company, in its equity roll-forward. The SPAC's own balance sheet
+    for that date is the one that matches its assets."""
+    cf = {"cik": 1, "facts": {"us-gaap": {
+        "Assets": {"units": {"USD": [
+            _sec_point(None, "2025-06-30", 236_694_681, "10-Q", "2025-08-13", "Q2")]}},
+        "StockholdersEquity": {"units": {"USD": [
+            _sec_point(None, "2025-06-30", -11_732_707, "10-Q", "2025-08-13", "Q2"),
+            _sec_point(None, "2025-06-30", 95_310_000, "10-Q", "2026-08-14", "Q2")]}},
+    }}}
+    eq = [r for r in norm.standardize_company(cf) if r["field"] == "stockholders_equity"]
+    assert [r["value"] for r in eq] == [-11_732_707]
+
+
+def test_a_restated_balance_sheet_still_supersedes():
+    cf = {"cik": 1, "facts": {"us-gaap": {
+        "Assets": {"units": {"USD": [
+            _sec_point(None, "2024-12-31", 1_000, "10-K", "2025-02-20", "FY"),
+            _sec_point(None, "2024-12-31", 990, "10-K", "2026-02-20", "FY")]}},
+        "StockholdersEquity": {"units": {"USD": [
+            _sec_point(None, "2024-12-31", 500, "10-K", "2025-02-20", "FY"),
+            _sec_point(None, "2024-12-31", 470, "10-K", "2026-02-20", "FY")]}},
+    }}}
+    eq = [r for r in norm.standardize_company(cf) if r["field"] == "stockholders_equity"]
+    assert [r["value"] for r in eq] == [470]
+
+
+def test_a_usd_convenience_translation_does_not_hide_later_filings_in_the_home_currency():
+    """Lexin tags one year's revenue in USD as a convenience translation;
+    every later 20-F reports it in RMB only. Those must not be lost."""
+    from src.transform.fx import FxRates
+
+    fx = FxRates([("USD", "2023-01-01", 1.0), ("CNY", "2023-01-01", 7.0),
+                  ("USD", "2023-12-31", 1.0), ("CNY", "2023-12-31", 7.0)])
+    cf = {"cik": 1708259, "facts": {"us-gaap": {"Revenues": {"units": {
+        "USD": [_sec_point("2022-01-01", "2022-12-31", 1_500_000_000, "20-F", "2023-04-20", "FY")],
+        "CNY": [_sec_point("2022-01-01", "2022-12-31", 10_500_000_000, "20-F", "2023-04-20", "FY"),
+                _sec_point("2023-01-01", "2023-12-31", 13_057_082_000, "20-F", "2026-04-29", "FY")],
+    }}}}}
+    rev = {r["period_end"]: r["value"] for r in norm.standardize_company(cf, fx=fx)
+           if r["field"] == "revenue" and r["period_type"] == "annual"}
+    assert rev["2022-12-31"] == 1_500_000_000       # the filer's own USD figure stands
+    assert abs(rev["2023-12-31"] - 13_057_082_000 / 7.0) < 1   # the later RMB year is kept
+
+
+def test_a_balance_at_one_date_is_one_figure_whatever_the_period_type():
+    """Banc of California's December 2022 balance: $9.2B in the 10-Q's
+    comparative, $41.2B in the 10-K recast to PacWest. The later one serves both."""
+    cf = {"cik": 1169770, "facts": {"us-gaap": {"Assets": {"units": {"USD": [
+        _sec_point(None, "2022-12-31", 9_197_016_000, "10-Q", "2023-11-09", "Q3"),
+        _sec_point(None, "2022-12-31", 41_228_936_000, "10-K", "2024-02-29", "FY"),
+    ]}}}}}
+    rows = [r for r in norm.standardize_company(cf) if r["field"] == "total_assets"]
+    assert {r["value"] for r in rows} == {41_228_936_000}
+
+
+def test_a_share_count_is_refereed_on_income_to_common_not_net_income():
+    """Wheeler REIT, September 2023 after reverse splits: -$30.0M to common
+    over -$11,019.82 is the 2,724 shares filed. Net income (-$14.1M, before
+    preferred dividends) implied 1,276, and the stale cover count then
+    "rescaled" the real 2,724 to 2.7 million."""
+    rows = _share_rows(2_724, 2_700_000) + [
+        {"field": "net_income", "period_end": "2026-06-30", "period_type": "quarterly",
+         "value": -14_061_000, "tag": "NetIncomeLoss"},
+        {"field": "net_income_to_common", "period_end": "2026-06-30", "period_type": "quarterly",
+         "value": -30_018_000, "tag": "NetIncomeLossAvailableToCommonStockholdersBasic"},
+        {"field": "eps_diluted", "period_end": "2026-06-30", "period_type": "quarterly",
+         "value": -11_019.82, "tag": "EarningsPerShareDiluted"},
+    ]
+    dil = next(r for r in norm._rescale_share_counts(rows) if r["field"] == "shares_diluted")
+    assert dil["value"] == 2_724

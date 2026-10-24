@@ -40,12 +40,22 @@ def _latest_grid() -> str:
     names = ", ".join(f"'{m}'" for m in ttm_metrics())
     # A filed year stands in for the trailing year only while it is recent:
     # without a TTM row CRDO's free cash flow read its 2023 fiscal year.
-    return (f"(metric NOT IN ({names}) OR period_type = 'ttm' "
-            f"OR (period_type = 'annual' AND dt >= today() - {ANNUAL_MAX_AGE_DAYS}))")
+    # And no value is "latest" once it is older than LATEST_MAX_AGE_DAYS. A
+    # company that stops tagging a line keeps filing, but the metric built on it
+    # stops: Northrop moved its cost of sales to custom tags in 2025 and its
+    # last computable gross margin, from 2024, was served as current — one of
+    # 2,698 such values the weekly audit counted. Unknown reads as "—".
+    return (f"((metric NOT IN ({names}) OR period_type = 'ttm' "
+            f"OR (period_type = 'annual' AND dt >= today() - {ANNUAL_MAX_AGE_DAYS})) "
+            f"AND dt >= today() - {LATEST_MAX_AGE_DAYS})")
 
 
 #: How old a filed year may be and still stand in for a TTM metric's latest value.
 ANNUAL_MAX_AGE_DAYS = 550
+
+#: How old any value may be and still be read as a metric's latest. A filing
+#: quarter plus a late 10-K and some slack: about six quarters.
+LATEST_MAX_AGE_DAYS = 550
 
 #: The order "latest" means: the newest date, and at one date the trailing
 #: year before the filed year (a year end carries both).

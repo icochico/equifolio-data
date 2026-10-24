@@ -107,16 +107,23 @@ def _points_any_currency(source: dict, tag: str, unit_key: str, fx) -> list[tupl
     """
     units = {u: [p for p in pts if not _is_proxy(p)]
              for u, pts in source.get(tag, {}).get("units", {}).items()}
-    if unit_key in units:
-        return [(p, "USD") for p in units[unit_key]]
+    usd = [(p, "USD") for p in units.get(unit_key, [])]
     if fx is None:
-        return []
+        return usd
+    # The filer's own currency fills every period and filing the USD points do
+    # not. Taking USD whenever any existed dropped the rest: Lexin's 20-Fs
+    # carry a USD convenience translation of one year, so every later filing's
+    # RMB revenue was lost and its 2023 total ($1.84B) gave way to a narrower
+    # tag ($1.18B).
+    covered = {(p.get("start"), p.get("end"), p.get("filed")) for p, _ in usd}
     known = fx.currencies()
     for unit, pts in units.items():
         ccy = _currency_of(unit, unit_key)
         if ccy and ccy != "USD" and ccy in known:
-            return [(p, ccy) for p in pts]
-    return []
+            usd += [(p, ccy) for p in pts
+                    if (p.get("start"), p.get("end"), p.get("filed")) not in covered]
+            break
+    return usd
 
 
 def _duration_ok(p: dict, period_type: str) -> bool:
@@ -499,6 +506,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 **({"arithmetic": True} if is_derived == "ytd" else {}),
             })
 
+    raw = _from_balance_sheets(raw)
+
     # PIT dedupe: keep the latest-filed value per (field, period_end, period_type),
     # and among facts from the SAME filing prefer the tag the map ranks first.
     #
@@ -576,6 +585,9 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         if r.get("arithmetic") and r["field"] in _NON_NEGATIVE and r["value"] < 0:
             continue
         best.setdefault((r["field"], r["period_end"], r["period_type"]), r)
+
+    balance = {f["field"] for f in gmap if f.get("statement") == "balance"}
+    _align_instants(best, balance)
 
     # When each period's figure first became public. Every 10-Q and 10-K
     # repeats earlier periods as comparatives, so the winner above carries the
@@ -888,7 +900,7 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
     by_period: dict[tuple, dict[str, float]] = {}
     covers: list[tuple[date, float]] = []
     for r in rows:
-        if r["field"] in ("net_income", "eps_diluted"):
+        if r["field"] in ("net_income", "net_income_to_common", "eps_diluted"):
             by_period.setdefault((r["period_end"], r["period_type"]), {})[r["field"]] = r["value"]
         elif r["field"] == "shares_outstanding" and r["value"] > 0:
             try:
@@ -922,7 +934,13 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
             out.append(r)
             continue
         facts = by_period.get((r["period_end"], r["period_type"]), {})
-        ni, eps = facts.get("net_income"), facts.get("eps_diluted")
+        # EPS divides income available to common holders, not net income: with
+        # large preferred dividends the two differ by 2x and more. Wheeler REIT's
+        # September 2023 quarter: -$30.0M to common over -$11,019.82 is exactly
+        # the 2,724 shares filed, where net income implied 1,276 — and the count
+        # was "corrected" to 2.7 million.
+        ni = facts.get("net_income_to_common") or facts.get("net_income")
+        eps = facts.get("eps_diluted")
         cover = None
         try:
             end = date.fromisoformat(r["period_end"])
@@ -1029,6 +1047,63 @@ _IDENTITY_TOLERANCE = 0.005
 #: How far apart two tags must be, on every period both report, before they
 #: count as different concepts rather than two names for one figure.
 _CONCEPT_TOLERANCE = 0.10
+
+
+def _align_instants(best: dict, balance: set[str]) -> None:
+    """One balance-sheet figure per date, whichever period type it is filed under.
+
+    A balance at 31 December is the same fact in a 10-Q's comparative and in
+    the 10-K, and the one filed later is the better figure: a restatement, or a
+    recast after a merger. Kept per period type, the two drifted apart — Banc of
+    California's December 2022 quarter read $9.2B of assets from the 10-Q while
+    its year read $41.2B from the 10-K recast to PacWest, and quarterly
+    readers paired the old balance sheet with recast flows.
+    """
+    by_date: dict[tuple, list[tuple]] = defaultdict(list)
+    for key in best:
+        if key[0] in balance:
+            by_date[(key[0], key[1])].append(key)
+    for keys in by_date.values():
+        if len(keys) < 2:
+            continue
+        latest = max((best[k] for k in keys), key=lambda r: r["filed"])
+        for k in keys:
+            if best[k] is not latest and best[k]["value"] != latest["value"]:
+                best[k] = {**latest, "period_type": k[2]}
+
+
+#: Balance-sheet figures an equity roll-forward repeats at earlier period ends.
+_ROLL_FORWARD = frozenset({"stockholders_equity", "retained_earnings", "aoci", "minority_interest"})
+
+
+def _from_balance_sheets(raw: list[dict]) -> list[dict]:
+    """A balance-sheet figure from a balance sheet, where one reports it.
+
+    The statement of stockholders' equity in every 10-Q and 10-K repeats the
+    equity balances of earlier period ends, and after a merger or a de-SPAC
+    it repeats them recast to the accounting acquirer. Filed later, those
+    repetitions won the point-in-time dedupe, and a period ended up with the
+    SPAC's assets and liabilities beside the merged company's equity (TMSWW,
+    June 2025: $236.7M of assets and $14.1M of liabilities against $95.3M of
+    equity) — 270 of the 321 equity figures the accuracy audit found to
+    disagree with the filer's own balance sheet.
+
+    So for the fields a roll-forward repeats, a row is kept only from a filing
+    that also reports total assets for that date, wherever such a filing
+    exists for the figure. A restated balance sheet is still a balance sheet:
+    the 10-K restating last year reports last year's assets too. Where no
+    filing does, the roll-forward value is all there is and stays.
+    """
+    sheets: dict[str, set[str]] = defaultdict(set)
+    for r in raw:
+        if r["field"] == "total_assets":
+            sheets[r["period_end"]].add(r["filed"])
+    anchored = {(r["field"], r["period_end"], r["period_type"]) for r in raw
+                if r["field"] in _ROLL_FORWARD and r["filed"] in sheets.get(r["period_end"], ())}
+    return [r for r in raw
+            if r["field"] not in _ROLL_FORWARD
+            or (r["field"], r["period_end"], r["period_type"]) not in anchored
+            or r["filed"] in sheets.get(r["period_end"], ())]
 
 
 def _prefer_primary_tag_quarters(best: dict, raw: list[dict], derived_rows: list[dict],
