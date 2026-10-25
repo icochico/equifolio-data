@@ -111,14 +111,19 @@ def _credits(its: list, *, sec: bool = False, price: bool = False) -> list[str]:
 
 
 def _referenced(client, rows: list[tuple]) -> dict[str, SimpleNamespace]:
-    """The items served `why` rows cite or list as candidates, by id, with `source` (for credits)
-    and `title` (for candidates); one query. An id with no item row is absent."""
+    """The items served `why` rows cite or list as candidates, by id, with `source` (for credits),
+    `title` and first `link` (for candidates and `cited`); one query. An id with no item row is absent."""
     ids = sorted(set().union(*(_cites(r) | set(r[9] or []) for r in rows))) if rows else []
     if not ids:
         return {}
-    got = _rows(client, "SELECT id, source, title FROM news_items FINAL WHERE id IN {ids:Array(String)}",
+    got = _rows(client, "SELECT id, source, title, links FROM news_items FINAL WHERE id IN {ids:Array(String)}",
                 {"ids": ids})
-    return {r[0]: SimpleNamespace(id=r[0], source=r[1], title=r[2]) for r in got}
+    return {r[0]: SimpleNamespace(id=r[0], source=r[1], title=r[2], link=_first_link(r[3])) for r in got}
+
+
+def _first_link(raw: str | None):
+    links = news_items._links_from_json(raw)
+    return links[0] if links else None
 
 
 def _why(row: tuple, refs: dict[str, SimpleNamespace]) -> dict | None:
@@ -128,11 +133,14 @@ def _why(row: tuple, refs: dict[str, SimpleNamespace]) -> dict | None:
                  for s in json.loads(row[7] or "[]")]
     if not sentences and not row[5]:
         return None
+    cited = list(dict.fromkeys(c for s in sentences for c in s["cites"] if c in refs))
     return {"session": str(row[1]), "ret": row[2], "spx_ret": row[3], "peer_ret": row[4],
             "large": bool(row[5]), "explained": bool(row[6]), "sentences": sentences,
             "written": bool(row[10]), "model": row[10] or None,
             "written_at": _utc_z(row[11]) if row[10] else None,
             "candidates": [{"id": c, "title": refs[c].title} for c in (row[9] or []) if c in refs],
+            "cited": [{"id": c, "title": refs[c].title, "url": refs[c].link.url if refs[c].link else None,
+                       "domain": refs[c].link.domain if refs[c].link else None} for c in cited],
             "author": "equifolio"}
 
 
@@ -178,10 +186,12 @@ def _merge(*groups: list[Item]) -> list[Item]:
 
 
 @router.get("/news/market", response_model=models.MarketNewsResponse)
-def market_news(plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+def market_news(resellable: bool = Query(False), plan: auth.Plan = Depends(require_plan),
+                client=Depends(get_client)):
     """The market page: the latest session's biggest movers with why, today's and
-    the next session's macro, and the day's top geopolitical stories."""
-    servable = licensing.servable_dataset(plan, "news_prices")
+    the next session's macro, and the day's top geopolitical stories.
+    `resellable=true` answers as a plan that may not redistribute `news_prices` would."""
+    servable = licensing.servable_dataset(plan, "news_prices") and not resellable
     now = _now()
 
     def produce():
@@ -240,16 +250,18 @@ def macro_news(from_: date | None = Query(None, alias="from"), to: date | None =
 
 
 @router.get("/news/{symbol}", response_model=models.NewsResponse)
-def symbol_news(symbol: str, limit: int = Query(50, ge=1, le=200),
+def symbol_news(symbol: str, limit: int = Query(50, ge=1, le=200), resellable: bool = Query(False),
                 plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     """A company's or fund's news page.
 
     Company: why it moved (latest session only), the latest earnings comment and
     its items. Fund: a one-line comparison plus that day's macro and the last 24h
     of geopolitics. A symbol with no news is an empty page, not a 404.
+    `resellable=true` withholds what a plan that may not redistribute `news_prices` would not get
+    (it only narrows; `can_write` still follows the key's plan).
     """
     sym = symbol.strip().upper()
-    servable = licensing.servable_dataset(plan, "news_prices")
+    servable = licensing.servable_dataset(plan, "news_prices") and not resellable
     can_write = plan.internal       # only internal keys may write; internal plans are servable
     now = _now()
 

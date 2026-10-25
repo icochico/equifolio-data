@@ -1023,6 +1023,14 @@ class WhyCandidate(BaseModel):
     title: str
 
 
+class WhyCited(BaseModel):
+    id: str
+    title: str
+    #: The item's first source link; null when it has none.
+    url: str | None = None
+    domain: str | None = None
+
+
 class Why(BaseModel):
     session: str
     ret: float
@@ -1037,6 +1045,8 @@ class Why(BaseModel):
     written_at: str | None = None
     #: The items in the session's window a written why may cite, oldest first.
     candidates: list[WhyCandidate] = []
+    #: The items the sentences cite (not "market"), first-cited order, each with its first link.
+    cited: list[WhyCited] = []
     author: Literal["equifolio"] = "equifolio"
 
 

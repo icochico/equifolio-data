@@ -457,13 +457,13 @@ and released macro data, geopolitical stories, and company coverage. An item is
 a short title and summary written from facts (never a publisher's headline,
 snippet or text), the source `links` (url and domain only), and an `importance`.
 
-- `GET /news/{symbol}?limit=50` (max 200): for a company, `why` (what moved it
+- `GET /news/{symbol}?limit=50&resellable=false` (limit max 200): for a company, `why` (what moved it
   in the market's latest session, with `sentences` each citing item ids), the
   latest `earnings_comment`, and its `items`; the day's macro items are merged in
   when the S&P 500 moved at least 1% that session. For a fund (`kind: "fund"`),
   a one-line `fund_line`, that day's macro and the last 24 hours' top geopolitical
   stories, with no coverage. A symbol with no news returns an empty page, not 404.
-- `GET /news/market`: `session`, the top 5 `gainers` and `losers` (funds excluded)
+- `GET /news/market?resellable=false`: `session`, the top 5 `gainers` and `losers` (funds excluded)
   each with its `ret` and `why` (filter on `why.large` for the large moves only), today's and the next session's `macro`, and the top 3 `geo`
   stories of the last 24 hours.
 - `GET /news/macro?from=&to=`: macro releases between two dates, inclusive; the
@@ -492,7 +492,10 @@ written: `sentences` is then `[]` and `candidates` lists the items in the
 session's window a reason may cite (`{"id", "title"}`, oldest first). `written`
 is `true` once a model wrote the sentences, `model` names it and `written_at`
 says when (UTC, `Z`; both `null` otherwise; templated sentences, such as the market comparison, are not
-`written`). A small move with no sentences has `why: null` (the mover is still
+`written`). `cited` lists the items the sentences cite (not `"market"`), once each in
+first-cited order, as `{"id", "title", "url", "domain"}`; `url` and `domain` are
+the item's first link, or `null` when it has none. An id with no item is left out.
+A small move with no sentences has `why: null` (the mover is still
 ranked).
 
 **Model text is written only on request.** No scheduled job calls a model: a
@@ -516,6 +519,12 @@ On a plan that may not redistribute them, `why`, `fund_line`, `gainers` and
 `losers` are `null` and `withheld` names what was left out (`why_it_moved`,
 `movers`, `fund_line`). The response is still `200`. Filings, macro, geo and
 earnings comments are always served.
+
+`resellable=true` (both `/news/{symbol}` and `/news/market`, default `false`) is for
+a caller that serves a resellable audience with an internal key: the response is
+exactly what a plan that may not redistribute `news_prices` would get, including
+`withheld` and no macro merged by an S&P move. The flag only narrows; it never
+widens a plan, and `writable` flags still follow the key's plan.
 
 **Credits.** `credits` lists the attribution each returned source requires (SEC,
 BLS, BEA, Federal Reserve, Treasury, GDELT); show it wherever the items appear.
