@@ -505,3 +505,50 @@ def test_write_result_carries_the_stale_notice_for_an_old_quarter(monkeypatch):
                                {"period_end": period_end, "filed": date(2026, 7, 20)})
     assert routes._stored(stored(date(2026, 6, 23)))["text"] == "Revenue fell." + STALE
     assert routes._stored(stored(date(2026, 6, 24)))["text"] == "Revenue fell."
+
+
+# --- resellable flag: an internal key asking for what a resellable plan would get -------
+
+def test_resellable_flag_withholds_why_for_internal_key(ch):
+    _why(ch, "NVDA", 0.05, [{"text": "x", "cites": []}], spx=-0.015)      # a big index day
+    b = _get(ch, "/v1/news/NVDA?resellable=true", "internal").json()
+    assert b["why"] is None and "why_it_moved" in b["withheld"] and "why" not in b["writable"]
+    assert [i["id"] for i in b["items"]] == ["f1", "c1"]      # no macro merged
+
+
+def test_resellable_flag_withholds_movers(ch):
+    b = _get(ch, "/v1/news/market?resellable=true", "internal").json()
+    assert b["gainers"] is None and b["losers"] is None and "movers" in b["withheld"]
+
+
+def test_resellable_flag_withholds_fund_line(ch):
+    b = _get(ch, "/v1/news/QQQ?resellable=true", "internal").json()
+    assert b["kind"] == "fund" and b["fund_line"] is None and "fund_line" in b["withheld"]
+
+
+def test_resellable_flag_keeps_filing_writable(ch):
+    items.write_items(ch, [Item(id="f9", kind="filing", symbols=["NVDA"], occurred_at=datetime(2026, 10, 21, 21, 0),
+                                title="8-K", summary="", source="sec", links=[], importance=3,
+                                author="sec", meta={})])
+    b = _get(ch, "/v1/news/NVDA?resellable=true", "internal").json()
+    assert next(i for i in b["items"] if i["id"] == "f9")["writable"] is True
+
+
+def test_resellable_flag_does_not_share_cache_with_internal(ch, monkeypatch):
+    from src.api import cache
+    store = {}
+    monkeypatch.setattr(cache, "get", lambda k: store.get(k))
+    monkeypatch.setattr(cache, "set", lambda k, v, ttl=300: store.__setitem__(k, json.loads(json.dumps(v, default=str))))
+    assert _get(ch, "/v1/news/NVDA?resellable=true", "internal").json()["why"] is None
+    assert _get(ch, "/v1/news/NVDA", "internal").json()["why"] is not None
+
+
+def test_why_serves_cited_items_with_first_link(ch):
+    items.write_items(ch, [Item(id="f0", kind="filing", symbols=["NVDA"], occurred_at=datetime(2026, 10, 21, 20, 0),
+                                title="NVDA 8-K", summary="s", source="sec", importance=3, author="sec", meta={},
+                                links=[Link("https://sec.gov/a", "sec.gov"), Link("https://b.com/x", "b.com")])])
+    _why(ch, "NVDA", 0.05, [{"text": "a", "cites": ["f0", "market"]}, {"text": "b", "cites": ["f0", "nope"]}])
+    b = _get(ch, "/v1/news/NVDA", "internal").json()
+    assert b["why"]["cited"] == [{"id": "f0", "title": "NVDA 8-K", "url": "https://sec.gov/a", "domain": "sec.gov"}]
+    m = _get(ch, "/v1/news/market", "internal").json()
+    assert m["gainers"][0]["why"]["cited"] == b["why"]["cited"]
