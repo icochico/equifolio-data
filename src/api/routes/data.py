@@ -15,6 +15,7 @@ from src.api import auth, cache, catalog, licensing, models, queries, ratelimit
 from src.api.deps import get_client, require_plan
 from src.ingest import iex_hist
 from src.transform import market_snapshot as market_snapshot_tx
+from src.transform.person_name import forward_name
 from src.transform.private_companies import company_key, company_of, is_vehicle_name
 
 router = APIRouter()
@@ -1619,7 +1620,8 @@ def profile(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends
         ceo = ceo_title = ""
         officers = _rows(client, *queries.company_ceo(sym))
         if officers:
-            ceo, ceo_title = officers[0][0], officers[0][1]
+            # Form 4 files the owner surname first; the profile reads it forward.
+            ceo, ceo_title = forward_name(officers[0][0]), officers[0][1]
 
         # Description and headcount are extracted from prose, so a company
         # whose 10-K did not parse simply has neither.
