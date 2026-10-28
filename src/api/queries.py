@@ -1547,9 +1547,26 @@ def earnings_next(symbol: str) -> tuple[str, dict]:
 #: Description matches smaller than this are left out: a shell company can
 #: describe the business it hopes to have in the same words as the real one.
 BUSINESS_MIN_CAP = 500_000_000
+#: ...unless the subject is small itself. A flat $500m floor left Energous
+#: ($50m) with no description matches at all; the floor follows the subject
+#: down to a fiftieth of its size, never below this. Under the flat floor a
+#: match must show revenue in two consecutive years, which a shell does not.
+SMALL_PEER_MIN_CAP = 10_000_000
+_PEER_SIZE_RATIO = 50  # business_peers.SIZE_RATIO, not imported: queries stays dependency-free
+_HAS_REVENUE = ("(c.mcap >= {flat:Float64} OR p.symbol IN ("
+                "SELECT symbol FROM metric_values WHERE metric = 'revenue_growth_yoy' "
+                "AND dt >= today() - 550))")
 
 
-def business_peers(symbol: str, limit: int = 30) -> tuple[str, dict]:
+def business_floor(own_cap: float | None) -> float:
+    """The smallest market cap a description match or named competitor may have."""
+    if not own_cap:
+        return float(BUSINESS_MIN_CAP)
+    return float(min(BUSINESS_MIN_CAP, max(own_cap / _PEER_SIZE_RATIO, SMALL_PEER_MIN_CAP)))
+
+
+def business_peers(symbol: str, limit: int = 30,
+                   own_cap: float | None = None) -> tuple[str, dict]:
     """Companies whose filed business description reads like this one's,
     most similar first, one ticker per issuer (the largest), the subject's own
     issuer excluded."""
@@ -1570,13 +1587,16 @@ def business_peers(symbol: str, limit: int = 30) -> tuple[str, dict]:
         "         row_number() OVER (PARTITION BY p.cik ORDER BY c.mcap DESC) AS rn "
         "  FROM b INNER JOIN company_profiles AS p ON p.symbol = b.peer "
         "  INNER JOIN caps AS c ON c.symbol = p.symbol "
-        "  WHERE c.mcap >= {floor:Float64} AND (p.cik = 0 OR p.cik != (SELECT cik FROM me))"
+        "  WHERE c.mcap >= {floor:Float64} AND " + _HAS_REVENUE + " "
+        "    AND (p.cik = 0 OR p.cik != (SELECT cik FROM me))"
         ") WHERE rn = 1 ORDER BY sim DESC LIMIT {lim:UInt32}"
     )
-    return sql, {"symbol": symbol.upper(), "lim": limit, "floor": float(BUSINESS_MIN_CAP)}
+    return sql, {"symbol": symbol.upper(), "lim": limit, "floor": business_floor(own_cap),
+                 "flat": float(BUSINESS_MIN_CAP)}
 
 
-def named_competitors(symbol: str, limit: int = 30) -> tuple[str, dict]:
+def named_competitors(symbol: str, limit: int = 30,
+                      own_cap: float | None = None) -> tuple[str, dict]:
     """The listed companies this one names as competitors in its newest 10-K
     (`named` = 1), then those whose 10-K names it (0), one ticker per issuer
     (the largest), most often named first."""
@@ -1601,10 +1621,12 @@ def named_competitors(symbol: str, limit: int = 30) -> tuple[str, dict]:
         "                            length(p.symbol) ASC) AS rn "
         "  FROM nn INNER JOIN company_profiles AS p ON p.cik = nn.other "
         "  INNER JOIN caps AS c ON c.symbol = p.symbol "
-        "  WHERE c.mcap >= {floor:Float64} AND p.cik != (SELECT cik FROM me)"
+        "  WHERE c.mcap >= {floor:Float64} AND " + _HAS_REVENUE + " "
+        "    AND p.cik != (SELECT cik FROM me)"
         ") WHERE rn = 1 ORDER BY named DESC, mentions DESC, mcap DESC LIMIT {lim:UInt32}"
     )
-    return sql, {"symbol": symbol.upper(), "lim": limit, "floor": float(BUSINESS_MIN_CAP)}
+    return sql, {"symbol": symbol.upper(), "lim": limit, "floor": business_floor(own_cap),
+                 "flat": float(BUSINESS_MIN_CAP)}
 
 
 def public_closes(symbol: str, interval: str = "day",

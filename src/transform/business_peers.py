@@ -245,9 +245,9 @@ def merge_peers(own_sic: str, sic_rows: list[dict], biz_rows: list[dict],
         # The code is right, but a code is a whole industry ordered by size:
         # Fluence's 3690 lists Spectrum Brands and Energizer (consumer
         # batteries) before Eos and Energy Vault (grid storage). Same-code
-        # companies whose descriptions also match lead; then unmistakable
-        # description matches of comparable size under other codes (Clearway,
-        # SunEdison for Fluence); then the rest of the code.
+        # companies whose descriptions also match lead; then strong description
+        # matches of comparable size under other codes (Clearway, SunEdison for
+        # Fluence); then the rest of the code.
         # Under a catch-all code sharing the code is no evidence, so it cannot
         # promote anyone either.
         described = {} if own_sic in CATCH_ALL else \
@@ -263,12 +263,17 @@ def merge_peers(own_sic: str, sic_rows: list[dict], biz_rows: list[dict],
             cap = b.get("market_cap") or 0
             return bool(own_cap and cap) and max(cap, own_cap) / min(cap, own_cap) <= SIZE_RATIO
 
+        # Every strong match of comparable size, not only the decisive ones:
+        # LightPath's code (3674) ranked solar makers by size ahead of Fabrinet
+        # and Coherent, whose descriptions match its own at 0.10 and 0.08, and
+        # they never reached the top ten. A same-code company whose description
+        # does not match is only the same code.
         # Not from a catch-all or a commodity trust: a code that says nothing
         # about a business is no second opinion (CoreWeave matched CrowdStrike
         # on "cloud"; the gold trust JPMorgan is custodian for matched JPMorgan).
-        decisive = [b for b in biz if b["similarity"] >= DECISIVE and comparable(b)
-                    and (b.get("sic") or "") not in CATCH_ALL | {"6221"}]
-        order = both + decisive + rest + biz + sector
+        alike = [b for b in biz if comparable(b)
+                 and (b.get("sic") or "") not in CATCH_ALL | {"6221"}]
+        order = both + alike + rest + biz + sector
     out, seen = [], set()
     for r in named + order:
         key = r.get("cik") or r["symbol"]

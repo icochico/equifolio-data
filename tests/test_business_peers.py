@@ -112,3 +112,49 @@ def test_competitors_the_filing_names_lead_whatever_their_code():
     got = merge_peers("3674", sic, [], 5, own_cap=8e9, named_rows=named)
     assert [r["symbol"] for r in got] == ["KEYS", "NTCT", "QRVO", "SWKS", "SLAB"]
     assert [r["basis"] for r in got[:2]] == ["named", "named"]
+
+
+def test_a_same_business_match_of_comparable_size_outranks_a_code_neighbour():
+    """LightPath (infrared optics, $0.7bn) files under 3674, so its code ranked
+    solar makers by size ahead of Fabrinet and Coherent, whose descriptions
+    match its own (0.10, 0.08) — they never reached the top ten. A strong
+    match of comparable size is the same business; a code neighbour whose
+    description does not match is only the same code."""
+    from src.transform.business_peers import merge_peers
+
+    sic = [{"symbol": s, "cik": i, "sic": "3674", "market_cap": c} for i, (s, c) in
+           enumerate([("DQ", 1.6e9), ("CSIQ", 1.0e9), ("ARRY", 1.1e9)], start=10)]
+    biz = [{"symbol": "FN", "cik": 1, "sic": "3679", "market_cap": 12e9, "similarity": 0.104},
+           {"symbol": "COHR", "cik": 2, "sic": "3827", "market_cap": 15e9, "similarity": 0.084},
+           {"symbol": "HUGE", "cik": 3, "sic": "3827", "market_cap": 900e9, "similarity": 0.09}]
+    got = [r["symbol"] for r in merge_peers("3674", sic, biz, 10, own_cap=7e8)]
+    assert got[:5] == ["FN", "COHR", "DQ", "CSIQ", "ARRY"]
+    # Far off its size it is still listed, but after the code's companies.
+    assert got.index("HUGE") > got.index("ARRY")
+
+
+def test_the_size_floor_follows_the_subject_down():
+    """A flat $500m floor left a $50m company (Energous) with no description
+    matches at all, and LightPath without Optex and Frequency Electronics. The
+    floor follows the subject down to a fiftieth of its size (SIZE_RATIO),
+    never below $10m and never above $500m."""
+    from src.api import queries as q
+
+    assert q.business_floor(None) == q.BUSINESS_MIN_CAP
+    assert q.business_floor(1e11) == q.BUSINESS_MIN_CAP
+    assert q.business_floor(7e8) == 7e8 / bp.SIZE_RATIO
+    assert q.business_floor(5e7) == q.SMALL_PEER_MIN_CAP
+
+
+def test_below_the_flat_floor_a_peer_must_have_revenue():
+    """The flat floor kept shells out: a shell can describe the business it
+    hopes to have in the same words as the real one. Under it, a match must
+    have reported revenue in two consecutive years."""
+    from src.api import queries as q
+
+    for build in (q.business_peers, q.named_competitors):
+        sql, params = build("WATT", own_cap=5e7)
+        assert params["floor"] == q.SMALL_PEER_MIN_CAP
+        assert params["flat"] == q.BUSINESS_MIN_CAP
+        assert "revenue_growth_yoy" in sql
+        assert build("NVDA")[1]["floor"] == q.BUSINESS_MIN_CAP

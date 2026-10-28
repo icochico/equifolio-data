@@ -753,17 +753,17 @@ def peers(symbol: str, limit: int = Query(10, le=50),
     cols = ("symbol", "name", "sic", "industry", "sector", "market_cap", "cik")
     sql, params = queries.peers(sym, limit=max(limit * 3, 30))
     sic_rows = [dict(zip(cols, r)) for r in _rows(client, sql, params)]
+    own_cap = _own_cap(client, sym)
     try:
         biz_rows = [dict(zip((*cols, "similarity"), r))
-                    for r in _rows(client, *queries.business_peers(sym))]
+                    for r in _rows(client, *queries.business_peers(sym, own_cap=own_cap))]
     except Exception:  # noqa: BLE001 - before the first build the table is absent
         biz_rows = []
     try:
         named_rows = [dict(zip((*cols, "named", "mentions"), r))
-                      for r in _rows(client, *queries.named_competitors(sym))]
+                      for r in _rows(client, *queries.named_competitors(sym, own_cap=own_cap))]
     except Exception:  # noqa: BLE001 - before the first build the table is absent
         named_rows = []
-    own_cap = _own_cap(client, sym)
     merged = merge_peers(own_sic, sic_rows, biz_rows, limit, own_cap=own_cap,
                          named_rows=named_rows)
     return {
