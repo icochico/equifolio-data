@@ -79,7 +79,11 @@ bitcoin ethereum solana avalanche cardano polygon tron ripple
 #: Meta, Microsoft" (SpaceX). The word -> the registered name it stands for.
 BRANDS = {"google": "alphabet", "youtube": "alphabet", "waymo": "alphabet",
           "facebook": "meta platforms", "instagram": "meta platforms",
-          "whatsapp": "meta platforms"}
+          "whatsapp": "meta platforms",
+          # "Teledyne FLIR" otherwise reads as another company beginning with
+          # Teledyne (see `_another_name`), and Teledyne dropped out of
+          # LightPath's peers; Ophir is MKS's photonics brand.
+          "flir": "teledyne technologies", "ophir": "mks"}
 #: A first word other registrants also use is still this company's when it is
 #: this large: "Meta" is Meta Platforms ($1.8tn), not Meta Critical Minerals.
 #: Only giants: at $50bn "Sumitomo" and "Mitsubishi" went to the banks (SMFG,
@@ -90,6 +94,19 @@ DOMINANT_CAP = 500e9
 #: ...and this many times larger than any other listed company sharing it.
 DOMINANCE = 100
 MIN_FIRST_WORD = 4
+#: ...but a whole registered name of three letters is one when the filing
+#: writes it in capitals: "RTX Corporation" (registered "RTX Corp") was never
+#: found. Not these, which filings write in capitals as words.
+ACRONYM_LEN = 3
+NOT_ACRONYMS = frozenset("""
+oem odm usa llc ceo cfo coo cto sec fda dod doe ipo api eps esg rfp iot led lcd gps uav
+ssd cpu gpu ram dsp crm erp emr ehr saas b2b ftc fcc epa irs gdp etf reit nyse ftp vpn
+geo leo meo pcb sos agm hci icl hpc nas san ups
+""".split())
+#: A number after a name makes it a caption or a code: "Figure 2" (Figure
+#: Technology), "FMC -376" (a drug candidate, not FMC). Only for a first word
+#: alone or a three-letter name — "Microsoft 365" is still Microsoft.
+_NUMBER_AFTER = re.compile(r"\s*[-–]?\s*\d")
 #: A word written in lower case in more than this share of filings is an
 #: ordinary word, and as a capitalised first word starts sentences.
 COMMON_SHARE = 0.002
@@ -120,6 +137,7 @@ class Aliases(dict):
     def __init__(self) -> None:
         super().__init__()
         self.partial: set[tuple[str, ...]] = set()
+        self.acronyms: set[tuple[str, ...]] = set()
 
 
 def aliases(companies: Iterable[tuple], common: set[str],
@@ -150,6 +168,10 @@ def aliases(companies: Iterable[tuple], common: set[str],
         # A one-word name is its own first word, and must be as distinctive.
         if len(ciks) == 1 and (len(words) > 1 or _distinctive(words[0], first, common)):
             out[words] = next(iter(ciks))
+        elif len(ciks) == 1 and len(words) == 1 and _acronym(words[0], first) \
+                and in_names[words[0]] < 2:
+            out[words] = next(iter(ciks))
+            out.acronyms.add(words)
     for word, ciks in first.items():
         cik = max(ciks, key=lambda c: cap.get(c, 0))
         big = cap.get(cik, 0)
@@ -164,6 +186,12 @@ def aliases(companies: Iterable[tuple], common: set[str],
         if ciks and len(ciks) == 1 and (brand,) not in out:
             out[(brand,)] = next(iter(ciks))
     return out
+
+
+def _acronym(word: str, first: dict[str, set[int]]) -> bool:
+    """A three-letter registered name, matched only as written in capitals."""
+    return (len(word) == ACRONYM_LEN and word.isalpha() and len(first[word]) == 1
+            and word not in NOT_ACRONYMS and word not in _SUFFIX and word not in PLACES)
 
 
 def _distinctive(word: str, first: dict[str, set[int]], common: set[str]) -> bool:
@@ -243,10 +271,15 @@ def mentions(text: str, index: dict[tuple[str, ...], int], longest: int = 5) -> 
                     continue
                 key = tuple(t.lower().strip(".'’") for t in span)
                 if key in index:
+                    if key in getattr(index, "acronyms", ()) and not all(t.isupper() for t in span):
+                        continue  # "Rtx" is not how RTX writes its name
                     hit = (n, index[key])
                     break
             if hit and _TICKER_AFTER.match(s, _end(s, tokens, i + hit[0])):
                 i += hit[0]  # "(Nasdaq: APCC)" is an exchange, not a rival
+            elif hit and hit[0] == 1 and _NUMBER_AFTER.match(s, _end(s, tokens, i + 1)) \
+                    and (key in getattr(index, "partial", ()) or key in getattr(index, "acronyms", ())):
+                i += 1
             elif hit and _another_name(index, s, tokens, i, hit[0]):
                 i += hit[0]
             elif hit:

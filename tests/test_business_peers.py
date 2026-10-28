@@ -158,3 +158,10 @@ def test_below_the_flat_floor_a_peer_must_have_revenue():
         assert params["flat"] == q.BUSINESS_MIN_CAP
         assert "revenue_growth_yoy" in sql
         assert build("NVDA")[1]["floor"] == q.BUSINESS_MIN_CAP
+
+
+def test_named_competitors_are_not_cut_before_the_size_filter():
+    """Alphabet is named by hundreds of filers; keeping the 30 most frequent
+    before the size filter (in merge_peers) cut Meta and kept small names."""
+    from src.api import queries as q
+    assert q.named_competitors("GOOG")[1]["lim"] >= 200

@@ -1595,11 +1595,13 @@ def business_peers(symbol: str, limit: int = 30,
                  "flat": float(BUSINESS_MIN_CAP)}
 
 
-def named_competitors(symbol: str, limit: int = 30,
+def named_competitors(symbol: str, limit: int = 300,
                       own_cap: float | None = None) -> tuple[str, dict]:
     """The listed companies this one names as competitors in its newest 10-K
     (`named` = 1), then those whose 10-K names it (0), one ticker per issuer
-    (the largest), most often named first."""
+    (the largest), most often named first. The limit is generous because the
+    size filter comes after, in merge_peers: Alphabet's 30 most frequent
+    namers left Meta out."""
     sql = (
         "WITH me AS (SELECT cik FROM company_profiles WHERE symbol = {symbol:String} LIMIT 1), "
         "caps AS (SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
