@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import re
 
-_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v", "md", "phd", "esq"}
+#: Not "v": a middle initial ("Smith John V") is likelier than a fifth.
+_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "md", "phd", "esq"}
 
 
 def _title(word: str) -> str:
@@ -34,7 +35,7 @@ def forward_name(filed: str) -> str:
 
     if "," in name:
         surname, _, given = name.partition(",")
-        words = given.split()
+        words = given.replace(",", " ").split()  # "Smith, John, Jr."
         surname_words = surname.split()
     else:
         words = name.split()

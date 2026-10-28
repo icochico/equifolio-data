@@ -1553,9 +1553,15 @@ BUSINESS_MIN_CAP = 500_000_000
 #: match must show revenue in two consecutive years, which a shell does not.
 SMALL_PEER_MIN_CAP = 10_000_000
 _PEER_SIZE_RATIO = 50  # business_peers.SIZE_RATIO, not imported: queries stays dependency-free
-_HAS_REVENUE = ("(c.mcap >= {flat:Float64} OR p.symbol IN ("
+_HAS_REVENUE = (" AND (c.mcap >= {flat:Float64} OR p.symbol IN ("
                 "SELECT symbol FROM metric_values WHERE metric = 'revenue_growth_yoy' "
                 "AND dt >= today() - 550))")
+
+
+def _has_revenue(own_cap: float | None) -> str:
+    """The revenue condition, only where the floor is below the flat one: for a
+    subject above ~$25bn every match clears the flat floor anyway."""
+    return _HAS_REVENUE if business_floor(own_cap) < BUSINESS_MIN_CAP else ""
 
 
 def business_floor(own_cap: float | None) -> float:
@@ -1587,7 +1593,7 @@ def business_peers(symbol: str, limit: int = 30,
         "         row_number() OVER (PARTITION BY p.cik ORDER BY c.mcap DESC) AS rn "
         "  FROM b INNER JOIN company_profiles AS p ON p.symbol = b.peer "
         "  INNER JOIN caps AS c ON c.symbol = p.symbol "
-        "  WHERE c.mcap >= {floor:Float64} AND " + _HAS_REVENUE + " "
+        "  WHERE c.mcap >= {floor:Float64}" + _has_revenue(own_cap) + " "
         "    AND (p.cik = 0 OR p.cik != (SELECT cik FROM me))"
         ") WHERE rn = 1 ORDER BY sim DESC LIMIT {lim:UInt32}"
     )
@@ -1623,7 +1629,7 @@ def named_competitors(symbol: str, limit: int = 300,
         "                            length(p.symbol) ASC) AS rn "
         "  FROM nn INNER JOIN company_profiles AS p ON p.cik = nn.other "
         "  INNER JOIN caps AS c ON c.symbol = p.symbol "
-        "  WHERE c.mcap >= {floor:Float64} AND " + _HAS_REVENUE + " "
+        "  WHERE c.mcap >= {floor:Float64}" + _has_revenue(own_cap) + " "
         "    AND p.cik != (SELECT cik FROM me)"
         ") WHERE rn = 1 ORDER BY named DESC, mentions DESC, mcap DESC LIMIT {lim:UInt32}"
     )

@@ -44,6 +44,11 @@ def _in_clause(symbols) -> str:
     return " WHERE symbol IN (" + ", ".join(f"'{s}'" for s in symbols) + ")"
 
 
+def _and_in(symbols) -> str:
+    """The same filter as a further condition: ` AND symbol IN (...)`, or ''."""
+    return _in_clause(symbols).replace(" WHERE ", " AND ", 1)
+
+
 #: How old a long-term debt figure may be and still stand in for a period
 #: that did not report one: two quarters, or one year for annual rows.
 CARRY_DEBT_DAYS = {"quarterly": 200, "annual": 400}
@@ -135,7 +140,9 @@ def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
         "SELECT symbol, period_end, period_type,\n" + cols + "\n"
         "FROM (\n"
         "    SELECT g.symbol AS symbol, period_end, period_type, field, v,\n"
-        "        if(empty(arrayFilter(x -> x.1 > last_filed, s.splits)), 1.0,\n"
+        # Only the two fields that use it; the box runs near its memory ceiling.
+        "        if(field NOT IN ('eps_diluted', 'shares_diluted')\n"
+        "           OR empty(arrayFilter(x -> x.1 > last_filed, s.splits)), 1.0,\n"
         "           arrayProduct(arrayMap(x -> x.2, arrayFilter(x -> x.1 > last_filed, s.splits))))\n"
         "        AS factor\n"
         "    FROM (\n"
@@ -150,7 +157,8 @@ def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
         "    GROUP BY symbol, period_end, period_type, field\n"
         "    ) AS g\n"
         "    LEFT JOIN (SELECT symbol, groupArray((dt, amount)) AS splits FROM corporate_actions FINAL\n"
-        "               WHERE kind = 'split' AND amount > 0 GROUP BY symbol) AS s ON s.symbol = g.symbol\n"
+        f"               WHERE kind = 'split' AND amount > 0{_and_in(symbols)} GROUP BY symbol) AS s\n"
+        "        ON s.symbol = g.symbol\n"
         ")\n"
         "GROUP BY symbol, period_end, period_type\n"
         # Keep any period carrying real statement content.

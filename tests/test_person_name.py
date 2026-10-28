@@ -35,3 +35,11 @@ def test_a_single_word_or_blank_is_returned_unchanged():
     assert forward_name("Madonna") == "Madonna"
     assert forward_name("") == ""
     assert forward_name("  ") == ""
+
+
+def test_a_middle_initial_v_is_not_a_suffix():
+    assert forward_name("Smith John V") == "John V Smith"
+
+
+def test_a_comma_before_the_suffix_is_dropped():
+    assert forward_name("Smith, John, Jr.") == "John Smith Jr."

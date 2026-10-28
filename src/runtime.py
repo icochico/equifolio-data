@@ -980,15 +980,35 @@ def _deals(ch_client, as_of: str) -> int:
     return n
 
 
-def _ingest_splits(as_of: str, data_dir: str | None = None) -> int:
+def _ingest_splits(as_of: str, data_dir: str | None = None, ch=None) -> int:
     """Stock splits, so per-share history stays on one basis.
 
     Weekly, off the bulk companyfacts archive the fundamentals ingest already
     downloads — one pass for every filer rather than a request each.
-    """
-    from src.ingest.splits import ingest_splits
 
-    return ingest_splits(as_of=as_of, data_dir=data_dir)
+    The run is the whole truth about splits, so it replaces the table's older
+    rows: `corporate_actions` is keyed (symbol, dt, kind) and a load only
+    inserts, so a split re-dated from a period end to its effective day stayed
+    at both dates and every reader applied it twice. Not when the run found
+    under half the rows already stored — a failed archive read must not wipe
+    the table.
+    """
+    from datetime import UTC, datetime
+
+    from src.ingest.splits import ingest_splits
+    from src.load import clickhouse
+
+    started = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    n = ingest_splits(as_of=as_of, data_dir=data_dir)
+    if ch is None:
+        return n
+    before = ch.query("SELECT count() FROM corporate_actions FINAL WHERE kind = 'split'").result_rows
+    loaded = clickhouse.load(ch, "corporate_actions", as_of, data_dir=data_dir, skip_loaded=True)
+    if loaded >= 0.5 * (before[0][0] if before else 0):
+        clickhouse.replace_older(ch, "corporate_actions", started, loaded)
+    else:
+        print(f"[splits] {loaded} rows against {before[0][0]} stored: older rows kept", flush=True)
+    return n
 
 
 def _ingest_class_shares(pg_conn, as_of: str, data_dir: str | None = None) -> int:
@@ -1196,7 +1216,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         "ingest:narrative": lambda: _ingest_narrative(as_of()),
         "ingest:adr-ratios": lambda: _ingest_adr_ratios(as_of()),
         "ingest:class-shares": lambda: _ingest_class_shares(pg_conn, as_of()),
-        "ingest:splits": lambda: _ingest_splits(as_of()),
+        "ingest:splits": lambda: _ingest_splits(as_of(), ch=ch_client),
         "ingest:guidance": lambda: _ingest_guidance(as_of()),
         "ingest:8k": lambda: _ingest_eightk(as_of()),
         # Old bronze partitions packed into one .tar.zst each; see load/bronze_archive.

@@ -210,3 +210,45 @@ def test_a_filing_that_has_not_restated_yet_does_not_outvote_one_that_has():
             q("2015-01-01", "2015-12-31", 559e6, "2017-02-07"),   # restated
         ]}}}}}
     assert splits.corroborated(cf)[0] == [("2016-10-27", 5.0)]
+
+
+def test_a_rerun_replaces_the_splits_it_no_longer_finds(monkeypatch):
+    """corporate_actions is keyed (symbol, dt, kind), and load only inserts: a
+    split re-dated from a period end to its effective day stayed at both dates
+    and was applied twice. The run loads its own rows and deletes the older ones."""
+    from src import runtime
+    from src.load import clickhouse
+
+    calls = []
+    monkeypatch.setattr("src.ingest.splits.ingest_splits", lambda **k: 700)
+    monkeypatch.setattr(clickhouse, "load", lambda ch, ds, dt, **k: calls.append(("load", ds)) or 700)
+    monkeypatch.setattr(clickhouse, "replace_older",
+                        lambda ch, table, started, n, symbols=None: calls.append(("replace", table, n)))
+
+    class CH:
+        def query(self, sql, **k):
+            import types
+            return types.SimpleNamespace(result_rows=[(726,)])
+
+    assert runtime._ingest_splits("2026-10-28", ch=CH()) == 700
+    assert calls == [("load", "corporate_actions"), ("replace", "corporate_actions", 700)]
+
+
+def test_a_rerun_that_found_too_few_splits_deletes_nothing(monkeypatch):
+    """A failed archive read must not wipe the table it would replace."""
+    from src import runtime
+    from src.load import clickhouse
+
+    calls = []
+    monkeypatch.setattr("src.ingest.splits.ingest_splits", lambda **k: 12)
+    monkeypatch.setattr(clickhouse, "load", lambda ch, ds, dt, **k: 12)
+    monkeypatch.setattr(clickhouse, "replace_older",
+                        lambda *a, **k: calls.append("replace"))
+
+    class CH:
+        def query(self, sql, **k):
+            import types
+            return types.SimpleNamespace(result_rows=[(726,)])
+
+    runtime._ingest_splits("2026-10-28", ch=CH())
+    assert calls == []

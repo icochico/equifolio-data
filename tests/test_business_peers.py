@@ -158,6 +158,8 @@ def test_below_the_flat_floor_a_peer_must_have_revenue():
         assert params["flat"] == q.BUSINESS_MIN_CAP
         assert "revenue_growth_yoy" in sql
         assert build("NVDA")[1]["floor"] == q.BUSINESS_MIN_CAP
+        # Above ~$25bn every match clears the flat floor: no revenue subquery.
+        assert "revenue_growth_yoy" not in build("NVDA", own_cap=4e12)[0]
 
 
 def test_named_competitors_are_not_cut_before_the_size_filter():

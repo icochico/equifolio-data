@@ -344,6 +344,9 @@ def build(ch, as_of: str,
         "SELECT symbol, any(sic) FROM company_profiles FINAL GROUP BY symbol").result_rows)
     cap = {sym: c for sym, _, c in by_cik.values()}
     misfit = {}
+    # The stored flag keeps the flat $500m floor, not the API's relative one
+    # (queries.business_floor): overruling a company's code is a stronger claim
+    # than listing a peer, and there is no revenue test here to keep shells out.
     for sym, matches in sims.items():
         rows_ = [{"sic": sic.get(p, ""), "market_cap": cap.get(p, 0), "similarity": s}
                  for p, s in matches if cap.get(p, 0) >= 500_000_000]
