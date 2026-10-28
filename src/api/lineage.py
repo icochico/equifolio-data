@@ -74,6 +74,9 @@ def build_explanation(symbol: str, metric: str, value_row, fact_rows) -> dict:
         "value": (value_row[1] if value_row else None),
         "as_of": (str(value_row[0]) if value_row else None),
         "period_type": (value_row[2] if value_row else None),
+        # A trailing-year value stored on the quarterly grid says which year.
+        "window": (f"trailing twelve months to {value_row[0]}"
+                   if value_row and entry.get("window") == "ttm" else None),
         "unit": entry.get("unit"),
         "tier": entry.get("tier"),
         "definition": entry.get("definition"),
