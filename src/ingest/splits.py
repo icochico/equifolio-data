@@ -84,23 +84,50 @@ def declared_splits(cf: dict) -> list[tuple[str, float]]:
     declarations of one event are collapsed to its latest date, which is the
     one the new share count actually starts from.
     """
-    found: dict[str, float] = {}
-    for tag in SPLIT_TAGS:
-        for p in _points(cf, tag):
-            end, val = p.get("end"), p.get("val")
-            if not end or not isinstance(val, (int, float)):
-                continue
-            if not _MIN_RATIO <= float(val) <= _MAX_RATIO or float(val) == 1.0:
-                continue
-            found.setdefault(end, float(val))
+    points = [p for tag in SPLIT_TAGS for p in _points(cf, tag)
+              if p.get("end") and isinstance(p.get("val"), (int, float))
+              and _MIN_RATIO <= float(p["val"]) <= _MAX_RATIO and float(p["val"]) != 1.0]
+    # An instant is the effective date; a duration only repeats the ratio
+    # against a period end. Energous' 1-for-30 of 7 August 2025 is also tagged
+    # against the year to 31 December, and collapsed to that date the share
+    # counts either side of it were all on the new basis. Durations date a
+    # split only for a filer that never tags the instant.
+    instants = [p for p in points if not p.get("start")]
+
+    def restates_an_instant(p: dict) -> bool:
+        # A duration repeating a split an instant already dates: it covers the
+        # instant or begins within a year after it (the next year's notes).
+        return any(_same_ratio(float(i["val"]), float(p["val"]))
+                   and p["start"] <= i["end"] <= p["end"]
+                   or (_same_ratio(float(i["val"]), float(p["val"])) and i["end"] < p["start"]
+                       and _days(i["end"], p["start"]) <= SHARE_WINDOW_DAYS)
+                   for i in instants)
+    dated = instants + [p for p in points if p.get("start") and not restates_an_instant(p)]
+    # Every ratio a date was declared with, in filing order: Energous tagged its
+    # 1-for-20 as 20 in some filings and 0.05 in others. The counts decide
+    # (`corroborated`); nothing here picks one.
+    found: dict[str, list[float]] = {}
+    for p in sorted(dated, key=lambda p: p.get("filed") or ""):
+        ratios = found.setdefault(p["end"], [])
+        if not any(_same_ratio(r, float(p["val"])) for r in ratios):
+            ratios.append(float(p["val"]))
 
     out: list[tuple[str, float]] = []
-    for end, ratio in sorted(found.items()):
-        if out and out[-1][1] == ratio and _days(out[-1][0], end) <= SAME_EVENT_DAYS:
-            out[-1] = (end, ratio)  # same event, later date
-        else:
-            out.append((end, ratio))
+    for end in sorted(found):
+        for ratio in found[end]:
+            same = [k for k, (d, r) in enumerate(out)
+                    if _same_ratio(r, ratio) and _days(d, end) <= SAME_EVENT_DAYS]
+            if same:
+                out[same[-1]] = (end, out[same[-1]][1])  # same event, later date
+            else:
+                out.append((end, ratio))
     return out
+
+
+def _same_ratio(a: float, b: float) -> bool:
+    """One ratio rounded two ways: Aviat's 1-for-12 is tagged 0.0833 and
+    0.083333 on the same date, and two splits would adjust it 144-fold."""
+    return abs(a - b) <= 0.02 * max(abs(a), abs(b))
 
 
 def share_ratio(cf: dict, date: str) -> float | None:
@@ -143,11 +170,58 @@ def share_ratio(cf: dict, date: str) -> float | None:
     return median(after) / b if b else None
 
 
+def restated_ratio(cf: dict, date: str) -> float | None:
+    """The same period's share count as restated after `date` over as first filed
+    before it: the split itself, whatever the company issued around it.
+
+    Filings restate their comparatives onto the new basis, so a quarter filed
+    before the split and again a year later in the next 10-Q's prior-year
+    column moved by exactly the ratio. Energous tripled its share count around
+    its 1-for-30, and counts either side of the date (`share_ratio`) could not
+    say so; its June 2025 quarter, 35.6m as filed and 1.19m restated, could.
+    """
+    periods: dict[tuple, tuple[list[float], list[tuple[str, float]]]] = {}
+    for tag in _SHARE_TAGS:
+        for p in _points(cf, tag):
+            end, val, filed = p.get("end"), p.get("val"), p.get("filed") or ""
+            if not end or end > date or not filed or not isinstance(val, (int, float)) \
+                    or val <= 0 or _days(filed, date) > SHARE_WINDOW_DAYS:
+                continue
+            before, after = periods.setdefault((tag, p.get("start"), end), ([], []))
+            if filed >= date:
+                after.append((filed, float(val)))
+            else:
+                before.append(float(val))
+
+    def median(xs: list[float]) -> float:
+        s = sorted(xs)
+        mid = len(s) // 2
+        return s[mid] if len(s) % 2 else (s[mid - 1] + s[mid]) / 2
+
+    ratios = []
+    for before, after in periods.values():
+        if not before or not after:
+            continue
+        # The latest restatement speaks for the period: ICE's first 10-Q after
+        # its 5-for-1 still carried 2015 on the old basis, its next 10-K did not.
+        last = max(f for f, _ in after)
+        ratio = median([v for f, v in after if f == last]) / median(before)
+        # Only a period that moved is evidence. One not yet restated says
+        # nothing about the ratio, and if none moved the counts either side
+        # decide (`share_ratio`).
+        if abs(ratio - 1) > _TOLERANCE:
+            ratios.append(ratio)
+    return median(ratios) if ratios else None
+
+
 def corroborated(cf: dict) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
-    """(confirmed, rejected) splits — those the filed share counts agree with."""
+    """(confirmed, rejected) splits — those the filed share counts agree with:
+    a restated period where there is one, else the counts either side."""
     confirmed, rejected = [], []
     for date, ratio in declared_splits(cf):
-        observed = share_ratio(cf, date)
+        observed = restated_ratio(cf, date)
+        if observed is None:
+            observed = share_ratio(cf, date)
         if observed is None or ratio <= 0:
             rejected.append((date, ratio))
             continue
