@@ -50,6 +50,8 @@ _DDL = [
     "ENGINE=MergeTree ORDER BY (symbol, txn_date)",
     "CREATE TABLE activist_positions (symbol String, filer_name String, filing_type String, "
     "pct_of_class Float64, shares Float64, filed Date) ENGINE=MergeTree ORDER BY (symbol, filed)",
+    "CREATE TABLE corporate_actions (symbol String, dt Date, kind String, amount Float64, "
+    "ingested_at DateTime DEFAULT now()) ENGINE=ReplacingMergeTree(ingested_at) ORDER BY (symbol, dt, kind)",
     "CREATE TABLE adr_ratios (symbol String, ratio Float64, ingested_at DateTime DEFAULT now()) "
     "ENGINE=ReplacingMergeTree(ingested_at) ORDER BY symbol",
     "CREATE TABLE class_shares (symbol String, cik UInt64, class_name String, shares Float64, "
@@ -572,3 +574,33 @@ def test_revenue_growth_needs_two_full_trailing_years_of_revenue():
     assert gap == "", f"a partial prior year gave {gap}%"
     # (140+150+160+170) / (100+110+120+130) - 1 = 34.78%
     assert full == "34.78", full
+
+
+def test_per_share_growth_is_measured_on_one_share_basis():
+    """A CAGR across a split compared two share bases: Alphabet's 2019 EPS was
+    filed as $49.16, before its 20-for-1, and its eps_cagr_3y for 2020-2022
+    read -45% to -55%. Per-share growth reads EPS and share counts on today's
+    basis — a split after the filing that supplied the figure is applied, as
+    the statements endpoint does. Valuation keeps the as-filed figures, which
+    pair with the price as it traded."""
+    from chdb import session as chs
+
+    sess = chs.Session()
+    for ddl in _DDL:
+        sess.query(ddl)
+    sess.query("INSERT INTO corporate_actions (symbol, dt, kind, amount) VALUES "
+               "('SPL','2022-07-15','split',10)")
+    rows = []
+    # 2020 and 2021 filed before the split, 2022 and 2023 after it.
+    for year, eps, shares, filed in ((2020, 10.0, 100, "2021-02-01"), (2021, 11.0, 100, "2022-02-01"),
+                                     (2022, 1.15, 1000, "2023-02-01"), (2023, 1.2, 1000, "2024-02-01")):
+        for field, v in (("revenue", 1000), ("net_income", eps * shares),
+                         ("eps_diluted", eps), ("shares_diluted", shares)):
+            rows.append(f"('SPL','{year}-12-31','annual','{field}',{v},'{filed}')")
+    sess.query("INSERT INTO financials_std (symbol, period_end, period_type, field, value, filed) "
+               "VALUES " + ",".join(rows))
+    compute.materialize(_Client(sess))
+    got = float(str(sess.query(
+        "SELECT round(value, 2) FROM metric_values WHERE metric='eps_cagr_3y' AND symbol='SPL' "
+        "AND dt='2023-12-31'", "CSV")).strip())
+    assert got == 6.27  # (1.2 / 1.0)^(1/3) - 1, not (1.2 / 10.0)^(1/3) - 1 = -50.7%

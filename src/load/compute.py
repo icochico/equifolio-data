@@ -124,10 +124,23 @@ def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
     # coalesce chains (`gross_profit ?? revenue - cost_of_revenue` picks the 0) and
     # reporting unknowns as real values. OrNull yields NULL so the metric is NULL.
     cols = ",\n".join(f"    anyIfOrNull(v, field = '{f}') AS {f}" for f in facts)
+    # EPS and the diluted count again, on today's share basis, for per-share
+    # GROWTH: a split after the filing that supplied the figure is applied, as
+    # /statements does. Alphabet's 2019 EPS was filed at $49.16, before its
+    # 20-for-1, and its 3-year EPS CAGR read -50%. The as-filed columns stay
+    # what valuation reads: they pair with the price as it traded.
+    cols += (",\n    anyIfOrNull(v / factor, field = 'eps_diluted') AS eps_diluted_on_basis"
+             ",\n    anyIfOrNull(v * factor, field = 'shares_diluted') AS shares_diluted_on_basis")
     return (
         "SELECT symbol, period_end, period_type,\n" + cols + "\n"
         "FROM (\n"
-        "    SELECT symbol, period_end, period_type, field, argMax(value, filed) AS v\n"
+        "    SELECT g.symbol AS symbol, period_end, period_type, field, v,\n"
+        "        if(empty(arrayFilter(x -> x.1 > last_filed, s.splits)), 1.0,\n"
+        "           arrayProduct(arrayMap(x -> x.2, arrayFilter(x -> x.1 > last_filed, s.splits))))\n"
+        "        AS factor\n"
+        "    FROM (\n"
+        "    SELECT symbol, period_end, period_type, field, argMax(value, filed) AS v,\n"
+        "        max(filed) AS last_filed\n"
         # Filed facts plus long-term debt carried into periods that left it
         # out (see _carried_debt_sql).
         "    FROM (SELECT symbol, period_end, period_type, field, value, filed\n"
@@ -135,6 +148,9 @@ def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
         "          UNION ALL SELECT symbol, period_end, period_type, field, value, filed\n"
         f"          FROM ({_carried_debt_sql(symbols)}))\n"
         "    GROUP BY symbol, period_end, period_type, field\n"
+        "    ) AS g\n"
+        "    LEFT JOIN (SELECT symbol, groupArray((dt, amount)) AS splits FROM corporate_actions FINAL\n"
+        "               WHERE kind = 'split' AND amount > 0 GROUP BY symbol) AS s ON s.symbol = g.symbol\n"
         ")\n"
         "GROUP BY symbol, period_end, period_type\n"
         # Keep any period carrying real statement content.
