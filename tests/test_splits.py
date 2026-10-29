@@ -127,3 +127,128 @@ def test_a_second_split_is_judged_against_the_basis_just_before_it():
         "WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": shares}}}}}
     confirmed, rejected = corroborated(cf)
     assert confirmed == [("2021-07-19", 4.0), ("2024-06-30", 10.0)] and rejected == []
+
+
+def energous():
+    """Energous' real tagging: a 1-for-20 effective 2023-08-15, declared as 20
+    in some filings and 0.05 in others, and a 1-for-30 effective 2025-08-07;
+    both also repeated against period ends (2024-12-31, 2025-12-31). It issued
+    shares heavily around the second, so counts either side say little; the
+    same quarter as first filed and as restated says exactly what happened."""
+    ratio = [
+        {"end": "2023-08-15", "val": 20, "filed": "2023-11-14"},
+        {"end": "2023-08-15", "val": 0.05, "filed": "2025-02-27"},
+        {"start": "2023-01-01", "end": "2023-09-30", "val": 20, "filed": "2023-11-14"},
+        {"start": "2024-01-01", "end": "2024-12-31", "val": 0.05, "filed": "2025-02-27"},
+        {"end": "2025-08-07", "val": 0.033, "filed": "2025-11-13"},
+        {"start": "2025-01-01", "end": "2025-12-31", "val": 0.033, "filed": "2026-03-26"},
+    ]
+
+    def q(start, end, val, filed):
+        return {"start": start, "end": end, "val": val, "filed": filed}
+    shares = [
+        q("2023-04-01", "2023-06-30", 98_000_000, "2023-08-10"),   # as first filed
+        q("2023-04-01", "2023-06-30", 4_900_000, "2024-08-12"),    # restated, 1-for-20
+        q("2025-01-01", "2025-03-31", 28_400_000, "2025-05-13"),
+        q("2025-04-01", "2025-06-30", 35_638_000, "2025-07-31"),
+        q("2025-04-01", "2025-06-30", 1_187_945, "2026-08-13"),    # restated, 1-for-30
+        q("2025-07-01", "2025-09-30", 1_610_246, "2025-11-13"),
+        q("2026-01-01", "2026-03-31", 3_882_415, "2026-05-14"),    # issuance
+        q("2026-04-01", "2026-06-30", 5_508_512, "2026-08-13"),
+    ]
+    return {"facts": {"us-gaap": {
+        "StockholdersEquityNoteStockSplitConversionRatio1": {"units": {"pure": ratio}},
+        "WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": shares}}}}}
+
+
+def test_a_split_is_dated_by_its_effective_date_not_a_period_end():
+    dates = {d for d, _ in splits.declared_splits(energous())}
+    assert dates == {"2023-08-15", "2025-08-07"}
+
+
+def test_a_restated_quarter_confirms_a_split_through_heavy_issuance():
+    """Energous' 1-for-30 was refused: its share count tripled through issuance
+    around it, so the counts either side never matched 0.033, and every
+    per-share figure before August 2025 stayed thirty times too large. Of a
+    ratio declared both ways (20 and 0.05), the one the counts confirm is kept."""
+    confirmed, rejected = splits.corroborated(energous())
+    assert confirmed == [("2023-08-15", 0.05), ("2025-08-07", 0.033)]
+    assert ("2023-08-15", 20.0) in rejected
+
+
+def test_one_ratio_rounded_two_ways_is_one_split():
+    """Aviat's 1-for-12 is tagged 0.0833 and 0.083333 on one date; read as two
+    splits it would adjust history 144-fold."""
+    cf = facts([{"end": "2016-06-14", "val": 0.0833, "filed": "2016-08-01"},
+                {"end": "2016-06-14", "val": 0.083333, "filed": "2017-08-01"}], [])
+    assert len(splits.declared_splits(cf)) == 1
+
+
+def test_an_older_split_dated_only_by_a_period_end_is_kept():
+    """Nike tagged its 2015 split against the day and its 2012 one only against a
+    period end. Keeping instants alone lost 2012."""
+    cf = facts([{"start": "2012-06-01", "end": "2012-11-30", "val": 2, "filed": "2013-01-04"},
+                {"end": "2015-12-23", "val": 2, "filed": "2016-01-05"},
+                {"start": "2015-06-01", "end": "2016-02-29", "val": 2, "filed": "2016-04-01"}], [])
+    assert splits.declared_splits(cf) == [("2012-11-30", 2.0), ("2015-12-23", 2.0)]
+
+
+def test_a_filing_that_has_not_restated_yet_does_not_outvote_one_that_has():
+    """ICE's first 10-Q after its 2016 5-for-1 still carried 2015 on the old
+    basis; the next 10-K restated it. The latest restatement speaks for the period."""
+    def q(start, end, val, filed):
+        return {"start": start, "end": end, "val": val, "filed": filed}
+    cf = {"facts": {"us-gaap": {
+        "StockholdersEquityNoteStockSplitConversionRatio1": {"units": {"pure": [
+            {"end": "2016-10-27", "val": 5, "filed": "2016-11-01"}]}},
+        "WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": [
+            q("2015-07-01", "2015-09-30", 111e6, "2015-10-28"),
+            q("2015-07-01", "2015-09-30", 111e6, "2016-11-01"),   # not restated yet
+            q("2015-01-01", "2015-09-30", 112e6, "2015-10-28"),
+            q("2015-01-01", "2015-09-30", 112e6, "2016-11-01"),
+            q("2015-01-01", "2015-12-31", 112e6, "2016-02-04"),
+            q("2015-01-01", "2015-12-31", 559e6, "2017-02-07"),   # restated
+        ]}}}}}
+    assert splits.corroborated(cf)[0] == [("2016-10-27", 5.0)]
+
+
+def test_a_rerun_replaces_the_splits_it_no_longer_finds(monkeypatch):
+    """corporate_actions is keyed (symbol, dt, kind), and load only inserts: a
+    split re-dated from a period end to its effective day stayed at both dates
+    and was applied twice. The run loads its own rows and deletes the older ones."""
+    from src import runtime
+    from src.load import clickhouse
+
+    calls = []
+    monkeypatch.setattr("src.ingest.splits.ingest_splits", lambda **k: 700)
+    monkeypatch.setattr(clickhouse, "load", lambda ch, ds, dt, **k: calls.append(("load", ds)) or 700)
+    monkeypatch.setattr(clickhouse, "replace_older",
+                        lambda ch, table, started, n, symbols=None: calls.append(("replace", table, n)))
+
+    class CH:
+        def query(self, sql, **k):
+            import types
+            return types.SimpleNamespace(result_rows=[(726,)])
+
+    assert runtime._ingest_splits("2026-10-28", ch=CH()) == 700
+    assert calls == [("load", "corporate_actions"), ("replace", "corporate_actions", 700)]
+
+
+def test_a_rerun_that_found_too_few_splits_deletes_nothing(monkeypatch):
+    """A failed archive read must not wipe the table it would replace."""
+    from src import runtime
+    from src.load import clickhouse
+
+    calls = []
+    monkeypatch.setattr("src.ingest.splits.ingest_splits", lambda **k: 12)
+    monkeypatch.setattr(clickhouse, "load", lambda ch, ds, dt, **k: 12)
+    monkeypatch.setattr(clickhouse, "replace_older",
+                        lambda *a, **k: calls.append("replace"))
+
+    class CH:
+        def query(self, sql, **k):
+            import types
+            return types.SimpleNamespace(result_rows=[(726,)])
+
+    runtime._ingest_splits("2026-10-28", ch=CH())
+    assert calls == []

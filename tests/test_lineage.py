@@ -92,3 +92,16 @@ def test_explain_route(monkeypatch):
     assert {s["fact"] for s in d["sources"]} == {"revenue", "net_income"}
     assert d["sources"][0]["source_tag"] == "Revenues"
     assert d["as_reported_filed"] == "2026-05-01"
+
+
+def test_a_trailing_year_growth_says_so():
+    """Revenue growth is TTM over TTM, stored on the quarterly grid. Energous'
+    430% read as quarterly growth; its June quarter grew 217%."""
+    out = lineage.build_explanation("WATT", "revenue_growth_yoy",
+                                    ("2026-06-30", 430.5, "quarterly"), [])
+    assert out["window"] == "trailing twelve months to 2026-06-30"
+    assert "trailing" in out["name"].lower() or "ttm" in out["name"].lower()
+    assert "trailing" in out["definition"].lower()
+    # A margin is the quarter's own and says nothing more.
+    assert lineage.build_explanation("AAPL", "net_margin",
+                                     ("2026-03-28", 26.6, "quarterly"), [])["window"] is None

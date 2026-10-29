@@ -154,3 +154,25 @@ def _run_profile(route, rows):
         return route.profile("zzzz", plan=None, client=None)
     finally:
         route._rows, route._cached = orig_rows, orig_cached
+
+
+def test_profile_reads_the_ceo_name_forward(monkeypatch):
+    """Form 4 names the owner surname first; the profile is prose."""
+    from src.api.routes import data as route
+
+    row = ("WATT", 1575793, "Energous Corp", "3663", "Radio", "Technology",
+           "Nasdaq", "1231", "SAN JOSE", "CA", "", "", "", "DE", "operating")
+
+    def rows(client, sql, *a, **k):
+        if "company_profiles" in sql:
+            return [row]
+        if "insider_transactions" in sql:
+            return [("Burak Mallorie Sara", "CEO & CFO")]
+        return []
+
+    monkeypatch.setattr(route, "_rows", rows)
+    monkeypatch.setattr(route, "_cached", lambda parts, producer: producer())
+
+    out = route.profile("watt", plan=None, client=None)
+    assert out["ceo"] == "Mallorie Sara Burak"
+    assert out["ceo_title"] == "CEO & CFO"

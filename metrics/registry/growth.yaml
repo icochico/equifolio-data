@@ -2,7 +2,7 @@
 # filed date; a screen at date D only sees periods with filed <= D.
 
 - id: revenue_growth_yoy
-  name: Revenue Growth (YoY)
+  name: Revenue Growth (YoY, TTM)
   category: growth
   tier: 1
   needs_price: false
@@ -10,8 +10,12 @@
   valid_range: [-100, 5000]
   period_types: [ttm, quarterly]
   ttm_default: true
-  definition: "Revenue vs. the same period one year earlier."
-  formula: "revenue[t] / revenue[t-1y] - 1"
+  # Stored on the quarterly grid (one row per quarter end) but the value is the
+  # trailing year's: Energous' 430% read as a quarter's growth (its June
+  # quarter grew 217%). `window` says so wherever the metric is explained.
+  window: ttm
+  definition: "Trailing-twelve-month revenue vs. the trailing twelve months a year earlier."
+  formula: "TTM revenue[t] / TTM revenue[t-1y] - 1"
   inputs: [{fact: revenue}]
   pit: "Compare TTM to TTM one year prior (or Q to year-ago Q), both filed <= as_of."
   edge_cases: "Null when prior revenue <= 0 or fewer than 5 quarters of history."

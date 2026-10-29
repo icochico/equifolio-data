@@ -179,7 +179,7 @@ def revenue_cagr_3y() -> str:
 
 
 def eps_cagr_3y() -> str:
-    return _cagr("eps_cagr_3y", "eps_diluted", 3)
+    return _cagr("eps_cagr_3y", "eps_diluted_on_basis", 3)
 
 
 def fcf_cagr_3y() -> str:
@@ -187,7 +187,7 @@ def fcf_cagr_3y() -> str:
 
 
 def share_count_growth() -> str:
-    return _yoy_simple("share_count_growth", "shares_diluted", 4)
+    return _yoy_simple("share_count_growth", "shares_diluted_on_basis", 4)
 
 
 # Metric id -> renderer. compile_sql imports this to know which "unhandled"
@@ -712,7 +712,7 @@ def fcf_stability() -> str:
 
 
 def eps_stability() -> str:
-    return _stability_direct("eps_stability", "eps_diluted")
+    return _stability_direct("eps_stability", "eps_diluted_on_basis")
 
 
 def revenue_stability() -> str:
@@ -881,7 +881,9 @@ def piotroski_f_score() -> str:
         "        lagInFrame(gross_margin, 4) OVER wsym AS gross_margin_prev,\n"
         "        lagInFrame(asset_turnover, 4) OVER wsym AS asset_turnover_prev\n"
         "    FROM (\n"
-        "        SELECT symbol, period_end, shares_diluted,\n"
+        # On one share basis: a reverse split is no buyback (Energous' 1-for-30
+        # passed the "no dilution" test while it tripled its share count).
+        "        SELECT symbol, period_end, shares_diluted_on_basis AS shares_diluted,\n"
         f"            ({ENOUGH}) AS full,\n"
         f"            {ttm('net_income')} AS ni_ttm,\n"
         f"            {ttm('operating_cash_flow')} AS ocf_ttm,\n"

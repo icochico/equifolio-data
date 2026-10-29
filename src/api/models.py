@@ -813,6 +813,7 @@ class ExplainResponse(BaseModel):
     value: float | None = None
     as_of: str | None = None
     period_type: str | None = None
+    window: str | None = None
     unit: str | None = None
     tier: int | None = None
     definition: str | None = None

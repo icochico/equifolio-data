@@ -15,6 +15,7 @@ from src.api import auth, cache, catalog, licensing, models, queries, ratelimit
 from src.api.deps import get_client, require_plan
 from src.ingest import iex_hist
 from src.transform import market_snapshot as market_snapshot_tx
+from src.transform.person_name import forward_name
 from src.transform.private_companies import company_key, company_of, is_vehicle_name
 
 router = APIRouter()
@@ -752,17 +753,17 @@ def peers(symbol: str, limit: int = Query(10, le=50),
     cols = ("symbol", "name", "sic", "industry", "sector", "market_cap", "cik")
     sql, params = queries.peers(sym, limit=max(limit * 3, 30))
     sic_rows = [dict(zip(cols, r)) for r in _rows(client, sql, params)]
+    own_cap = _own_cap(client, sym)
     try:
         biz_rows = [dict(zip((*cols, "similarity"), r))
-                    for r in _rows(client, *queries.business_peers(sym))]
+                    for r in _rows(client, *queries.business_peers(sym, own_cap=own_cap))]
     except Exception:  # noqa: BLE001 - before the first build the table is absent
         biz_rows = []
     try:
         named_rows = [dict(zip((*cols, "named", "mentions"), r))
-                      for r in _rows(client, *queries.named_competitors(sym))]
+                      for r in _rows(client, *queries.named_competitors(sym, own_cap=own_cap))]
     except Exception:  # noqa: BLE001 - before the first build the table is absent
         named_rows = []
-    own_cap = _own_cap(client, sym)
     merged = merge_peers(own_sic, sic_rows, biz_rows, limit, own_cap=own_cap,
                          named_rows=named_rows)
     return {
@@ -1619,7 +1620,8 @@ def profile(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends
         ceo = ceo_title = ""
         officers = _rows(client, *queries.company_ceo(sym))
         if officers:
-            ceo, ceo_title = officers[0][0], officers[0][1]
+            # Form 4 files the owner surname first; the profile reads it forward.
+            ceo, ceo_title = forward_name(officers[0][0]), officers[0][1]
 
         # Description and headcount are extracted from prose, so a company
         # whose 10-K did not parse simply has neither.

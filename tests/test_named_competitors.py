@@ -107,3 +107,52 @@ def test_a_brand_names_its_owner_and_a_giant_keeps_a_shared_first_word():
     assert mentions(text, index) == {20: 1, 21: 1}
     # A place stays out however large the company that starts with it.
     assert ("illinois",) not in index
+
+
+DEFENSE = [(936468, "LOCKHEED MARTIN CORP"), (1094285, "TELEDYNE TECHNOLOGIES INC"),
+           (101829, "RTX Corp"), (1027664, "ELBIT SYSTEMS LTD"), (2064124, "Figure Technology Solutions, Inc."),
+           (50, "OEM Inc")]
+LPTH_10K = ("Companies in this category are frequently both competitors and customers, and include "
+            "Lockheed Martin Corporation, Anduril Industries, Inc., Teledyne FLIR, RTX Corporation "
+            "and Elbit Systems Ltd. Manufacturing Facilities. Our manufacturing is performed here.")
+
+
+def test_a_short_name_in_capitals_is_a_company():
+    """LightPath's 10-K names RTX Corporation; "rtx" was too short to be a name
+    on its own (MIN_FIRST_WORD), so RTX was never found. Three letters in
+    capitals, as written, is a name; in lower case or common acronyms it is not."""
+    index = aliases(DEFENSE, common=set())
+    assert 101829 in mentions(LPTH_10K, index)
+    assert mentions("We compete with Rtx in radar systems.", index) == {}
+    assert mentions("Our competitors include OEM suppliers.", index) == {}
+
+
+def test_a_brand_named_with_its_owner_is_the_owner():
+    """"Teledyne FLIR" read as a different company that begins with Teledyne
+    (the Arbor Networks rule), so Teledyne dropped out of LightPath's peers.
+    FLIR is Teledyne's."""
+    index = aliases(DEFENSE, common=set())
+    found = mentions(LPTH_10K, index)
+    assert {936468, 1094285, 101829, 1027664} <= set(found)
+
+
+def test_a_caption_is_not_a_company():
+    """Energous' 10-K runs "Figure 2 below illustrates..." into its competition
+    heading, and every filer naming a figure "competed" with Figure Technology."""
+    index = aliases(DEFENSE, common=set())
+    text = ("Figure 2 below illustrates a high-level view of the network: Our Competition "
+            "Devices are charged with wires. Competing approaches include inductive charging.")
+    assert mentions(text, index) == {}
+
+
+def test_a_number_after_a_full_name_is_still_the_company():
+    index = aliases([(9, "MICROSOFT CORP")], common=set())
+    assert mentions("Our competitors include Microsoft 365 and others.", index) == {9: 1}
+
+
+def test_an_industry_acronym_is_not_a_company():
+    index = aliases([(1, "GEO GROUP INC"), (2, "PCB BANCORP"), (3, "FMC CORP")], common=set())
+    assert ("geo",) not in index  # "Group" is a legal suffix, so GEO is its whole name
+    assert mentions("We compete with operators of LEO and GEO satellite networks.", index) == {}
+    assert mentions("Our competitors include FMC -376 and other KRAS inhibitors.",
+                    aliases([(3, "FMC CORP")], common=set())) == {}
