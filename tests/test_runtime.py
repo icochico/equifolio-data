@@ -69,7 +69,7 @@ def test_ownership_filings_maps_and_caps(monkeypatch):
                       "accession": "x", "filed": "2026-07-24"}
 
 
-def _realtime_env(monkeypatch, *, feed, changed=("AAPL",)):
+def _realtime_env(monkeypatch, *, feed, changed=("AAPL",), latest=None):
     """Stub the realtime poller's collaborators; return the recorded calls."""
     rec = {"loaded": [], "materialize": []}
     monkeypatch.setenv("REALTIME_FORMS", "10-Q")
@@ -80,7 +80,9 @@ def _realtime_env(monkeypatch, *, feed, changed=("AAPL",)):
     monkeypatch.setattr("src.db.pg.all_symbols",
                         lambda conn: [{"cik": 320193, "ticker": "AAPL"}])
     monkeypatch.setattr("src.ingest.edgar.ingest_fundamentals",
-                        lambda syms, as_of, state=None, **kw: (10, list(changed), {}))
+                        lambda syms, as_of, state=None, **kw: (
+                            10, list(changed),
+                            {"AAPL": "2026-07-31"} if latest is None else latest))
     monkeypatch.setattr("src.ingest.form4.ingest_insider_filings",
                         lambda filings, as_of=None, done=None, aliases=None: (done.extend(filings) if done is not None else None) or len(filings))
     monkeypatch.setattr("src.load.clickhouse.load",
@@ -339,3 +341,29 @@ def test_news_filings_runners_poll_the_live_feed_and_sweep_four_days(monkeypatch
     assert runners["news:filings-sweep"]() == 3
     assert calls[0] == ("poll", "CH", None)                                  # naive UTC
     assert calls[1] == ("run", "CH", date.today() - timedelta(days=4), {})
+
+
+def test_a_filing_companyfacts_does_not_carry_yet_is_retried(monkeypatch):
+    """ServiceNow's Q3 10-Q was accepted at 21:12 UTC; the poll a minute later
+    read companyfacts before the SEC had added it, marked it seen anyway, and
+    the quarter waited for the 03:00 nightly. A filing counts as read only when
+    the companyfacts read reaches its date."""
+    feed = [{"form": "10-Q", "company": "APPLE", "cik": "0000320193",
+             "accession": "a-1", "filed": "2026-10-28", "updated": ""}]
+    marked = []
+    _realtime_env(monkeypatch, feed=feed, latest={"AAPL": "2026-07-23"})
+    monkeypatch.setattr("src.db.pg.mark_seen", lambda conn, filings: marked.extend(filings))
+
+    assert runtime._ingest_realtime(object(), "2026-10-28", ch_client=object()) == 0
+    assert marked == []
+
+
+def test_a_filing_still_missing_a_day_later_is_left_to_the_nightly(monkeypatch):
+    feed = [{"form": "10-Q", "company": "APPLE", "cik": "0000320193",
+             "accession": "a-1", "filed": "2026-10-27", "updated": ""}]
+    marked = []
+    _realtime_env(monkeypatch, feed=feed, latest={"AAPL": "2026-07-23"})
+    monkeypatch.setattr("src.db.pg.mark_seen", lambda conn, filings: marked.extend(filings))
+
+    runtime._ingest_realtime(object(), "2026-10-28", ch_client=object())
+    assert [f["accession"] for f in marked] == ["a-1"]
