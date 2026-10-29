@@ -166,11 +166,22 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
         by_cik = {str(s["cik"]).zfill(10): s["ticker"] for s in pg.all_symbols(pg_conn)}
         syms = [{"cik": f["cik"], "ticker": by_cik.get(f["cik"], "")}
                 for f in buckets["fundamentals"] if by_cik.get(f["cik"])]
+        latest: dict[str, str] = {}
         if syms:
-            _, changed, _ = ingest_fundamentals(syms, as_of, state={}, fx=_fx())  # force refresh
+            _, changed, latest = ingest_fundamentals(syms, as_of, state={}, fx=_fx())  # force refresh
             dirty.update(changed)
             datasets += ["financials_std", "proforma_revenue"]
-        ingested += buckets["fundamentals"]
+        # Read only when the companyfacts fetched reaches the filing's date.
+        # The feed lists a filing minutes before the SEC adds it to
+        # companyfacts: ServiceNow's Q3 10-Q, accepted at 21:12 UTC, was read
+        # a minute later without its quarter and marked seen, so the quarter
+        # waited for the 03:00 nightly. Retried each poll until it appears;
+        # from the next day on it is left to the nightly ingest.
+        def read(f: dict) -> bool:
+            ticker = by_cik.get(f["cik"])
+            return (not ticker or (latest.get(ticker) or "") >= (f.get("filed") or "")
+                    or (f.get("filed") or "") < as_of)
+        ingested += [f for f in buckets["fundamentals"] if read(f)]
 
     for dataset, fn in (("insider_transactions", ingest_insider_filings),
                         ("institutional_holdings", ingest_institutional_filings),
