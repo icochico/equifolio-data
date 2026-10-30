@@ -138,7 +138,7 @@ def statements(symbol: str, statement: str, period_type: str,
            # first reported it. A chart of what was known when must step there,
            # not at the period end, which is weeks before anyone could see it.
            "      FROM (SELECT period_end, field, argMax(value, filed) AS v, max(filed) AS last_filed, "
-           "                   min(filed) AS first_filed "
+           "                   min(first_filed) AS first_filed "
            "            FROM financials_std FINAL "
            "            WHERE symbol = {symbol:String} AND statement = {statement:String} "
            "            AND period_type = {ptype:String}"
