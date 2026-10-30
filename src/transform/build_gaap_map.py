@@ -39,6 +39,8 @@ def build() -> list[dict]:
                 # `select: max` ranks candidate tags by value rather than by
                 # position — see the dedupe in normalize.py.
                 **({"select": f["select"]} if f.get("select") else {}),
+                # Tags read only for periods the `tags` leave uncovered.
+                **({"fallback_tags": f["fallback"]} if f.get("fallback") else {}),
                 # Tags that win outright when filed, ahead of `select`.
                 **({"prefer": f["prefer"]} if f.get("prefer") else {}),
                 # The fallback tags are a different concept: see

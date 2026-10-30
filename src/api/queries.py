@@ -128,7 +128,7 @@ def statements(symbol: str, statement: str, period_type: str,
            "      WHERE symbol = {symbol:String} AND kind = 'split' AND amount > 0) AS splits "
            "SELECT period_end, field, multiIf("
            "  field IN ('eps_diluted', 'eps_basic'), v / factor, "
-           "  field IN ('shares_diluted', 'shares_outstanding'), v * factor, v) AS value, "
+           "  field IN ('shares_diluted', 'shares_basic', 'shares_outstanding'), v * factor, v) AS value, "
            "  first_filed "
            "FROM (SELECT period_end, field, v, first_filed, "
            "        if(empty(arrayFilter(x -> x.1 > last_filed, splits)), 1, "

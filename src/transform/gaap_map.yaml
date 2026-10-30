@@ -323,8 +323,19 @@
   - ProceedsFromIssuanceOfSecuredDebt
   - ProceedsFromNotesPayable
   select: max
+  fallback_tags:
+  - ProceedsFromIssuanceOfDebt
   ifrs_tags:
   - ProceedsFromNoncurrentBorrowings
+- field: preferred_issued
+  statement: cashflow
+  unit: currency
+  sign: abs
+  taxonomy: us-gaap
+  tags:
+  - ProceedsFromIssuanceOfPreferredStockAndPreferenceStock
+  - ProceedsFromIssuanceOfConvertiblePreferredStock
+  - ProceedsFromIssuanceOfRedeemablePreferredStock
 - field: dividends_paid
   statement: cashflow
   unit: currency

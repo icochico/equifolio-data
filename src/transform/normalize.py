@@ -412,6 +412,15 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
             collected += [(tag, rank, p, ccy)
                           for p, ccy in _points_any_currency(source, tag, unit_key, fx)]
 
+        # A field's `fallback_tags` fill only periods its own tags leave empty
+        # (debt_issued's generic tag; see facts.yaml).
+        if field.get("fallback_tags"):
+            covered = {_span_key(p) for _t, _r, p, _c in collected}
+            for offset, tag in enumerate(field["fallback_tags"]):
+                collected += [(tag, len(field["tags"]) + offset, p, ccy)
+                              for p, ccy in _points_any_currency(source, tag, unit_key, fx)
+                              if _span_key(p) not in covered]
+
         # Foreign private issuers file under `ifrs-full`, not `us-gaap`, and
         # reading only the latter left 423 companies with no financials at all —
         # Novartis, GSK, RELX, America Movil, Kinross, and Cameco, whose watchlist

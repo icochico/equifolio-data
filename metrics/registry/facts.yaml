@@ -357,8 +357,23 @@
   xbrl: [ProceedsFromIssuanceOfLongTermDebt, ProceedsFromConvertibleDebt,
          ProceedsFromIssuanceOfSeniorLongTermDebt, ProceedsFromIssuanceOfUnsecuredDebt,
          ProceedsFromIssuanceOfSecuredDebt, ProceedsFromNotesPayable]
+  # Read only for a period none of the tags above covers. Marvell files its
+  # notes under the generic tag (998.9 in Q1 FY27) and had no debt issued at
+  # all; elsewhere the generic tag can carry revolver draws.
+  fallback: [ProceedsFromIssuanceOfDebt]
   ifrs: [ProceedsFromNoncurrentBorrowings]
   select: max
+  sign: abs
+
+- id: preferred_issued
+  name: Preferred Stock Issued
+  statement: cashflow
+  unit: currency
+  # Marvell's $2.0bn convertible preferred (Q1 FY27) left its financing cash
+  # flow unexplained by any served line.
+  xbrl: [ProceedsFromIssuanceOfPreferredStockAndPreferenceStock,
+         ProceedsFromIssuanceOfConvertiblePreferredStock,
+         ProceedsFromIssuanceOfRedeemablePreferredStock]
   sign: abs
 
 - id: dividends_paid

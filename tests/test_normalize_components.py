@@ -186,3 +186,29 @@ def test_no_pretax_is_derived_where_the_years_disagree():
         "IncomeTaxExpenseBenefit": _usd([_year(376.5), _q(val=70.3, **q2)]),
     })
     assert ("2026-08-01", "quarterly") not in _pretax(cf)
+
+
+def _cash_flow(field, tags):
+    cf = _facts({t: _usd(pts) for t, pts in tags.items()})
+    return {r["period_end"]: r["value"] for r in standardize_company(cf)
+            if r["field"] == field and r["period_type"] == "quarterly"}
+
+
+def test_generic_debt_proceeds_fill_only_where_no_long_term_tag_is_filed():
+    # Marvell files its notes as ProceedsFromIssuanceOfDebt (998.9 in Q1 FY27),
+    # so debt_issued was missing. A filer that tags long-term debt keeps it:
+    # the generic tag can include revolver draws.
+    q1 = dict(start="2026-02-01", end="2026-05-02", fy=2027, fp="Q1", filed="2026-05-29")
+    q2 = dict(start="2026-05-03", end="2026-08-01", fy=2027, fp="Q2", filed="2026-08-28")
+    got = _cash_flow("debt_issued", {
+        "ProceedsFromIssuanceOfDebt": [_q(val=998.9e6, **q1), _q(val=1500e6, **q2)],
+        "ProceedsFromIssuanceOfLongTermDebt": [_q(val=500e6, **q2)]})
+    assert got == {"2026-05-02": 998.9e6, "2026-08-01": 500e6}
+
+
+def test_preferred_stock_proceeds_have_a_field():
+    # Marvell's $2.0bn convertible preferred, Q1 FY27.
+    q1 = dict(start="2026-02-01", end="2026-05-02", fy=2027, fp="Q1", filed="2026-05-29")
+    got = _cash_flow("preferred_issued", {
+        "ProceedsFromIssuanceOfPreferredStockAndPreferenceStock": [_q(val=2000e6, **q1)]})
+    assert got == {"2026-05-02": 2000e6}

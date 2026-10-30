@@ -252,3 +252,11 @@ def test_a_rerun_that_found_too_few_splits_deletes_nothing(monkeypatch):
 
     runtime._ingest_splits("2026-10-28", ch=CH())
     assert calls == []
+
+
+def test_statements_put_every_share_count_on_todays_basis():
+    # Basic shares are served beside diluted; a split after the filing scales both.
+    from src.api.queries import statements
+
+    sql, _ = statements("MRVL", "income", "quarterly")
+    assert "field IN ('shares_diluted', 'shares_basic', 'shares_outstanding'), v * factor" in sql
