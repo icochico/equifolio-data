@@ -1371,3 +1371,25 @@ def test_a_basic_count_filed_in_thousands_is_put_on_the_diluted_scale():
     got = {r["field"]: r["value"] for r in norm.standardize_company(cf)}
     assert got["shares_diluted"] == 292_183_000
     assert got["shares_basic"] == 268_000_000
+
+
+def test_a_period_keeps_the_fiscal_label_of_its_own_report():
+    # A comparative carries the filing's fy/fp: Marvell's Q1 fiscal 2026 was
+    # labelled fy 2027 from the next year's 10-Q, and its fiscal year-end
+    # balance "Q2" from a later 10-Q.
+    def pt(start, end, val, fy, fp, filed):
+        return {**({"start": start} if start else {}), "end": end, "val": val, "fy": fy,
+                "fp": fp, "filed": filed}
+    cf = {"cik": 1835632, "facts": {"us-gaap": {
+        "NetIncomeLoss": {"units": {"USD": [
+            pt("2025-02-02", "2025-05-03", 177.9e6, 2026, "Q1", "2025-05-30"),
+            pt("2025-02-02", "2025-05-03", 177.9e6, 2027, "Q1", "2026-05-29")]}},
+        "Assets": {"units": {"USD": [
+            pt(None, "2026-01-31", 27.0e9, 2026, "FY", "2026-03-11"),
+            pt(None, "2026-01-31", 27.0e9, 2027, "Q2", "2026-08-28")]}}}}}
+    rows = {(r["field"], r["period_type"]): r for r in norm.standardize_company(cf)}
+    ni = rows[("net_income", "quarterly")]
+    assert (ni["fy"], ni["fp"]) == (2026, "Q1")
+    assets = [r for r in norm.standardize_company(cf) if r["field"] == "total_assets"]
+    assert {(r["period_type"], r["fy"], r["fp"]) for r in assets} <= {("annual", 2026, "FY"),
+                                                                     ("quarterly", 2026, "Q4")}

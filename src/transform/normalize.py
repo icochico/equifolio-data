@@ -640,7 +640,23 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     for key, r, src_key in _liabilities_from_balance(best):
         best[key] = r
         first[key] = first.get(src_key) or r["filed"]
+    # A period's fiscal label is its own report's. companyfacts stamps each
+    # value with the fy/fp of the filing it came from, so a comparative wore
+    # the next year's label: Marvell's Q1 fiscal 2026 read fiscal 2027 Q1, its
+    # fiscal year-end balance "Q2".
+    label: dict[str, tuple] = {}
+    for r in sorted(raw, key=lambda x: x["filed"]):
+        if r.get("fy") is not None and r.get("fp"):
+            label.setdefault(r["period_end"], (r["fy"], r["fp"]))
     for key, r in best.items():
+        fy_fp = label.get(r["period_end"])
+        if fy_fp and r.get("fp") != "Q4":
+            fy, fp = fy_fp
+            if r["period_type"] == "quarterly" and fp == "FY":
+                fp = "Q4"
+            elif r["period_type"] == "annual":
+                fp = "FY"
+            r = {**r, "fy": fy, "fp": fp}
         best[key] = {**{k: v for k, v in r.items() if k not in ("known", "parts")},
                      "first_filed": first.get(key) or r["filed"]}
 
