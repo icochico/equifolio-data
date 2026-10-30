@@ -222,6 +222,24 @@ def price_data_is_redistributable() -> bool:
     return bool(provider and provider.redistributable)
 
 
+def valuation_attribution(metrics) -> str | None:
+    """IEX's credit when `metrics` include the valuation family.
+
+    Market value and the multiples are struck on IEX's latest close
+    (load/compute.py `_LATEST_IEX_CLOSE_SQL`), and IEX's terms ask for credit
+    wherever its data is shown. Per metric, not per row: an older point on a
+    13F mark carries the credit too, which overstates IEX's part but never
+    omits it.
+    """
+    from src.api import catalog
+    from src.ingest import iex_hist
+
+    cat = catalog.catalog()
+    if any((cat.get(m) or {}).get("category") == "valuation" for m in metrics):
+        return iex_hist.ATTRIBUTION
+    return None
+
+
 def withheld_notice(plan, withheld: int) -> dict | None:
     """The `license` block on a response, or `None` when nothing was withheld.
 

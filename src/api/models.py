@@ -35,6 +35,8 @@ class RankResponse(BaseModel):
     limit: int
     offset: int
     results: list[RankResult]
+    #: IEX's credit when a valuation metric is included (`licensing.valuation_attribution`).
+    attribution: str | None = None
 
 
 class _Row(BaseModel):
@@ -49,12 +51,16 @@ class ScreenResponse(BaseModel):
     offset: int
     count: int
     results: list[_Row]
+    #: IEX's credit when a valuation metric is included (`licensing.valuation_attribution`).
+    attribution: str | None = None
 
 
 class CompareResponse(BaseModel):
     symbols: list[str]
     metrics: list[str]
     data: list[_Row]
+    #: IEX's credit when a valuation metric is included (`licensing.valuation_attribution`).
+    attribution: str | None = None
 
 
 class MetricPoint(BaseModel):
@@ -68,6 +74,8 @@ class MetricSeriesResponse(BaseModel):
     symbol: str
     metric: str
     points: list[MetricPoint]
+    #: IEX's credit when a valuation metric is included (`licensing.valuation_attribution`).
+    attribution: str | None = None
 
 
 class StatementRow(BaseModel):
@@ -550,6 +558,8 @@ class PeersResponse(BaseModel):
     sic: str = ""
     industry: str = ""
     peers: list[Peer]
+    #: IEX's credit when a valuation metric is included (`licensing.valuation_attribution`).
+    attribution: str | None = None
 
 
 class MaterialEvent(BaseModel):
@@ -821,6 +831,8 @@ class ExplainResponse(BaseModel):
     inputs: list[str]
     sources: list[LineageSource]
     as_reported_filed: str | None = None
+    #: IEX's credit when a valuation metric is included (`licensing.valuation_attribution`).
+    attribution: str | None = None
 
 
 class ChartGuidance(BaseModel):

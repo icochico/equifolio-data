@@ -252,6 +252,10 @@ def _earnings_flash(ch_client, pg_conn, as_of: str, *, sweep: bool = False) -> i
     return earnings_flash.poll(ch_client, pg_conn, as_of)
 
 
+#: The 6-K job's share of the slow lane (`sixk_results.run`).
+SIXK_BUDGET_S = 45 * 60
+
+
 def _sixk_results(ch_client, as_of: str) -> int:
     """Foreign filers' quarters from their 6-Ks (ingest/sixk_results.py)."""
     import os
@@ -259,7 +263,8 @@ def _sixk_results(ch_client, as_of: str) -> int:
     from src.ingest import sixk_results
     from src.transform.fx import load_from_clickhouse
 
-    return sixk_results.run(ch_client, load_from_clickhouse(ch_client), as_of, os.environ.get("DATA_DIR", "./data"))
+    return sixk_results.run(ch_client, load_from_clickhouse(ch_client), as_of, os.environ.get("DATA_DIR", "./data"),
+                            budget_s=SIXK_BUDGET_S)
 
 
 def _ingest_iex_hist(as_of: str) -> int:
@@ -870,12 +875,23 @@ def _audit_accuracy(ch_client) -> int:
 
 def _compute_market_snapshot(ch_client) -> int:
     """The day's resellable close and the valuation at it, for every symbol
-    (transform/market_snapshot.py)."""
+    (transform/market_snapshot.py), then the valuation metrics struck on that
+    close: `metric_values` reads the snapshot's IEX close as each symbol's
+    newest price (`compute._LATEST_IEX_CLOSE_SQL`), and refreshing the family
+    here makes market cap current to the previous session from this afternoon,
+    not from the next morning's compute."""
     from datetime import date
 
+    from src.load import compute
     from src.transform.market_snapshot import build
 
-    return build(ch_client, date.today())
+    n = build(ch_client, date.today())
+    ids = compute.valuation_metrics()
+    done = compute.materialize(ch_client, metrics=ids)
+    if done < len(ids):
+        # The failed ones keep yesterday's rows; say so rather than succeed.
+        raise RuntimeError(f"valuation refresh produced {done} of {len(ids)} metrics")
+    return n
 
 
 def _compute_market_fear_greed(ch_client) -> int:
