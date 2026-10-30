@@ -289,10 +289,13 @@ def _prices_sql(symbols=None, years: int | None = None, frequency: str | None = 
         latest = _LATEST_IEX_CLOSE_SQL.format(and_in=_and_in(symbols), where=_in_clause(symbols))
         return f"{marks}\nUNION ALL\n{latest}"
 
+    # FINAL: a re-ingest leaves a second copy of a bar until the table merges,
+    # and every window would count that day twice (Marvell's six-month return
+    # read -5.7% against +60.7%).
     cols = "symbol, dt, close, adj_close, high, low, volume"
     bucket = _FREQ_BUCKETS[frequency]
     if bucket is None:
-        return f"SELECT {cols} FROM eod_bars{where}"
+        return f"SELECT {cols} FROM eod_bars FINAL{where}"
     # Keep only the last bar of each bucket, selected by membership rather than
     # by aggregation.
     #
@@ -303,12 +306,12 @@ def _prices_sql(symbols=None, years: int | None = None, frequency: str | None = 
     # found in WHERE" (ILLEGAL_AGGREGATION). Selecting whole rows by an IN set
     # leaves `dt` an ordinary column, so pushdown is harmless.
     keys = (
-        f"SELECT symbol, max(dt) FROM eod_bars{where} "
+        f"SELECT symbol, max(dt) FROM eod_bars FINAL{where} "
         f"GROUP BY symbol, {bucket}"
     )
     membership = f"(symbol, dt) IN ({keys})"
     outer_where = f"{where} AND {membership}" if where else f" WHERE {membership}"
-    return f"SELECT {cols} FROM eod_bars{outer_where}"
+    return f"SELECT {cols} FROM eod_bars FINAL{outer_where}"
 
 
 #: Fact statements summed over a trailing year; every other fact (balance
@@ -962,6 +965,13 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
     score_ids = set(SC.score_ids(reg))
     pctile = [s for s in score_ids if reg.metrics[s].raw.get("kind") != "avg"]
     avg = [s for s in score_ids if reg.metrics[s].raw.get("kind") == "avg"]
+
+    # The daily price family needs daily bars; over quarterly marks its windows
+    # count quarters (Marvell's 30-day volatility read 237%, its RSI 100). It is
+    # built from eod_bars into price_analytics instead.
+    if METRIC_PRICE_SOURCE == "price_marks":
+        daily = set(daily_price_metrics(reg))
+        order = [m for m in order if m not in daily]
 
     metric_filter = set(metrics) if metrics else None
     if metric_filter:
