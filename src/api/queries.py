@@ -285,7 +285,7 @@ def fact_provenance(symbol: str, fields: list[str], as_of: str | None = None,
     # makes ClickHouse read the sibling argMax(..., filed) as a nested aggregate.
     sql = (
         "SELECT field, argMax(value, filed) AS value, period_end, "
-        "max(filed) AS filed_at, argMax(tag, filed) AS tag "
+        "max(filed) AS filed_at, argMax(tag, filed) AS tag, argMax(cik, filed) AS cik "
         "FROM financials_std "
         "WHERE symbol = {symbol:String} AND field IN {fields:Array(String)} "
         f"AND period_type = {{ptype:String}}{cutoff} "

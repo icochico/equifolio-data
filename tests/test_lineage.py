@@ -115,3 +115,9 @@ def test_market_cap_names_the_share_count_it_uses():
     entry = lineage._registry()["market_cap"]
     assert "diluted" in entry["definition"] and "larger" in entry["definition"]
     assert "greatest(shares_diluted, shares_outstanding)" in entry["formula"]
+
+
+def test_a_source_links_to_the_filer_by_cik():
+    out = lineage.build_explanation("MRVL", "net_margin", ("2026-08-01", 11.2, "quarterly"),
+                                    [("revenue", 2739.3e6, "2026-08-01", "2026-08-28", "Revenues", 1835632)])
+    assert "CIK=1835632&" in out["sources"][0]["filing_url"]

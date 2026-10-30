@@ -56,15 +56,21 @@ def build_explanation(symbol: str, metric: str, value_row, fact_rows) -> dict:
     """Assemble the lineage payload.
 
     value_row: (dt, value, period_type) or None.
-    fact_rows: [(field, value, period_end, filed, tag)] — the facts behind it.
+    fact_rows: [(field, value, period_end, filed, tag[, cik])] — the facts behind it.
     """
     entry = _registry().get(metric, {})
+
+    def _url(cik) -> str:
+        # The filer's CIK, which a successor or a second listing of the
+        # issuer cannot be confused with; the ticker where none is recorded.
+        who = int(cik) if cik else symbol.upper()
+        return (f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany"
+                f"&CIK={who}&type=10-&dateb=&owner=include&count=10")
+
     sources = [
         {"fact": f, "value": v, "period_end": str(pe), "filed": str(fd),
-         "source_tag": tag or None,
-         "filing_url": (f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany"
-                        f"&CIK={symbol}&type=10-&dateb=&owner=include&count=10")}
-        for f, v, pe, fd, tag in fact_rows
+         "source_tag": tag or None, "filing_url": _url(rest[0] if rest else None)}
+        for f, v, pe, fd, tag, *rest in fact_rows
     ]
     filed_dates = [s["filed"] for s in sources if s["filed"]]
     return {
