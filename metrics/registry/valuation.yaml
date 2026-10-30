@@ -12,12 +12,17 @@
   valid_range: [1000, 2e13]
   period_types: [daily]
   ttm_default: false
-  definition: "Share price times shares outstanding."
-  formula: "price * shares_outstanding / adr_ratio"
-  inputs: [{price: close}, {fact: shares_outstanding}]
+  definition: "Share price times shares: the larger of the latest weighted diluted count
+    and the latest cover-page count of shares outstanding. The cover is the current
+    count; the diluted count also covers classes the cover may omit and shares a
+    convertible security would add."
+  formula: "price * greatest(shares_diluted, shares_outstanding) / adr_ratio"
+  inputs: [{price: close}, {fact: shares_diluted}, {fact: shares_outstanding}]
   # adr_ratio: ordinary shares per traded depositary share (adr_ratios table),
-  # 1 for anything that is not an ADS.
-  pit: "shares_outstanding = latest cover-page value with filed <= D."
+  # 1 for anything that is not an ADS. The rule and its cases are at `_SH` in
+  # metrics/engine/executors.py.
+  pit: "shares_diluted = latest quarterly value filed <= D; shares_outstanding = latest
+    cover-page value with filed <= D."
   edge_cases: "Null when no shares figure filed on/before D."
   difficulty: low
 

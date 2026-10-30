@@ -105,3 +105,13 @@ def test_a_trailing_year_growth_says_so():
     # A margin is the quarter's own and says nothing more.
     assert lineage.build_explanation("AAPL", "net_margin",
                                      ("2026-03-28", 26.6, "quarterly"), [])["window"] is None
+
+
+def test_market_cap_names_the_share_count_it_uses():
+    # Marvell's market cap was price x 921.2M weighted diluted shares while the
+    # explanation named only the 876.9M on the cover: it explained a figure it
+    # did not produce. Market value takes the larger of the two.
+    assert set(lineage.fact_inputs("market_cap")) == {"shares_diluted", "shares_outstanding"}
+    entry = lineage._registry()["market_cap"]
+    assert "diluted" in entry["definition"] and "larger" in entry["definition"]
+    assert "greatest(shares_diluted, shares_outstanding)" in entry["formula"]
