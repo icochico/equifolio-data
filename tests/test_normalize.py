@@ -1322,3 +1322,102 @@ def test_a_cash_fallback_that_names_the_same_line_is_not_overruled():
     }}}
     rows = [r for r in norm.standardize_company(cf) if r["field"] == "cash_and_equivalents"]
     assert rows and {r["value"] for r in rows} == {26_343_000}
+
+
+def _marvell_fy26(refiled: bool = False):
+    """Marvell fiscal 2026 as filed: three 10-Q quarters and the 10-K year
+    (repeated in the fiscal 2027 10-K when `refiled`)."""
+    def pt(start, end, val, fp, filed):
+        return {"start": start, "end": end, "val": val, "fp": fp, "fy": 2026, "filed": filed}
+    spans = [("2025-02-02", "2025-05-03", "Q1", "2025-05-30"), ("2025-05-04", "2025-08-02", "Q2", "2025-08-29"),
+             ("2025-08-03", "2025-11-01", "Q3", "2025-11-26"), ("2025-02-02", "2026-01-31", "FY", "2026-03-11")]
+    series = {
+        ("NetIncomeLoss", "USD"): (177.9e6, 194.8e6, 1901.3e6, 2670.1e6),
+        ("EarningsPerShareDiluted", "USD/shares"): (0.20, 0.22, 2.20, 3.07),
+        ("EarningsPerShareBasic", "USD/shares"): (0.21, 0.23, 2.22, 3.10),
+        ("WeightedAverageNumberOfDilutedSharesOutstanding", "shares"): (875.6e6, 870.4e6, 863.7e6, 869.7e6),
+        ("WeightedAverageNumberOfSharesOutstandingBasic", "shares"): (864.8e6, 862.6e6, 855.8e6, 861.0e6),
+    }
+    cf = {"cik": 1835632, "facts": {"us-gaap": {
+        tag: {"units": {unit: [pt(s[0], s[1], v, s[2], s[3]) for s, v in zip(spans, vals, strict=True)]
+                       + ([{**pt(*spans[3][:2], vals[3], "FY", "2027-03-10"), "fy": 2027}]
+                          if refiled else [])}}
+        for (tag, unit), vals in series.items()}}}
+    return {(r["field"], r["period_type"]): r for r in norm.standardize_company(cf)
+            if r["period_end"] == "2026-01-31"}
+
+
+def test_the_fourth_quarter_is_struck_on_its_own_share_count():
+    # The year's weighted count is the mean of its quarters', so the fourth
+    # quarter's is 4 x 869.7M less the three filed: 869.1M, and $396.1M over
+    # it is $0.46, as Marvell's release says. The year less three quarters of
+    # rounded EPS gave 0.45, and the basic figure (0.44 against 0.46) was
+    # refused outright.
+    got = _marvell_fy26()
+    assert got[("eps_diluted", "quarterly")]["value"] == 0.46
+    assert got[("eps_basic", "quarterly")]["value"] == 0.46
+    assert round(got[("shares_diluted", "quarterly")]["value"] / 1e6, 1) == 869.1
+    assert round(got[("shares_basic", "quarterly")]["value"] / 1e6, 1) == 860.8
+
+
+def test_a_basic_count_filed_in_thousands_is_put_on_the_diluted_scale():
+    # Nutanix tags its weighted counts without the statement's "in thousands";
+    # the diluted count is corrected from EPS, and basic follows it.
+    def pt(val):
+        return {"start": "2026-02-01", "end": "2026-04-30", "val": val, "fp": "Q3", "fy": 2026,
+                "filed": "2026-05-28"}
+    cf = {"cik": 1618732, "facts": {"us-gaap": {
+        "NetIncomeLoss": {"units": {"USD": [pt(60.0e6)]}},
+        "EarningsPerShareDiluted": {"units": {"USD/shares": [pt(0.21)]}},
+        "WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": [pt(292_183)]}},
+        "WeightedAverageNumberOfSharesOutstandingBasic": {"units": {"shares": [pt(268_000)]}}}}}
+    got = {r["field"]: r["value"] for r in norm.standardize_company(cf)}
+    assert got["shares_diluted"] == 292_183_000
+    assert got["shares_basic"] == 268_000_000
+
+
+def test_a_period_keeps_the_fiscal_label_of_its_own_report():
+    # A comparative carries the filing's fy/fp: Marvell's Q1 fiscal 2026 was
+    # labelled fy 2027 from the next year's 10-Q, and its fiscal year-end
+    # balance "Q2" from a later 10-Q.
+    def pt(start, end, val, fy, fp, filed):
+        return {**({"start": start} if start else {}), "end": end, "val": val, "fy": fy,
+                "fp": fp, "filed": filed}
+    cf = {"cik": 1835632, "facts": {"us-gaap": {
+        "NetIncomeLoss": {"units": {"USD": [
+            pt("2025-02-02", "2025-05-03", 177.9e6, 2026, "Q1", "2025-05-30"),
+            pt("2025-02-02", "2025-05-03", 177.9e6, 2027, "Q1", "2026-05-29")]}},
+        "Assets": {"units": {"USD": [
+            pt(None, "2026-01-31", 27.0e9, 2026, "FY", "2026-03-11"),
+            pt(None, "2026-01-31", 27.0e9, 2027, "Q2", "2026-08-28")]}}}}}
+    rows = {(r["field"], r["period_type"]): r for r in norm.standardize_company(cf)}
+    ni = rows[("net_income", "quarterly")]
+    assert (ni["fy"], ni["fp"]) == (2026, "Q1")
+    assets = [r for r in norm.standardize_company(cf) if r["field"] == "total_assets"]
+    assert {(r["period_type"], r["fy"], r["fp"]) for r in assets} <= {("annual", 2026, "FY"),
+                                                                     ("quarterly", 2026, "Q4")}
+
+
+def test_counts_filed_in_thousands_do_not_make_a_fourth_quarter_eps():
+    # Every weighted count in thousands (Nutanix-style): the share route agrees
+    # with itself at ~$205 a share; the filed EPS says ~$0.20. Refused, as before.
+    def pt(start, end, val, fp, filed):
+        return {"start": start, "end": end, "val": val, "fp": fp, "fy": 2026, "filed": filed}
+    spans = [("2025-08-01", "2025-10-31", "Q1", "2025-11-30"), ("2025-11-01", "2026-01-31", "Q2", "2026-02-28"),
+             ("2026-02-01", "2026-04-30", "Q3", "2026-05-30"), ("2025-08-01", "2026-07-31", "FY", "2026-09-20")]
+    series = {("NetIncomeLoss", "USD"): (60e6, 60e6, 60e6, 240e6),
+              ("EarningsPerShareDiluted", "USD/shares"): (0.21, 0.21, 0.21, 0.82),
+              ("WeightedAverageNumberOfDilutedSharesOutstanding", "shares"): (292_183, 292_101, 292_217, 292_167)}
+    cf = {"cik": 1618732, "facts": {"us-gaap": {
+        tag: {"units": {unit: [pt(s[0], s[1], v, s[2], s[3]) for s, v in zip(spans, vals, strict=True)]}}
+        for (tag, unit), vals in series.items()}}}
+    q4 = {r["field"]: r["value"] for r in norm.standardize_company(cf)
+          if r["period_end"] == "2026-07-31" and r["period_type"] == "quarterly"}
+    assert q4.get("eps_diluted") is None or q4["eps_diluted"] < 1
+    assert q4.get("shares_diluted") is None or q4["shares_diluted"] > 1e6
+
+
+def test_a_fourth_quarter_row_carries_its_years_label():
+    got = _marvell_fy26(refiled=True)
+    q4 = got[("eps_diluted", "quarterly")]
+    assert (q4["fy"], q4["fp"]) == (2026, "Q4")

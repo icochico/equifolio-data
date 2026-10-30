@@ -88,6 +88,10 @@
   tags:
   - IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest
   - IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments
+  components:
+  - NetIncomeLoss
+  - IncomeTaxExpenseBenefit
+  components_verify: true
   ifrs_tags:
   - ProfitLossBeforeTax
 - field: income_tax_expense
@@ -173,6 +177,16 @@
   - WeightedAverageNumberOfSharesOutstandingBasic
   ifrs_tags:
   - AdjustedWeightedAverageShares
+- field: shares_basic
+  statement: income
+  unit: shares
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - WeightedAverageNumberOfSharesOutstandingBasic
+  - WeightedAverageNumberOfShareOutstandingBasicAndDiluted
+  ifrs_tags:
+  - WeightedAverageShares
 - field: shares_outstanding
   statement: dei
   unit: shares
@@ -263,6 +277,9 @@
   - AmortizationOfIntangibleAssets
   - OtherDepreciationAndAmortization
   components_mode: any
+  components_subsumed:
+    Depreciation: OtherDepreciationAndAmortization
+  select: max
   ifrs_tags:
   - DepreciationAndAmortisationExpense
 - field: sbc
@@ -306,8 +323,19 @@
   - ProceedsFromIssuanceOfSecuredDebt
   - ProceedsFromNotesPayable
   select: max
+  fallback_tags:
+  - ProceedsFromIssuanceOfDebt
   ifrs_tags:
   - ProceedsFromNoncurrentBorrowings
+- field: preferred_issued
+  statement: cashflow
+  unit: currency
+  sign: abs
+  taxonomy: us-gaap
+  tags:
+  - ProceedsFromIssuanceOfPreferredStockAndPreferenceStock
+  - ProceedsFromIssuanceOfConvertiblePreferredStock
+  - ProceedsFromIssuanceOfRedeemablePreferredStock
 - field: dividends_paid
   statement: cashflow
   unit: currency

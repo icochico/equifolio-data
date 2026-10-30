@@ -148,3 +148,67 @@ def test_a_cover_page_date_does_not_become_a_period():
     # The share count on the real period end is still wanted.
     assert any(r["field"] == "shares_outstanding" and r["period_end"] == "2026-03-28"
                for r in rows)
+
+
+def _pretax(cf):
+    return {(r["period_end"], r["period_type"]): r["value"] for r in standardize_company(cf)
+            if r["field"] == "pretax_income"}
+
+
+def _year(val, tag_end="2026-01-31"):
+    return {"start": "2025-02-02", "end": tag_end, "val": val, "fy": 2026, "fp": "FY",
+            "form": "10-K", "filed": "2026-03-11"}
+
+
+def test_quarterly_pretax_is_net_income_plus_tax_where_the_years_confirm_it():
+    # Marvell tags pretax only in its 10-Ks; its 10-Qs carry net income and tax
+    # (Q2 FY27: 308.0 + 70.3 = 378.3), so quarterly EBIT, interest coverage and
+    # the trailing pretax figure were missing.
+    q2 = dict(start="2026-05-03", end="2026-08-01", fy=2027, fp="Q2", filed="2026-08-28")
+    cf = _facts({
+        "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest":
+            _usd([_year(3046.6)]),
+        "NetIncomeLoss": _usd([_year(2670.1), _q(val=308.0, **q2)]),
+        "IncomeTaxExpenseBenefit": _usd([_year(376.5), _q(val=70.3, **q2)]),
+    })
+    got = _pretax(cf)
+    assert got[("2026-01-31", "annual")] == 3046.6
+    assert round(got[("2026-08-01", "quarterly")], 1) == 378.3
+
+
+def test_no_pretax_is_derived_where_the_years_disagree():
+    # Discontinued operations or minority interests break the identity.
+    q2 = dict(start="2026-05-03", end="2026-08-01", fy=2027, fp="Q2", filed="2026-08-28")
+    cf = _facts({
+        "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest":
+            _usd([_year(3046.6)]),
+        "NetIncomeLoss": _usd([_year(3500.0), _q(val=308.0, **q2)]),
+        "IncomeTaxExpenseBenefit": _usd([_year(376.5), _q(val=70.3, **q2)]),
+    })
+    assert ("2026-08-01", "quarterly") not in _pretax(cf)
+
+
+def _cash_flow(field, tags):
+    cf = _facts({t: _usd(pts) for t, pts in tags.items()})
+    return {r["period_end"]: r["value"] for r in standardize_company(cf)
+            if r["field"] == field and r["period_type"] == "quarterly"}
+
+
+def test_generic_debt_proceeds_fill_only_where_no_long_term_tag_is_filed():
+    # Marvell files its notes as ProceedsFromIssuanceOfDebt (998.9 in Q1 FY27),
+    # so debt_issued was missing. A filer that tags long-term debt keeps it:
+    # the generic tag can include revolver draws.
+    q1 = dict(start="2026-02-01", end="2026-05-02", fy=2027, fp="Q1", filed="2026-05-29")
+    q2 = dict(start="2026-05-03", end="2026-08-01", fy=2027, fp="Q2", filed="2026-08-28")
+    got = _cash_flow("debt_issued", {
+        "ProceedsFromIssuanceOfDebt": [_q(val=998.9e6, **q1), _q(val=1500e6, **q2)],
+        "ProceedsFromIssuanceOfLongTermDebt": [_q(val=500e6, **q2)]})
+    assert got == {"2026-05-02": 998.9e6, "2026-08-01": 500e6}
+
+
+def test_preferred_stock_proceeds_have_a_field():
+    # Marvell's $2.0bn convertible preferred, Q1 FY27.
+    q1 = dict(start="2026-02-01", end="2026-05-02", fy=2027, fp="Q1", filed="2026-05-29")
+    got = _cash_flow("preferred_issued", {
+        "ProceedsFromIssuanceOfPreferredStockAndPreferenceStock": [_q(val=2000e6, **q1)]})
+    assert got == {"2026-05-02": 2000e6}

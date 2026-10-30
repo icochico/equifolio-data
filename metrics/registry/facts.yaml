@@ -123,6 +123,13 @@
   xbrl: [IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest, IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments]
   ifrs: [ProfitLossBeforeTax]
   sign: as_reported
+  # Marvell tags pretax only in its 10-Ks, so it had no quarterly pretax, EBIT,
+  # interest coverage or effective tax rate, and its trailing pretax was last
+  # year's. Net income plus tax recovers the quarters: an identity, trusted
+  # only where the filer's own reported periods confirm it (discontinued
+  # operations and minority interests break it).
+  components: [NetIncomeLoss, IncomeTaxExpenseBenefit]
+  components_verify: true
 
 - id: income_tax_expense
   name: Income Tax Expense
@@ -203,6 +210,17 @@
   ifrs: [AdjustedWeightedAverageShares]
   sign: as_reported
 
+- id: shares_basic
+  name: Weighted-avg Basic Shares
+  statement: income
+  unit: shares
+  # What basic EPS is struck over; the fourth quarter's basic EPS is derived
+  # from it (normalize._fourth_quarter_eps), and without it there was none.
+  xbrl: [WeightedAverageNumberOfSharesOutstandingBasic,
+         WeightedAverageNumberOfShareOutstandingBasicAndDiluted]
+  ifrs: [WeightedAverageShares]
+  sign: as_reported
+
 - id: shares_outstanding
   name: Shares Outstanding (period-end)
   statement: dei
@@ -279,11 +297,20 @@
   unit: currency
   xbrl: [DepreciationDepletionAndAmortization, DepreciationAmortizationAndAccretionNet, DepreciationAndAmortization, DepreciationAmortizationAndOther]
   ifrs: [DepreciationAndAmortisationExpense]
-  # Summed where present ('any'): AMD files depreciation and "other D&A" with
-  # no total, Broadcom depreciation alone; requiring every line left both,
-  # and their EBITDA, blank.
+  # Summed where present ('any'): Broadcom files depreciation and intangibles
+  # amortization with no total; requiring every line left it, and its EBITDA,
+  # blank.
   components: [Depreciation, AmortizationOfIntangibleAssets, OtherDepreciationAndAmortization]
   components_mode: any
+  # AMD's and Marvell's cash-flow line is OtherDepreciationAndAmortization, and
+  # their Depreciation is the PP&E note's figure inside it: adding both served
+  # Marvell's FY2026 D&A as 1,512.3 for 1,290.6.
+  components_subsumed: {Depreciation: OtherDepreciationAndAmortization}
+  # Every tag names the total, but a filer may put the PP&E note's depreciation
+  # under one of them: Salesforce's DepreciationDepletionAndAmortization is
+  # 1,200 beside a 3,631 DepreciationAndAmortization on its cash-flow statement.
+  # The total is never smaller than a part of it.
+  select: max
   sign: as_reported
   notes: "Cash-flow add-back for EBITDA. Some filers (e.g. MSFT) split D&A into
     components rather than a combined tag; when no combined tag is present, SUM the
@@ -330,8 +357,23 @@
   xbrl: [ProceedsFromIssuanceOfLongTermDebt, ProceedsFromConvertibleDebt,
          ProceedsFromIssuanceOfSeniorLongTermDebt, ProceedsFromIssuanceOfUnsecuredDebt,
          ProceedsFromIssuanceOfSecuredDebt, ProceedsFromNotesPayable]
+  # Read only for a period none of the tags above covers. Marvell files its
+  # notes under the generic tag (998.9 in Q1 FY27) and had no debt issued at
+  # all; elsewhere the generic tag can carry revolver draws.
+  fallback: [ProceedsFromIssuanceOfDebt]
   ifrs: [ProceedsFromNoncurrentBorrowings]
   select: max
+  sign: abs
+
+- id: preferred_issued
+  name: Preferred Stock Issued
+  statement: cashflow
+  unit: currency
+  # Marvell's $2.0bn convertible preferred (Q1 FY27) left its financing cash
+  # flow unexplained by any served line.
+  xbrl: [ProceedsFromIssuanceOfPreferredStockAndPreferenceStock,
+         ProceedsFromIssuanceOfConvertiblePreferredStock,
+         ProceedsFromIssuanceOfRedeemablePreferredStock]
   sign: abs
 
 - id: dividends_paid

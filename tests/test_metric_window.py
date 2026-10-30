@@ -78,3 +78,26 @@ def test_no_aggregate_is_exposed_as_a_selected_column():
     select_list = sql.split(" FROM ")[0]
     assert "max(" not in select_list, "aggregates belong in the IN set, not the projection"
     assert "(symbol, dt) IN (" in sql
+
+
+@pytest.mark.parametrize("frequency", ["daily", "weekly"])
+def test_a_reloaded_bar_is_read_once(frequency):
+    """A re-ingest leaves a second copy of a bar until the table merges. Read
+    twice, a day counts double in every window: Marvell's six-month return came
+    out -5.7% against +60.7%, and its RSI and volatility were off with it."""
+    chs = pytest.importorskip("chdb.session")
+    sess = chs.Session()
+    try:
+        sess.query("CREATE TABLE eod_bars (symbol String, dt Date, close Float64, "
+                   "adj_close Float64, high Float64, low Float64, volume Float64, "
+                   "ingested_at DateTime DEFAULT now()) "
+                   "ENGINE=ReplacingMergeTree(ingested_at) ORDER BY (symbol, dt)")
+        for _ in range(2):  # separate inserts: separate parts, not yet merged
+            sess.query("INSERT INTO eod_bars (symbol, dt, close, adj_close, high, low, volume) "
+                       "VALUES ('MRVL', today() - 3, 250, 250, 251, 249, 1), "
+                       "('MRVL', today() - 2, 252, 252, 253, 251, 1)")
+        sql = _prices_sql(["MRVL"], years=1, frequency=frequency, source="eod_bars")
+        rows = str(sess.query(f"SELECT dt FROM ({sql}) ORDER BY dt", "CSV")).split()
+        assert len(rows) == len(set(rows)), rows
+    finally:
+        sess.close()

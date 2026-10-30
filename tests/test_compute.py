@@ -36,7 +36,7 @@ _DDL = [
     "field String, value Float64, filed Date, first_filed Date DEFAULT filed, tag String DEFAULT '') "
     "ENGINE=MergeTree ORDER BY (symbol, period_end, field, filed)",
     "CREATE TABLE eod_bars (symbol String, dt Date, close Float64, adj_close Float64, "
-    "high Float64, low Float64, volume Float64) ENGINE=MergeTree ORDER BY (symbol, dt)",
+    "high Float64, low Float64, volume Float64) ENGINE=ReplacingMergeTree ORDER BY (symbol, dt)",
     # The default price relation for metrics: 13F-derived quarter-end marks, the
     # only price data the platform may redistribute.
     "CREATE TABLE price_marks (symbol String, dt Date, close Float64, filers UInt32, "
@@ -699,3 +699,35 @@ def test_a_metric_whose_refresh_failed_keeps_its_rows(monkeypatch):
         n = compute.materialize(_Client(sess), metrics=["market_cap", "pe_ratio"])
         assert n == 1
         assert _market_caps(sess, "AAA") == [("2026-01-15", 5000.0), ("2026-01-20", 6000.0)]
+
+
+def test_daily_price_metrics_are_not_computed_from_quarterly_marks():
+    # Windows over marks count quarters, not trading days: Marvell's 30-day
+    # volatility read 237%, its RSI 100 and its six-month return 342% against
+    # +167%. The family is computed from daily bars into price_analytics only.
+    with _valuation_session(None) as sess:
+        sess.query("INSERT INTO price_marks VALUES "
+                   + ",".join(f"('AAA','{d}',{p},120,0.0,'sec_13f')" for d, p in
+                              (("2025-03-31", 20), ("2025-06-30", 30), ("2025-09-30", 40),
+                               ("2025-12-31", 45))))
+        compute.materialize(_Client(sess))
+        ids = ", ".join(f"'{m}'" for m in compute.daily_price_metrics())
+        leaked = str(sess.query(f"SELECT DISTINCT metric FROM metric_values WHERE metric IN ({ids})",
+                                "CSV")).split()
+        assert leaked == []
+        assert _market_caps(sess, "AAA")  # the valuation family still is
+
+
+def test_rows_of_the_daily_price_family_left_from_marks_are_removed():
+    # Rows written before the family moved to price_analytics stayed readable:
+    # a metric-scoped refresh never touches them, and a symbol-scoped build
+    # copied them forward.
+    with _valuation_session(None) as sess:
+        sess.query("INSERT INTO metric_values (symbol, metric, dt, period_type, value) VALUES "
+                   "('AAA','rsi_14','2025-09-30','daily',100.0),"
+                   "('AAA','volatility_30d','2025-09-30','daily',236.8)")
+        compute.materialize(_Client(sess), metrics=["market_cap"])
+        left = str(sess.query("SELECT count() FROM metric_values WHERE metric IN "
+                              "('rsi_14','volatility_30d')", "CSV")).strip()
+        assert left == "0"
+        assert _market_caps(sess, "AAA")

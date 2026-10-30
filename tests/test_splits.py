@@ -1,4 +1,6 @@
 """Splits read from the filing that declared them, and confirmed by the counts."""
+import pytest
+
 from src.ingest import splits
 
 
@@ -252,3 +254,38 @@ def test_a_rerun_that_found_too_few_splits_deletes_nothing(monkeypatch):
 
     runtime._ingest_splits("2026-10-28", ch=CH())
     assert calls == []
+
+
+def test_statements_put_every_share_count_on_todays_basis():
+    # Basic shares are served beside diluted; a split after the filing scales both.
+    from src.api.queries import statements
+
+    sql, _ = statements("MRVL", "income", "quarterly")
+    assert "field IN ('shares_diluted', 'shares_basic', 'shares_outstanding'), v * factor" in sql
+
+
+def test_statements_date_a_figure_by_the_filing_that_first_made_it_public():
+    # Marvell's Q1 FY27 net income survives only in its Q2 10-Q's version
+    # (filed 2026-08-28), which records that it was first filed 2026-05-29.
+    chs = pytest.importorskip("chdb.session")
+    from src.api.queries import statements
+
+    sess = chs.Session()
+    try:
+        sess.query("CREATE TABLE corporate_actions (symbol String, dt Date, kind String, "
+                   "amount Float64) ENGINE=ReplacingMergeTree ORDER BY (symbol, dt, kind)")
+        sess.query("CREATE TABLE financials_std (symbol String, statement String, period_end Date, "
+                   "period_type String, field String, value Float64, filed Date, first_filed Date) "
+                   "ENGINE=ReplacingMergeTree ORDER BY (symbol, period_end, field, filed)")
+        sess.query("INSERT INTO financials_std VALUES ('MRVL','income','2026-05-02','quarterly',"
+                   "'net_income',34.5e6,'2026-08-28','2026-05-29')")
+        sql, params = statements("MRVL", "income", "quarterly")
+        for k, v in params.items():
+            if isinstance(v, list):
+                sql = sql.replace(f"{{{k}:Array(String)}}", "[" + ",".join(f"'{x}'" for x in v) + "]")
+            else:
+                sql = sql.replace(f"{{{k}:String}}", f"'{v}'")
+        out = str(sess.query(sql, "TabSeparated")).strip().split("\t")
+        assert out[-1] == "2026-05-29"
+    finally:
+        sess.close()

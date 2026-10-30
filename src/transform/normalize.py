@@ -281,7 +281,7 @@ def _span_key(p: dict) -> tuple:
 
 
 def _component_sum(source: dict, comps: list[str], unit_key: str,
-                   mode: str = "all") -> list[dict]:
+                   mode: str = "all", subsumed: dict[str, str] | None = None) -> list[dict]:
     """Sum component tags aligned on (start, end, fp).
 
     `mode="all"` requires every component in a period (D&A is depreciation AND
@@ -297,10 +297,26 @@ def _component_sum(source: dict, comps: list[str], unit_key: str,
     Q3 FY2026 came back as $455.6M, the nine-month figure, instead of $138.0M.
     Carrying `start` is also what lets `_duration_ok` drop the YTD rows
     downstream; without it every derived flow silently bypassed that guard.
+
+    `subsumed` maps a component to the one that already contains it where both
+    are filed for a period (`components_subsumed` in facts.yaml). Each result
+    carries its `parts`, the values summed.
     """
+    subsumed = subsumed or {}
+    containers: dict[str, dict[tuple, float]] = {}
+    for tag, outer in subsumed.items():
+        outer_pts = _points(source, outer, unit_key)
+        spans = {_span_key(p): p["val"] for p in outer_pts}
+        for d in _ytd_to_quarters(outer_pts):  # a year-to-date line holds quarters too
+            spans.setdefault(_span_key(d), d["val"])
+        containers[tag] = spans
     per_key: dict[tuple, dict] = {}
     for i, tag in enumerate(comps):
         pts = _points(source, tag, unit_key)
+        if tag in containers:
+            # Only a line at least as large can hold this one.
+            held = containers[tag]
+            pts = [p for p in pts if not (_span_key(p) in held and held[_span_key(p)] >= p["val"])]
         latest: dict[tuple, dict] = {}
         for p in pts:
             k = _span_key(p)
@@ -314,17 +330,15 @@ def _component_sum(source: dict, comps: list[str], unit_key: str,
         for d in _ytd_to_quarters(pts):
             latest.setdefault(_span_key(d), d)
         for k, p in latest.items():
-            if i == 0:
+            if i == 0 or (k not in per_key and mode == "any"):
+                # A line this period lacks is a line it did not have ('any').
                 per_key[k] = {"start": p.get("start"), "end": p.get("end"), "fp": p.get("fp"),
                               "fy": p.get("fy"), "filed": p.get("filed", ""),
-                              "val": p["val"]}
+                              "val": p["val"], "parts": [p["val"]]}
             elif k in per_key:  # require the key in every component (intersection)
                 per_key[k]["val"] += p["val"]
+                per_key[k]["parts"].append(p["val"])
                 per_key[k]["filed"] = max(per_key[k]["filed"], p.get("filed", ""))
-            elif mode == "any":  # a line this period lacks is a line it did not have
-                per_key[k] = {"start": p.get("start"), "end": p.get("end"), "fp": p.get("fp"),
-                              "fy": p.get("fy"), "filed": p.get("filed", ""),
-                              "val": p["val"]}
         if i > 0 and mode != "any":  # drop keys missing from this component
             per_key = {k: v for k, v in per_key.items() if k in latest}
     return list(per_key.values())
@@ -405,6 +419,15 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
             collected += [(tag, rank, p, ccy)
                           for p, ccy in _points_any_currency(source, tag, unit_key, fx)]
 
+        # A field's `fallback_tags` fill only periods its own tags leave empty
+        # (debt_issued's generic tag; see facts.yaml).
+        if field.get("fallback_tags"):
+            covered = {_span_key(p) for _t, _r, p, _c in collected}
+            for offset, tag in enumerate(field["fallback_tags"]):
+                collected += [(tag, len(field["tags"]) + offset, p, ccy)
+                              for p, ccy in _points_any_currency(source, tag, unit_key, fx)
+                              if _span_key(p) not in covered]
+
         # Foreign private issuers file under `ifrs-full`, not `us-gaap`, and
         # reading only the latter left 423 companies with no financials at all —
         # Novartis, GSK, RELX, America Movil, Kinross, and Cameco, whose watchlist
@@ -432,7 +455,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         derived: list[dict] = []
         if field.get("components"):
             derived = _component_sum(source, field["components"], unit_key,
-                                     field.get("components_mode", "all"))
+                                     field.get("components_mode", "all"),
+                                     field.get("components_subsumed"))
 
         if not collected and not derived:
             continue
@@ -504,6 +528,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 # Differenced from the filer's own cumulative figures: arithmetic
                 # on reported numbers, not an accounting identity to verify.
                 **({"arithmetic": True} if is_derived == "ytd" else {}),
+                **({"parts": p["parts"]} if is_derived is True and p.get("parts") else {}),
             })
 
     raw = _from_balance_sheets(raw)
@@ -581,6 +606,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     # `Revenues` ($156.7B), so Q4 read 7.6% low and the quarters did not add up
     # to the year — 340 companies' revenue and 709 companies' net income
     # (`ProfitLoss`, with minority interests, beside a parent-only year).
+    _lines_over_a_mistagged_total(best, [d for d in derived_rows if d["field"] not in verify_fields])
+
     year_tag = {(f, pe): r["tag"] for (f, pe, pt), r in best.items() if pt == "annual"}
     for r in sorted(_validated_derived(best, derived_rows, verify_fields),
                     key=lambda x: (not x.get("arithmetic"),
@@ -620,15 +647,52 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     for key, r, src_key in _liabilities_from_balance(best):
         best[key] = r
         first[key] = first.get(src_key) or r["filed"]
+    # A period's fiscal label is its own report's. companyfacts stamps each
+    # value with the fy/fp of the filing it came from, so a comparative wore
+    # the next year's label: Marvell's Q1 fiscal 2026 read fiscal 2027 Q1, its
+    # fiscal year-end balance "Q2".
+    label: dict[str, tuple] = {}
+    for r in sorted(raw, key=lambda x: x["filed"]):
+        if r.get("fy") is not None and r.get("fp"):
+            label.setdefault(r["period_end"], (r["fy"], r["fp"]))
     for key, r in best.items():
-        best[key] = {**{k: v for k, v in r.items() if k != "known"},
+        fy_fp = label.get(r["period_end"])
+        if fy_fp:
+            fy, fp = fy_fp
+            if r["period_type"] == "quarterly" and (fp == "FY" or r.get("fp") == "Q4"):
+                fp = "Q4"
+            elif r["period_type"] == "annual":
+                fp = "FY"
+            r = {**r, "fy": fy, "fp": fp}
+        best[key] = {**{k: v for k, v in r.items() if k not in ("known", "parts")},
                      "first_filed": first.get(key) or r["filed"]}
 
     dei_fields = {f["field"] for f in gmap if f.get("taxonomy") == "dei"}
-    rows = _rescale_share_counts(_rescale_cover_counts(list(best.values())))
+    rows = _align_basic_scale(_rescale_share_counts(_rescale_cover_counts(list(best.values()))))
     rows = _drop_cover_page_periods(rows, dei_fields)
     return sorted(rows, key=lambda r: (r["field"], r["period_end"]))
 
+
+
+def _lines_over_a_mistagged_total(best: dict, derived_rows: list[dict]) -> None:
+    """Let the lines replace a total tag that holds only one of them.
+
+    A component sum otherwise only fills gaps. But Marvell's FY2023 10-K tags
+    its "other D&A" line, 304.9, as DepreciationAndAmortization as well, beside
+    1,087.4 of intangibles amortization: the tag served D&A as 304.9 against
+    1,392.3 on the statement. Where the tag's value IS one of two or more lines
+    filed for the same period, and their sum is larger, it was not the total.
+    """
+    for d in derived_rows:
+        parts = d.get("parts") or []
+        key = (d["field"], d["period_end"], d["period_type"])
+        cur = best.get(key)
+        if (len(parts) < 2 or cur is None or cur.get("parts") is not None
+                or cur.get("arithmetic") or cur["value"] <= 0):
+            continue
+        if (d["value"] > cur["value"] and not _same_figure(d["value"], cur["value"])
+                and any(_same_figure(cur["value"], v) for v in parts)):
+            best[key] = d
 
 
 #: Fields that cannot be negative in any period: a derived fourth quarter below
@@ -693,17 +757,64 @@ def _fourth_quarters_from_quarters(best: dict, flows: set[str]) -> list[tuple]:
 _EPS_SHARES = {"eps_diluted": "shares_diluted", "eps_basic": "shares_basic"}
 
 
+def _rounding_unit(values: list[float]) -> float:
+    """The coarsest power of ten every value is a whole multiple of: 1e6 for
+    NetApp's share counts, filed in round millions; 1e5 for Marvell's."""
+    unit = 1.0
+    while unit < 1e9 and all(v and abs(v / (unit * 10) - round(v / (unit * 10))) < 1e-9
+                             for v in values):
+        unit *= 10
+    return unit
+
+
+def _fourth_quarter_shares(best: dict, shares_fld: str, end: str,
+                           quarter_ends: list[str]) -> tuple[float, float] | None:
+    """The fourth quarter's weighted share count, and how far rounding can move it.
+
+    A year's weighted average is the mean of its quarters', so the fourth is
+    four times the year less the three filed. Refused where it lands more than
+    a tenth from the third quarter's: the year and the quarters then do not
+    describe the same share count (a split, or a loss year's diluted count
+    held at basic).
+    """
+    year = best.get((shares_fld, end, "annual"))
+    qs = [best.get((shares_fld, q, "quarterly")) for q in quarter_ends]
+    if not year or not all(qs) or year["value"] <= 0:
+        return None
+    vals = [year["value"]] + [q["value"] for q in qs]
+    q4 = 4 * year["value"] - sum(v["value"] for v in qs)
+    if not 0.9 <= q4 / qs[-1]["value"] <= 1.1:
+        return None
+    # Each filed count is off by up to half its unit; four times the year's,
+    # plus the three quarters'.
+    return q4, 3.5 * _rounding_unit(vals)
+
+
 def _fourth_quarter_eps(best: dict) -> list[tuple]:
-    """Fourth-quarter EPS as the year's EPS less its three reported quarters.
+    """Fourth-quarter EPS, and the share count it is struck over.
 
     A 10-K reports EPS for the year and nowhere for its last three months, so
     every December filer's fourth quarter had net income and no EPS — NetApp's
-    April 2026 quarter, Everpure's February one. EPS is not additive the way a
-    flow is (each quarter is struck over its own share count), so the
-    difference is checked against the quarter's own net income over the latest
-    quarterly share count, and refused where the two disagree by more than
-    five percent or two cents: the share count then moved too much within the
-    year for the difference to stand for the quarter.
+    April 2026 quarter, Everpure's February one.
+
+    Two ways to it, and the one rounding disturbs least is taken:
+
+    - The quarter's net income over its own weighted share count
+      (`_fourth_quarter_shares`). Exact where counts are filed to the
+      hundred thousand: Marvell's 396.1M over 869.1M is the 0.46 its release
+      prints.
+    - The year's EPS less its three quarters'. Each is rounded to the cent, so
+      the difference can be two cents out: Marvell's came to 0.45, and its
+      basic figure to 0.44. But NetApp files its counts in round millions,
+      which move the share route by more than that.
+
+    Against 2,052 fourth quarters whose release printed GAAP EPS, the year less
+    three quarters matched 46% of them to the cent, the share count 68%.
+
+    Either way the result is checked against the quarter's net income over the
+    latest quarterly share count, and refused where the two disagree by more
+    than five percent or two cents: the share count then moved too much within
+    the year for the figure to stand for the quarter.
 
     Returns (key, row, key of the year it came from).
     """
@@ -731,13 +842,33 @@ def _fourth_quarter_eps(best: dict) -> list[tuple]:
             if not ni or not shares or shares["value"] <= 0:
                 continue
             q4 = round(y["value"] - sum(r["value"] for _, r in inside), 2)
+            q4_shares = _fourth_quarter_shares(best, shares_fld, y["period_end"],
+                                               [r["period_end"] for _, r in inside])
+            tag = f"{y['tag']}-Q1..Q3"
+            if q4_shares:
+                count, slack = q4_shares
+                eps = ni["value"] / count
+                # The filed per-share figures referee the counts: every count
+                # filed in thousands agrees with itself, and made a $205 EPS
+                # of a $0.19 quarter. Off by more than rounding, it is refused.
+                if abs(eps - q4) > max(0.03, 0.1 * abs(q4)):
+                    q4_shares = None
+                elif abs(eps) * slack / count < 0.02:
+                    q4, tag = round(eps, 2), f"net_income/{shares_fld}-Q4"
             check = ni["value"] / shares["value"]
             if abs(q4 - check) > max(0.02, 0.05 * abs(check)):
                 continue
             key = (fld, y["period_end"], "quarterly")
             out.append((key, {**y, "period_type": "quarterly", "fp": "Q4", "value": float(q4),
-                              "tag": f"{y['tag']}-Q1..Q3", "arithmetic": True},
+                              "tag": tag, "arithmetic": True},
                         (fld, y["period_end"], "annual")))
+            sh_key = (shares_fld, y["period_end"], "quarterly")
+            year_sh = best.get((shares_fld, y["period_end"], "annual"))
+            if q4_shares and year_sh and sh_key not in best:
+                out.append((sh_key, {**year_sh, "period_type": "quarterly", "fp": "Q4",
+                                     "value": float(round(q4_shares[0])),
+                                     "tag": f"{year_sh['tag']}-Q1..Q3", "arithmetic": True},
+                            (shares_fld, y["period_end"], "annual")))
     return out
 
 
@@ -881,6 +1012,30 @@ def _rescale_cover_counts(rows: list[dict]) -> list[dict]:
             scale = f"/{1000 ** power:g}" if power > 0 else f"x{1000 ** -power:g}"
             out[i] = {**rows[i], "value": fixed,
                       "tag": f"{rows[i].get('tag', '')} (rescaled {scale})"}
+    return out
+
+
+def _align_basic_scale(rows: list[dict]) -> list[dict]:
+    """Put the basic count on the scale of the period's (corrected) diluted one.
+
+    A filer that tags its diluted count without the statement's "in thousands"
+    tags basic the same way, and only diluted has EPS to referee it
+    (`_rescale_share_counts`). Basic is never more than a few percent from
+    diluted, so a whole power of a thousand between them is the scale.
+    """
+    diluted = {(r["period_end"], r["period_type"]): r["value"] for r in rows
+               if r["field"] == "shares_diluted" and r["value"] > 0}
+    out = []
+    for r in rows:
+        d = diluted.get((r["period_end"], r["period_type"]))
+        if r["field"] == "shares_basic" and d and r["value"] > 0 and not 0.5 <= r["value"] / d <= 2:
+            for power in (-3, -2, -1, 1, 2, 3):
+                fixed = r["value"] * 1000 ** power
+                if 0.8 <= fixed / d <= 1.25:
+                    r = {**r, "value": float(fixed),
+                         "tag": f"{r.get('tag', '')} (rescaled x{1000 ** power:g})"}
+                    break
+        out.append(r)
     return out
 
 

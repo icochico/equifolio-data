@@ -147,6 +147,42 @@ def bulk_companyfacts(data_dir=None, max_age_hours: float = 20.0):
     return fetch
 
 
+#: Former CIKs of a filer that re-registered — a redomicile or a new holding
+#: company — whose filings are the same business's history. Marvell
+#: Technology, Inc. (1835632) took over from Marvell Technology Group Ltd
+#: (1058057) in April 2021; read alone, the new CIK's history began with the
+#: comparatives in its first 10-K. Curated: a CIK change is just as often a
+#: different business (a spin-off, an acquirer), where splicing would be wrong.
+PREDECESSORS: dict[str, list[str]] = {
+    "0001835632": ["0001058057"],
+}
+
+#: A former CIK's companyfacts in bronze. Not `CIK*.json`, which a reparse
+#: reads as a filer of its own.
+FORMER_PREFIX = "FORMER-CIK"
+
+
+def _with_predecessors(std: list[dict], cik: str, fetch, fx=None) -> list[dict]:
+    """`std` plus the former CIKs' periods it does not report itself.
+
+    The current filer's figure stands wherever both report a period: its
+    comparatives are the restated ones. A former CIK that cannot be fetched
+    costs nothing but its own years."""
+    have = {(r["field"], r["period_end"], r["period_type"]) for r in std}
+    out = list(std)
+    for old in PREDECESSORS.get(cik, []):
+        try:
+            rows = normalize.standardize_company(fetch(old), fx=fx)
+        except Exception:  # noqa: BLE001 - the current filer's rows still stand
+            continue
+        for r in rows:
+            key = (r["field"], r["period_end"], r["period_type"])
+            if key not in have:
+                have.add(key)
+                out.append({**r, "tag": f"{r.get('tag', '')} [CIK {int(old)}]"})
+    return out
+
+
 def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] | None = None,
                         data_dir=None, chunk_size: int = 250, keep_bronze: bool = True,
                         full_rebuild: bool = False, fx=None,
@@ -229,8 +265,16 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
         if not std:
             del cf
             continue
+        # Change detection reads the current filer's own filings only.
         max_filed = max((r["filed"] for r in std if r.get("filed")), default="")
         unchanged = bool(max_filed) and max_filed <= state.get(tkr, "")
+        if not unchanged and cik in PREDECESSORS:
+            def fetch_former(old: str) -> dict:
+                former = (fetch or normalize._fetch)(old)
+                if keep_bronze:  # beside the filer's own, for a reparse to read
+                    (bronze / f"{FORMER_PREFIX}{old}.json").write_text(json.dumps(former))
+                return former
+            std = _with_predecessors(std, cik, fetch_former, fx)
 
         # Bronze is written only for a company that actually filed something.
         #
