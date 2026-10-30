@@ -219,3 +219,29 @@ def test_a_heading_does_not_reach_past_the_list_it_introduces():
     text = ("For the third quarter of 2026: • Revenue of $400 million to $420 million. "
             "The board noted that GAAP diluted EPS is expected to be in the range of $0.27 to $0.31.")
     assert parse_guidance(text) == []
+
+
+#: Marvell's Q2 fiscal 2027 release (8-K 0001835632-26-000022), as flattened.
+_MARVELL_OUTLOOK = (
+    "We look forward to showcasing these growth drivers at our Investor Day on October 6, 2026.” "
+    "Third Quarter of Fiscal 2027 Financial Outlook • Net revenue is expected to be $3.150 billion "
+    "+/- 5%. • GAAP gross margin is expected to be 52.9% to 53.9%. • Diluted weighted-average "
+    "shares outstanding are expected to be 921 million. • GAAP diluted net income per share is "
+    "expected to be $0.53 +/- $0.05 per share. • Non-GAAP diluted net income per share is expected "
+    "to be $1.10 +/- $0.05 per share. GAAP diluted EPS is calculated using basic weighted-average "
+    "shares outstanding when there is a GAAP net loss.")
+
+
+def test_an_untitled_outlook_heading_and_plus_minus_ranges_are_read():
+    rows = parse_guidance(_MARVELL_OUTLOOK)
+    got = {(r["scope"], r["basis"]): (r["eps_low"], r["eps_high"]) for r in rows}
+    assert got == {("quarter", "gaap"): (0.48, 0.58), ("quarter", "non-gaap"): (1.05, 1.15)}
+
+
+def test_a_quote_does_not_glue_a_result_to_the_next_sentence():
+    # Marvell 2026-03-05: the year's reported EPS, then the CEO's forward
+    # sentence after a closing quote, was read as full-year guidance of $3.07.
+    text = ("We also delivered GAAP EPS of $3.07 and non-GAAP EPS of $2.84, up 81% year-over-year,” "
+            "said Matt Murphy, Marvell’s Chairman and CEO. “We expect year-over-year revenue growth "
+            "to accelerate each quarter in fiscal 2027.")
+    assert parse_guidance(text) == []

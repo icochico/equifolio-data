@@ -44,8 +44,10 @@ RESULTS_ITEM = "Results of Operations"
 _AMOUNT = r"\$\s*\(?-?\d[\d,]*(?:\.\d+)?\)?"
 #: A magnitude word after the figure means it was never a per-share number.
 _MAGNITUDE = re.compile(r"^\s*(?:million|billion|thousand|bn|mm)\b", re.I)
-#: "$1.20 to $1.30", "$1.20 - $1.30", "$1.20–$1.30", or a single "$1.20".
-_RANGE = rf"(?P<low>{_AMOUNT})\s*(?:to|through|[-–—]|and)\s*(?P<high>{_AMOUNT})|(?P<single>{_AMOUNT})"
+#: "$0.53 +/- $0.05" (Marvell), "$1.20 to $1.30", "$1.20 - $1.30",
+#: "$1.20–$1.30", or a single "$1.20".
+_RANGE = (rf"(?P<mid>{_AMOUNT})\s*(?:\+\s*/\s*[-−]|±)\s*(?P<pm>{_AMOUNT})"
+          rf"|(?P<low>{_AMOUNT})\s*(?:to|through|[-–—]|and)\s*(?P<high>{_AMOUNT})|(?P<single>{_AMOUNT})")
 
 #: The words that make a sentence about earnings per share. "EPS" alone counts;
 #: "earnings per share" must be contiguous so that "earnings" and a separate
@@ -131,7 +133,14 @@ def sentences(text: str) -> list[str]:
 
 #: Where one sentence or list item ends: a sentence end, a bullet, or a
 #: footnote marker before a capital ("...per share (2) For the full year...").
-_BREAK = re.compile(r"(?<=[.;])\s+(?=[A-Z(])|(?<=\(\d\))\s+(?=[A-Z])|\s*([\u2022\u25cf])\s*")
+#: A closing quote may follow the stop and an opening one start the next:
+#: Marvell's "...EPS of $3.07 ...,” said Matt Murphy, Chairman and CEO. “We
+#: expect..." read as one sentence, and the year's result as its guidance.
+_BREAK = re.compile(r"(?<=[.;])\s+(?=[“\"]?[A-Z(])|(?<=[.;][”\"])\s+(?=[“\"]?[A-Z(])"
+                    r"|(?<=\(\d\))\s+(?=[A-Z])|\s*([\u2022\u25cf])\s*")
+#: An outlook's title standing alone before its bullets, with no colon:
+#: "Third Quarter of Fiscal 2027 Financial Outlook • Net revenue is ...".
+_TITLE = re.compile(r"^[^.;:!?]{0,100}\b(?:outlook|guidance)$", re.I)
 
 
 def segments(text: str) -> list[tuple[str, bool]]:
@@ -182,7 +191,7 @@ def parse_guidance(text: str) -> list[dict]:
     heading: str | None = None
     outlook = False
     for sentence, bullet in segments(text):
-        if sentence.endswith(":"):
+        if sentence.endswith(":") or (not bullet and _TITLE.match(sentence)):
             heading = _scope_of(sentence)
             outlook = outlook or bool(_FORWARD.search(sentence))
             continue
@@ -218,7 +227,12 @@ def parse_guidance(text: str) -> list[dict]:
         if _UPDATE.search(sentence) and len(matches) > 1:
             matches = matches[-1:]
         for m in matches:
-            if m.group("single"):
+            if m.group("mid"):
+                mid, pm = _money(m.group("mid")), _money(m.group("pm"))
+                if mid is None or pm is None:
+                    continue
+                low, high = round(mid - abs(pm), 4), round(mid + abs(pm), 4)
+            elif m.group("single"):
                 low = high = _money(m.group("single"))
             else:
                 low, high = _money(m.group("low")), _money(m.group("high"))
