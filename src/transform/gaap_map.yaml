@@ -88,6 +88,10 @@
   tags:
   - IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest
   - IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments
+  components:
+  - NetIncomeLoss
+  - IncomeTaxExpenseBenefit
+  components_verify: true
   ifrs_tags:
   - ProfitLossBeforeTax
 - field: income_tax_expense

@@ -123,6 +123,13 @@
   xbrl: [IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest, IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments]
   ifrs: [ProfitLossBeforeTax]
   sign: as_reported
+  # Marvell tags pretax only in its 10-Ks, so it had no quarterly pretax, EBIT,
+  # interest coverage or effective tax rate, and its trailing pretax was last
+  # year's. Net income plus tax recovers the quarters: an identity, trusted
+  # only where the filer's own reported periods confirm it (discontinued
+  # operations and minority interests break it).
+  components: [NetIncomeLoss, IncomeTaxExpenseBenefit]
+  components_verify: true
 
 - id: income_tax_expense
   name: Income Tax Expense
