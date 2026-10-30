@@ -342,3 +342,21 @@ def test_classified_accessions_are_not_fetched_again(tmp_path, monkeypatch):
     assert S.results_documents(1, date(2026, 9, 1), str(tmp_path)) == []
     assert calls == ["https://data.sec.gov/submissions/CIK0000000001.json"], calls
     assert first > len(calls)
+
+
+def test_a_run_stops_when_its_time_budget_is_spent(monkeypatch, capsys):
+    # The job shares the scheduler's slow lane with load:all and compute: on 29
+    # October 2026 it ran ten hours and the morning's load ran at 17:33. Spent,
+    # it stops; the companies left are still in the next run's 6-K window.
+    import types
+
+    clock = iter([0.0, 10.0, 20.0, 9999.0, 9999.0])
+    monkeypatch.setattr(S.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(S, "_ciks", lambda: {"AAA": 1, "BBB": 2, "CCC": 3})
+    monkeypatch.setattr(S, "_json", lambda url: {"filings": {"recent": {"form": ["6-K"], "filingDate": ["2026-10-29"]}}})
+    seen = []
+    monkeypatch.setattr(S, "ingest", lambda ch, fx, sym, cik, d, a: seen.append(sym) or 1)
+    ch = types.SimpleNamespace(query=lambda sql: types.SimpleNamespace(result_rows=[("AAA",), ("BBB",), ("CCC",)]))
+    assert S.run(ch, None, "2026-10-30", "/tmp", budget_s=60) == 2
+    assert seen == ["AAA", "BBB"]
+    assert "1 left" in capsys.readouterr().out

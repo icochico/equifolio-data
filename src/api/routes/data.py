@@ -84,6 +84,7 @@ def rank(metric: str, desc: bool = True, limit: int = Query(50, le=500),
         rows = _rows(client, sql, params)
         return {"metric": metric, "order": "desc" if desc else "asc",
                 "limit": limit, "offset": offset,
+                "attribution": licensing.valuation_attribution([metric]),
                 "results": [{"rank": offset + i + 1, "symbol": s, "value": v}
                             for i, (s, v) in enumerate(rows)]}
 
@@ -107,7 +108,8 @@ def screen(filter: list[str] = Query(default=[]), order_by: str | None = None,
         rows = _rows(client, sql, params)
         results = [dict(zip(["symbol", *metrics], row, strict=True)) for row in rows]
         return {"filters": filter, "limit": limit, "offset": offset,
-                "count": len(results), "results": results}
+                "count": len(results), "results": results,
+                "attribution": licensing.valuation_attribution(metrics)}
 
     return _cached(["screen", tuple(sorted(filter)), order_by, desc, limit, offset], producer)
 
@@ -131,7 +133,8 @@ def compare(symbols: str, metrics: str, plan: auth.Plan = Depends(require_plan),
         for sym, metric, v in rows:
             matrix.setdefault(sym, {})[metric] = v
         data = [{"symbol": s, **{m: matrix.get(s, {}).get(m) for m in mets}} for s in syms]
-        return {"symbols": syms, "metrics": mets, "data": data}
+        return {"symbols": syms, "metrics": mets, "data": data,
+                "attribution": licensing.valuation_attribution(mets)}
 
     return _cached(["compare", tuple(syms), tuple(mets)], producer)
 
@@ -173,7 +176,8 @@ def explain(symbol: str, metric: str, dt: str | None = None, period: str | None 
         else:
             fsql, fparams = queries.fact_provenance(symbol, facts, as_of=at)
         fact_rows = _rows(client, fsql, fparams)
-    return lineage.build_explanation(symbol, metric, value_row, fact_rows)
+    return {**lineage.build_explanation(symbol, metric, value_row, fact_rows),
+            "attribution": licensing.valuation_attribution([metric])}
 
 
 #: Grids a metric can be computed on. `period` filters to one of them.
@@ -208,7 +212,8 @@ def metric_series(symbol: str, metric: str, period: str | None = None,
         symbol, metric, since=auth.history_floor(plan), period_type=period)
     rows = _rows(client, sql, params)
     return {"symbol": symbol.upper(), "metric": metric,
-            "points": [{"dt": str(dt), "value": v, "period_type": pt} for dt, v, pt in rows]}
+            "points": [{"dt": str(dt), "value": v, "period_type": pt} for dt, v, pt in rows],
+            "attribution": licensing.valuation_attribution([metric])}
 
 
 #: Statement names as stored, and the spellings callers use for them. The
@@ -776,6 +781,7 @@ def peers(symbol: str, limit: int = Query(10, le=50),
                    "same_industry": bool(r["sic"]) and r["sic"] == own_sic,
                    "basis": r["basis"], "similarity": r.get("similarity")}
                   for r in merged],
+        "attribution": licensing.valuation_attribution(["market_cap"]),
     }
 
 

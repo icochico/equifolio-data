@@ -161,3 +161,28 @@ def test_the_dilution_feed_carries_its_resale_condition(ch):
     r = TestClient(app).get("/v1/discover/dilution", headers=_key("pro"))
     assert r.status_code == 200
     assert "train" in r.json()["use_restriction"]
+
+
+def test_a_valuation_series_credits_iex(ch):
+    # Market value is struck on IEX's latest close, whose terms ask for credit
+    # wherever it is shown (load/compute.py `_LATEST_IEX_CLOSE_SQL`).
+    from src.ingest import iex_hist
+
+    r = TestClient(app).get("/v1/metrics/AAPL", params={"metric": "market_cap"}, headers=_key("pro"))
+    assert r.status_code == 200
+    assert r.json()["attribution"] == iex_hist.ATTRIBUTION
+
+
+def test_a_filings_series_carries_no_price_credit(ch):
+    r = TestClient(app).get("/v1/metrics/AAPL", params={"metric": "roe"}, headers=_key("pro"))
+    assert r.status_code == 200
+    assert r.json()["attribution"] is None
+
+
+def test_a_comparison_with_a_multiple_credits_iex(ch):
+    from src.ingest import iex_hist
+
+    r = TestClient(app).get("/v1/compare", params={"symbols": "AAPL,MSFT", "metrics": "roe,pe_ratio"},
+                            headers=_key("pro"))
+    assert r.status_code == 200
+    assert r.json()["attribution"] == iex_hist.ATTRIBUTION

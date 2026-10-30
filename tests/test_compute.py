@@ -6,6 +6,9 @@ values. Skips where chdb isn't installed.
 """
 from __future__ import annotations
 
+import contextlib
+import time
+
 import pytest
 
 chdb = pytest.importorskip("chdb")
@@ -39,7 +42,7 @@ _DDL = [
     "CREATE TABLE price_marks (symbol String, dt Date, close Float64, filers UInt32, "
     "spread Float64, source String) ENGINE=MergeTree ORDER BY (symbol, dt)",
     "CREATE TABLE metric_values (symbol String, metric String, dt Date, period_type String, "
-    "value Float64) ENGINE=MergeTree ORDER BY (metric, symbol, period_type, dt)",
+    "value Float64, ingested_at DateTime DEFAULT now()) ENGINE=MergeTree ORDER BY (metric, symbol, period_type, dt)",
     "CREATE TABLE shares_outstanding (symbol String, period_end Date, basic Float64, "
     "diluted Float64, filed Date) ENGINE=MergeTree ORDER BY (symbol, period_end)",
     # ownership gold tables (executors read these; empty except the 13F fixture)
@@ -604,3 +607,77 @@ def test_per_share_growth_is_measured_on_one_share_basis():
         "SELECT round(value, 2) FROM metric_values WHERE metric='eps_cagr_3y' AND symbol='SPL' "
         "AND dt='2023-12-31'", "CSV")).strip())
     assert got == 6.27  # (1.2 / 1.0)^(1/3) - 1, not (1.2 / 10.0)^(1/3) - 1 = -50.7%
+
+
+#: The day's guarded close (transform/market_snapshot.py), only the columns the
+#: price relation reads.
+_SNAPSHOT_DDL = ("CREATE TABLE market_snapshot (symbol String, as_of Date, price Nullable(Float64), "
+                 "price_date Nullable(Date), price_source String, split_factor Float64) "
+                 "ENGINE=ReplacingMergeTree ORDER BY (symbol, as_of)")
+
+
+@contextlib.contextmanager
+def _valuation_session(snapshot_rows: str | None):
+    from chdb import session as chs
+
+    sess = chs.Session()
+    for ddl in _DDL:
+        sess.query(ddl)
+    if snapshot_rows is not None:
+        sess.query(_SNAPSHOT_DDL)
+        if snapshot_rows:
+            sess.query("INSERT INTO market_snapshot VALUES " + snapshot_rows)
+    sess.query("INSERT INTO financials_std (symbol, period_end, period_type, field, value, filed) VALUES "
+               + _fixture_rows())
+    sess.query("INSERT INTO price_marks VALUES ('AAA','2026-01-15',50,120,0.0,'sec_13f'),"
+               "('BBB','2026-01-15',30,120,0.0,'sec_13f')")
+    try:
+        yield sess
+    finally:
+        sess.close()
+
+
+def _market_caps(sess, symbol):
+    out = str(sess.query("SELECT dt, value FROM metric_values WHERE metric='market_cap' "
+                         f"AND symbol='{symbol}' ORDER BY dt", "TabSeparated")).strip()
+    return [(d, float(v)) for d, v in (ln.split("\t") for ln in out.splitlines())] if out else []
+
+
+def test_market_value_is_struck_on_the_latest_iex_close():
+    # AAA's IEX close of 60 on 20 January follows its 13F mark of 50: the mark
+    # history stays, and the newest market value is 100 shares x 60.
+    with _valuation_session(
+        "('AAA','2026-01-21',60,'2026-01-20','iex',1.0),"
+        # BBB moved by a split ratio after its count was filed: the snapshot
+        # withholds it, and so must the metrics.
+        "('BBB','2026-01-21',3,'2026-01-20','iex',10.0)") as sess:
+        compute.materialize(_Client(sess))
+        assert _market_caps(sess, "AAA") == [("2026-01-15", 5000.0), ("2026-01-20", 6000.0)]
+        assert _market_caps(sess, "BBB") == [("2026-01-15", 1500.0)]
+
+
+def test_only_an_iex_close_newer_than_the_mark_is_added():
+    with _valuation_session(
+        # An FTD or 13F close is already among the marks; an IEX close on the
+        # mark's own day would duplicate its key.
+        "('AAA','2026-01-21',61,'2026-01-20','ftd',1.0),"
+        "('BBB','2026-01-16',31,'2026-01-15','iex',1.0)") as sess:
+        compute.materialize(_Client(sess))
+        assert _market_caps(sess, "AAA") == [("2026-01-15", 5000.0)]
+        assert _market_caps(sess, "BBB") == [("2026-01-15", 1500.0)]
+
+
+def test_the_newest_snapshot_is_read_and_older_closes_drop_out():
+    with _valuation_session("('AAA','2026-01-21',60,'2026-01-20','iex',1.0)") as sess:
+        compute.materialize(_Client(sess))
+        time.sleep(1)  # the refresh deletes rows written before the second it starts
+        sess.query("INSERT INTO market_snapshot VALUES ('AAA','2026-01-22',70,'2026-01-21','iex',1.0)")
+        # The refresh after the day's snapshot: valuation only, in place.
+        compute.materialize(_Client(sess), metrics=compute.valuation_metrics())
+        assert _market_caps(sess, "AAA") == [("2026-01-15", 5000.0), ("2026-01-21", 7000.0)]
+
+
+def test_without_a_snapshot_table_the_marks_alone_are_read():
+    with _valuation_session(None) as sess:
+        compute.materialize(_Client(sess))
+        assert _market_caps(sess, "AAA") == [("2026-01-15", 5000.0)]

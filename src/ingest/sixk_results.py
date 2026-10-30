@@ -28,6 +28,7 @@ later XBRL figure for the same period supersedes them.
 from __future__ import annotations
 
 import re
+import time
 from datetime import date, timedelta
 
 from src.ingest.earnings_release import SCALES, _label, _Tables, parse_number
@@ -636,11 +637,22 @@ def _ciks() -> dict[str, int]:  # pragma: no cover - network
     return {v["ticker"]: int(v["cik_str"]) for v in _json("https://www.sec.gov/files/company_tickers.json").values()}
 
 
-def run(ch, fx, as_of: str, data_dir: str, *, days: int | None = 3) -> int:  # pragma: no cover - network
-    """Every target with a 6-K in the last `days` (all of them when None)."""
+def run(ch, fx, as_of: str, data_dir: str, *, days: int | None = 3,
+        budget_s: float | None = None) -> int:
+    """Every target with a 6-K in the last `days` (all of them when None),
+    until `budget_s` seconds are spent. The scheduler runs this in the lane
+    load:all and compute wait in: in earnings season a company's 6-K takes
+    minutes, and on 29 October 2026 the run took ten hours and the morning's
+    load ran at 17:33. The companies a spent budget leaves are still within the
+    next run's window."""
     ciks, written = _ciks(), 0
     since = date.fromisoformat(as_of) - timedelta(days=days) if days is not None else None
-    for (sym,) in ch.query(TARGETS_SQL).result_rows:
+    targets = ch.query(TARGETS_SQL).result_rows
+    start = time.monotonic()
+    for i, (sym,) in enumerate(targets):
+        if budget_s is not None and time.monotonic() - start > budget_s:
+            print(f"[sixk] time budget spent; {len(targets) - i} left for the next run", flush=True)
+            break
         cik = ciks.get(sym)
         if cik is None:
             continue

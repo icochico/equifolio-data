@@ -220,8 +220,35 @@ _FREQ_BUCKETS = {
 }
 
 
+#: Each symbol's newest close that may be resold daily: IEX's, as the market
+#: snapshot settled it (transform/market_snapshot.py) — the latest session in
+#: its window, withheld while a split-sized move waits for the filing that
+#: settles the share count. Only a close newer than the symbol's last mark is
+#: taken, so the marks keep the history and IEX moves the newest point: market
+#: value and the multiples were otherwise as stale as the last quarter-end (ServiceNow's
+#: market cap read $138.6bn a month after its 30 September mark, against $156bn
+#: at the close). IEX's terms ask for credit wherever it is shown; see
+#: `licensing.VALUATION_ATTRIBUTION`.
+_LATEST_IEX_CLOSE_SQL = (
+    "SELECT s.symbol AS symbol, s.price_date AS dt, s.price AS close, s.price AS adj_close, "
+    "NULL AS high, NULL AS low, NULL AS volume "
+    "FROM (SELECT symbol, assumeNotNull(price_date) AS price_date, assumeNotNull(price) AS price "
+    "FROM market_snapshot FINAL "
+    "WHERE as_of = (SELECT max(as_of) FROM market_snapshot) AND price_source = 'iex' "
+    "AND split_factor = 1 AND price > 0 AND price_date IS NOT NULL{and_in}) AS s "
+    "LEFT JOIN (SELECT symbol, max(dt) AS last_mark FROM price_marks{where} GROUP BY symbol) AS m "
+    "ON m.symbol = s.symbol "
+    "WHERE m.symbol = '' OR s.price_date > m.last_mark"
+)
+
+
+def _has_table(client, name: str) -> bool:
+    rows = client.query(f"EXISTS TABLE {name}").result_rows
+    return bool(rows) and str(rows[0][0]).strip() == "1"
+
+
 def _prices_sql(symbols=None, years: int | None = None, frequency: str | None = None,
-                source: str | None = None) -> str:
+                source: str | None = None, latest_iex: bool = False) -> str:
     """The `prices` relation the price executors read, windowed and downsampled.
 
     `source` selects the relation: `price_marks` (13F-derived, quarterly, public
@@ -256,7 +283,11 @@ def _prices_sql(symbols=None, years: int | None = None, frequency: str | None = 
         # as-reported share count and EPS belong beside.
         cols = ("symbol, dt, close, close AS adj_close, "
                 "NULL AS high, NULL AS low, NULL AS volume")
-        return f"SELECT {cols} FROM price_marks{where}"
+        marks = f"SELECT {cols} FROM price_marks{where}"
+        if not latest_iex:
+            return marks
+        latest = _LATEST_IEX_CLOSE_SQL.format(and_in=_and_in(symbols), where=_in_clause(symbols))
+        return f"{marks}\nUNION ALL\n{latest}"
 
     cols = "symbol, dt, close, adj_close, high, low, volume"
     bucket = _FREQ_BUCKETS[frequency]
@@ -316,7 +347,8 @@ def build_views(client, reg: R.Registry, symbols=None) -> None:
     client.command("CREATE OR REPLACE VIEW financials_a AS "
                    "SELECT * FROM facts_wide WHERE period_type = 'annual'")
     client.command(f"CREATE OR REPLACE VIEW facts_ttm AS {_facts_ttm_sql(reg)}")
-    client.command(f"CREATE OR REPLACE VIEW prices AS {_prices_sql(symbols)}")
+    client.command("CREATE OR REPLACE VIEW prices AS "
+                   + _prices_sql(symbols, latest_iex=_has_table(client, "market_snapshot")))
 
 
 # fundamentals_snapshot(symbol, filed, ...): one row per filed quarter, with the
@@ -570,7 +602,8 @@ def build_valuation_grid(client) -> None:
     and nothing said so, because a metric with no rows looks the same as a metric
     whose inputs are missing.
     """
-    client.command(f"CREATE OR REPLACE VIEW prices AS {_prices_sql(None)}")
+    client.command("CREATE OR REPLACE VIEW prices AS "
+                   + _prices_sql(None, latest_iex=_has_table(client, "market_snapshot")))
     client.command("CREATE OR REPLACE VIEW fundamentals_snapshot AS "
                    + _fundamentals_snapshot_sql())
     client.command("CREATE OR REPLACE VIEW cover_shares AS " + _COVER_SHARES_SQL)
@@ -1018,7 +1051,9 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
     # per-symbol metrics, one symbol batch at a time (bounded memory), and within a
     # batch grouped into few large inserts (bounded PART COUNT — thousands of tiny
     # inserts created merges too big to complete).
-    for i, batch in enumerate(_chunks(targets, batch_size), start=1):
+    # A run scoped to the valuation or ownership family has no per-symbol
+    # metric: re-pointing the views batch by batch would compute nothing.
+    for i, batch in enumerate(_chunks(targets if batched else [], batch_size), start=1):
         build_views(client, reg, symbols=batch)
         for group in _chunks(batched, metrics_per_insert):
             _run_group(group)
@@ -1090,6 +1125,14 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
         print(f"[compute] {len(failures)} metric(s) failed: "
               + "; ".join(f"{m}: {e}" for m, e in failures))
     return len(produced)
+
+
+def valuation_metrics(reg: R.Registry | None = None) -> list[str]:
+    """The valuation family: what moves when only the price does, refreshed in
+    place after each day's market snapshot (`runtime._compute_market_snapshot`)."""
+    reg = reg or R.load()
+    return sorted(mid for mid, m in reg.metrics.items()
+                  if (m.raw or {}).get("category") == "valuation")
 
 
 #: The daily price family: metrics that need a dense price series and so cannot
