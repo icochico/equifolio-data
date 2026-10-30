@@ -620,7 +620,13 @@ def ingest(ch, fx, symbol: str, cik: int, data_dir: str, as_of: str) -> int:  # 
 
 def filed_6k_since(subs: dict, since: date) -> bool:
     """Whether a submissions listing holds a 6-K filed on or after `since`."""
-    return any(f == "6-K" and date.fromisoformat(d) >= since for f, d in zip(subs["form"], subs["filingDate"]))
+    return newest_6k(subs) >= since
+
+
+def newest_6k(subs: dict) -> date:
+    """The newest 6-K's filing date in a submissions listing (date.min if none)."""
+    return max((date.fromisoformat(d) for f, d in zip(subs["form"], subs["filingDate"]) if f == "6-K"),
+               default=date.min)
 
 
 #: Filers whose newest quarter is older than their newest year: foreign
@@ -643,24 +649,32 @@ def run(ch, fx, as_of: str, data_dir: str, *, days: int | None = 3,
     until `budget_s` seconds are spent. The scheduler runs this in the lane
     load:all and compute wait in: in earnings season a company's 6-K takes
     minutes, and on 29 October 2026 the run took ten hours and the morning's
-    load ran at 17:33. The companies a spent budget leaves are still within the
-    next run's window."""
+    load ran at 17:33. Newest 6-K first: a spent budget leaves the older
+    filings, each of which had its turn on the day it was newest."""
     ciks, written = _ciks(), 0
     since = date.fromisoformat(as_of) - timedelta(days=days) if days is not None else None
-    targets = ch.query(TARGETS_SQL).result_rows
     start = time.monotonic()
-    for i, (sym,) in enumerate(targets):
-        if budget_s is not None and time.monotonic() - start > budget_s:
-            print(f"[sixk] time budget spent; {len(targets) - i} left for the next run", flush=True)
-            break
+    todo: list[tuple[date, str, int]] = []
+    for (sym,) in ch.query(TARGETS_SQL).result_rows:
         cik = ciks.get(sym)
         if cik is None:
             continue
+        newest = date.min
+        if since is not None:
+            try:
+                newest = newest_6k(_json(f"https://data.sec.gov/submissions/CIK{cik:010d}.json")["filings"]["recent"])
+            except Exception as exc:  # noqa: BLE001 - one company is not the run
+                print(f"[sixk] {sym}: {str(exc)[:120]}", flush=True)
+                continue
+            if newest < since:
+                continue
+        todo.append((newest, sym, cik))
+    todo.sort(key=lambda t: t[0], reverse=True)  # stable: alphabetical within a day
+    for i, (_, sym, cik) in enumerate(todo):
+        if budget_s is not None and time.monotonic() - start > budget_s:
+            print(f"[sixk] time budget spent; {len(todo) - i} left for the next run", flush=True)
+            break
         try:
-            if since is not None:
-                subs = _json(f"https://data.sec.gov/submissions/CIK{cik:010d}.json")["filings"]["recent"]
-                if not filed_6k_since(subs, since):
-                    continue
             n = ingest(ch, fx, sym, cik, data_dir, as_of)
         except Exception as exc:  # noqa: BLE001 - one company is not the run
             print(f"[sixk] {sym}: {str(exc)[:120]}", flush=True)

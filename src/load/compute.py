@@ -347,8 +347,10 @@ def build_views(client, reg: R.Registry, symbols=None) -> None:
     client.command("CREATE OR REPLACE VIEW financials_a AS "
                    "SELECT * FROM facts_wide WHERE period_type = 'annual'")
     client.command(f"CREATE OR REPLACE VIEW facts_ttm AS {_facts_ttm_sql(reg)}")
-    client.command("CREATE OR REPLACE VIEW prices AS "
-                   + _prices_sql(symbols, latest_iex=_has_table(client, "market_snapshot")))
+    # Marks only: the IEX close is the valuation family's (`build_valuation_grid`).
+    # Per-symbol price metrics (returns, moving averages) set against it would
+    # mix a quarter-end mark with a daily close.
+    client.command(f"CREATE OR REPLACE VIEW prices AS {_prices_sql(symbols)}")
 
 
 # fundamentals_snapshot(symbol, filed, ...): one row per filed quarter, with the
@@ -1109,8 +1111,11 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
     for sid in avg:
         _run(sid, _insert_score(sid, reg, dest=dest, wide=wide))
 
-    if metric_filter and not staged and refreshed_since is not None:
-        ids = ", ".join(f"'{m}'" for m in sorted(metric_filter))
+    # Only what was rewritten: a metric whose insert failed superseded nothing,
+    # and deleting its rows left no market cap anywhere until the next rebuild.
+    superseded = sorted(metric_filter & produced) if metric_filter else []
+    if superseded and not staged and refreshed_since is not None:
+        ids = ", ".join(f"'{m}'" for m in superseded)
         client.command(f"ALTER TABLE metric_values DELETE WHERE metric IN ({ids}) "
                        f"AND ingested_at < toDateTime('{refreshed_since}') "
                        "SETTINGS mutations_sync = 1")

@@ -681,3 +681,21 @@ def test_without_a_snapshot_table_the_marks_alone_are_read():
     with _valuation_session(None) as sess:
         compute.materialize(_Client(sess))
         assert _market_caps(sess, "AAA") == [("2026-01-15", 5000.0)]
+
+
+def test_a_metric_whose_refresh_failed_keeps_its_rows(monkeypatch):
+    # The in-place refresh deletes what it superseded. A metric whose insert
+    # failed superseded nothing: deleting its rows left every company without
+    # a market cap until the next morning's rebuild.
+    with _valuation_session("('AAA','2026-01-21',60,'2026-01-20','iex',1.0)") as sess:
+        compute.materialize(_Client(sess))
+        time.sleep(1)
+        real_select, real_insert = compute._metric_select, compute._insert_metric
+        monkeypatch.setattr(compute, "_metric_select", lambda m, *a, **k:
+                            "SELECT broken" if m == "market_cap" else real_select(m, *a, **k))
+        monkeypatch.setattr(compute, "_insert_metric", lambda m, *a, **k:
+                            "INSERT INTO metric_values SELECT broken" if m == "market_cap"
+                            else real_insert(m, *a, **k))
+        n = compute.materialize(_Client(sess), metrics=["market_cap", "pe_ratio"])
+        assert n == 1
+        assert _market_caps(sess, "AAA") == [("2026-01-15", 5000.0), ("2026-01-20", 6000.0)]

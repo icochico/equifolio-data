@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
+
 from src import runtime
 from src.scheduler import JOBS
 
@@ -379,3 +381,11 @@ def test_the_market_snapshot_refreshes_the_valuation_metrics_at_its_close(monkey
                         lambda ch, **kw: calls.append(("materialize", kw)) or 2)
     assert runtime._compute_market_snapshot(object()) == 7
     assert calls == ["build", ("materialize", {"metrics": ["market_cap", "pe_ratio"]})]
+
+
+def test_a_valuation_refresh_that_fell_short_fails_the_job(monkeypatch):
+    monkeypatch.setattr("src.transform.market_snapshot.build", lambda ch, d: 7)
+    monkeypatch.setattr("src.load.compute.valuation_metrics", lambda: ["market_cap", "pe_ratio"])
+    monkeypatch.setattr("src.load.compute.materialize", lambda ch, **kw: 1)
+    with pytest.raises(RuntimeError, match="1 of 2"):
+        runtime._compute_market_snapshot(object())

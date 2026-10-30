@@ -886,7 +886,11 @@ def _compute_market_snapshot(ch_client) -> int:
     from src.transform.market_snapshot import build
 
     n = build(ch_client, date.today())
-    compute.materialize(ch_client, metrics=compute.valuation_metrics())
+    ids = compute.valuation_metrics()
+    done = compute.materialize(ch_client, metrics=ids)
+    if done < len(ids):
+        # The failed ones keep yesterday's rows; say so rather than succeed.
+        raise RuntimeError(f"valuation refresh produced {done} of {len(ids)} metrics")
     return n
 
 
