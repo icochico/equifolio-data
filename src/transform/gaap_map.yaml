@@ -263,6 +263,9 @@
   - AmortizationOfIntangibleAssets
   - OtherDepreciationAndAmortization
   components_mode: any
+  components_subsumed:
+    Depreciation: OtherDepreciationAndAmortization
+  select: max
   ifrs_tags:
   - DepreciationAndAmortisationExpense
 - field: sbc

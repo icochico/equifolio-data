@@ -279,11 +279,20 @@
   unit: currency
   xbrl: [DepreciationDepletionAndAmortization, DepreciationAmortizationAndAccretionNet, DepreciationAndAmortization, DepreciationAmortizationAndOther]
   ifrs: [DepreciationAndAmortisationExpense]
-  # Summed where present ('any'): AMD files depreciation and "other D&A" with
-  # no total, Broadcom depreciation alone; requiring every line left both,
-  # and their EBITDA, blank.
+  # Summed where present ('any'): Broadcom files depreciation and intangibles
+  # amortization with no total; requiring every line left it, and its EBITDA,
+  # blank.
   components: [Depreciation, AmortizationOfIntangibleAssets, OtherDepreciationAndAmortization]
   components_mode: any
+  # AMD's and Marvell's cash-flow line is OtherDepreciationAndAmortization, and
+  # their Depreciation is the PP&E note's figure inside it: adding both served
+  # Marvell's FY2026 D&A as 1,512.3 for 1,290.6.
+  components_subsumed: {Depreciation: OtherDepreciationAndAmortization}
+  # Every tag names the total, but a filer may put the PP&E note's depreciation
+  # under one of them: Salesforce's DepreciationDepletionAndAmortization is
+  # 1,200 beside a 3,631 DepreciationAndAmortization on its cash-flow statement.
+  # The total is never smaller than a part of it.
+  select: max
   sign: as_reported
   notes: "Cash-flow add-back for EBITDA. Some filers (e.g. MSFT) split D&A into
     components rather than a combined tag; when no combined tag is present, SUM the

@@ -281,7 +281,7 @@ def _span_key(p: dict) -> tuple:
 
 
 def _component_sum(source: dict, comps: list[str], unit_key: str,
-                   mode: str = "all") -> list[dict]:
+                   mode: str = "all", subsumed: dict[str, str] | None = None) -> list[dict]:
     """Sum component tags aligned on (start, end, fp).
 
     `mode="all"` requires every component in a period (D&A is depreciation AND
@@ -297,10 +297,19 @@ def _component_sum(source: dict, comps: list[str], unit_key: str,
     Q3 FY2026 came back as $455.6M, the nine-month figure, instead of $138.0M.
     Carrying `start` is also what lets `_duration_ok` drop the YTD rows
     downstream; without it every derived flow silently bypassed that guard.
+
+    `subsumed` maps a component to the one that already contains it where both
+    are filed for a period (`components_subsumed` in facts.yaml). Each result
+    carries its `parts`, the values summed.
     """
+    subsumed = subsumed or {}
+    container_keys = {tag: {_span_key(p) for p in _points(source, outer, unit_key)}
+                      for tag, outer in subsumed.items()}
     per_key: dict[tuple, dict] = {}
     for i, tag in enumerate(comps):
         pts = _points(source, tag, unit_key)
+        if tag in container_keys:
+            pts = [p for p in pts if _span_key(p) not in container_keys[tag]]
         latest: dict[tuple, dict] = {}
         for p in pts:
             k = _span_key(p)
@@ -314,17 +323,15 @@ def _component_sum(source: dict, comps: list[str], unit_key: str,
         for d in _ytd_to_quarters(pts):
             latest.setdefault(_span_key(d), d)
         for k, p in latest.items():
-            if i == 0:
+            if i == 0 or (k not in per_key and mode == "any"):
+                # A line this period lacks is a line it did not have ('any').
                 per_key[k] = {"start": p.get("start"), "end": p.get("end"), "fp": p.get("fp"),
                               "fy": p.get("fy"), "filed": p.get("filed", ""),
-                              "val": p["val"]}
+                              "val": p["val"], "parts": [p["val"]]}
             elif k in per_key:  # require the key in every component (intersection)
                 per_key[k]["val"] += p["val"]
+                per_key[k]["parts"].append(p["val"])
                 per_key[k]["filed"] = max(per_key[k]["filed"], p.get("filed", ""))
-            elif mode == "any":  # a line this period lacks is a line it did not have
-                per_key[k] = {"start": p.get("start"), "end": p.get("end"), "fp": p.get("fp"),
-                              "fy": p.get("fy"), "filed": p.get("filed", ""),
-                              "val": p["val"]}
         if i > 0 and mode != "any":  # drop keys missing from this component
             per_key = {k: v for k, v in per_key.items() if k in latest}
     return list(per_key.values())
@@ -432,7 +439,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         derived: list[dict] = []
         if field.get("components"):
             derived = _component_sum(source, field["components"], unit_key,
-                                     field.get("components_mode", "all"))
+                                     field.get("components_mode", "all"),
+                                     field.get("components_subsumed"))
 
         if not collected and not derived:
             continue
@@ -504,6 +512,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 # Differenced from the filer's own cumulative figures: arithmetic
                 # on reported numbers, not an accounting identity to verify.
                 **({"arithmetic": True} if is_derived == "ytd" else {}),
+                **({"parts": p["parts"]} if is_derived is True and p.get("parts") else {}),
             })
 
     raw = _from_balance_sheets(raw)
@@ -581,6 +590,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     # `Revenues` ($156.7B), so Q4 read 7.6% low and the quarters did not add up
     # to the year — 340 companies' revenue and 709 companies' net income
     # (`ProfitLoss`, with minority interests, beside a parent-only year).
+    _lines_over_a_mistagged_total(best, [d for d in derived_rows if d["field"] not in verify_fields])
+
     year_tag = {(f, pe): r["tag"] for (f, pe, pt), r in best.items() if pt == "annual"}
     for r in sorted(_validated_derived(best, derived_rows, verify_fields),
                     key=lambda x: (not x.get("arithmetic"),
@@ -621,7 +632,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         best[key] = r
         first[key] = first.get(src_key) or r["filed"]
     for key, r in best.items():
-        best[key] = {**{k: v for k, v in r.items() if k != "known"},
+        best[key] = {**{k: v for k, v in r.items() if k not in ("known", "parts")},
                      "first_filed": first.get(key) or r["filed"]}
 
     dei_fields = {f["field"] for f in gmap if f.get("taxonomy") == "dei"}
@@ -629,6 +640,27 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     rows = _drop_cover_page_periods(rows, dei_fields)
     return sorted(rows, key=lambda r: (r["field"], r["period_end"]))
 
+
+
+def _lines_over_a_mistagged_total(best: dict, derived_rows: list[dict]) -> None:
+    """Let the lines replace a total tag that holds only one of them.
+
+    A component sum otherwise only fills gaps. But Marvell's FY2023 10-K tags
+    its "other D&A" line, 304.9, as DepreciationAndAmortization as well, beside
+    1,087.4 of intangibles amortization: the tag served D&A as 304.9 against
+    1,392.3 on the statement. Where the tag's value IS one of two or more lines
+    filed for the same period, and their sum is larger, it was not the total.
+    """
+    for d in derived_rows:
+        parts = d.get("parts") or []
+        key = (d["field"], d["period_end"], d["period_type"])
+        cur = best.get(key)
+        if (len(parts) < 2 or cur is None or cur.get("parts") is not None
+                or cur.get("arithmetic") or cur["value"] <= 0):
+            continue
+        if (d["value"] > cur["value"] and not _same_figure(d["value"], cur["value"])
+                and any(_same_figure(cur["value"], v) for v in parts)):
+            best[key] = d
 
 
 #: Fields that cannot be negative in any period: a derived fourth quarter below
