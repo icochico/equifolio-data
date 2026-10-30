@@ -15,6 +15,7 @@ import os
 import sys
 from pathlib import Path
 
+from src.ingest import edgar
 from src.transform import normalize
 
 
@@ -57,6 +58,8 @@ def reparse_partition(as_of: str, cik_to_ticker: dict[str, str | list[str]] | No
             continue
         if not std:
             continue
+        std = edgar._with_predecessors(
+            std, cik, lambda old: json.loads((bronze / f"{edgar.FORMER_PREFIX}{old}.json").read_text()), fx)
         # A CIK can carry SEVERAL tickers — common plus preferred series, or two
         # share classes — and 1,435 of 8,022 do. The ingest path emits a row set
         # per ticker; this one used to take a dict keyed by CIK, which silently
