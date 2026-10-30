@@ -303,13 +303,20 @@ def _component_sum(source: dict, comps: list[str], unit_key: str,
     carries its `parts`, the values summed.
     """
     subsumed = subsumed or {}
-    container_keys = {tag: {_span_key(p) for p in _points(source, outer, unit_key)}
-                      for tag, outer in subsumed.items()}
+    containers: dict[str, dict[tuple, float]] = {}
+    for tag, outer in subsumed.items():
+        outer_pts = _points(source, outer, unit_key)
+        spans = {_span_key(p): p["val"] for p in outer_pts}
+        for d in _ytd_to_quarters(outer_pts):  # a year-to-date line holds quarters too
+            spans.setdefault(_span_key(d), d["val"])
+        containers[tag] = spans
     per_key: dict[tuple, dict] = {}
     for i, tag in enumerate(comps):
         pts = _points(source, tag, unit_key)
-        if tag in container_keys:
-            pts = [p for p in pts if _span_key(p) not in container_keys[tag]]
+        if tag in containers:
+            # Only a line at least as large can hold this one.
+            held = containers[tag]
+            pts = [p for p in pts if not (_span_key(p) in held and held[_span_key(p)] >= p["val"])]
         latest: dict[tuple, dict] = {}
         for p in pts:
             k = _span_key(p)
@@ -650,9 +657,9 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
             label.setdefault(r["period_end"], (r["fy"], r["fp"]))
     for key, r in best.items():
         fy_fp = label.get(r["period_end"])
-        if fy_fp and r.get("fp") != "Q4":
+        if fy_fp:
             fy, fp = fy_fp
-            if r["period_type"] == "quarterly" and fp == "FY":
+            if r["period_type"] == "quarterly" and (fp == "FY" or r.get("fp") == "Q4"):
                 fp = "Q4"
             elif r["period_type"] == "annual":
                 fp = "FY"
@@ -841,7 +848,12 @@ def _fourth_quarter_eps(best: dict) -> list[tuple]:
             if q4_shares:
                 count, slack = q4_shares
                 eps = ni["value"] / count
-                if abs(eps) * slack / count < 0.02:
+                # The filed per-share figures referee the counts: every count
+                # filed in thousands agrees with itself, and made a $205 EPS
+                # of a $0.19 quarter. Off by more than rounding, it is refused.
+                if abs(eps - q4) > max(0.03, 0.1 * abs(q4)):
+                    q4_shares = None
+                elif abs(eps) * slack / count < 0.02:
                     q4, tag = round(eps, 2), f"net_income/{shares_fld}-Q4"
             check = ni["value"] / shares["value"]
             if abs(q4 - check) > max(0.02, 0.05 * abs(check)):

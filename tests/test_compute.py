@@ -716,3 +716,18 @@ def test_daily_price_metrics_are_not_computed_from_quarterly_marks():
                                 "CSV")).split()
         assert leaked == []
         assert _market_caps(sess, "AAA")  # the valuation family still is
+
+
+def test_rows_of_the_daily_price_family_left_from_marks_are_removed():
+    # Rows written before the family moved to price_analytics stayed readable:
+    # a metric-scoped refresh never touches them, and a symbol-scoped build
+    # copied them forward.
+    with _valuation_session(None) as sess:
+        sess.query("INSERT INTO metric_values (symbol, metric, dt, period_type, value) VALUES "
+                   "('AAA','rsi_14','2025-09-30','daily',100.0),"
+                   "('AAA','volatility_30d','2025-09-30','daily',236.8)")
+        compute.materialize(_Client(sess), metrics=["market_cap"])
+        left = str(sess.query("SELECT count() FROM metric_values WHERE metric IN "
+                              "('rsi_14','volatility_30d')", "CSV")).strip()
+        assert left == "0"
+        assert _market_caps(sess, "AAA")

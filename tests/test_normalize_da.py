@@ -55,3 +55,28 @@ def test_a_reported_total_still_beats_rounded_lines():
 def test_lines_without_a_total_are_added():
     # Broadcom FY2025.
     assert _da(Depreciation=574.0, AmortizationOfIntangibleAssets=8062.0) == 8636.0
+
+
+def _quarters(**tags):
+    """Tags given as {tag: [(start, end, value_m)]}; quarterly D&A by end."""
+    us = {t: {"units": {"USD": [{"start": s, "end": e, "val": v * 1e6, "fy": 2026, "fp": "Q2",
+                                  "form": "10-Q", "filed": "2025-09-01"} for s, e, v in pts]}}
+          for t, pts in tags.items()}
+    return {r["period_end"]: round(r["value"] / 1e6, 1)
+            for r in standardize_company({"cik": 1, "facts": {"us-gaap": us, "dei": {}}})
+            if r["field"] == "depreciation_amortization" and r["period_type"] == "quarterly"}
+
+
+def test_a_year_to_date_d_and_a_line_still_holds_the_quarters_depreciation():
+    # The cash-flow line is filed six months to date; the note's depreciation
+    # for the discrete quarter. Q2 is 180 - 85 = 95 plus amortization, not
+    # plus depreciation as well.
+    got = _quarters(
+        OtherDepreciationAndAmortization=[("2025-02-02", "2025-05-03", 85.0), ("2025-02-02", "2025-08-02", 180.0)],
+        Depreciation=[("2025-05-04", "2025-08-02", 50.0)],
+        AmortizationOfIntangibleAssets=[("2025-05-04", "2025-08-02", 250.0)])
+    assert got["2025-08-02"] == 345.0
+
+
+def test_a_smaller_other_line_is_not_taken_to_hold_depreciation():
+    assert _da(Depreciation=400.0, OtherDepreciationAndAmortization=30.0) == 430.0

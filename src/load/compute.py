@@ -969,9 +969,8 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
     # The daily price family needs daily bars; over quarterly marks its windows
     # count quarters (Marvell's 30-day volatility read 237%, its RSI 100). It is
     # built from eod_bars into price_analytics instead.
-    if METRIC_PRICE_SOURCE == "price_marks":
-        daily = set(daily_price_metrics(reg))
-        order = [m for m in order if m not in daily]
+    daily = set(daily_price_metrics(reg)) if METRIC_PRICE_SOURCE == "price_marks" else set()
+    order = [m for m in order if m not in daily]
 
     metric_filter = set(metrics) if metrics else None
     if metric_filter:
@@ -1020,6 +1019,15 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
         ids = ", ".join(f"'{s}'" for s in targets)
         client.command(f"ALTER TABLE metric_values DELETE WHERE symbol IN ({ids}) "
                        "SETTINGS mutations_sync = 1")
+
+    # And the rows of it written before then go: a metric-scoped refresh never
+    # touches them, and a symbol-scoped build copies them forward. Checked
+    # first, so the five-minute ownership refresh does not mutate for nothing.
+    if daily:
+        ids = ", ".join(f"'{m}'" for m in sorted(daily))
+        if client.query(f"SELECT 1 FROM {dest} WHERE metric IN ({ids}) LIMIT 1").result_rows:
+            client.command(f"ALTER TABLE {dest} DELETE WHERE metric IN ({ids}) "
+                           "SETTINGS mutations_sync = 1")
 
     produced: set[str] = set()
     failures: list[tuple[str, str]] = []
