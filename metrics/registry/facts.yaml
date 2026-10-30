@@ -210,6 +210,17 @@
   ifrs: [AdjustedWeightedAverageShares]
   sign: as_reported
 
+- id: shares_basic
+  name: Weighted-avg Basic Shares
+  statement: income
+  unit: shares
+  # What basic EPS is struck over; the fourth quarter's basic EPS is derived
+  # from it (normalize._fourth_quarter_eps), and without it there was none.
+  xbrl: [WeightedAverageNumberOfSharesOutstandingBasic,
+         WeightedAverageNumberOfShareOutstandingBasicAndDiluted]
+  ifrs: [WeightedAverageShares]
+  sign: as_reported
+
 - id: shares_outstanding
   name: Shares Outstanding (period-end)
   statement: dei

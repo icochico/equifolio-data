@@ -177,6 +177,16 @@
   - WeightedAverageNumberOfSharesOutstandingBasic
   ifrs_tags:
   - AdjustedWeightedAverageShares
+- field: shares_basic
+  statement: income
+  unit: shares
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - WeightedAverageNumberOfSharesOutstandingBasic
+  - WeightedAverageNumberOfShareOutstandingBasicAndDiluted
+  ifrs_tags:
+  - WeightedAverageShares
 - field: shares_outstanding
   statement: dei
   unit: shares

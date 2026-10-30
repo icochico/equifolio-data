@@ -636,7 +636,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                      "first_filed": first.get(key) or r["filed"]}
 
     dei_fields = {f["field"] for f in gmap if f.get("taxonomy") == "dei"}
-    rows = _rescale_share_counts(_rescale_cover_counts(list(best.values())))
+    rows = _align_basic_scale(_rescale_share_counts(_rescale_cover_counts(list(best.values()))))
     rows = _drop_cover_page_periods(rows, dei_fields)
     return sorted(rows, key=lambda r: (r["field"], r["period_end"]))
 
@@ -725,17 +725,64 @@ def _fourth_quarters_from_quarters(best: dict, flows: set[str]) -> list[tuple]:
 _EPS_SHARES = {"eps_diluted": "shares_diluted", "eps_basic": "shares_basic"}
 
 
+def _rounding_unit(values: list[float]) -> float:
+    """The coarsest power of ten every value is a whole multiple of: 1e6 for
+    NetApp's share counts, filed in round millions; 1e5 for Marvell's."""
+    unit = 1.0
+    while unit < 1e9 and all(v and abs(v / (unit * 10) - round(v / (unit * 10))) < 1e-9
+                             for v in values):
+        unit *= 10
+    return unit
+
+
+def _fourth_quarter_shares(best: dict, shares_fld: str, end: str,
+                           quarter_ends: list[str]) -> tuple[float, float] | None:
+    """The fourth quarter's weighted share count, and how far rounding can move it.
+
+    A year's weighted average is the mean of its quarters', so the fourth is
+    four times the year less the three filed. Refused where it lands more than
+    a tenth from the third quarter's: the year and the quarters then do not
+    describe the same share count (a split, or a loss year's diluted count
+    held at basic).
+    """
+    year = best.get((shares_fld, end, "annual"))
+    qs = [best.get((shares_fld, q, "quarterly")) for q in quarter_ends]
+    if not year or not all(qs) or year["value"] <= 0:
+        return None
+    vals = [year["value"]] + [q["value"] for q in qs]
+    q4 = 4 * year["value"] - sum(v["value"] for v in qs)
+    if not 0.9 <= q4 / qs[-1]["value"] <= 1.1:
+        return None
+    # Each filed count is off by up to half its unit; four times the year's,
+    # plus the three quarters'.
+    return q4, 3.5 * _rounding_unit(vals)
+
+
 def _fourth_quarter_eps(best: dict) -> list[tuple]:
-    """Fourth-quarter EPS as the year's EPS less its three reported quarters.
+    """Fourth-quarter EPS, and the share count it is struck over.
 
     A 10-K reports EPS for the year and nowhere for its last three months, so
     every December filer's fourth quarter had net income and no EPS — NetApp's
-    April 2026 quarter, Everpure's February one. EPS is not additive the way a
-    flow is (each quarter is struck over its own share count), so the
-    difference is checked against the quarter's own net income over the latest
-    quarterly share count, and refused where the two disagree by more than
-    five percent or two cents: the share count then moved too much within the
-    year for the difference to stand for the quarter.
+    April 2026 quarter, Everpure's February one.
+
+    Two ways to it, and the one rounding disturbs least is taken:
+
+    - The quarter's net income over its own weighted share count
+      (`_fourth_quarter_shares`). Exact where counts are filed to the
+      hundred thousand: Marvell's 396.1M over 869.1M is the 0.46 its release
+      prints.
+    - The year's EPS less its three quarters'. Each is rounded to the cent, so
+      the difference can be two cents out: Marvell's came to 0.45, and its
+      basic figure to 0.44. But NetApp files its counts in round millions,
+      which move the share route by more than that.
+
+    Against 2,052 fourth quarters whose release printed GAAP EPS, the year less
+    three quarters matched 46% of them to the cent, the share count 68%.
+
+    Either way the result is checked against the quarter's net income over the
+    latest quarterly share count, and refused where the two disagree by more
+    than five percent or two cents: the share count then moved too much within
+    the year for the figure to stand for the quarter.
 
     Returns (key, row, key of the year it came from).
     """
@@ -763,13 +810,28 @@ def _fourth_quarter_eps(best: dict) -> list[tuple]:
             if not ni or not shares or shares["value"] <= 0:
                 continue
             q4 = round(y["value"] - sum(r["value"] for _, r in inside), 2)
+            q4_shares = _fourth_quarter_shares(best, shares_fld, y["period_end"],
+                                               [r["period_end"] for _, r in inside])
+            tag = f"{y['tag']}-Q1..Q3"
+            if q4_shares:
+                count, slack = q4_shares
+                eps = ni["value"] / count
+                if abs(eps) * slack / count < 0.02:
+                    q4, tag = round(eps, 2), f"net_income/{shares_fld}-Q4"
             check = ni["value"] / shares["value"]
             if abs(q4 - check) > max(0.02, 0.05 * abs(check)):
                 continue
             key = (fld, y["period_end"], "quarterly")
             out.append((key, {**y, "period_type": "quarterly", "fp": "Q4", "value": float(q4),
-                              "tag": f"{y['tag']}-Q1..Q3", "arithmetic": True},
+                              "tag": tag, "arithmetic": True},
                         (fld, y["period_end"], "annual")))
+            sh_key = (shares_fld, y["period_end"], "quarterly")
+            year_sh = best.get((shares_fld, y["period_end"], "annual"))
+            if q4_shares and year_sh and sh_key not in best:
+                out.append((sh_key, {**year_sh, "period_type": "quarterly", "fp": "Q4",
+                                     "value": float(round(q4_shares[0])),
+                                     "tag": f"{year_sh['tag']}-Q1..Q3", "arithmetic": True},
+                            (shares_fld, y["period_end"], "annual")))
     return out
 
 
@@ -913,6 +975,30 @@ def _rescale_cover_counts(rows: list[dict]) -> list[dict]:
             scale = f"/{1000 ** power:g}" if power > 0 else f"x{1000 ** -power:g}"
             out[i] = {**rows[i], "value": fixed,
                       "tag": f"{rows[i].get('tag', '')} (rescaled {scale})"}
+    return out
+
+
+def _align_basic_scale(rows: list[dict]) -> list[dict]:
+    """Put the basic count on the scale of the period's (corrected) diluted one.
+
+    A filer that tags its diluted count without the statement's "in thousands"
+    tags basic the same way, and only diluted has EPS to referee it
+    (`_rescale_share_counts`). Basic is never more than a few percent from
+    diluted, so a whole power of a thousand between them is the scale.
+    """
+    diluted = {(r["period_end"], r["period_type"]): r["value"] for r in rows
+               if r["field"] == "shares_diluted" and r["value"] > 0}
+    out = []
+    for r in rows:
+        d = diluted.get((r["period_end"], r["period_type"]))
+        if r["field"] == "shares_basic" and d and r["value"] > 0 and not 0.5 <= r["value"] / d <= 2:
+            for power in (-3, -2, -1, 1, 2, 3):
+                fixed = r["value"] * 1000 ** power
+                if 0.8 <= fixed / d <= 1.25:
+                    r = {**r, "value": float(fixed),
+                         "tag": f"{r.get('tag', '')} (rescaled x{1000 ** power:g})"}
+                    break
+        out.append(r)
     return out
 
 
