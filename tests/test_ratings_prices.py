@@ -114,3 +114,56 @@ def test_a_month_iex_traded_without_a_jump_is_a_real_move():
     sh = _shares([("A", date(2025, 12, 31), 1e8)])
     r = P.split_returns(m, sh, _actions(), jumps=_jumps(), iex_months=_iex_months([("A", MO[2])])).sort("mo")
     assert r["pending"][2] is False and r["ret"][2] == pytest.approx(math.log(84.0 / 160.0))
+
+
+def _month_ends(n, y=2025, m=1):
+    """n consecutive month ends from (y, m)."""
+    out = []
+    for i in range(n):
+        k = m - 1 + i + 1                     # the month after, zero-based from y
+        first_next = date(y + k // 12, k % 12 + 1, 1)
+        out.append(date.fromordinal(first_next.toordinal() - 1))
+    return out
+
+
+def _series(sym, mos, pxs):
+    return [(sym, mo, px) for mo, px in zip(mos, pxs)]
+
+
+def test_momentum_is_the_six_month_excess_return_per_unit_of_volatility():
+    mos = _month_ends(14)
+    a = [10.0 * 1.02 ** i for i in range(13)] + [10.0 * 1.02 ** 12 * 0.9]
+    b = [10.0] * 14
+    c = [10.0 * 1.01 ** i for i in range(14)]
+    m = frame(_series("A", mos, a) + _series("B", mos, b) + _series("C", mos, c))
+    r = P.split_returns(m, _shares([]), _actions())
+    f = {x["symbol"]: x for x in P.momentum_features(r, mos[-1]).iter_rows(named=True)}
+    edge = math.log(1.02) - math.log(1.01)          # A over the median company, a month
+    # six months, the latest included: the median's last month is 0 (B), A fell 10%
+    assert f["A"]["ret_6m"] == pytest.approx(5 * edge + math.log(0.9), rel=1e-6)
+    year = [math.log(1.02)] * 11 + [math.log(0.9)]  # A's twelve latest returns
+    mean = sum(year) / 12
+    sigma = math.sqrt(sum((x - mean) ** 2 for x in year) / 11) * math.sqrt(12)
+    assert f["A"]["sigma_12m"] == pytest.approx(sigma, rel=1e-9)
+    assert f["A"]["ret6_risk_adj"] == pytest.approx(f["A"]["ret_6m"] / sigma, rel=1e-9)
+    assert f["B"]["ret6_risk_adj"] is None            # no volatility, no ratio
+
+
+def test_momentum_needs_eight_months_of_returns_in_the_year():
+    mos = _month_ends(14)
+    m = frame(_series("A", mos[-8:], [10.0 + i for i in range(8)])
+              + _series("B", mos, [10.0 + (i % 2) for i in range(14)])
+              + _series("C", mos, [10.0] * 14))
+    r = P.split_returns(m, _shares([]), _actions())
+    f = {x["symbol"]: x for x in P.momentum_features(r, mos[-1]).iter_rows(named=True)}
+    assert f.get("A", {}).get("ret6_risk_adj") is None   # 7 returns
+    assert f["B"]["ret6_risk_adj"] is not None
+
+
+def test_a_confirmed_split_is_not_a_fall():
+    mos = _month_ends(14)
+    px = [100.0 + i for i in range(10)] + [54.0, 55.0, 56.0, 57.0]  # a 2:1 split, confirmed by a filing
+    m = frame(_series("A", mos, px) + _series("B", mos, [10.0] * 14))
+    r = P.split_returns(m, _shares([]), _actions([("A", mos[9] + (mos[10] - mos[9]) / 2, 2.0)]))
+    f = {x["symbol"]: x for x in P.momentum_features(r, mos[-1]).iter_rows(named=True)}
+    assert f["A"]["ret_6m"] > 0                        # not -69%

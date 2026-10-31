@@ -160,3 +160,27 @@ def test_health_thresholds_follow_the_base_rate():
     got = RF.scale_anchors(rel, 0.058)
     assert got[1] == [pytest.approx(0.2467 * 0.058, rel=1e-4), 80]
     assert [a[1] for a in got] == [100, 80, 60, 40, 20, 0]
+
+
+def test_momentum_is_fitted_on_six_month_returns_against_ret_6m():
+    assert RF.TARGET["momentum"] == ("y_ret6", 184, 2019)
+    assert RF.BASELINES["momentum"] == [("ret_6m", 1)]
+
+
+def test_momentum_fails_the_gate_when_its_top_band_trails_its_bottom():
+    # A model can out-rank the baseline on IC and still have its Excellent band
+    # do worse than its Very Poor one: the card would then say the opposite of what happened.
+    import polars as pl
+    rows = []
+    for d in (date(2022, 3, 31), date(2022, 6, 30), date(2022, 9, 30)):
+        for i in range(60):
+            top = i < 30
+            rows.append({"date": d, "symbol": f"S{i}", "y": (0.1 if top else -0.1) + i * 1e-4,
+                         "y_ret3": 0.0, "base_ret_6m": float(-i), "pred": float(60 - i),
+                         "score": 90.0 if i == 0 else (10.0 if i == 59 else 50.0), "year": 2022})
+    o = pl.DataFrame(rows)
+    rep = RF._evaluate("momentum", o)
+    assert rep["ic"]["ic"] > 0
+    o2 = o.with_columns(pl.when(pl.col("symbol") == "S0").then(-1.0).when(pl.col("symbol") == "S59")
+                        .then(1.0).otherwise(pl.col("y")).alias("y"))
+    assert RF._evaluate("momentum", o2)["gate"] == "FAIL"

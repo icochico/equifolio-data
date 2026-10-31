@@ -15,7 +15,7 @@
 # `sign` (optional) is the direction an input must move the model's prediction
 # (for health, the distress probability); the fit drops an input that fits the
 # other way rather than ship a perverse explanation. 0 or absent = free.
-model_version: 7
+model_version: 8
 fitted: '2026-10-13'
 universe:
   min_assets: 50000000.0
@@ -570,3 +570,20 @@ ratings:
         - 30
       - - 0.15
         - 0
+  momentum:
+    link: rank
+    orientation: 1
+    min_coverage: 0.6
+    exclude_lenders: false
+    inputs:
+    - key: ret6_risk_adj
+      label: Six-month trend for its volatility
+      unit: x
+      lo: -6.0
+      hi: 6.0
+      sign: 1
+      coef: 0.015997
+      center: 0.063674
+      scale: 0.655721
+    intercept: -0.016135
+    fitted: '2026-10-30'

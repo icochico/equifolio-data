@@ -21,6 +21,14 @@ NOT_RATED_LENDER = {
 NOT_RATED_COVERAGE = "Too few of its inputs are filed"
 #: Health reads market inputs, and only resellable prices may feed them (spec §12).
 NOT_RATED_NO_PRICE = "No resellable price on file (IEX, SEC fails-to-deliver or a 13F mark)"
+#: Momentum needs a trend to rate: eight monthly returns in the year
+#: (prices.MIN_MOMENTUM_MONTHS), never one imputed at a sector median.
+NOT_RATED_SHORT_HISTORY = "Under nine months of resellable prices"
+#: On Momentum, beside its input: the two figures it is the ratio of, weight 0,
+#: so the API can say it in words ("up 30% in six months against the median
+#: company, on 20% annual swings").
+MOMENTUM_CONTEXT = [("ret_6m", "Six-month return against the median company"),
+                    ("sigma_12m", "Annual volatility")]
 YIELDS = ["ps_yield", "fcf_yield", "earnings_yield"]
 #: A factor-shaped marker on an insurer's Growth (SIC 63xx): its revenue is net of
 #: what it cedes to reinsurers, so a change in reinsurance moves it apart from its
@@ -75,6 +83,17 @@ def _value_inputs(feats: pl.DataFrame, growth_pred: dict[str, float]) -> dict[st
     return out
 
 
+def fitted(rating: dict) -> bool:
+    """Whether the fit has installed this rating's coefficients. An unfitted one
+    scores every company alike, so it is not served (a candidate in the spec
+    before its first fit)."""
+    if rating.get("link") == "scorecard":
+        return True
+    if any(t.get("coef") for t in rating.get("tiers") or []):
+        return True
+    return any(i.get("coef") for i in rating["inputs"])
+
+
 def rows_for(feats: pl.DataFrame, spec: dict, as_of: date) -> list[tuple]:
     """One row per symbol and served rating. A rating with `applies_to: insurer`
     (SIC 63xx) is scored among insurers and served under its `served_as` name in
@@ -86,6 +105,8 @@ def rows_for(feats: pl.DataFrame, spec: dict, as_of: date) -> list[tuple]:
     by_insurer_model = {r.get("served_as", n) for n, r in spec["ratings"].items() if r.get("applies_to") == "insurer"}
     rows, growth_pred = [], {}
     for name, rating in spec["ratings"].items():
+        if not fitted(rating):
+            continue
         applies, served = rating.get("applies_to"), rating.get("served_as", name)
         u = (uni & insurer) if applies == "insurer" else uni
         prep = M.prepare(feats, rating, u)
@@ -98,9 +119,12 @@ def rows_for(feats: pl.DataFrame, spec: dict, as_of: date) -> list[tuple]:
             lender = rating.get("exclude_lenders") and feats["is_lender"][i]
             unpriced = (served == "health" and rating.get("link") != "scorecard"
                         and "price" in feats.columns and feats["price"][i] is None)
-            score = None if (lender or unpriced) else _clean(sc["score"][i])
+            short = (served == "momentum" and "ret6_risk_adj" in feats.columns
+                     and feats["ret6_risk_adj"][i] is None)
+            score = None if (lender or unpriced or short) else _clean(sc["score"][i])
             reason = (NOT_RATED_LENDER.get(served, NOT_RATED_LENDER["health"]) if lender
                       else NOT_RATED_NO_PRICE if unpriced
+                      else NOT_RATED_SHORT_HISTORY if short
                       else "" if score is not None else NOT_RATED_COVERAGE)
             factors = []
             if not lender:
@@ -121,6 +145,12 @@ def rows_for(feats: pl.DataFrame, spec: dict, as_of: date) -> list[tuple]:
                     factors.append(m)
                 if applies == "insurer":
                     factors.append(_marker(INSURER_MODEL, rating.get("link", ""), feats["period_end"][i]))
+                if served == "momentum":
+                    for k, label in MOMENTUM_CONTEXT:
+                        m = _marker(k, label, feats["period_end"][i])
+                        m["unit"] = "frac"
+                        m["value"] = _clean(feats[k][i]) if k in feats.columns else None
+                        factors.append(m)
             rows.append((sym, served, as_of, score, None if lender else _clean(sc["prediction"][i]),
                          ver, reason, json.dumps(factors)))
     lenders = {s for s, l in zip(feats["symbol"], feats["is_lender"]) if l}
