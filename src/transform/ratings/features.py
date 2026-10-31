@@ -420,6 +420,7 @@ def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
          .join(_quarter_growth(v, as_of, "premiums_written_gross", "_pq_gross"), on="symbol", how="left")
          .join(_quarter_growth(v, as_of, "premiums_earned_net", "_pq_net"), on="symbol", how="left")
          .join(P.price_features(rets, as_of, mkt), on="symbol", how="left")
+         .join(P.momentum_features(rets, as_of, mkt), on="symbol", how="left")
          .join(_guided(store, v, as_of), on="symbol", how="left"))
     gp = pl.coalesce(pl.col("gross_profit_t"), pl.col("revenue_t") - pl.col("cost_of_revenue_t"))
     f = f.with_columns(gp.alias("gp_t"),

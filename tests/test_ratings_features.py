@@ -455,3 +455,13 @@ def test_a_life_insurers_reserves_are_not_read_from_its_claims_line():
     assert life["reserves_to_equity"] is None and life["liquidity_to_reserves"] is None
     pc = F.features_at(store(rows, sic={"X": "6331"}), date(2026, 9, 1), ratio_lag_days=0).row(0, named=True)
     assert pc["reserves_to_equity"] == pytest.approx(10 / 600)
+
+
+def test_features_carry_momentum_inputs():
+    px = monthly("X", date(2025, 6, 30), 14, lambda i: 10.0 * 1.02 ** i)
+    px += monthly("Y", date(2025, 6, 30), 14, lambda i: 10.0)
+    f = {r["symbol"]: r for r in F.features_at(store([], px), date(2026, 8, 15), ratio_lag_days=0)
+         .iter_rows(named=True)}
+    assert f["X"]["mom_12_1"] > 0 and f["Y"]["mom_12_1"] < 0
+    assert f["X"]["high_dist"] == pytest.approx(0.0, abs=1e-9)
+    assert f["X"]["ret_6m"] is not None
