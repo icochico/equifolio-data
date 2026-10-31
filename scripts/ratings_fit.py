@@ -14,6 +14,8 @@ IQR/1.349 over the training rows):
 - Growth: ridge on next-year revenue growth.
 - Quality: ridge on the future-profitability percentile.
 - Health: L2 logistic on 24-month distress.
+- Momentum: ridge on the next six months' return against the median company,
+  gated against the plain six-month return the pentagon used before.
 
 Walk-forward by calendar year: a test year's model is trained only on dates
 whose outcome window closed before 1 January of that year, and every figure in
@@ -46,12 +48,14 @@ TARGET = {"growth": ("y_growth", 365 + F.RATIO_LAG_DAYS, 2019),
           "quality": ("y_quality", 3 * 365, 2021),
           "health": ("y_distress", T.DISTRESS_DAYS, 2020),
           "quality_insurer": ("y_quality_ins", 3 * 365, 2021),
-          "health_insurer": ("y_distress", T.DISTRESS_DAYS, 2020)}
+          "health_insurer": ("y_distress", T.DISTRESS_DAYS, 2020),
+          "momentum": ("y_ret6", 184, 2019)}
 BASELINES = {"growth": [("growth_score", 1), ("rev_growth_ttm", 1)],
              "quality": [("profitability_score", 1)],
              "health": [("financial_health_score", -1), ("altman_z_score", -1)],
              "quality_insurer": [("roe", 1)],
-             "health_insurer": []}
+             "health_insurer": [],
+             "momentum": [("ret_6m", 1)]}
 LAMBDAS = [1e-3, 1e-2, 1e-1, 1.0, 10.0]
 DEFAULT_LAMBDA = 1e-2
 
@@ -179,7 +183,9 @@ def build(out: str):
              .join(T.quality_target_insurer(store, d, f.filter(pl.col("in_universe") & pl.col("is_insurer"))["symbol"].to_list()),
                    on="symbol", how="full", coalesce=True)
              .join(T.excess_return(store, d, 3, uni).rename({"y_ret": "y_ret3"}), on="symbol",
-                   how="full", coalesce=True))
+                   how="full", coalesce=True)
+             .join(T.forward_excess(store, d, 6, uni), on="symbol", how="full", coalesce=True)
+             .join(T.forward_excess(store, d, 12, uni), on="symbol", how="full", coalesce=True))
         frames.append(f.join(t, on="symbol", how="left").with_columns(pl.lit(d).alias("date")))
         print(f"{d}: {f.height:,} symbols, {len(uni):,} in universe", file=sys.stderr)
     pl.concat(frames, how="diagonal_relaxed").write_parquet(os.path.join(out, "panel.parquet"))
@@ -431,6 +437,12 @@ def _evaluate(name: str, o: pl.DataFrame) -> dict:
             med = (r.get("excellent", {}).get("median", 0) or 0) - (r.get("very_poor", {}).get("median", 0) or 0)
             rep["ret3_median_spread_top_bottom"] = round(med, 4)
             beats = beats and med >= 0
+        if name == "momentum":
+            # Its Excellent band must have done better than its Very Poor one.
+            ex = (rep["bands"].get("excellent") or {}).get("mean")
+            vp = (rep["bands"].get("very_poor") or {}).get("mean")
+            rep["ret6_spread_top_bottom"] = None if ex is None or vp is None else round(ex - vp, 4)
+            beats = beats and ex is not None and vp is not None and ex > vp
         rep["gate"] = "PASS" if beats else "FAIL"
     return rep
 
