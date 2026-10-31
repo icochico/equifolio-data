@@ -149,3 +149,20 @@ def test_the_insurer_quality_target_ranks_future_roe_among_insurers():
                                  ["A", "B", "C"])
     got = dict(zip(t["symbol"], t["y_quality_ins"]))
     assert got["A"] < got["B"] < got["C"]
+
+
+def test_forward_excess_is_against_the_median_company_over_n_months():
+    import math
+    start = date(2025, 1, 31)
+    px = (monthly("A", start, 8, lambda i: 10.0 * (1.2 if i >= 6 else 1.0))
+          + monthly("B", start, 8, lambda i: 10.0)
+          + monthly("C", start, 8, lambda i: 10.0 * (1.1 if i >= 6 else 1.0)))
+    t = {r["symbol"]: r["y_ret6"] for r in T.forward_excess(store([], px), start, 6, ["A", "B", "C"])
+         .iter_rows(named=True)}
+    assert t["A"] == pytest.approx(math.log(1.2) - math.log(1.1), rel=1e-6)
+    assert t["C"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_forward_excess_is_empty_before_the_window_closes():
+    px = monthly("A", date(2025, 1, 31), 3, lambda i: 10.0)
+    assert T.forward_excess(store([], px), date(2025, 1, 31), 6, ["A"]).is_empty()

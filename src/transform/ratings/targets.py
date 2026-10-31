@@ -168,3 +168,23 @@ def excess_return(store: Store, as_of: date, years: int, universe_syms: list[str
     lo, hi = j["r"].quantile(0.01), j["r"].quantile(0.99)
     j = j.with_columns(pl.col("r").clip(lo, hi))
     return j.select("symbol", (pl.col("r") - pl.col("r").mean()).alias("y_ret"))
+
+
+#: Rows a date needs before its tails are clipped at the 1st and 99th percentiles.
+MIN_CLIP_ROWS = 50
+
+
+def forward_excess(store: Store, as_of: date, months: int, universe_syms: list[str]) -> pl.DataFrame:
+    """The Momentum target: the split-free log return over the next `months`,
+    less the median universe company's, tails clipped. Empty until the
+    window has a close at its end (within 45 days)."""
+    name = f"y_ret{months}"
+    end = as_of + timedelta(days=round(months * 30.44))
+    ix = _index(store).filter(pl.col("symbol").is_in(universe_syms))
+    j = _idx_at(ix, as_of, "a").join(_idx_at(ix, end, "b"), on="symbol").filter(
+        pl.col("b_mo") > pl.col("a_mo")).with_columns((pl.col("b") / pl.col("a")).log().alias("r"))
+    if j.is_empty():
+        return pl.DataFrame(schema={"symbol": pl.Utf8, name: pl.Float64})
+    if j.height >= MIN_CLIP_ROWS:
+        j = j.with_columns(pl.col("r").clip(j["r"].quantile(0.01), j["r"].quantile(0.99)))
+    return j.select("symbol", (pl.col("r") - pl.col("r").median()).alias(name))
