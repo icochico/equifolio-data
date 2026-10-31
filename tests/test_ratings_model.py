@@ -97,9 +97,16 @@ def test_unfitted_spec_weights_inputs_equally_for_coverage():
     assert p["coverage"][0] == pytest.approx(0.5)
 
 
-def test_spec_file_loads_and_serves_three_ratings():
+def test_spec_file_loads_and_serves_four_ratings():
     spec = M.load_spec()
-    assert {r.get("served_as", n) for n, r in spec["ratings"].items()} == {"growth", "quality", "health"}
+    assert {r.get("served_as", n) for n, r in spec["ratings"].items()} == {"growth", "quality", "health", "momentum"}
+
+
+def test_momentum_is_fitted_and_ranks_its_one_input():
+    from src.transform.ratings import run as R
+    m = M.load_spec()["ratings"]["momentum"]
+    assert R.fitted(m) and m["link"] == "rank"
+    assert [i["key"] for i in m["inputs"]] == ["ret6_risk_adj"] and m["inputs"][0]["coef"] > 0
 
 
 def _tiered():
