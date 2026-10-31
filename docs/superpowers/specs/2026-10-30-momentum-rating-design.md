@@ -131,23 +131,51 @@ reach back to 2004) is a follow-up if the 2017+ result is marginal.
   model_version and factors, each factor's `value` raw, `pct` null, and
   `impact` signed.
 
+## Result (2026-10-30)
+
+Of the candidates, only a risk-adjusted **six-month** return beat the plain
+six-month return out of sample. The 12-1 month return, its risk adjustment
+and the distance below the year's high did not, alone or combined
+(`docs/ratings/momentum-fit-report.md`).
+
+The shipped model is a single input:
+- `ret6_risk_adj`: the six-month return against the median company, divided
+  by the annualised volatility of the year's monthly returns, at least eight
+  of them;
+- ranked in the universe (`link: rank`);
+- model_version 8.
+
+Out of sample, 2019–2026, its IC is 0.061 (t 3.29) against 0.053 (t 3.08),
+and it beats the baseline on 20 of 29 dates. Mean next-six-month excess
+return runs from −5.4% (Very Poor) to +0.4% (Excellent). 71% of the universe
+is rated; the rest are "Under nine months of resellable prices".
+
 ## What the API should read (later step, equifolio-api)
 
-- `services::findata::fetch_ratings` already deserialises `ratings` as a map,
-  so `ratings.momentum` arrives with no change to the transport.
-- `investment_profile`: the Momentum corner becomes `ratings["momentum"].score`
-  (0–100, None when absent or not rated, which renders "—"), replacing
+- **Transport:** `services::findata::fetch_ratings` already deserialises
+  `ratings` as a map, so `ratings.momentum` (a `FindataRating`) arrives with no
+  change to the transport.
+- **The corner:** in `investment_profile`, the Momentum corner becomes
+  `ratings["momentum"].score` (0–100), replacing
   `score_momentum(trailing_return_pct(closes))`.
-  - Drop the Yahoo `recent` closes read from the handler, and
-    `momentum_return_pct` from the inputs.
-  - Keep the corner's label "Momentum" and the caption "market data, not
+  - Absent or not rated (`score` null with `not_rated_reason`): the corner shows
+    "—", and the reason can be its tooltip.
+  - Drop the handler's Yahoo `recent` closes read and `momentum_return_pct`,
+    with `trailing_return_pct`, `score_momentum`, `MOMENTUM_*` and their tests.
+  - The corner keeps its label "Momentum" and the caption "market data, not
     reviewed".
-- The corner's text: the top factor by |impact|. `mom_12_1` reads "Up X% over
-  the past year against the median company, latest month aside". `high_dist`
-  reads "Y% below its 12-month high". `mom_risk_adj` reads as a steadier or
-  choppier trend.
-- Attribution: the corner reads IEX-derived prices, so the profile carries
-  `prices.ATTRIBUTION` the way the ratings cards do.
+- **The words:** the row's `factors` hold `ret6_risk_adj` (unit `x`, impact
+  signed), then two context entries, impact 0:
+  - `ret_6m` (unit `frac`, log return against the median company: show
+    `exp(v) − 1` as a percent);
+  - `sigma_12m` (unit `frac`, annualised).
+
+  Suggested sentence: "Up 18% over six months against the median company, on
+  32% annual swings", or "Down …". The score band is the corner's label.
+- **Attribution:** the score is built from IEX HIST, SEC fails-to-deliver and
+  13F prices, so the profile carries the ratings' price attribution
+  (`prices.ATTRIBUTION`), as the rating cards do.
+- **Cadence:** the score changes when a month closes, not daily.
 
 ## Left to the builder
 
