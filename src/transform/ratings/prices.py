@@ -143,56 +143,46 @@ def price_features(rets: pl.DataFrame, as_of: date, mkt: pl.DataFrame | None = N
             .filter(pl.col("_n") >= MIN_MONTHS).select("symbol", "exret_1y", "sigma_1y"))
 
 
-#: Returns a momentum window needs, of the eleven from a year back to a month back.
+#: Monthly returns the year must hold for a momentum reading (nine closes).
 MIN_MOMENTUM_MONTHS = 8
-MOMENTUM_SCHEMA = {"symbol": pl.Utf8, "mom_12_1": pl.Float64, "ret_6m": pl.Float64,
-                   "sigma_12m": pl.Float64, "mom_risk_adj": pl.Float64, "high_dist": pl.Float64}
+MOMENTUM_SCHEMA = {"symbol": pl.Utf8, "ret_6m": pl.Float64, "sigma_12m": pl.Float64,
+                   "ret6_risk_adj": pl.Float64}
 
 
 def momentum_features(rets: pl.DataFrame, as_of: date, mkt: pl.DataFrame | None = None) -> pl.DataFrame:
-    """The Momentum rating's inputs, as of each symbol's latest month end on or
+    """The Momentum rating's input, as of each symbol's latest month end on or
     before `as_of` (within MAX_AGE_DAYS), from the split-free monthly returns:
 
-    - `mom_12_1`: excess log return from twelve months back to one month back,
-      the latest month skipped (it tends to reverse); null under
-      MIN_MOMENTUM_MONTHS returns;
-    - `ret_6m`: the six latest months' excess log return, latest included (what
-      the pentagon's old Momentum ranked by);
-    - `sigma_12m`, `mom_risk_adj`: annualised volatility of the year's returns,
-      and `mom_12_1` per unit of it;
-    - `high_dist`: the log distance below the highest month-end close of the
-      year, on the split-free index, so a split is never a fall from the high.
+    - `ret_6m`: the six latest months' log return against the median company,
+      the latest month included;
+    - `sigma_12m`: the annualised volatility of the year's monthly returns;
+    - `ret6_risk_adj`: `ret_6m` per unit of `sigma_12m`, null under
+      MIN_MOMENTUM_MONTHS returns in the year.
 
-    Excess is against the median company's return that month; a return spanning
-    a gap in the series (over 35 days) is left out of the excess sums."""
+    The fit (docs/ratings/momentum-fit-report.md) kept this one: the 12-1
+    month return, its own risk adjustment and the distance below the year's
+    high did not beat the plain six-month return out of sample.
+    A return spanning a gap in the series (over 35 days) is left out."""
     mkt = market_returns(rets) if mkt is None else mkt
     mi = (pl.col("mo").dt.year().cast(pl.Int32) * 12 + pl.col("mo").dt.month().cast(pl.Int32))
-    r = (rets.filter(pl.col("mo") <= as_of).sort("symbol", "mo")
-         .with_columns(mi.alias("_mi"),
-                       pl.col("ret").fill_null(0.0).cum_sum().over("symbol").alias("_idx")))
+    r = rets.filter(pl.col("mo") <= as_of).with_columns(mi.alias("_mi"))
     anchor = (r.filter(pl.col("mo") > as_of - timedelta(days=MAX_AGE_DAYS))
               .group_by("symbol").agg(pl.col("_mi").max().alias("_a")))
-    r = r.join(anchor, on="symbol").filter(pl.col("_mi") > pl.col("_a") - 12)
-    one_month = (pl.col("mo") - pl.col("prev_mo")).dt.total_days() <= 35
-    x = (r.join(mkt, on="mo", how="left")
-         .with_columns(pl.when(pl.col("ret").is_not_null() & one_month)
-                       .then(pl.col("ret") - pl.col("mkt").fill_null(0.0)).alias("_ex")))
-    skip = pl.col("_mi") < pl.col("_a")
+    one_month = pl.col("ret").is_not_null() & ((pl.col("mo") - pl.col("prev_mo")).dt.total_days() <= 35)
+    x = (r.join(anchor, on="symbol").filter(pl.col("_mi") > pl.col("_a") - 12)
+         .join(mkt, on="mo", how="left").filter(one_month)
+         .with_columns((pl.col("ret") - pl.col("mkt").fill_null(0.0)).alias("_ex")))
     six = pl.col("_mi") > pl.col("_a") - 6
     out = x.group_by("symbol").agg(
-        pl.col("_ex").filter(skip).sum().alias("mom_12_1"),
-        pl.col("_ex").filter(skip).count().alias("_n"),
         pl.col("_ex").filter(six).sum().alias("ret_6m"),
         pl.col("_ex").filter(six).count().alias("_n6"),
-        (pl.col("ret").filter(one_month).std() * math.sqrt(12)).alias("sigma_12m"),
-        (pl.col("_idx").filter(pl.col("_mi") == pl.col("_a")).last() - pl.col("_idx").max()).alias("high_dist"))
-    ok = pl.col("_n") >= MIN_MOMENTUM_MONTHS
+        pl.len().alias("_n"),
+        (pl.col("ret").std() * math.sqrt(12)).alias("sigma_12m"))
+    ok = (pl.col("_n") >= MIN_MOMENTUM_MONTHS) & (pl.col("_n6") >= 4)
     return out.with_columns(
-        pl.when(ok).then(pl.col("mom_12_1")).alias("mom_12_1"),
         pl.when(pl.col("_n6") >= 4).then(pl.col("ret_6m")).alias("ret_6m"),
-        pl.when(ok).then(pl.col("high_dist")).alias("high_dist"),
-    ).with_columns(
-        pl.when(pl.col("sigma_12m") > 1e-9).then(pl.col("mom_12_1") / pl.col("sigma_12m")).alias("mom_risk_adj"),
+        pl.when(ok & (pl.col("sigma_12m") > 1e-9)).then(pl.col("ret_6m") / pl.col("sigma_12m"))
+        .alias("ret6_risk_adj"),
     ).select(list(MOMENTUM_SCHEMA))
 
 

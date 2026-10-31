@@ -21,9 +21,14 @@ NOT_RATED_LENDER = {
 NOT_RATED_COVERAGE = "Too few of its inputs are filed"
 #: Health reads market inputs, and only resellable prices may feed them (spec §12).
 NOT_RATED_NO_PRICE = "No resellable price on file (IEX, SEC fails-to-deliver or a 13F mark)"
-#: Momentum needs a trend to rate: eight monthly returns from a year back to a
-#: month back (prices.MIN_MOMENTUM_MONTHS), never one imputed at a sector median.
+#: Momentum needs a trend to rate: eight monthly returns in the year
+#: (prices.MIN_MOMENTUM_MONTHS), never one imputed at a sector median.
 NOT_RATED_SHORT_HISTORY = "Under nine months of resellable prices"
+#: On Momentum, beside its input: the two figures it is the ratio of, weight 0,
+#: so the API can say it in words ("up 30% in six months against the median
+#: company, on 20% annual swings").
+MOMENTUM_CONTEXT = [("ret_6m", "Six-month return against the median company"),
+                    ("sigma_12m", "Annual volatility")]
 YIELDS = ["ps_yield", "fcf_yield", "earnings_yield"]
 #: A factor-shaped marker on an insurer's Growth (SIC 63xx): its revenue is net of
 #: what it cedes to reinsurers, so a change in reinsurance moves it apart from its
@@ -114,7 +119,8 @@ def rows_for(feats: pl.DataFrame, spec: dict, as_of: date) -> list[tuple]:
             lender = rating.get("exclude_lenders") and feats["is_lender"][i]
             unpriced = (served == "health" and rating.get("link") != "scorecard"
                         and "price" in feats.columns and feats["price"][i] is None)
-            short = served == "momentum" and "mom_12_1" in feats.columns and feats["mom_12_1"][i] is None
+            short = (served == "momentum" and "ret6_risk_adj" in feats.columns
+                     and feats["ret6_risk_adj"][i] is None)
             score = None if (lender or unpriced or short) else _clean(sc["score"][i])
             reason = (NOT_RATED_LENDER.get(served, NOT_RATED_LENDER["health"]) if lender
                       else NOT_RATED_NO_PRICE if unpriced
@@ -139,6 +145,12 @@ def rows_for(feats: pl.DataFrame, spec: dict, as_of: date) -> list[tuple]:
                     factors.append(m)
                 if applies == "insurer":
                     factors.append(_marker(INSURER_MODEL, rating.get("link", ""), feats["period_end"][i]))
+                if served == "momentum":
+                    for k, label in MOMENTUM_CONTEXT:
+                        m = _marker(k, label, feats["period_end"][i])
+                        m["unit"] = "frac"
+                        m["value"] = _clean(feats[k][i]) if k in feats.columns else None
+                        factors.append(m)
             rows.append((sym, served, as_of, score, None if lender else _clean(sc["prediction"][i]),
                          ver, reason, json.dumps(factors)))
     lenders = {s for s, l in zip(feats["symbol"], feats["is_lender"]) if l}

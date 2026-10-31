@@ -147,28 +147,36 @@ def test_the_insurer_note_says_whether_growth_was_read_from_premiums():
 
 
 MOMENTUM = {"link": "rank", "orientation": 1, "min_coverage": 0.6, "exclude_lenders": False, "intercept": 0.0,
-            "inputs": [{"key": "mom_12_1", "label": "12-1", "unit": "frac", "lo": -2, "hi": 2,
-                        "coef": 0.1, "center": 0, "scale": 1, "sign": 1},
-                       {"key": "high_dist", "label": "High", "unit": "frac", "lo": -3, "hi": 0,
-                        "coef": 0.05, "center": 0, "scale": 1, "sign": 1}]}
+            "inputs": [{"key": "ret6_risk_adj", "label": "Trend", "unit": "x", "lo": -6, "hi": 6,
+                        "coef": 0.1, "center": 0, "scale": 1, "sign": 1}]}
 
 
 def _mom_feats(rows):
-    f = feats([(s, "3571", 0.0, 0.0, True, True, False, "2026-06-30", 0.1, 0.1, 0.1) for s, _, _ in rows])
-    return f.with_columns(pl.Series("mom_12_1", [m for _, m, _ in rows], dtype=pl.Float64),
-                          pl.Series("high_dist", [h for _, _, h in rows], dtype=pl.Float64))
+    f = feats([(s, "3571", 0.0, 0.0, True, True, False, "2026-06-30", 0.1, 0.1, 0.1) for s, *_ in rows])
+    return f.with_columns(pl.Series("ret6_risk_adj", [r[1] for r in rows], dtype=pl.Float64),
+                          pl.Series("ret_6m", [r[2] for r in rows], dtype=pl.Float64),
+                          pl.Series("sigma_12m", [r[3] for r in rows], dtype=pl.Float64))
 
 
 def test_momentum_without_a_year_of_prices_is_not_rated():
     spec = {"model_version": 8, "ratings": {"momentum": MOMENTUM}}
-    f = _mom_feats([("A", 0.3, -0.1), ("B", None, -0.2), ("C", -0.1, -0.5)])
+    f = _mom_feats([("A", 1.5, 0.3, 0.2), ("B", None, None, None), ("C", -0.5, -0.2, 0.4)])
     rows = {r[0]: r for r in R.rows_for(f, spec, date(2026, 10, 30)) if r[1] == "momentum"}
     assert rows["B"][3] is None and rows["B"][6] == R.NOT_RATED_SHORT_HISTORY
     assert rows["A"][3] > rows["C"][3]
 
 
+def test_momentum_carries_its_return_and_volatility_for_the_words():
+    spec = {"model_version": 8, "ratings": {"momentum": MOMENTUM}}
+    f = _mom_feats([("A", 1.5, 0.3, 0.2), ("C", -0.5, -0.2, 0.4)])
+    rows = {r[0]: r for r in R.rows_for(f, spec, date(2026, 10, 30)) if r[1] == "momentum"}
+    fs = {x["key"]: x for x in json.loads(rows["A"][7])}
+    assert fs["ret_6m"]["value"] == 0.3 and fs["ret_6m"]["impact"] == 0.0
+    assert fs["sigma_12m"]["value"] == 0.2 and fs["sigma_12m"]["unit"] == "frac"
+
+
 def test_an_unfitted_rating_is_not_served():
     unfitted = {**MOMENTUM, "inputs": [{k: v for k, v in i.items() if k != "coef"} for i in MOMENTUM["inputs"]]}
     spec = {"model_version": 8, "ratings": {"momentum": unfitted}}
-    f = _mom_feats([("A", 0.3, -0.1), ("C", -0.1, -0.5)])
+    f = _mom_feats([("A", 1.5, 0.3, 0.2), ("C", -0.5, -0.2, 0.4)])
     assert not [r for r in R.rows_for(f, spec, date(2026, 10, 30)) if r[1] == "momentum"]

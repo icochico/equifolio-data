@@ -130,7 +130,7 @@ def _series(sym, mos, pxs):
     return [(sym, mo, px) for mo, px in zip(mos, pxs)]
 
 
-def test_momentum_skips_the_latest_month_and_beats_the_median():
+def test_momentum_is_the_six_month_excess_return_per_unit_of_volatility():
     mos = _month_ends(14)
     a = [10.0 * 1.02 ** i for i in range(13)] + [10.0 * 1.02 ** 12 * 0.9]
     b = [10.0] * 14
@@ -139,38 +139,31 @@ def test_momentum_skips_the_latest_month_and_beats_the_median():
     r = P.split_returns(m, _shares([]), _actions())
     f = {x["symbol"]: x for x in P.momentum_features(r, mos[-1]).iter_rows(named=True)}
     edge = math.log(1.02) - math.log(1.01)          # A over the median company, a month
-    # 12 months back to 1 month back: 11 returns, the latest month's -10% left out
-    assert f["A"]["mom_12_1"] == pytest.approx(11 * edge, rel=1e-6)
-    assert f["B"]["mom_12_1"] == pytest.approx(-11 * math.log(1.01), rel=1e-6)
-    # the old six months include it: the median's last month is 0 (B), A fell 10%
+    # six months, the latest included: the median's last month is 0 (B), A fell 10%
     assert f["A"]["ret_6m"] == pytest.approx(5 * edge + math.log(0.9), rel=1e-6)
+    year = [math.log(1.02)] * 11 + [math.log(0.9)]  # A's twelve latest returns
+    mean = sum(year) / 12
+    sigma = math.sqrt(sum((x - mean) ** 2 for x in year) / 11) * math.sqrt(12)
+    assert f["A"]["sigma_12m"] == pytest.approx(sigma, rel=1e-9)
+    assert f["A"]["ret6_risk_adj"] == pytest.approx(f["A"]["ret_6m"] / sigma, rel=1e-9)
+    assert f["B"]["ret6_risk_adj"] is None            # no volatility, no ratio
 
 
-def test_momentum_needs_eight_of_the_eleven_months():
+def test_momentum_needs_eight_months_of_returns_in_the_year():
     mos = _month_ends(14)
     m = frame(_series("A", mos[-8:], [10.0 + i for i in range(8)])
-              + _series("B", mos, [10.0] * 14) + _series("C", mos, [10.0] * 14))
+              + _series("B", mos, [10.0 + (i % 2) for i in range(14)])
+              + _series("C", mos, [10.0] * 14))
     r = P.split_returns(m, _shares([]), _actions())
     f = {x["symbol"]: x for x in P.momentum_features(r, mos[-1]).iter_rows(named=True)}
-    assert f.get("A", {}).get("mom_12_1") is None    # 7 returns in the window
-    assert f["B"]["mom_12_1"] == pytest.approx(0.0, abs=1e-12)
+    assert f.get("A", {}).get("ret6_risk_adj") is None   # 7 returns
+    assert f["B"]["ret6_risk_adj"] is not None
 
 
-def test_high_dist_is_measured_on_the_split_free_index():
+def test_a_confirmed_split_is_not_a_fall():
     mos = _month_ends(14)
-    px = [100.0] * 7 + [50.0] * 7                      # a 2:1 split, confirmed by a filing
+    px = [100.0 + i for i in range(10)] + [54.0, 55.0, 56.0, 57.0]  # a 2:1 split, confirmed by a filing
     m = frame(_series("A", mos, px) + _series("B", mos, [10.0] * 14))
-    r = P.split_returns(m, _shares([]), _actions([("A", mos[6] + (mos[7] - mos[6]) / 2, 2.0)]))
+    r = P.split_returns(m, _shares([]), _actions([("A", mos[9] + (mos[10] - mos[9]) / 2, 2.0)]))
     f = {x["symbol"]: x for x in P.momentum_features(r, mos[-1]).iter_rows(named=True)}
-    assert f["A"]["high_dist"] == pytest.approx(0.0, abs=1e-9)  # not 50% below its high
-
-
-def test_high_dist_and_risk_adjustment():
-    mos = _month_ends(14)
-    a = [10.0 * 1.03 ** i for i in range(12)] + [10.0 * 1.03 ** 11 * 0.8, 10.0 * 1.03 ** 11 * 0.8]
-    m = frame(_series("A", mos, a) + _series("B", mos, [10.0] * 14) + _series("C", mos, [10.0] * 14))
-    r = P.split_returns(m, _shares([]), _actions())
-    f = {x["symbol"]: x for x in P.momentum_features(r, mos[-1]).iter_rows(named=True)}
-    assert f["A"]["high_dist"] == pytest.approx(math.log(0.8), rel=1e-9)
-    assert f["A"]["mom_risk_adj"] == pytest.approx(f["A"]["mom_12_1"] / f["A"]["sigma_12m"], rel=1e-9)
-    assert f["B"]["mom_risk_adj"] is None             # no volatility, no ratio
+    assert f["A"]["ret_6m"] > 0                        # not -69%
