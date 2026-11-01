@@ -855,13 +855,16 @@ def earnings_reactions(symbol: str, limit: int = Query(4, ge=1, le=8),
                        plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     """How the stock traded after its latest earnings releases: the close 1, 5
     and 21 trading days after the last close before the news, against SPY over
-    the same days (`transform/earnings_reactions.py`). Every input is a filing
+    the same days (`transform/earnings_reactions.py`). A foreign filer's
+    quarters are dated by the 6-K that reported them. Every input is a filing
     or an IEX close, so every plan may receive it, with IEX's credit."""
     from src.transform import earnings_reactions as er
 
     sym = symbol.strip().upper()
-    releases = [{"period_end": pe, "fiscal_period": fp, "release_date": rd, "session": ses, "form": f}
-                for pe, fp, rd, ses, f in _rows(client, *queries.earnings_releases_latest(sym, limit))]
+    filed = [{"period_end": pe, "fiscal_period": fp, "release_date": rd, "session": ses, "form": f}
+             for pe, fp, rd, ses, f in _rows(client, *queries.earnings_releases_latest(sym, limit))]
+    six_k = er.six_k_releases(_rows(client, *queries.six_k_quarters(sym, limit)))
+    releases = er.merge_releases(filed, six_k, limit)
     closes: dict[str, list] = {sym: [], "SPY": []}
     split_rows: list = []
     if releases:

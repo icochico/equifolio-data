@@ -42,6 +42,13 @@ HOLIDAYS_ALLOWED = {1: 1, 5: 1, 21: 2}
 Bar = tuple[date, float]
 RELEASE_KEYS = ("period_end", "fiscal_period", "release_date", "session", "form")
 
+#: A 6-K filed more than this long after its newest quarter is a late
+#: comparative or restatement, not the day the results came out.
+SIX_K_MAX_LAG_DAYS = 120
+#: Filed releases and 6-K dates closer than this are the same quarter: a
+#: 52/53-week quarter ends a few days off the calendar month end.
+SAME_QUARTER_DAYS = 20
+
 
 def base_date(release_date: date, session: str, calendar: list[date]) -> date | None:
     """The trading date whose close the reaction is measured from."""
@@ -148,3 +155,28 @@ def average(reactions: list[dict]) -> dict[str, dict | None]:
                     "spy": round(sum(spys) / len(spys), 4) if spys else None}
     return out
 
+
+
+def six_k_releases(rows: list[tuple[date, str, date]]) -> list[dict]:
+    """A foreign filer's releases from the quarters its 6-Ks report.
+
+    `rows` are (period_end, fp, first filed). A results 6-K repeats the
+    year-ago quarter, so each filing date goes to the newest quarter filed
+    that day only. A 6-K carries no time of day; foreign companies mostly
+    publish before the US open, so the session is bmo. Newest first."""
+    newest: dict[date, tuple[date, str]] = {}
+    for pe, fp, filed in rows:
+        if filed not in newest or pe > newest[filed][0]:
+            newest[filed] = (pe, fp)
+    out = [{"period_end": pe, "fiscal_period": "FY" if fp == "Q4" else "Q",
+            "release_date": filed, "session": "bmo", "form": "6-K"}
+           for filed, (pe, fp) in newest.items()
+           if 0 <= (filed - pe).days <= SIX_K_MAX_LAG_DAYS]
+    return sorted(out, key=lambda r: r["period_end"], reverse=True)
+
+
+def merge_releases(filed: list[dict], six_k: list[dict], limit: int) -> list[dict]:
+    """Filed releases plus the 6-K quarters they do not cover, newest `limit`."""
+    extra = [r for r in six_k if all(abs((r["period_end"] - f["period_end"]).days)
+                                     > SAME_QUARTER_DAYS for f in filed)]
+    return sorted(filed + extra, key=lambda r: r["period_end"], reverse=True)[:limit]

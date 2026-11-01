@@ -115,3 +115,27 @@ def test_foreign_annual_reports_are_not_earnings_releases(ch):
     TestClient(app).get("/v1/earnings-reactions/TSM", headers=_key("internal"))
     sql = next(q for q, _ in ch.calls if "earnings_releases" in q and "earnings_projections" not in q)
     assert "form NOT IN" in sql and "'20-F'" in sql and "'40-F'" in sql
+
+
+class _ForeignCH(_FakeCH):
+    """A foreign filer: no releases on file, its quarters on 6-Ks."""
+
+    def query(self, sql, parameters=None):
+        if "financials_std" in sql:
+            self.calls.append((sql, parameters or {}))
+            return _Res([(date(2026, 7, 26), "Q2", date(2026, 8, 12)),
+                         (date(2025, 7, 26), "Q2", date(2026, 8, 12))])
+        return super().query(sql, parameters)
+
+
+def test_foreign_filer_measures_from_its_6k_results():
+    fake = _ForeignCH([])
+    app.dependency_overrides[deps.get_client] = lambda: fake
+    try:
+        body = TestClient(app).get("/v1/earnings-reactions/NBIS", headers=_key("internal")).json()
+    finally:
+        app.dependency_overrides.pop(deps.get_client, None)
+    assert [(r["release_date"], r["form"], r["session"]) for r in body["releases"]] == \
+        [("2026-08-12", "6-K", "bmo")]
+    sql = next(q for q, _ in fake.calls if "financials_std" in q)
+    assert "6-K:%" in sql and "quarterly" in sql
