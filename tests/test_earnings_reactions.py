@@ -1,0 +1,139 @@
+"""The price move after an earnings report: base close, horizons, gaps and splits."""
+from __future__ import annotations
+
+from datetime import date, timedelta
+
+import pytest
+
+from src.transform import earnings_reactions as er
+
+
+def weekdays(start: date, n: int) -> list[date]:
+    out, d = [], start
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append(d)
+        d += timedelta(days=1)
+    return out
+
+
+CAL = weekdays(date(2026, 8, 3), 40)  # Mon 3 Aug 2026 onwards
+SPY = [(d, 100.0) for d in CAL]
+
+
+def rel(day: date, session: str = "amc") -> dict:
+    return {"period_end": date(2026, 7, 26), "fiscal_period": "Q", "release_date": day,
+            "session": session, "form": "8-K"}
+
+
+def flat(px: float = 50.0, cal: list[date] = CAL) -> list[tuple[date, float]]:
+    return [(d, px) for d in cal]
+
+
+WED = date(2026, 8, 12)
+
+
+def test_amc_base_is_release_day_close():
+    assert er.base_date(WED, "amc", CAL) == WED
+
+
+def test_bmo_and_dmh_base_is_prior_close():
+    assert er.base_date(WED, "bmo", CAL) == date(2026, 8, 11)
+    assert er.base_date(WED, "dmh", CAL) == date(2026, 8, 11)
+
+
+def test_weekend_amc_release_uses_last_close_before():
+    assert er.base_date(date(2026, 8, 15), "amc", CAL) == date(2026, 8, 14)
+
+
+def test_nvda_regression():
+    base = 209.77
+    i = CAL.index(WED)
+    closes = [(d, base) for d in CAL[: i + 1]]
+    after = {1: 0.088, 5: 0.083, 21: 0.058}
+    for k, d in enumerate(CAL[i + 1:], start=1):
+        r = after.get(k, after[1] if k < 5 else after[5] if k < 21 else after[21])
+        closes.append((d, base * (1 + r)))
+    out = er.measure(rel(WED), closes, SPY, [])
+    assert out["base_date"] == WED and out["base_close"] == base
+    assert out["moves"] == {"1": 0.088, "5": 0.083, "21": 0.058}
+    assert out["spy"] == {"1": 0.0, "5": 0.0, "21": 0.0}
+    assert out["note"] is None and out["split_factor"] == 1.0
+
+
+def test_missing_bar_filled_within_three_days():
+    i = CAL.index(WED)
+    gap = {CAL[i + 3], CAL[i + 4], CAL[i + 5]}  # day 5 falls back to day 2
+    closes = [(d, 50.0 if d <= WED else 55.0) for d in CAL if d not in gap]
+    assert er.measure(rel(WED), closes, SPY, [])["moves"]["5"] == 0.1
+
+
+def test_missing_bar_older_than_three_days_is_null():
+    i = CAL.index(WED)
+    gap = {CAL[i + k] for k in range(2, 6)}  # days 2-5 missing: day 1 is four back
+    closes = [(d, 50.0 if d <= WED else 55.0) for d in CAL if d not in gap]
+    out = er.measure(rel(WED), closes, SPY, [])
+    assert out["moves"]["1"] == 0.1 and out["moves"]["5"] is None
+
+
+def _split_closes(day_k: int, ratio: float, after_move: float = 0.0):
+    """Flat at 100 through the base; from day `day_k` on, the as-traded price
+    after a `ratio`-for-1 split (and an underlying move)."""
+    i = CAL.index(WED)
+    out = []
+    for k, d in enumerate(CAL):
+        if k <= i:
+            out.append((d, 100.0))
+        elif k - i < day_k:
+            out.append((d, 100.0 * (1 + after_move)))
+        else:
+            out.append((d, 100.0 * (1 + after_move) / ratio))
+    return out
+
+
+def test_recorded_forward_split_is_adjusted():
+    split_day = CAL[CAL.index(WED) + 3]
+    out = er.measure(rel(WED), _split_closes(3, 2.0, 0.04), SPY, [(split_day, 2.0)])
+    assert out["moves"]["5"] == pytest.approx(0.04) and out["moves"]["1"] == pytest.approx(0.04)
+    assert out["split_factor"] == 2.0 and out["note"] is None
+
+
+def test_split_recorded_weeks_late_still_adjusts():
+    late = CAL[CAL.index(WED) + 3] + timedelta(days=20)
+    out = er.measure(rel(WED), _split_closes(3, 2.0, 0.04), SPY, [(late, 2.0)])
+    assert out["moves"]["21"] == pytest.approx(0.04)
+
+
+def test_unrecorded_reverse_split_nulls_from_jump_on():
+    out = er.measure(rel(WED), _split_closes(3, 0.05, 0.02), SPY, [])
+    assert out["moves"]["1"] == pytest.approx(0.02)
+    assert out["moves"]["5"] is None and out["moves"]["21"] is None
+    assert out["note"] == "split"
+
+
+def test_horizon_past_latest_bar_is_null():
+    day = CAL[-4]
+    out = er.measure(rel(day), flat(), SPY, [])
+    assert out["moves"]["1"] == 0.0
+    assert out["moves"]["5"] is None and out["moves"]["21"] is None
+    assert out["note"] is None
+
+
+def test_release_before_first_bar_is_no_price():
+    out = er.measure(rel(date(2025, 5, 1)), flat(), SPY, [])
+    assert out["base_close"] is None and out["note"] == "no_price"
+    assert out["moves"] == {"1": None, "5": None, "21": None}
+
+
+def test_average_ignores_nulls_and_needs_two():
+    def r(v, s=0.01):
+        return {"moves": {"1": v, "5": v, "21": v}, "spy": {"1": s, "5": s, "21": s}}
+    avg = er.average([r(0.1), r(None), r(-0.05)])
+    assert avg["5"] == {"mean": 0.025, "n": 2, "up": 1, "spy": 0.01}
+    assert er.average([r(0.1)])["5"] is None
+
+
+def test_split_jump_snaps():
+    assert er.split_jump(100, 50) == 2.0
+    assert er.split_jump(5, 100) == 0.05
+    assert er.split_jump(100, 94) is None
