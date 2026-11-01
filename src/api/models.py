@@ -631,6 +631,45 @@ class EarningsDatesResponse(BaseModel):
     history: list[EarningsRelease]
 
 
+class ReactionAverage(BaseModel):
+    mean: float
+    n: int
+    up: int
+    spy: float | None = None
+
+
+class EarningsReaction(BaseModel):
+    """One release and the moves after it, as fractions; null where not yet
+    reached, not priced, or past a split no filing records yet (`note`)."""
+    period_end: str
+    fiscal_period: str
+    release_date: str
+    session: str
+    form: str
+    base_date: str | None
+    base_close: float | None
+    moves: dict[str, float | None]
+    spy: dict[str, float | None]
+    split_factor: float
+    note: str | None = None
+
+
+class NextReport(BaseModel):
+    expected_date: str
+    session: str
+
+
+class EarningsReactionsResponse(BaseModel):
+    symbol: str
+    as_of: str | None
+    horizons: list[int]
+    releases: list[EarningsReaction]
+    average: dict[str, ReactionAverage | None]
+    next: NextReport | None = None
+    attribution: str
+    attribution_url: str
+
+
 class GuidanceFigure(BaseModel):
     """One guided figure as a company filed it in an earnings release."""
 
