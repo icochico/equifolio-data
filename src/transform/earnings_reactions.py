@@ -21,7 +21,7 @@ yet nulls that horizon and every later one, rather than guess.
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from datetime import date
+from datetime import date, timedelta
 
 HORIZONS = (1, 5, 21)
 #: A horizon may use the symbol's last close up to this many trading days old.
@@ -30,6 +30,11 @@ MAX_STALE_DAYS = 3
 SPLIT_WINDOW_DAYS = 30
 #: How close a move must come to a split ratio to be taken for one.
 SNAP_TOL = 0.03
+#: Weekdays a horizon may lack from the calendar and still be read as market
+#: holidays: one in a day or a week, two in a month (Christmas and New Year).
+#: More means IEX is missing sessions (a backfill under way, a failed day), and
+#: counting on regardless would stretch "a week after" into two.
+HOLIDAYS_ALLOWED = {1: 1, 5: 1, 21: 2}
 
 Bar = tuple[date, float]
 RELEASE_KEYS = ("period_end", "fiscal_period", "release_date", "session", "form")
@@ -56,6 +61,11 @@ def split_jump(prev: float, close: float) -> float | None:
         k = round(1 / r)
         return 1 / k if k >= 2 and abs(r * k - 1) < SNAP_TOL else None
     return None
+
+
+def _weekdays_between(a: date, b: date) -> int:
+    """Weekdays in (a, b]."""
+    return sum(1 for k in range(1, (b - a).days + 1) if (a + timedelta(days=k)).weekday() < 5)
 
 
 def _close_at(closes: list[Bar], dates: list[date], calendar: list[date], ci: int) -> float | None:
@@ -103,6 +113,10 @@ def measure(release: dict, closes: list[Bar], spy: list[Bar],
             moves[key] = spy_moves[key] = None
             continue
         dn = calendar[ci]
+        if _weekdays_between(b, dn) - h > HOLIDAYS_ALLOWED[h]:
+            moves[key] = spy_moves[key] = None
+            note = note or "gap"
+            continue
         crossed = [a for d, a in jumps if d <= dn]
         if any(a is None for a in crossed):
             moves[key], note = None, "split"

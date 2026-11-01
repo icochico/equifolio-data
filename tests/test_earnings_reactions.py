@@ -137,3 +137,21 @@ def test_split_jump_snaps():
     assert er.split_jump(100, 50) == 2.0
     assert er.split_jump(5, 100) == 0.05
     assert er.split_jump(100, 94) is None
+
+
+def test_a_holiday_does_not_count_as_a_gap():
+    i = CAL.index(WED)
+    cal = [d for d in CAL if d != CAL[i + 2]]  # one weekday shut: a holiday
+    spy = [(d, 100.0) for d in cal]
+    out = er.measure(rel(WED), flat(cal=cal), spy, [])
+    assert out["moves"]["5"] == 0.0 and out["note"] is None
+
+
+def test_days_missing_from_iex_null_the_horizons_they_stretch():
+    i = CAL.index(WED)
+    cal = [d for d in CAL if not (CAL[i + 2] <= d <= CAL[i + 6])]  # a week not yet loaded
+    spy = [(d, 100.0) for d in cal]
+    out = er.measure(rel(WED), flat(cal=cal), spy, [])
+    assert out["moves"]["1"] == 0.0
+    assert out["moves"]["5"] is None and out["moves"]["21"] is None
+    assert out["spy"]["5"] is None and out["note"] == "gap"
