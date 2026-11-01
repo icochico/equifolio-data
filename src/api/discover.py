@@ -118,7 +118,7 @@ def quarters() -> tuple[str, dict]:
 
 
 def holder_flows(direction: str, min_cap: float, min_holders: int,
-                 limit: int) -> tuple[str, dict]:
+                 limit: int, symbols: list[str] | None = None) -> tuple[str, dict]:
     """Change in the number of 13F managers holding each stock, between the
     two newest settled quarters.
 
@@ -128,8 +128,20 @@ def holder_flows(direction: str, min_cap: float, min_holders: int,
     within one quarter (outside 0.6–1.75× the prior count) is a CUSIP remapping
     or a share-class change; Equity Residential went from 699 holders to 31
     that way.
+
+    With `symbols` (a portfolio's stocks), only those rows come back and none of
+    those filters apply: they keep a ranking honest, but the caller asked for
+    these stocks by name.
     """
     order = "DESC" if direction == "up" else "ASC"
+    if symbols:
+        where = "WHERE l.symbol IN {symbols:Array(String)} "
+        params: dict = {"symbols": symbols, "lim": limit}
+    else:
+        where = ("WHERE prev.n >= {min_holders:UInt32} "
+                 "  AND cur.n >= 0.6 * prev.n AND cur.n <= 1.75 * prev.n "
+                 "  AND m.mc >= {min_cap:Float64} ")
+        params = {"min_cap": min_cap, "min_holders": min_holders, "lim": limit}
     sql = _WITH + (
         ", h AS (SELECT symbol, period_end, uniqExact(holder_cik) AS n "
         "      FROM institutional_holdings "
@@ -146,12 +158,10 @@ def holder_flows(direction: str, min_cap: float, min_holders: int,
         "INNER JOIN cur ON cur.symbol = l.symbol "
         "INNER JOIN prev ON prev.symbol = l.symbol "
         "LEFT JOIN mcap AS m ON m.symbol = l.symbol "
-        "WHERE prev.n >= {min_holders:UInt32} "
-        "  AND cur.n >= 0.6 * prev.n AND cur.n <= 1.75 * prev.n "
-        "  AND m.mc >= {min_cap:Float64} "
+        + where +
         f"ORDER BY d {order} LIMIT {{lim:UInt32}}"
     )
-    return sql, {"min_cap": min_cap, "min_holders": min_holders, "lim": limit}
+    return sql, params
 
 
 def activist_stakes(days: int, kind: str, min_cap: float, limit: int) -> tuple[str, dict]:

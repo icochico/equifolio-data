@@ -69,6 +69,19 @@ def test_holder_flows_exclude_new_listings_and_remaps():
     assert "cur.n >= 0.6 * prev.n" in sql and "ORDER BY d ASC" in sql
 
 
+def test_holder_flows_for_given_symbols_skip_the_ranking_guards():
+    sql, params = dq.holder_flows("up", 1e9, 150, 10, symbols=["AMD", "NVDA"])
+    assert "l.symbol IN {symbols:Array(String)}" in sql and params["symbols"] == ["AMD", "NVDA"]
+    # The caller named these stocks: size, new-listing and remap filters are for ranking.
+    assert "min_holders:UInt32" not in sql and "0.6 * prev.n" not in sql and "min_cap" not in sql
+    assert "ORDER BY d DESC" in sql
+
+
+def test_holder_flows_without_symbols_are_unchanged():
+    sql, params = dq.holder_flows("up", 0, 100, 10)
+    assert "symbols" not in sql and "symbols" not in params
+
+
 def test_filing_url():
     assert dq.filing_url(1841666, "0001841666-26-000058") == (
         "https://www.sec.gov/Archives/edgar/data/1841666/000184166626000058/"

@@ -100,6 +100,8 @@ class FilingQuarter(BaseModel):
     filers: int
     #: The 13F deadline: 45 days after the quarter ends.
     due: str
+    #: Filers in the newest settled quarter, to say how far along this one is.
+    prior_filers: int | None = None
 
 
 class HolderFlowsResponse(BaseModel):
@@ -117,11 +119,16 @@ class HolderFlowsResponse(BaseModel):
 def holder_flows(direction: str = Query("up", pattern="^(up|down)$"),
                  min_cap: float = Query(0, ge=0), min_holders: int = Query(100, ge=1),
                  limit: int = Query(25, ge=1, le=200),
+                 symbols: str | None = Query(None, description="Comma-separated, at most 200"),
                  plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     """Stocks gaining or losing the most 13F managers between the two newest
-    settled quarters."""
+    settled quarters. With `symbols`, those stocks only (a portfolio's)."""
+    syms = sorted({t.strip().upper() for t in symbols.split(",") if t.strip()}) if symbols else []
+    if len(syms) > 200:
+        raise HTTPException(422, "at most 200 symbols")
+
     def producer():
-        rows = _rows(client, *dq.holder_flows(direction, min_cap, min_holders, limit))
+        rows = _rows(client, *dq.holder_flows(direction, min_cap, min_holders, limit, syms or None))
         qs = _rows(client, *dq.quarters())
         out, prior, period = [], "", ""
         for sym, name, sector, before, now, change, mc, p0, p1 in rows:
@@ -133,12 +140,14 @@ def holder_flows(direction: str = Query("up", pattern="^(up|down)$"),
         arriving = None
         if qs and period and _d(qs[0][0]) > period:
             pe = qs[0][0]
+            settled = next((n for q, n in qs if _d(q) == period), None)
             arriving = {"period_end": _d(pe), "filers": qs[0][1],
-                        "due": _d(pe + timedelta(days=45) if isinstance(pe, date) else "")}
+                        "due": _d(pe + timedelta(days=45) if isinstance(pe, date) else ""),
+                        "prior_filers": settled}
         return {"direction": direction, "prior_period": prior, "period": period,
                 "arriving": arriving, "source": SOURCE + " Form 13F", "companies": out}
 
-    return _cached(["discover-flows", direction, min_cap, min_holders, limit], producer)
+    return _cached(["discover-flows", direction, min_cap, min_holders, limit, ",".join(syms)], producer)
 
 
 class ActivistStake(BaseModel):
