@@ -15,7 +15,7 @@ itself, so its base is the close before.
 quarter late and dated at the tag's effective date rather than the ex-date,
 so it cannot be the trigger. The trigger is the price: an overnight move of a
 split's size. A jump matched by a recorded split of that ratio (within
-SPLIT_WINDOW_DAYS of it) is taken out of the return; one no filing explains
+SPLIT_WINDOW_DAYS of it, its ratio within SPLIT_MATCH_TOL) is taken out of the return; one no filing explains
 yet nulls that horizon and every later one, rather than guess.
 """
 from __future__ import annotations
@@ -28,8 +28,11 @@ HORIZONS = (1, 5, 21)
 MAX_STALE_DAYS = 3
 #: How far a recorded split's date may sit from the jump it explains.
 SPLIT_WINDOW_DAYS = 30
-#: How close a move must come to a split ratio to be taken for one.
-SNAP_TOL = 0.03
+#: An overnight move this large either way is the size of a split.
+SPLIT_SIZED = 1.7
+#: How far an overnight ratio may sit from a recorded split's and still be
+#: that split: the ex-day carries the day's own move as well.
+SPLIT_MATCH_TOL = 0.25
 #: Weekdays a horizon may lack from the calendar and still be read as market
 #: holidays: one in a day or a week, two in a month (Christmas and New Year).
 #: More means IEX is missing sessions (a backfill under way, a failed day), and
@@ -48,19 +51,16 @@ def base_date(release_date: date, session: str, calendar: list[date]) -> date | 
 
 
 def split_jump(prev: float, close: float) -> float | None:
-    """The split ratio (new shares per old) an overnight prev -> close move
-    snaps to: k or 1/k for a whole k >= 2. A 3:2 or 2:3 move is not taken for
-    one: a third off after a report happens more often than a 3:2 split."""
+    """The overnight ratio prev/close when it is the size of a split (1.7x or
+    more either way), else None. Deliberately wide: a split's ex-day carries
+    the day's own move too (a 1-for-5 that also fell 10% is 4.5x, not 5x), so
+    a snap to the exact ratio lets ordinary splits through as +350%. A real
+    fall of 41% or more overnight also qualifies, and is nulled unless a filing
+    explains it: a missing figure, never a wrong one."""
     if prev <= 0 or close <= 0:
         return None
     r = prev / close
-    if r >= 1.7:
-        k = round(r)
-        return float(k) if k >= 2 and abs(r / k - 1) < SNAP_TOL else None
-    if r <= 1 / 1.7:
-        k = round(1 / r)
-        return 1 / k if k >= 2 and abs(r * k - 1) < SNAP_TOL else None
-    return None
+    return r if r >= SPLIT_SIZED or r <= 1 / SPLIT_SIZED else None
 
 
 def _weekdays_between(a: date, b: date) -> int:
@@ -103,7 +103,7 @@ def measure(release: dict, closes: list[Bar], spy: list[Bar],
         if k is None:
             continue
         near = [a for dt, a in splits
-                if abs((dt - d1).days) <= SPLIT_WINDOW_DAYS and abs(a / k - 1) < SNAP_TOL]
+                if abs((dt - d1).days) <= SPLIT_WINDOW_DAYS and abs(k / a - 1) <= SPLIT_MATCH_TOL]
         jumps.append((d1, near[0] if near else None))
 
     moves, spy_moves, factor, note = {}, {}, 1.0, None

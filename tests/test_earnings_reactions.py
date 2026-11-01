@@ -155,3 +155,23 @@ def test_days_missing_from_iex_null_the_horizons_they_stretch():
     assert out["moves"]["1"] == 0.0
     assert out["moves"]["5"] is None and out["moves"]["21"] is None
     assert out["spy"]["5"] is None and out["note"] == "gap"
+
+
+def test_recorded_split_with_an_ex_day_move_is_adjusted():
+    # 2-for-1, and the shares rose 4% on the ex-day: 104 -> 54.08, a 1.92x jump.
+    split_day = CAL[CAL.index(WED) + 3]
+    i = CAL.index(WED)
+    closes = [(d, 100.0 if k <= i + 2 else 54.08) for k, d in enumerate(CAL)]
+    out = er.measure(rel(WED), closes, SPY, [(split_day, 2.0)])
+    assert out["moves"]["5"] == pytest.approx(0.0816, abs=1e-4)
+    assert out["split_factor"] == 2.0 and out["note"] is None
+
+
+def test_unrecorded_reverse_split_with_an_ex_day_fall_is_not_a_gain():
+    # 1-for-5, down 10% on the ex-day: 10 -> 45, a 4.5x jump no filing records yet.
+    i = CAL.index(WED)
+    closes = [(d, 10.0 if k <= i + 2 else 45.0) for k, d in enumerate(CAL)]
+    out = er.measure(rel(WED), closes, SPY, [])
+    assert out["moves"]["1"] == 0.0
+    assert out["moves"]["5"] is None and out["moves"]["21"] is None
+    assert out["note"] == "split"
