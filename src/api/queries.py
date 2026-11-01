@@ -1536,12 +1536,22 @@ def earnings_releases_latest(symbol: str, limit: int = 4) -> tuple[str, dict]:
     """A company's latest releases, newest period first, with the day they reached the public.
 
     A foreign filer's 20-F/40-F is left out: its results went out months
-    earlier on a 6-K, which is not ingested as a release, so the annual
-    report's filing date is not the day the market learned the numbers."""
+    earlier on a 6-K, so the annual report's filing date is not the day the
+    market learned the numbers. Those 6-K dates come from `six_k_quarters`."""
     return ("SELECT period_end, fiscal_period, release_date, session, form "
             "FROM earnings_releases FINAL WHERE symbol = {symbol:String} "
             "AND form NOT IN ('20-F', '20-F/A', '40-F', '40-F/A') "
             "ORDER BY period_end DESC LIMIT {lim:UInt32}"), {"symbol": symbol.upper(), "lim": limit}
+
+
+def six_k_quarters(symbol: str, limit: int = 4) -> tuple[str, dict]:
+    """The quarters a foreign filer reported on 6-Ks, with the day each first
+    reached EDGAR: (period_end, fp, first_filed). Comparatives come back too;
+    `transform.earnings_reactions.six_k_releases` keeps each filing's newest."""
+    return ("SELECT period_end, any(fp), min(first_filed) FROM financials_std FINAL "
+            "WHERE symbol = {symbol:String} AND period_type = 'quarterly' AND tag LIKE '6-K:%' "
+            "GROUP BY period_end ORDER BY period_end DESC LIMIT {lim:UInt32}"), \
+        {"symbol": symbol.upper(), "lim": limit * 3}
 
 
 def iex_closes(symbols: list[str], frm: date, to: date) -> tuple[str, dict]:
