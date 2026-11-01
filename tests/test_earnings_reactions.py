@@ -186,7 +186,8 @@ def test_6k_filing_dates_the_newest_quarter_it_reports():
             (date(2025, 3, 31), "Q1", date(2026, 5, 13)),
             (date(2024, 12, 31), "Q4", date(2026, 2, 12))]
     got = er.six_k_releases(rows)
-    assert [r["period_end"] for r in got] == [date(2026, 6, 30), date(2026, 3, 31), date(2025, 12, 31)]
+    assert [r["period_end"] for r in got] == [date(2026, 6, 30), date(2026, 3, 31),
+                                              date(2025, 12, 31)]
     assert got[0] == {"period_end": date(2026, 6, 30), "fiscal_period": "Q",
                       "release_date": date(2026, 8, 12), "session": "bmo", "form": "6-K"}
     assert got[2]["fiscal_period"] == "FY"
@@ -200,8 +201,8 @@ def test_6k_filed_long_after_its_quarter_is_not_a_release():
 
 
 def test_filed_releases_win_over_6k_dates_for_the_same_quarter():
-    filed = [{"period_end": date(2026, 6, 28), "fiscal_period": "Q", "release_date": date(2026, 8, 5),
-              "session": "amc", "form": "8-K"}]
+    filed = [{"period_end": date(2026, 6, 28), "fiscal_period": "Q",
+              "release_date": date(2026, 8, 5), "session": "amc", "form": "8-K"}]
     six_k = er.six_k_releases([(date(2026, 6, 30), "Q2", date(2026, 8, 12)),
                                (date(2026, 3, 31), "Q1", date(2026, 5, 13))])
     got = er.merge_releases(filed, six_k, limit=4)

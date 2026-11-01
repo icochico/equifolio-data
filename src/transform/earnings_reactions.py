@@ -177,6 +177,6 @@ def six_k_releases(rows: list[tuple[date, str, date]]) -> list[dict]:
 
 def merge_releases(filed: list[dict], six_k: list[dict], limit: int) -> list[dict]:
     """Filed releases plus the 6-K quarters they do not cover, newest `limit`."""
-    extra = [r for r in six_k
-             if all(abs((r["period_end"] - f["period_end"]).days) > SAME_QUARTER_DAYS for f in filed)]
+    extra = [r for r in six_k if all(abs((r["period_end"] - f["period_end"]).days)
+                                     > SAME_QUARTER_DAYS for f in filed)]
     return sorted(filed + extra, key=lambda r: r["period_end"], reverse=True)[:limit]
