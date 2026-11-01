@@ -7,6 +7,7 @@ handlers pass these to the client.
 from __future__ import annotations
 
 import functools
+from datetime import date
 
 import re
 
@@ -1529,6 +1530,28 @@ def earnings_dates(symbol: str, limit: int = 12) -> tuple[str, dict]:
             "inferred_period "
             "FROM earnings_releases FINAL WHERE symbol = {symbol:String} "
             "ORDER BY period_end DESC LIMIT {lim:UInt32}"), {"symbol": symbol.upper(), "lim": limit}
+
+
+def earnings_releases_latest(symbol: str, limit: int = 4) -> tuple[str, dict]:
+    """A company's latest releases, newest period first, with the day they reached the public."""
+    return ("SELECT period_end, fiscal_period, release_date, session, form "
+            "FROM earnings_releases FINAL WHERE symbol = {symbol:String} "
+            "ORDER BY period_end DESC LIMIT {lim:UInt32}"), {"symbol": symbol.upper(), "lim": limit}
+
+
+def iex_closes(symbols: list[str], frm: date, to: date) -> tuple[str, dict]:
+    """IEX daily closes for a few symbols, keyed through each ticker's current
+    security as the ratings' prices are (`transform/ratings/prices.py`)."""
+    from src.transform.ratings.prices import _IEX
+    return ("SELECT symbol, dt, close FROM " + _IEX + " WHERE symbol IN {syms:Array(String)} "
+            "AND dt >= {f:Date} AND dt <= {t:Date} AND close > 0 ORDER BY symbol, dt"), \
+        {"syms": [x.upper() for x in symbols], "f": frm, "t": to}
+
+
+def splits(symbol: str) -> tuple[str, dict]:
+    """A company's recorded splits: (date, new shares per old)."""
+    return ("SELECT dt, amount FROM corporate_actions FINAL WHERE symbol = {symbol:String} "
+            "AND kind = 'split' AND amount > 0 ORDER BY dt"), {"symbol": symbol.upper()}
 
 
 def earnings_next(symbol: str) -> tuple[str, dict]:
