@@ -107,3 +107,11 @@ def test_no_releases_returns_empty_list(ch):
 def test_customer_key_is_served(ch):
     r = TestClient(app).get("/v1/earnings-reactions/NVDA", headers=_key("pro"))
     assert r.status_code == 200
+
+
+def test_foreign_annual_reports_are_not_earnings_releases(ch):
+    # A 20-F/40-F is filed months after the results went out on a 6-K: the
+    # moves after it are not an earnings reaction.
+    TestClient(app).get("/v1/earnings-reactions/TSM", headers=_key("internal"))
+    sql = next(q for q, _ in ch.calls if "earnings_releases" in q and "earnings_projections" not in q)
+    assert "form NOT IN" in sql and "'20-F'" in sql and "'40-F'" in sql

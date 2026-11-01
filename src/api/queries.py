@@ -1533,9 +1533,14 @@ def earnings_dates(symbol: str, limit: int = 12) -> tuple[str, dict]:
 
 
 def earnings_releases_latest(symbol: str, limit: int = 4) -> tuple[str, dict]:
-    """A company's latest releases, newest period first, with the day they reached the public."""
+    """A company's latest releases, newest period first, with the day they reached the public.
+
+    A foreign filer's 20-F/40-F is left out: its results went out months
+    earlier on a 6-K, which is not ingested as a release, so the annual
+    report's filing date is not the day the market learned the numbers."""
     return ("SELECT period_end, fiscal_period, release_date, session, form "
             "FROM earnings_releases FINAL WHERE symbol = {symbol:String} "
+            "AND form NOT IN ('20-F', '20-F/A', '40-F', '40-F/A') "
             "ORDER BY period_end DESC LIMIT {lim:UInt32}"), {"symbol": symbol.upper(), "lim": limit}
 
 
