@@ -136,6 +136,23 @@ def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
     # what valuation reads: they pair with the price as it traded.
     cols += (",\n    anyIfOrNull(v / factor, field = 'eps_diluted') AS eps_diluted_on_basis"
              ",\n    anyIfOrNull(v * factor, field = 'shares_diluted') AS shares_diluted_on_basis")
+    # A fiscal Q4's balance sheet is filed only in the 10-K, as annual rows at
+    # the same period end, so the quarterly row carried income and no equity,
+    # assets or debt until the next 10-Q repeated them: Costco's ROE read null
+    # for its August 2026 quarter and its F-score fell from 7 to 4. Those
+    # instants are offered to the quarterly row as a fallback, as the snapshot
+    # does (`_annual_instants_sql`): a quarterly figure always wins, then the
+    # annual one, then a carried debt line (an estimate). Flows never come
+    # from here.
+    balance = ", ".join(f"'{f}'" for f in facts if reg.facts[f].raw.get("statement") == "balance")
+    # Relabelled outside the filter: a SELECT alias shadows the column in WHERE.
+    annual_instants = (
+        "SELECT symbol, period_end, 'quarterly' AS period_type, field, value, filed, 1 AS prio\n"
+        "          FROM (SELECT symbol, period_end, field, value, filed FROM financials_std\n"
+        f"            WHERE period_type = 'annual' AND field IN ({balance}){_and_in(symbols)}\n"
+        "            AND (symbol, period_end) IN (SELECT symbol, period_end FROM financials_std\n"
+        f"                 WHERE period_type = 'quarterly'{_and_in(symbols)}))"
+    )
     return (
         "SELECT symbol, period_end, period_type,\n" + cols + "\n"
         "FROM (\n"
@@ -146,13 +163,14 @@ def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
         "           arrayProduct(arrayMap(x -> x.2, arrayFilter(x -> x.1 > last_filed, s.splits))))\n"
         "        AS factor\n"
         "    FROM (\n"
-        "    SELECT symbol, period_end, period_type, field, argMax(value, filed) AS v,\n"
+        "    SELECT symbol, period_end, period_type, field, argMax(value, (prio, filed)) AS v,\n"
         "        max(filed) AS last_filed\n"
-        # Filed facts plus long-term debt carried into periods that left it
-        # out (see _carried_debt_sql).
-        "    FROM (SELECT symbol, period_end, period_type, field, value, filed\n"
+        # Filed facts, a fiscal Q4's year-end instants, and long-term debt
+        # carried into periods that left it out (see _carried_debt_sql).
+        "    FROM (SELECT symbol, period_end, period_type, field, value, filed, 2 AS prio\n"
         f"          FROM financials_std{_in_clause(symbols)}\n"
-        "          UNION ALL SELECT symbol, period_end, period_type, field, value, filed\n"
+        f"          UNION ALL {annual_instants}\n"
+        "          UNION ALL SELECT symbol, period_end, period_type, field, value, filed, 0 AS prio\n"
         f"          FROM ({_carried_debt_sql(symbols)}))\n"
         "    GROUP BY symbol, period_end, period_type, field\n"
         "    ) AS g\n"

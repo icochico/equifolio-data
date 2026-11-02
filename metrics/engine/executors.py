@@ -42,8 +42,11 @@ def _return_on(metric_id: str, numerator: str, denominator: str) -> str:
         # A return on a negative or zero base is not a return: Match Group's
         # negative equity turned a profit into a -307% ROE. The registry
         # declares these not meaningful when the average balance is <= 0;
-        # NaN marks the period as such (see compute._insert_metric).
-        f"       if(({denominator}) > 0, ({numerator}) / ({denominator}) * 100, nan),\n"
+        # NaN marks the period as such (see compute._insert_metric). An
+        # unknown base is NULL, not NaN: the period is unknown, and a stored
+        # NaN would shadow the prior period's value.
+        f"       if(({denominator}) IS NULL, NULL,\n"
+        f"          if(({denominator}) > 0, ({numerator}) / ({denominator}) * 100, nan)),\n"
         f"       NULL) AS {metric_id}\n"
         f"FROM financials_q\n"
         f"WINDOW w4 AS ({W4})\n"
