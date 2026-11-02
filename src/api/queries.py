@@ -633,10 +633,21 @@ def price_marks(symbol: str, since: str | None = None,
 _ETF_CLASS_RANK = ("if(length(ticker) <= 4 AND NOT endsWith(ticker, 'X'), 0, 1) * 100"
                    " + length(ticker)")
 
-#: The newest period each fund has reported. N-PORT files monthly inside a
-#: quarterly release, so "latest" is per fund and not global.
-_LATEST_PERIOD = ("SELECT fund_series_id, max(period_end) AS pe "
-                  "FROM etf_holdings GROUP BY fund_series_id")
+def _latest_period(series: str) -> str:
+    """The newest period each fund in `series` (a subquery of series ids) has
+    reported. N-PORT files monthly inside a quarterly release, so "latest" is
+    per fund and not global. Filtered to the funds asked about, it reads their
+    key ranges only; over every fund it was a full-table aggregate joined into
+    each fund query (0.8 s idle, 12 s behind a burst of company pages)."""
+    return ("SELECT fund_series_id, max(period_end) AS pe FROM etf_holdings "
+            f"WHERE fund_series_id IN ({series}) GROUP BY fund_series_id")
+
+
+def _vehicles(series: str) -> str:
+    """The resolved company behind each holding vehicle of the funds in `series`."""
+    return ("SELECT fund_series_id, holding_cusip, argMax(company, ingested_at) AS company "
+            f"FROM fund_vehicles WHERE fund_series_id IN ({series}) "
+            "GROUP BY fund_series_id, holding_cusip")
 
 
 #: Rows written before positions without a CUSIP had keys of their own carry
@@ -656,15 +667,14 @@ def etf_holdings(symbol: str, limit: int = 50) -> tuple[str, dict]:
     A vehicle's company comes from `fund_vehicles` where it has been resolved.
     """
     sql = (
-        f"WITH latest AS ({_LATEST_PERIOD}) "
+        f"WITH latest AS ({_latest_period(_SERIES_OF)}) "
         "SELECT h.holding_ticker, h.issuer, h.holding_cusip, h.shares, h.value, "
         "       h.pct, h.period_end, h.fund_name, h.asset_cat, h.title, "
         "       h.fair_value_level, h.restricted, h.country, v.company "
         "FROM etf_holdings AS h FINAL "
         "INNER JOIN latest AS l "
         "  ON l.fund_series_id = h.fund_series_id AND l.pe = h.period_end "
-        "LEFT JOIN (SELECT fund_series_id, holding_cusip, argMax(company, ingested_at) AS company "
-        "           FROM fund_vehicles GROUP BY fund_series_id, holding_cusip) AS v "
+        f"LEFT JOIN ({_vehicles(_SERIES_OF)}) AS v "
         "  ON v.fund_series_id = h.fund_series_id AND v.holding_cusip = h.holding_cusip "
         f"WHERE h.fund_series_id IN ({_SERIES_OF}) "
         f"  AND h.asset_cat != 'STIV' AND {_NOT_COLLAPSED} "
@@ -677,7 +687,7 @@ def fund_previous_holdings(symbol: str) -> tuple[str, dict]:
     """A fund's positions at the period before its latest: what a venture
     fund's re-marks are read against, since N-PORT is where they are published."""
     sql = (
-        f"WITH latest AS ({_LATEST_PERIOD}), "
+        f"WITH latest AS ({_latest_period(_SERIES_OF)}), "
         "prev AS (SELECT p.fund_series_id, max(p.period_end) AS pe FROM etf_holdings AS p "
         "         INNER JOIN latest AS l ON l.fund_series_id = p.fund_series_id "
         f"         WHERE p.fund_series_id IN ({_SERIES_OF}) AND p.period_end < l.pe "
@@ -685,10 +695,10 @@ def fund_previous_holdings(symbol: str) -> tuple[str, dict]:
         "SELECT h.holding_cusip, h.issuer, h.title, h.value, h.shares, h.period_end, v.company "
         "FROM etf_holdings AS h FINAL "
         "INNER JOIN prev AS q ON q.fund_series_id = h.fund_series_id AND q.pe = h.period_end "
-        "LEFT JOIN (SELECT fund_series_id, holding_cusip, argMax(company, ingested_at) AS company "
-        "           FROM fund_vehicles GROUP BY fund_series_id, holding_cusip) AS v "
+        f"LEFT JOIN ({_vehicles(_SERIES_OF)}) AS v "
         "  ON v.fund_series_id = h.fund_series_id AND v.holding_cusip = h.holding_cusip "
-        f"WHERE h.asset_cat != 'STIV' AND {_NOT_COLLAPSED}"
+        f"WHERE h.fund_series_id IN ({_SERIES_OF}) "
+        f"  AND h.asset_cat != 'STIV' AND {_NOT_COLLAPSED}"
     )
     return sql, {"symbol": symbol.upper()}
 
@@ -736,7 +746,7 @@ def fund_net_assets(symbol: str) -> tuple[str, dict]:
 def fund_cash(symbol: str) -> tuple[str, dict]:
     """Percent of a fund's net assets in money-market funds at its latest period."""
     sql = (
-        f"WITH latest AS ({_LATEST_PERIOD}) "
+        f"WITH latest AS ({_latest_period(_SERIES_OF)}) "
         "SELECT sumIf(h.pct, h.asset_cat = 'STIV') "
         "FROM etf_holdings AS h FINAL "
         "INNER JOIN latest AS l "
@@ -755,8 +765,13 @@ def etf_exposure(symbol: str, limit: int = 50) -> tuple[str, dict]:
     portfolio — cash and placeholder lines left out — so a fund page and this
     answer agree on it. Ties share a rank.
     """
+    # `holding_ticker` is not in the sort key, so finding the funds that hold
+    # the stock reads that one column of the table; every step after it is
+    # narrowed to those funds' key ranges. Unfiltered, `latest` aggregated
+    # every fund and the rank re-read the whole table.
+    held = "SELECT fund_series_id FROM etf_holdings WHERE holding_ticker = {symbol:String}"
     sql = (
-        f"WITH latest AS ({_LATEST_PERIOD}), "
+        f"WITH latest AS ({_latest_period(held)}), "
         "target AS ("
         "    SELECT h.fund_series_id AS sid, h.period_end AS pe, any(h.fund_name) AS fund_name, "
         # Unmerged parts can hold the same line twice; max() reads it once.
@@ -764,7 +779,7 @@ def etf_exposure(symbol: str, limit: int = 50) -> tuple[str, dict]:
         "    FROM etf_holdings AS h "
         "    INNER JOIN latest AS l "
         "      ON l.fund_series_id = h.fund_series_id AND l.pe = h.period_end "
-        "    WHERE h.holding_ticker = {symbol:String} "
+        f"    WHERE h.fund_series_id IN ({held}) AND h.holding_ticker = {{symbol:String}} "
         "    GROUP BY sid, pe "
         "    ORDER BY value DESC LIMIT {lim:UInt32}) "
         "SELECT c.fund_ticker, t.fund_name, t.shares, t.value, t.pct, t.pe, "
@@ -780,7 +795,7 @@ def etf_exposure(symbol: str, limit: int = 50) -> tuple[str, dict]:
         "           uniqExact(h.holding_cusip) AS holdings "
         "    FROM etf_holdings AS h "
         "    INNER JOIN target AS p ON p.sid = h.fund_series_id AND p.pe = h.period_end "
-        f"    WHERE h.asset_cat != 'STIV' AND {_NOT_COLLAPSED} "
+        f"    WHERE h.fund_series_id IN ({held}) AND h.asset_cat != 'STIV' AND {_NOT_COLLAPSED} "
         "    GROUP BY sid) AS r ON r.sid = t.sid "
         "LEFT JOIN ("
         "    SELECT fund_series_id, period_end, any(net_assets) AS net_assets "
