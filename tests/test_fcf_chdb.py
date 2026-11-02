@@ -43,12 +43,13 @@ CF = {"cik": 1516513, "facts": {"us-gaap": {
 
 
 def test_rule_of_40_counts_four_quarters_of_cash_flow_not_one():
-    path = os.path.join(tempfile.mkdtemp(), "silver.parquet")
-    pl.DataFrame(standardize_company(CF)).write_parquet(path)
-    sql = (f"WITH financials_q AS ({financials_q_sql(path, 'DOCS')}) "
-           f"SELECT round(rule_of_40, 2) FROM ({E.render('rule_of_40')}) "
-           "ORDER BY period_end DESC LIMIT 1 FORMAT CSV")
-    got = float(chdb.query(sql).bytes().decode().strip())
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "silver.parquet")
+        pl.DataFrame(standardize_company(CF)).write_parquet(path)
+        sql = (f"WITH financials_q AS ({financials_q_sql(path, 'DOCS')}) "
+               f"SELECT round(rule_of_40, 2) FROM ({E.render('rule_of_40')}) "
+               "ORDER BY period_end DESC LIMIT 1 FORMAT CSV")
+        got = float(chdb.query(sql).bytes().decode().strip())
     growth = (140 + 150 + 160 + 170) / (100 + 110 + 120 + 130) - 1
     fcf = (56 + 60 + 64 + 68) - (3 + 3 + 3 + 3) - 1
     assert got == pytest.approx(growth * 100 + fcf / 620 * 100, abs=0.01)

@@ -37,14 +37,15 @@ CF = {
 
 def test_net_margin_computes_in_clickhouse_and_drops_phantom_quarter():
     rows = standardize_company(CF)
-    path = os.path.join(tempfile.mkdtemp(), "silver.parquet")
-    pl.DataFrame(rows).write_parquet(path)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "silver.parquet")
+        pl.DataFrame(rows).write_parquet(path)
 
-    fq = financials_q_sql(path, "TEST")
-    sql = (f"WITH financials_q AS ({fq}) "
-           "SELECT period_end, round(net_income / revenue * 100, 1) AS nm "
-           "FROM financials_q ORDER BY period_end FORMAT CSV")
-    out = chdb.query(sql).bytes().decode().strip().splitlines()
+        fq = financials_q_sql(path, "TEST")
+        sql = (f"WITH financials_q AS ({fq}) "
+               "SELECT period_end, round(net_income / revenue * 100, 1) AS nm "
+               "FROM financials_q ORDER BY period_end FORMAT CSV")
+        out = chdb.query(sql).bytes().decode().strip().splitlines()
 
     assert len(out) == 2  # phantom 2024-05-15 (shares-only) dropped by HAVING
     assert out[0] == '"2024-03-31",25'   # 250/1000
