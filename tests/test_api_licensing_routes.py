@@ -31,6 +31,8 @@ class _FakeCH:
             return _Res([("2026-01-02", 210.0, 212.5, 209.1, 211.8, 45e6, 211.3, "yahoo")])
         if "FROM eightk_classifications" in sql:
             return _Res([])
+        if "FROM price_analytics" in sql:
+            return _Res([])
         if "FROM short_interest" in sql:
             return _Res([("2026-08-14", 5170553, 1369994, 3.77)])
         return _Res([("2026-01-02", 26.6, "daily")])
@@ -186,3 +188,21 @@ def test_a_comparison_with_a_multiple_credits_iex(ch):
                             headers=_key("pro"))
     assert r.status_code == 200
     assert r.json()["attribution"] == iex_hist.ATTRIBUTION
+
+
+@pytest.mark.parametrize("path", ["/v1/sentiment/AAPL", "/v1/fear-greed/AAPL"])
+@pytest.mark.parametrize("plan", ["free", "pro"])
+def test_per_stock_sentiment_is_refused_on_a_customer_key(ch, path, plan):
+    """Both read RSI, volatility and momentum computed from vendor EOD bars
+    and put/call and IV from Cboe's delayed feed; neither may be resold, as
+    the market-wide gauge already refuses."""
+    r = TestClient(app).get(path, headers=_key(plan))
+    assert r.status_code == 403
+    assert "price_analytics" in r.json()["detail"]
+    assert not ch.calls, "a refused request must not read the data"
+
+
+@pytest.mark.parametrize("path", ["/v1/sentiment/AAPL", "/v1/fear-greed/AAPL"])
+def test_per_stock_sentiment_is_served_to_an_internal_key(ch, path):
+    r = TestClient(app).get(path, headers=_key("internal"))
+    assert r.status_code == 200

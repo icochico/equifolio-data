@@ -1077,6 +1077,19 @@ def deals(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(g
             "balance_sheet_filed": str(bs_filed) if bs_filed else None, "deals": out}
 
 
+#: What `queries.sentiment_components` reads: vendor EOD bars' analytics and
+#: Cboe's delayed options quotes, neither resellable.
+_SENTIMENT_INPUTS = ("price_analytics", "options_sentiment")
+
+
+def _refuse_sentiment_inputs(plan) -> None:
+    """403 for a plan that may not receive the per-stock sentiment inputs, as
+    `market_fear_greed` refuses the market-wide gauge built from the same feeds."""
+    for dataset in _SENTIMENT_INPUTS:
+        if not licensing.servable_dataset(plan, dataset):
+            raise HTTPException(403, licensing.dataset_refusal(dataset))
+
+
 @router.get("/fear-greed/{symbol}", response_model=models.FearGreedResponse)
 def fear_greed(symbol: str, days: int = Query(400, le=2000),
                plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
@@ -1092,6 +1105,7 @@ def fear_greed(symbol: str, days: int = Query(400, le=2000),
     """
     from src.api import fear_greed as FG
 
+    _refuse_sentiment_inputs(plan)
     sym = symbol.strip().upper()
     sql, params = queries.sentiment_components(sym, days=days)
     rows = _rows(client, sql, params)
@@ -1209,6 +1223,7 @@ def sentiment(symbol: str, days: int = Query(400, le=2000),
     Not redistributable. Price measures derive from `eod_bars` (Yahoo) and the
     options measures from CBOE's delayed feed; both are display-use only.
     """
+    _refuse_sentiment_inputs(plan)
     sym = symbol.strip().upper()
     sql, params = queries.sentiment_components(sym, days=days)
     rows = _rows(client, sql, params)
