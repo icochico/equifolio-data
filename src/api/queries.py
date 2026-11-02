@@ -125,8 +125,11 @@ def statements(symbol: str, statement: str, period_type: str,
     # they chart a tenfold jump in shares that never happened. A split after the
     # filing that supplied the served value is applied; one before it is already
     # in the number (see `earnings` for the same rule).
+    # Only splits in effect, as /fundamentals: one recorded for a later date is
+    # not yet in the price /ratios multiplies these counts by.
     sql = ("WITH (SELECT groupArray((dt, amount)) FROM corporate_actions FINAL "
-           "      WHERE symbol = {symbol:String} AND kind = 'split' AND amount > 0) AS splits "
+           "      WHERE symbol = {symbol:String} AND kind = 'split' AND amount > 0 "
+           "      AND dt <= today()) AS splits "
            "SELECT period_end, field, multiIf("
            "  field IN ('eps_diluted', 'eps_basic'), v / factor, "
            "  field IN ('shares_diluted', 'shares_basic', 'shares_outstanding'), v * factor, v) AS value, "
@@ -1331,7 +1334,8 @@ def earnings(symbol: str, since: str | None = None, limit: int = 24) -> tuple[st
     # could be corrected.
     splits_cte = (
         "WITH (SELECT groupArray((dt, amount)) FROM corporate_actions FINAL "
-        "      WHERE symbol = {symbol:String} AND kind = 'split' AND amount > 0) AS splits "
+        "      WHERE symbol = {symbol:String} AND kind = 'split' AND amount > 0 "
+        "      AND dt <= today()) AS splits "
     )
     _applicable = "arrayMap(x -> x.2, arrayFilter(x -> x.1 > f.last_filed, splits))"
     split_factor = f"if(empty({_applicable}), 1, arrayProduct({_applicable}))"
