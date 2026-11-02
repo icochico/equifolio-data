@@ -148,6 +148,32 @@ def statements(symbol: str, statement: str, period_type: str,
     return sql, params
 
 
+def fundamentals(symbols: list[str], fields: list[str]) -> tuple[str, dict]:
+    """(symbol, field, period_type, period_end, value, first_filed) for the last
+    ~3.5 years, the newest filing's value of each, for `/v1/fundamentals`.
+
+    Share counts on today's share basis, as `statements` serves them: the
+    caller multiplies them by the live price. Served as filed, CrowdStrike's
+    4-for-1 of July 2026 would have read a quarter of its market value and four
+    times its EPS until the September 10-Q. A split already in effect counts,
+    one recorded for a later date does not: the price has not moved yet."""
+    sql = ("SELECT g.symbol, field, period_type, period_end, "
+           "  if(field IN ('shares_diluted', 'shares_basic', 'shares_outstanding'), "
+           "     v * if(empty(arrayFilter(x -> x.1 > last_filed AND x.1 <= today(), s.splits)), 1, "
+           "            arrayProduct(arrayMap(x -> x.2, "
+           "              arrayFilter(x -> x.1 > last_filed AND x.1 <= today(), s.splits)))), v), "
+           "  first_filed "
+           "FROM (SELECT symbol, field, period_type, period_end, argMax(value, filed) AS v, "
+           "             max(filed) AS last_filed, min(first_filed) AS first_filed "
+           "      FROM financials_std FINAL WHERE symbol IN {syms:Array(String)} "
+           "      AND field IN {fields:Array(String)} AND period_end >= today() - 1300 "
+           "      GROUP BY symbol, field, period_type, period_end) AS g "
+           "LEFT JOIN (SELECT symbol, groupArray((dt, amount)) AS splits FROM corporate_actions FINAL "
+           "           WHERE symbol IN {syms:Array(String)} AND kind = 'split' AND amount > 0 "
+           "           GROUP BY symbol) AS s ON s.symbol = g.symbol")
+    return sql, {"syms": [x.upper() for x in symbols], "fields": list(fields)}
+
+
 #: The lines that make a period a statement rather than a stray fact.
 _STATEMENT_ANCHORS = {
     "income": ["revenue", "net_income", "operating_income", "pretax_income"],

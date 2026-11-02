@@ -321,11 +321,7 @@ def fundamentals(symbols: str = Query(..., description="Comma-separated, at most
     syms = [s.strip().upper() for s in symbols.split(",") if s.strip()][:60]
     if not syms:
         return {"items": []}
-    sql = ("SELECT symbol, field, period_type, period_end, argMax(value, filed), min(first_filed) "
-           "FROM financials_std FINAL WHERE symbol IN %(syms)s AND field IN %(fields)s "
-           "AND period_end >= today() - 1300 "
-           "GROUP BY symbol, field, period_type, period_end")
-    rows = _rows(client, sql, {"syms": syms, "fields": list(ttm.FIELDS)})
+    rows = _rows(client, *queries.fundamentals(syms, list(ttm.FIELDS)))
     by: dict[str, list[tuple]] = {}
     for sym, *rest in rows:
         by.setdefault(sym, []).append(tuple(rest))
