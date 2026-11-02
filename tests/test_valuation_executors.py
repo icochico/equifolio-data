@@ -30,7 +30,7 @@ R = "if(r.ratio > 0, r.ratio, 1)"
 
 
 def test_pe_guards_negative_earnings() -> None:
-    assert (f"if(f.ttm_eps > 0, p.close / (f.ttm_eps * {E._K('f.shares_filed')} * {R}), NULL)"
+    assert (f"if(f.ttm_eps > 0, p.close / (f.ttm_eps / {E._K('f.shares_filed')} * {R}), NULL)"
             in E.render("pe_ratio"))
 
 

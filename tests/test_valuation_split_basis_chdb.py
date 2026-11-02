@@ -36,12 +36,13 @@ _PRE = [("2024-06-30", "2024-08-01"), ("2024-09-30", "2024-11-01"), ("2024-12-31
 _POST = [("2025-12-31", "2026-02-01"), ("2026-03-31", "2026-05-01")]
 
 
-def _session(rows: list[str], marks: str):
+def _session(rows: list[str], marks: str, splits=((_SPLIT, 5),)):
     from chdb import session as chs
     s = chs.Session()
     for ddl in _DDL:
         s.query(ddl)
-    s.query(f"INSERT INTO corporate_actions (symbol, dt, kind, amount) VALUES ('SPL','{_SPLIT}','split',5)")
+    s.query("INSERT INTO corporate_actions (symbol, dt, kind, amount) VALUES "
+            + ",".join(f"('SPL','{d}','split',{k})" for d, k in splits))
     s.query("INSERT INTO financials_std (symbol, period_end, period_type, field, value, filed, first_filed) "
             "VALUES " + ",".join(rows))
     s.query("INSERT INTO price_marks VALUES " + marks)
@@ -118,3 +119,79 @@ def test_an_annual_filer_restated_after_a_split():
         assert _metric(s, "pe_ratio") == {"2025-06-15": 12.5, "2026-06-15": 12.5}
     finally:
         s.close()
+
+
+def _series(restated: float, restated_on: str = _RESTATED, unrestated: tuple = ()) -> list[str]:
+    """Quarters filed on 100 shares, restated to `restated` on `restated_on`
+    (except those in `unrestated`); quarters after the split file `restated`."""
+    rows = []
+
+    def r(pe, f, v, filed, first):
+        rows.append(f"('SPL','{pe}','quarterly','{f}',{v},'{filed}','{first}')")
+
+    for pe, filed in _PRE:
+        for f, v in (("revenue", 1000), ("net_income", 100)):
+            r(pe, f, v, filed, filed)
+        r(pe, "shares_diluted", 100, filed, filed)
+        if pe not in unrestated:
+            r(pe, "shares_diluted", restated, restated_on, filed)
+    for pe, filed in _POST:
+        for f, v in (("revenue", 1000), ("net_income", 100), ("shares_diluted", restated)):
+            r(pe, f, v, filed, filed)
+    return rows
+
+
+def _caps(rows, marks, splits=((_SPLIT, 5),)):
+    s = _session(rows, marks, splits)
+    try:
+        return _metric(s, "market_cap"), _metric(s, "pe_ratio")
+    finally:
+        s.close()
+
+
+def test_a_price_after_the_split_on_a_count_filed_before_it():
+    # NOW's 2025-12-31 mark sat on Q3 2025's 209.5M pre-split shares until the
+    # 10-K: about 5x low. The split is in corporate_actions, so it is applied.
+    cap, pe = _caps(_series(500, unrestated=("2025-09-30",)), "('SPL','2026-01-15',10,10,0,'sec_13f')")
+    assert cap == {"2026-01-15": 5000.0}
+    assert pe == {"2026-01-15": 12.5}
+
+
+def test_a_reverse_split():
+    # 1-for-10: 100 shares become 10; $5 before, $50 after.
+    cap, _ = _caps(_series(10), "('SPL','2025-06-15',5,10,0,'sec_13f'),('SPL','2026-06-15',50,10,0,'sec_13f')",
+                   splits=((_SPLIT, 0.1),))
+    assert cap == {"2025-06-15": 500.0, "2026-06-15": 500.0}
+
+
+def test_two_stacked_splits_compound():
+    # 2-for-1 then 5-for-1: 100 shares become 1,000; $50 before both, $5 after.
+    cap, pe = _caps(_series(1000), "('SPL','2025-06-15',50,10,0,'sec_13f'),('SPL','2026-06-15',5,10,0,'sec_13f')",
+                    splits=(("2025-10-01", 2), (_SPLIT, 5)))
+    assert cap == {"2025-06-15": 5000.0, "2026-06-15": 5000.0}
+    assert pe == {"2025-06-15": 12.5, "2026-06-15": 12.5}
+
+
+def test_two_stacked_splits_between_a_filing_and_a_price():
+    # Both after Q3's count was filed (2025-11-01): both apply to a price after them.
+    cap, _ = _caps(_series(1000, unrestated=("2025-09-30",)), "('SPL','2026-01-15',5,10,0,'sec_13f')",
+                   splits=(("2025-11-15", 2), (_SPLIT, 5)))
+    assert cap == {"2026-01-15": 5000.0}
+
+
+def test_a_split_on_the_price_date_is_in_the_price():
+    # The split date is the ex-date: that day's price is post-split.
+    cap, _ = _caps(_series(500), f"('SPL','{_SPLIT}',10,10,0,'sec_13f')")
+    assert cap == {_SPLIT: 5000.0}
+
+
+def test_a_split_on_the_price_date_after_a_pre_split_count():
+    cap, _ = _caps(_series(500, unrestated=("2025-09-30",)), f"('SPL','{_SPLIT}',10,10,0,'sec_13f')")
+    assert cap == {_SPLIT: 5000.0}
+
+
+def test_a_split_on_the_filing_date_is_in_the_filed_count():
+    # Restated on the split date itself: the count is post-split.
+    cap, _ = _caps(_series(500, restated_on="2026-05-01"), "('SPL','2025-06-15',50,10,0,'sec_13f')",
+                   splits=(("2026-05-01", 5),))
+    assert cap == {"2025-06-15": 5000.0}

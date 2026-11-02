@@ -603,17 +603,31 @@ _VAL_FROM = (
 
 
 def _K(filed: str) -> str:
-    """Splits between the price date and when a share count was last filed.
+    """What a share count filed on `filed` is multiplied by to be on the price
+    date's basis: the splits after the filing and on or before the price date,
+    over the splits after the price date and on or before the filing.
 
-    A price mark is as traded; a filed count is on its filing date's basis, and
-    a 10-Q filed after a split restates its comparative quarters onto the new
-    one. ServiceNow's 5-for-1 of December 2025 put the restated Q1-Q3 2025
-    counts beside pre-split prices: market cap $1.0T against $164bn, P/E ~580
-    against ~93. Dividing the count by this factor (multiplying EPS by it)
-    restores the price's basis. A split after the filing is the pending-split
-    case, withheld rather than rescaled (transform/market_snapshot.py)."""
-    hit = f"arrayFilter(x -> x.1 > p.dt AND x.1 <= {filed}, s.splits)"
-    return f"if(empty({hit}), 1.0, arrayProduct(arrayMap(x -> x.2, {hit})))"
+    A price mark is as traded; a filed count is on its filing date's basis.
+    A 10-Q filed after a split restates its comparative quarters onto the new
+    one: ServiceNow's 5-for-1 of December 2025 put the restated Q1-Q3 2025
+    counts beside pre-split prices, market cap $1.0T against $164bn and P/E
+    ~580 against ~93. The other way, its 2025-12-31 mark sat on Q3 2025's
+    pre-split count until the 10-K and read 5x low. A recorded split was
+    corroborated by filed counts (ingest/splits.py), so it is no spin-off. The
+    live point keeps its own guard: an IEX close is withheld while a
+    split-sized move waits for the filing (`_LATEST_IEX_CLOSE_SQL`).
+
+    A split counts as in a price dated on or after its `dt`, taken as the
+    ex-date. `dt` is an XBRL context date and can sit days before the true
+    ex-date (ServiceNow: 2025-12-05 against ~18 December); a price between the
+    two reads k high, as in facts_wide and /statements."""
+    def prod(cond: str) -> str:
+        hit = f"arrayFilter(x -> {cond}, s.splits)"
+        return f"if(empty({hit}), 1.0, arrayProduct(arrayMap(x -> x.2, {hit})))"
+    return (f"({prod(f'x.1 > {filed} AND x.1 <= p.dt')} / "
+            f"{prod(f'x.1 > p.dt AND x.1 <= {filed}')})")
+
+
 # Ordinary shares per traded share. A 20-F's share count and EPS are per
 # ordinary share while an ADS price is per depositary share: TSMC's ADS is five
 # shares, Banco de Chile's two hundred, whose P/E read in the thousands. No row
@@ -628,7 +642,7 @@ _R = "if(r.ratio > 0, r.ratio, 1)"
 # takes the cover when issuance raised it and ignores it when it is partial;
 # after buybacks the two sit within a percent of each other. A missing cover
 # joins as 0, which leaves the diluted count.
-_SH = f"greatest(f.shares_outstanding / {_K('f.shares_filed')}, c.shares / {_K('c.shares_filed')})"
+_SH = f"greatest(f.shares_outstanding * {_K('f.shares_filed')}, c.shares * {_K('c.shares_filed')})"
 _MC = f"(p.close * {_SH} / {_R})"  # market cap
 # A filer with no debt line is debt-free, not of unknown value: the bare
 # `f.net_debt` is NULL there, which blanked EV, EV/EBITDA and EV/revenue for
@@ -655,7 +669,7 @@ def _valuation(metric_id: str, expr: str) -> str:
 _VALUATION = {
     "market_cap": _MC,
     "enterprise_value": _EV,
-    "pe_ratio": f"if(f.ttm_eps > 0, p.close / (f.ttm_eps * {_K('f.shares_filed')} * {_R}), NULL)",
+    "pe_ratio": f"if(f.ttm_eps > 0, p.close / (f.ttm_eps / {_K('f.shares_filed')} * {_R}), NULL)",
     "ev_ebitda": f"if(f.ttm_ebitda > 0, {_EV} / f.ttm_ebitda, NULL)",
     "ev_revenue": f"if(f.ttm_revenue > 0, {_EV} / f.ttm_revenue, NULL)",
     "price_to_sales": f"if(f.ttm_revenue > 0, {_MC} / f.ttm_revenue, NULL)",
