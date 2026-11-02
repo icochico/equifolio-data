@@ -463,6 +463,35 @@ def test_total_debt_takes_the_larger_of_lines_and_footnote():
     assert got == {"footnote only": "35551", "lines only": "26", "both": "26", "none": "\\N"}
 
 
+def test_debt_to_equity_is_not_taken_of_a_half_mapped_sheet():
+    """The engine's rule matches fin_ratios and the API: a current-debt line
+    with no non-current one and no footnote total is a half-mapped sheet
+    (JPMorgan's $72bn current against ~$400bn of unmapped long-term debt read
+    0.19x), and no debt line at all beside a filed equity is unknown. Both are
+    stored as not meaningful (NaN, served as null), so a reader does not fall
+    back to an older period's ratio as current. Lines filed at 0 are no debt."""
+    import chdb.session as chs
+
+    sess = chs.Session()
+    expr = compute.C.inline("debt_to_equity", compute.R.load())
+    q = lambda sql: sess.query(sql, "CSV").bytes().decode().strip()
+    rows = {"half-mapped": ("72.43", "NULL", "NULL", "374.6"),
+            "half-mapped + total": ("50", "NULL", "200", "400"),
+            "long-term only": ("NULL", "300", "NULL", "600"),
+            "both lines": ("100", "300", "NULL", "800"),
+            "zero lines": ("0", "0", "NULL", "500"),
+            "no line": ("NULL", "NULL", "NULL", "500"),
+            "no balance sheet": ("NULL", "NULL", "NULL", "NULL")}
+    got = {k: q(f"SELECT {expr} FROM (SELECT CAST({c}, 'Nullable(Float64)') debt_current, "
+                f"CAST({n}, 'Nullable(Float64)') debt_noncurrent, "
+                f"CAST({t}, 'Nullable(Float64)') debt_total, "
+                f"CAST({e}, 'Nullable(Float64)') stockholders_equity) AS f")
+           for k, (c, n, t, e) in rows.items()}
+    assert got == {"half-mapped": "nan", "half-mapped + total": "0.5", "long-term only": "0.5",
+                   "both lines": "0.5", "zero lines": "0", "no line": "nan",
+                   "no balance sheet": "\\N"}
+
+
 class _ClockClient(_RecordingClient):
     """Records commands; `SELECT toString(now())` answers with a fixed time."""
 

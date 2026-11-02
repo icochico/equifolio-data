@@ -78,6 +78,24 @@ def debt(v: dict):
     return max(lines, total) if total is not None else lines
 
 
+def leverage_debt(v: dict):
+    """Borrowings complete enough to divide by, or None.
+
+    A current-debt line with neither a non-current one nor the same period's
+    footnote total is a half-mapped sheet, not a company with only short-term
+    debt: JPMorgan's $72bn of current debt is mapped and its ~$400bn of
+    long-term debt is not, and the sum read 0.19x debt to equity. No debt
+    line at all is unknown too — a company with none and a bank whose
+    borrowings sit on unmapped tags read the same, and 0.00x would be
+    confidently wrong for the second. Lines filed at 0 are no debt. The rule
+    is the API overview's (equifolio-api `apply_filed_fundamentals`) and the
+    engine's `debt_to_equity`."""
+    if (v.get("debt_current") is not None and v.get("debt_noncurrent") is None
+            and v.get("debt_total") is None):
+        return None
+    return debt(v)
+
+
 def year_before(periods: dict[str, dict], end: str, quarterly: bool) -> dict | None:
     """The same period a year earlier: 52/53-week years drift up to a week."""
     target = _d(end).toordinal() - 365
@@ -180,9 +198,9 @@ def period_ratios(v: dict, flows: dict, prior: dict | None, prior_flows: dict | 
         "debt": borrowings,
         # No borrowings filed on a filed balance sheet: no debt, not unknown.
         "net_cash": (cash - (borrowings or 0)) if balance_filed else None,
-        "debt_to_equity": (_ratio(borrowings or 0, equity)
+        "debt_to_equity": (_ratio(leverage_debt(v), equity)
                            if balance_filed and equity and equity > 0 else None),
-        "debt_to_ebitda": (_ratio(borrowings or 0, flows.get("_ebitda"))
+        "debt_to_ebitda": (_ratio(leverage_debt(v), flows.get("_ebitda"))
                            if balance_filed and (flows.get("_ebitda") or 0) > 0 else None),
         "equity_to_assets": _pct(equity, assets),
         "shareholder_returns": _sum(flows.get("dividends_paid"), flows.get("buybacks")),

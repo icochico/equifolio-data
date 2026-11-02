@@ -118,10 +118,20 @@
   period_types: [quarterly, annual]
   ttm_default: false
   definition: "Total debt over stockholders' equity."
-  formula: "total_debt / stockholders_equity"
-  inputs: [{metric: total_debt}, {fact: stockholders_equity}]
+  # Not of a half-mapped sheet: a current-debt line with no non-current one
+  # (after the carry in compute._carried_debt_sql) and no footnote total is
+  # JPMorgan's $72bn of current debt with ~$400bn of long-term debt on tags
+  # the normaliser does not map, which read 0.19x. No debt line at all beside
+  # a filed equity is unknown, not 0.00x: a debt-free company and a bank on
+  # unmapped tags look the same. Both are NaN (stored "not meaningful",
+  # served as null) rather than NULL, which would drop the row and let
+  # readers serve an older period's ratio as the latest. Lines filed at 0
+  # are no debt. Same rule as api/fin_ratios.leverage_debt and the API
+  # overview.
+  formula: "if(and(isNotNull(stockholders_equity), or(isNull(total_debt), and(isNotNull(debt_current), isNull(debt_noncurrent), isNull(debt_total)))), nan, total_debt / stockholders_equity)"
+  inputs: [{metric: total_debt}, {fact: stockholders_equity}, {fact: debt_current}, {fact: debt_noncurrent}, {fact: debt_total}]
   pit: "Period-end."
-  edge_cases: "Not-meaningful when equity <= 0 (negative-equity firms) -> null with flag."
+  edge_cases: "Not-meaningful when equity <= 0 (negative-equity firms) -> null with flag. Not-meaningful (NaN) for a current-debt line with neither a non-current line nor a footnote total, and for no debt line at all."
   difficulty: low
 
 - id: debt_to_ebitda

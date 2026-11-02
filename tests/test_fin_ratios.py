@@ -56,12 +56,49 @@ def test_absent_inputs_are_absent_not_zero():
     assert older["net_cash"] is None
 
 
-def test_no_borrowings_on_a_filed_balance_sheet_is_no_debt():
+def test_no_debt_line_on_a_filed_balance_sheet_gives_no_debt_to_equity():
+    """A company with no borrowings and a bank whose borrowings sit on tags
+    the pipeline does not map read the same; 0.00x would be confidently
+    wrong for the second. Net cash still reads the sheet as debt-free."""
     q = {k: dict(v) for k, v in Q.items()}
     for k in ("debt_current", "debt_noncurrent"):
         q["2026-07-26"].pop(k)
     r = latest(fr.compute(q, quarterly=True))
     assert r["debt"] is None and r["net_cash"] == pytest.approx(56.58)
+    assert r["debt_to_equity"] is None
+
+
+def _with_debt(**lines):
+    q = {k: dict(v) for k, v in Q.items()}
+    for k in ("debt_current", "debt_noncurrent", "debt_total"):
+        q["2026-07-26"].pop(k, None)
+    q["2026-07-26"].update(lines)
+    return latest(fr.compute(q, quarterly=True))
+
+
+def test_a_current_debt_line_alone_is_a_half_mapped_sheet_not_a_debt_figure():
+    """JPMorgan: $72bn of current debt mapped, ~$400bn of long-term debt not,
+    no footnote total; the sum read 0.19x on Compare, the screener and the
+    statements page."""
+    r = _with_debt(debt_current=72.43, stockholders_equity=374.6)
+    assert r["debt_to_equity"] is None
+    assert r["debt_to_ebitda"] is None
+
+
+def test_a_same_period_footnote_total_completes_a_half_mapped_sheet():
+    r = _with_debt(debt_current=50.0, debt_total=114.49)
+    assert r["debt_to_equity"] == pytest.approx(114.49 / 228.98, abs=0.01)
+
+
+def test_long_term_debt_alone_is_a_complete_figure():
+    """No current-debt line is no current debt: CleanSpark's notes are all
+    long-term."""
+    r = _with_debt(debt_noncurrent=34.37)
+    assert r["debt_to_equity"] == pytest.approx(34.37 / 228.98, abs=0.01)
+
+
+def test_debt_lines_filed_at_zero_are_no_debt():
+    r = _with_debt(debt_current=0.0, debt_noncurrent=0.0)
     assert r["debt_to_equity"] == 0
 
 

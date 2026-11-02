@@ -1,7 +1,8 @@
 """Proof-of-concept: compile pure-arithmetic registry metrics into ClickHouse SQL.
 
 A metric is auto-compilable when its formula is plain arithmetic over fact ids and
-other auto-compilable metrics (operators + - * / ( ), plus `??` -> coalesce). Such
+other auto-compilable metrics (operators + - * / ( ), plus `??` -> coalesce, and
+the row-wise SQL functions in ALLOWED_FUNCS, `nan` included). Such
 a metric is fully INLINED down to fact columns and emitted as a SELECT expression.
 
 Metrics that need windows/aggregations (avg/sum/stddev/count/CAGR), time lags
@@ -25,7 +26,9 @@ import registry as R  # noqa: E402
 from executors import EXECUTORS  # noqa: E402
 
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-ALLOWED_FUNCS = {"coalesce", "greatest"}
+#: Row-wise SQL functions (and the `nan` literal) a formula may use and stay
+#: compilable: none aggregates, windows or lags.
+ALLOWED_FUNCS = {"coalesce", "greatest", "if", "and", "or", "isNull", "isNotNull", "nan"}
 
 
 def _normalize(formula: str) -> str:
