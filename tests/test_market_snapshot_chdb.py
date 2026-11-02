@@ -34,7 +34,8 @@ _DDL = [
     "map_version UInt32 DEFAULT 1, ingested_at DateTime DEFAULT now(), tag String DEFAULT '', "
     "first_filed Date) ENGINE=MergeTree ORDER BY (symbol, period_end, field, filed)",
     "CREATE TABLE adr_ratios (symbol String, ratio Float64, ingested_at DateTime DEFAULT now()) "
-    "ENGINE=ReplacingMergeTree(ingested_at) ORDER BY symbol",
+    "ENGINE=ReplacingMergeTree(ingested_at) ORDER BY symbol",    "CREATE TABLE corporate_actions (symbol String, dt Date, kind String, amount Float64, "
+    "ingested_at DateTime DEFAULT now()) ENGINE=ReplacingMergeTree(ingested_at) ORDER BY (symbol, dt, kind)",
 ]
 
 _QUARTERS = ["2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30"]

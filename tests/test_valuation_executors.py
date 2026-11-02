@@ -30,12 +30,13 @@ R = "if(r.ratio > 0, r.ratio, 1)"
 
 
 def test_pe_guards_negative_earnings() -> None:
-    assert f"if(f.ttm_eps > 0, p.close / (f.ttm_eps * {R}), NULL)" in E.render("pe_ratio")
+    assert (f"if(f.ttm_eps > 0, p.close / (f.ttm_eps * {E._K('f.shares_filed')} * {R}), NULL)"
+            in E.render("pe_ratio"))
 
 
 def test_ev_uses_market_cap_plus_net_debt() -> None:
     ev = E.render("enterprise_value")
-    assert (f"(p.close * greatest(f.shares_outstanding, c.shares) / {R}) + "
+    assert (f"(p.close * {E._SH} / {R}) + "
             "coalesce(f.net_debt, 0 - coalesce(f.cash_and_equivalents, 0))") in ev
 
 

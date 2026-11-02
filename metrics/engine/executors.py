@@ -585,15 +585,35 @@ _VAL_FROM = (
     ") AS f\n"
     "  ON p.symbol = f.symbol AND p.dt >= f.filed\n"
     "ASOF LEFT JOIN (\n"
-    "    SELECT symbol, known, max(shares) AS shares FROM cover_shares\n"
+    # `sh`: an alias named like the column it aggregates shadows it.
+    "    SELECT symbol, known, max(sh) AS shares, argMax(last_filed, sh) AS shares_filed\n"
+    "    FROM (SELECT symbol, known, shares AS sh, last_filed FROM cover_shares)\n"
     "    GROUP BY symbol, known\n"
     ") AS c\n"
     "  ON p.symbol = c.symbol AND p.dt >= c.known\n"
     "LEFT JOIN (\n"
     "    SELECT symbol AS adr_symbol, argMax(ratio, ingested_at) AS ratio\n"
     "    FROM adr_ratios GROUP BY symbol\n"
-    ") AS r ON p.symbol = r.adr_symbol"
+    ") AS r ON p.symbol = r.adr_symbol\n"
+    "LEFT JOIN (\n"
+    "    SELECT symbol AS split_symbol, groupArray((dt, amount)) AS splits\n"
+    "    FROM corporate_actions FINAL WHERE kind = 'split' AND amount > 0 GROUP BY symbol\n"
+    ") AS s ON p.symbol = s.split_symbol"
 )
+
+
+def _K(filed: str) -> str:
+    """Splits between the price date and when a share count was last filed.
+
+    A price mark is as traded; a filed count is on its filing date's basis, and
+    a 10-Q filed after a split restates its comparative quarters onto the new
+    one. ServiceNow's 5-for-1 of December 2025 put the restated Q1-Q3 2025
+    counts beside pre-split prices: market cap $1.0T against $164bn, P/E ~580
+    against ~93. Dividing the count by this factor (multiplying EPS by it)
+    restores the price's basis. A split after the filing is the pending-split
+    case, withheld rather than rescaled (transform/market_snapshot.py)."""
+    hit = f"arrayFilter(x -> x.1 > p.dt AND x.1 <= {filed}, s.splits)"
+    return f"if(empty({hit}), 1.0, arrayProduct(arrayMap(x -> x.2, {hit})))"
 # Ordinary shares per traded share. A 20-F's share count and EPS are per
 # ordinary share while an ADS price is per depositary share: TSMC's ADS is five
 # shares, Banco de Chile's two hundred, whose P/E read in the thousands. No row
@@ -608,7 +628,7 @@ _R = "if(r.ratio > 0, r.ratio, 1)"
 # takes the cover when issuance raised it and ignores it when it is partial;
 # after buybacks the two sit within a percent of each other. A missing cover
 # joins as 0, which leaves the diluted count.
-_SH = "greatest(f.shares_outstanding, c.shares)"
+_SH = f"greatest(f.shares_outstanding / {_K('f.shares_filed')}, c.shares / {_K('c.shares_filed')})"
 _MC = f"(p.close * {_SH} / {_R})"  # market cap
 # A filer with no debt line is debt-free, not of unknown value: the bare
 # `f.net_debt` is NULL there, which blanked EV, EV/EBITDA and EV/revenue for
@@ -635,7 +655,7 @@ def _valuation(metric_id: str, expr: str) -> str:
 _VALUATION = {
     "market_cap": _MC,
     "enterprise_value": _EV,
-    "pe_ratio": f"if(f.ttm_eps > 0, p.close / (f.ttm_eps * {_R}), NULL)",
+    "pe_ratio": f"if(f.ttm_eps > 0, p.close / (f.ttm_eps * {_K('f.shares_filed')} * {_R}), NULL)",
     "ev_ebitda": f"if(f.ttm_ebitda > 0, {_EV} / f.ttm_ebitda, NULL)",
     "ev_revenue": f"if(f.ttm_revenue > 0, {_EV} / f.ttm_revenue, NULL)",
     "price_to_sales": f"if(f.ttm_revenue > 0, {_MC} / f.ttm_revenue, NULL)",

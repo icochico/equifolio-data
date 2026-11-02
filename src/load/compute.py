@@ -421,6 +421,12 @@ def _annual_instants_sql() -> str:
 #: the cover figure, also filed, is the one that can be true.
 _SHARES = ("if(cover_shares > 0 AND (shares_diluted IS NULL OR shares_diluted <= 0 "
            "OR shares_diluted * 100 < cover_shares), cover_shares, shares_diluted)")
+#: When the share count was last filed. A split after it is not in the count;
+#: a split before it is, even for a period that ended earlier, because a later
+#: filing restates its comparatives onto the new basis. The valuation executors
+#: undo the splits between the price date and this date (executors._K).
+_SHARES_FILED_COL = ("    maxIfOrNull(last_filed, field IN ('shares_diluted', 'shares_outstanding')) "
+                     "AS shares_filed")
 #: A cover count below MIN_LISTED_SHARES is a placeholder (a new holding
 #: company's 100 nominal shares), never the shares in issue.
 _COVER_COL = ("    anyIfOrNull(v, field = 'shares_outstanding' "
@@ -462,7 +468,7 @@ def _quarterly_snapshot_sql() -> str:
     )
     return (
         "SELECT symbol, filed, period_end,\n"
-        f"    {_SHARES} AS shares_outstanding,\n"
+        f"    {_SHARES} AS shares_outstanding, shares_filed,\n"
                 # Same rule as total_debt: one missing side must not erase the
         # figure. `debt_current + debt_noncurrent` is NULL if either is
         # absent, which silently dropped net_debt for thousands of
@@ -484,7 +490,7 @@ def _quarterly_snapshot_sql() -> str:
         # early its revenue came out in a flash.
         "    SELECT symbol, period_end, greatest(min(field_filed), "
         "coalesce(maxIfOrNull(field_filed, fell_back), toDate('1970-01-01'))) AS filed,\n"
-        f"{q_cols},\n{_COVER_COL}\n"
+        f"{q_cols},\n{_COVER_COL},\n{_SHARES_FILED_COL}\n"
         "    FROM (\n"
         # ORIGINAL filing date for visibility, LATEST value for content.
         #
@@ -502,15 +508,17 @@ def _quarterly_snapshot_sql() -> str:
         # what point-in-time visibility actually means. `first_filed` is set at
         # normalisation from every version companyfacts holds; `min(filed)`
         # only worked where older versions survived earlier loads. Values stay `argMax(value,
-        # filed)` — the restated figures — because a split restatement expresses
-        # the same fact in current units and must match the price's basis.
+        # filed)` — the restated figures. A split restatement is in units of
+        # its own filing date, not the price's: `shares_filed` records that
+        # date and the valuation executors put the count back on the price's
+        # basis (executors._K). Paired raw, NOW's pre-split quarters read 5x.
         # Quarterly rows win; an annual instant fills only a field the quarter lacks (`_annual_instants_sql`).
         # Cost: three aggregate states per field, and annual rows only for periods
         # that have a quarter (`_annual_instants_sql`); this scans all of financials_std.
         "        SELECT symbol, period_end, field,\n"
         "            argMax(value, (fallback = 0, filed)) AS v,\n"
         "            argMin(first_filed, (fallback, first_filed)) AS field_filed,\n"
-        "            min(fallback) AS fell_back\n"
+        "            min(fallback) AS fell_back, max(filed) AS last_filed\n"
         "        FROM (SELECT symbol, period_end, field, value, filed, first_filed, 0 AS fallback\n"
         "              FROM financials_std WHERE period_type = 'quarterly'\n"
         "              UNION ALL SELECT symbol, period_end, field, value, filed, first_filed, 0 AS fallback\n"
@@ -554,7 +562,7 @@ def _annual_snapshot_sql(capable_sql: str) -> str:
     ttm += f",\n    if({_SHARES} > 0, net_income / {_SHARES}, NULL) AS ttm_eps"
     return (
         "SELECT symbol, filed, period_end,\n"
-        f"    {_SHARES} AS shares_outstanding,\n"
+        f"    {_SHARES} AS shares_outstanding, shares_filed,\n"
         "    (coalesce(greatest(coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total),\n"
         "              coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total)\n"
         "       - coalesce(cash_and_equivalents, 0)) AS net_debt,\n"
@@ -566,10 +574,10 @@ def _annual_snapshot_sql(capable_sql: str) -> str:
         f"{ttm}\n"
         "FROM (\n"
         "    SELECT symbol, period_end, min(field_filed) AS filed,\n"
-        f"{a_cols},\n{_COVER_COL}\n"
+        f"{a_cols},\n{_COVER_COL},\n{_SHARES_FILED_COL}\n"
         "    FROM (\n"
         "        SELECT symbol, period_end, field, argMax(value, filed) AS v, "
-        "min(first_filed) AS field_filed\n"
+        "min(first_filed) AS field_filed, max(filed) AS last_filed\n"
         "        FROM financials_std WHERE period_type = 'annual'\n"
         f"          AND symbol NOT IN ({capable_sql})\n"
         "        GROUP BY symbol, period_end, field\n"
@@ -642,7 +650,7 @@ def build_valuation_grid(client) -> None:
 _COVER_SHARES_SQL = (
     # `known`, not `filed`: aliasing to a column the other aggregate reads
     # makes ClickHouse see an aggregate inside an aggregate.
-    "SELECT symbol, min(first_filed) AS known, argMax(value, filed) AS shares\n"
+    "SELECT symbol, min(first_filed) AS known, argMax(value, filed) AS shares, max(filed) AS last_filed\n"
     f"FROM financials_std WHERE field = 'shares_outstanding' AND value >= {MIN_LISTED_SHARES}\n"
     "GROUP BY symbol, period_end"
 )
