@@ -70,13 +70,55 @@ def test_trailing_twelve_months_and_valuation_at_the_latest_close():
     assert t["revenue"] == pytest.approx(302.97)
     assert t["free_cash_flow"] == pytest.approx(127.0)
     assert t["gross_margin"] == pytest.approx(226.24 / 302.97 * 100, abs=0.01)
-    v = fr.valuation(230.0, "2026-09-29", "yahoo", Q["2026-07-26"], t)
+    # Share counts in millions (the placeholder floor reads real counts) and
+    # the price in $ thousands keep market value in the fixture's $bn.
+    v = fr.valuation(0.23, "2026-09-29", "yahoo", _in_millions(Q["2026-07-26"]), t)
     assert v["market_cap"] == pytest.approx(230.0 * 24.3)
     assert v["enterprise_value"] == pytest.approx(230.0 * 24.3 + 34.37 - 56.58)
     assert v["pe"] == pytest.approx(230.0 * 24.3 / 192.88, abs=0.05)
     assert v["ev_ebitda"] is None          # no D&A in the fixture
     q = {k: dict(x, depreciation_amortization=1.0) for k, x in Q.items()}
-    assert fr.valuation(230.0, "2026-09-29", "yahoo", q["2026-07-26"], fr.ttm(q))["ev_ebitda"] > 0
+    assert fr.valuation(0.23, "2026-09-29", "yahoo", _in_millions(q["2026-07-26"]),
+                        fr.ttm(q))["ev_ebitda"] > 0
+
+
+def _in_millions(v: dict) -> dict:
+    return {k: x * 1000 if k in ("shares_outstanding", "shares_diluted") else x for k, x in v.items()}
+
+
+# TSMC, $m: the 20-F cover counts ordinary shares, the ADS is five of them.
+_TSM = dict(shares_outstanding=25_932_524_521, shares_diluted=25_932_000_000,
+            stockholders_equity=150_000e6, cash_and_equivalents=0)
+
+
+def test_an_ads_is_valued_per_depositary_share():
+    v = fr.valuation(300.0, "2026-10-30", "iex", _TSM, {"net_income": 50_000e6}, adr_ratio=5)
+    assert v["market_cap"] == pytest.approx(300.0 * 25_932_524_521 / 5)
+    assert v["pe"] == pytest.approx(300.0 * 25_932_524_521 / 5 / 50_000e6, abs=0.05)
+    assert v["shares"] == pytest.approx(25_932_524_521 / 5)
+
+
+def test_no_ads_ratio_is_ratio_one():
+    v = fr.valuation(300.0, "2026-10-30", "iex", _TSM, {})
+    assert v["market_cap"] == pytest.approx(300.0 * 25_932_524_521)
+
+
+def test_a_cover_listing_one_class_of_several_does_not_shrink_market_value():
+    # Mastercard's cover lists Class A only; the diluted count covers all classes.
+    latest = dict(shares_outstanding=300e6, shares_diluted=920e6)
+    assert fr.valuation(500.0, "2026-10-30", "iex", latest, {})["shares"] == 920e6
+
+
+def test_a_cover_above_the_diluted_average_is_the_current_count():
+    # Issuance after the quarter: the cover is newer than the weighted average.
+    latest = dict(shares_outstanding=18.3e6, shares_diluted=8.7e6)
+    assert fr.valuation(5.0, "2026-10-30", "iex", latest, {})["shares"] == 18.3e6
+
+
+def test_a_placeholder_cover_count_is_no_share_count():
+    # FOX's one share, a new holding company's hundred: never the shares in issue.
+    assert fr.valuation(30.0, "2026-10-30", "iex", dict(shares_outstanding=1), {}) is None
+    assert fr.MIN_LISTED_SHARES == __import__("executors").MIN_LISTED_SHARES
 
 
 def test_four_quarters_must_be_consecutive():

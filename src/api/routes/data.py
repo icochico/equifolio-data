@@ -299,8 +299,9 @@ def ratios(symbol: str, period: str = "quarterly",
     if not price:
         price = _rows(client, *queries.latest_mark(sym))
     px_date, px, px_source = price[0] if price else (None, None, None)
+    adr = _rows(client, *queries.adr_ratio(sym)) if px else []
     valuation = fin_ratios.valuation(px, str(px_date) if px_date else None, px_source,
-                                     latest, t)
+                                     latest, t, adr_ratio=adr[0][0] if adr else None)
     return {"symbol": sym, "period": period,
             "latest_period": max(stmt_periods) if stmt_periods else None,
             "periods": rows, "ttm": t, "valuation": valuation}
