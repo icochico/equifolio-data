@@ -46,6 +46,19 @@ def parts(data_dir: str, dataset: str) -> list[tuple[str, str]]:
     return [(dt, p) for _, dt, p in sorted(found)]
 
 
+def table_parts(data_dir: str) -> dict[str, list[tuple[str, str, str]]]:
+    """Every silver part as (dataset, partition, path), grouped by the table it
+    loads into, in write order across datasets. `fund_holdings_edgar` and
+    `etf_holdings` both fill etf_holdings: an EDGAR part read ahead of the bulk
+    set must not outrank it because its dataset loaded second."""
+    by_table: dict[str, list[tuple[float, str, str, str]]] = {}
+    for dataset, table in clickhouse.DATASET_TABLE.items():
+        for dt, path in parts(data_dir, dataset):
+            by_table.setdefault(table, []).append((os.path.getmtime(path), path, dataset, dt))
+    return {table: [(ds, dt, p) for _, p, ds, dt in sorted(found)]
+            for table, found in by_table.items()}
+
+
 def reload(client, data_dir: str, dataset: str) -> int:  # pragma: no cover - needs CH
     """Insert every silver part of a dataset, oldest written first. Returns rows."""
     total = 0
@@ -60,4 +73,8 @@ def rebuild(client, data_dir: str | None = None) -> int:  # pragma: no cover - n
     for table in set(clickhouse.DATASET_TABLE.values()):
         client.command(f"DROP TABLE IF EXISTS {table}")
     migrate.apply(client)
-    return sum(reload(client, data_dir, dataset) for dataset in clickhouse.DATASET_TABLE)
+    total = 0
+    for found in table_parts(data_dir).values():
+        for dataset, dt, path in found:
+            total += clickhouse.load(client, dataset, dt, data_dir, files=[path])
+    return total

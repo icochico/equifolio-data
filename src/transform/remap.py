@@ -139,8 +139,15 @@ def remap_file(path: str | os.PathLike[str], cusip_map: dict[str, str],
     # would lose all but one of them at merge time regardless of its symbol.
     out = consolidate(out)
     tmp = path.with_suffix(".parquet.tmp")
+    # The part keeps its write time: a rebuild reloads parts in write order
+    # (`rebuild.parts`), and stamped as now an old 13F would load after the
+    # restatement that superseded it. Its loaded marker goes, so a load that
+    # skips loaded parts still inserts the corrected rows.
+    written = path.stat().st_mtime
     out.write_parquet(tmp)
     os.replace(tmp, path)
+    os.utime(path, (written, written))
+    Path(f"{path}.loaded").unlink(missing_ok=True)
     return int(filled)
 
 

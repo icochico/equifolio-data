@@ -146,3 +146,20 @@ def test_one_securitys_quarters_stay_separate(tmp_path):
     ])
     remap_file(path, {"037833100": "AAPL"})
     assert len(pl.read_parquet(path)) == 2, "a position history is not a duplicate"
+
+
+def test_a_remapped_part_keeps_its_place_in_write_order(tmp_path):
+    """A rebuild reloads parts by write time (`rebuild.parts`). A remap that
+    stamped the rewrite as now put an August 13F after September's
+    restatement of it, and the superseded rows won. Its loaded marker goes,
+    so a load that skips loaded parts still inserts the corrected rows."""
+    import os
+    path = _write(tmp_path, "institutional_holdings", "2026-08-14", [
+        {"symbol": "", "cusip": "037833100", "shares": 10.0}])
+    os.utime(path, (1_000, 1_000))
+    marker = f"{path}.loaded"
+    open(marker, "w").close()
+    os.utime(marker, (1_000, 1_000))
+    assert remap_file(path, {"037833100": "AAPL"}) == 1
+    assert os.path.getmtime(path) == 1_000
+    assert not os.path.exists(marker)

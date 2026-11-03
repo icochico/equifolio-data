@@ -68,3 +68,12 @@ def test_parts_written_in_the_same_instant_keep_name_order(tmp_path):
     b = _part(base, "2026-10-02", "data.parquet", 1_000)
     a = _part(base, "2026-10-01", "data.parquet", 1_000)
     assert rebuild.parts(str(tmp_path), "eod") == [("2026-10-01", a), ("2026-10-02", b)]
+
+
+def test_datasets_sharing_a_table_interleave_by_write_time(tmp_path):
+    """`fund_holdings_edgar` and `etf_holdings` both load into etf_holdings:
+    an EDGAR part read ahead of the bulk set must not outrank it."""
+    edgar = _part(tmp_path / "silver" / "fund_holdings_edgar", "2026-10-01", "data.parquet", 1_000)
+    bulk = _part(tmp_path / "silver" / "etf_holdings", "2026-10-05", "data.parquet", 2_000)
+    order = rebuild.table_parts(str(tmp_path))["etf_holdings"]
+    assert order == [("fund_holdings_edgar", "2026-10-01", edgar), ("etf_holdings", "2026-10-05", bulk)]
