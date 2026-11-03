@@ -1,6 +1,8 @@
 """ClickHouse rebuild-from-silver: partition discovery."""
 from __future__ import annotations
 
+import os
+
 from src.load import rebuild
 
 
@@ -32,3 +34,37 @@ def test_a_chunked_partition_is_rebuilt_too(tmp_path):
     (base / "dt=2026-10-26").mkdir()
     (base / "dt=2026-10-26" / "part-1.parquet.loaded").write_text("")   # marker only
     assert rebuild.partitions(str(tmp_path), "financials_std") == ["2026-10-24", "2026-10-25"]
+
+
+def _part(base, dt, name, mtime):
+    d = base / f"dt={dt}"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / name
+    p.write_text("x")
+    os.utime(p, (mtime, mtime))
+    return str(p)
+
+
+def test_parts_reload_in_the_order_they_were_written(tmp_path):
+    """The serving tables keep the row with the newest `ingested_at`, which a
+    reload stamps in insert order. Loaded by partition name, `dt=rebuild-…`,
+    `dt=backfill-…` and `dt=2026-10-01-due` sort after every dated partition,
+    so a re-normalize from before a day's ingest outranked it; parts written
+    later into an older partition lost to it."""
+    base = tmp_path / "silver" / "financials_std"
+    early = _part(base, "2026-10-01", "part-0000.parquet", 1_000)
+    rebuild_ = _part(base, "rebuild-bankdebt-202611030127", "part-0000.parquet", 2_000)
+    day = _part(base, "2026-10-02", "data.parquet", 3_000)
+    late = _part(base, "2026-10-01", "part-0001.parquet", 4_000)
+    (base / "dt=2026-10-01" / "part-0001.parquet.loaded").write_text("")
+    assert rebuild.parts(str(tmp_path), "financials_std") == [
+        ("2026-10-01", early), ("rebuild-bankdebt-202611030127", rebuild_),
+        ("2026-10-02", day), ("2026-10-01", late)]
+    assert rebuild.parts(str(tmp_path), "fx") == []
+
+
+def test_parts_written_in_the_same_instant_keep_name_order(tmp_path):
+    base = tmp_path / "silver" / "eod"
+    b = _part(base, "2026-10-02", "data.parquet", 1_000)
+    a = _part(base, "2026-10-01", "data.parquet", 1_000)
+    assert rebuild.parts(str(tmp_path), "eod") == [("2026-10-01", a), ("2026-10-02", b)]
