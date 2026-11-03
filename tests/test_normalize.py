@@ -1421,3 +1421,48 @@ def test_a_fourth_quarter_row_carries_its_years_label():
     got = _marvell_fy26(refiled=True)
     q4 = got[("eps_diluted", "quarterly")]
     assert (q4["fy"], q4["fp"]) == (2026, "Q4")
+
+
+def test_a_banks_long_term_debt_is_mapped():
+    """JPMorgan and U.S. Bancorp file their long-term debt only as
+    LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities ($460.5B
+    and $58.7B at June 2026). Unmapped, their total debt read as short-term
+    borrowings alone, and net debt, EV and debt to EBITDA with it."""
+    jpm = _fields(norm.standardize_company(_usgaap_cf({
+        "ShortTermBorrowings": 72.4e9,
+        "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities": 460.5e9})),
+        "debt_current", "debt_noncurrent", "debt_total")
+    assert jpm == {"debt_current": 72.4e9, "debt_total": 460.5e9}
+
+
+def test_a_total_with_current_maturities_is_never_a_long_term_line():
+    """96 filers (Coca-Cola, RTX, Amphenol...) file the same total beside a
+    current-maturities line; as a long-term line it would count that portion
+    twice, so it is a total, compared against the lines."""
+    ko = _fields(norm.standardize_company(_usgaap_cf({
+        "LongTermDebtCurrent": 1.0e9, "LongTermDebtAndCapitalLeaseObligations": 9.0e9,
+        "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities": 10.0e9})),
+        "debt_current", "debt_noncurrent", "debt_total")
+    assert ko == {"debt_current": 1.0e9, "debt_noncurrent": 9.0e9, "debt_total": 10.0e9}
+
+
+def test_a_community_banks_borrowings_are_mapped():
+    """Regional banks tag their term borrowings as subordinated debt, junior
+    subordinated notes or long-term FHLB advances (long-term lines), and their
+    total FHLB advances or other borrowings, which can include short-term
+    advances, as totals. Cullen/Frost, Trustmark and ~130 more had none."""
+    sub = _fields(norm.standardize_company(_usgaap_cf({
+        "ShortTermBorrowings": 6e6, "SubordinatedDebt": 86e6})), "debt_noncurrent")
+    assert sub == {"debt_noncurrent": 86e6}
+    jr = _fields(norm.standardize_company(_usgaap_cf({"JuniorSubordinatedNotes": 6e6})),
+                 "debt_noncurrent")
+    assert jr == {"debt_noncurrent": 6e6}
+    fhlb = _fields(norm.standardize_company(_usgaap_cf({
+        "ShortTermBorrowings": 29e6, "FederalHomeLoanBankAdvancesLongTerm": 27e6})),
+        "debt_current", "debt_noncurrent")
+    assert fhlb == {"debt_current": 29e6, "debt_noncurrent": 27e6}
+    for tag in ("AdvancesFromFederalHomeLoanBanks", "FederalHomeLoanBankAdvances",
+                "OtherBorrowings", "OtherLongTermDebt"):
+        tot = _fields(norm.standardize_company(_usgaap_cf({"ShortTermBorrowings": 508e6, tag: 328e6})),
+                      "debt_current", "debt_noncurrent", "debt_total")
+        assert tot == {"debt_current": 508e6, "debt_total": 328e6}, tag

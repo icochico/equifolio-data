@@ -500,6 +500,9 @@
   - SecuredLongTermDebt
   - LongTermLineOfCredit
   - LongTermLineOfCreditNoncurrent
+  - SubordinatedDebt
+  - JuniorSubordinatedNotes
+  - FederalHomeLoanBankAdvancesLongTerm
   select: max
   prefer:
   - LongTermDebtNoncurrent
@@ -518,6 +521,11 @@
   - DebtLongtermAndShorttermCombinedAmount
   - UnsecuredDebt
   - LoansPayable
+  - LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities
+  - AdvancesFromFederalHomeLoanBanks
+  - FederalHomeLoanBankAdvances
+  - OtherBorrowings
+  - OtherLongTermDebt
   select: max
   ifrs_tags:
   - Borrowings

@@ -526,7 +526,12 @@
          # CME files its $3.4B of notes only as `UnsecuredLongTermDebt`, and
          # read as debt-free without it.
          UnsecuredLongTermDebt, SeniorLongTermNotes, SecuredLongTermDebt,
-         LongTermLineOfCredit, LongTermLineOfCreditNoncurrent]
+         LongTermLineOfCredit, LongTermLineOfCreditNoncurrent,
+         # Banks' term borrowings: Cullen/Frost, Trustmark and over a hundred more
+         # regional banks file only these, beside short-term borrowings, and
+         # had no long-term debt. (Total FHLB advances, which can include
+         # short-term ones, are in debt_total.)
+         SubordinatedDebt, JuniorSubordinatedNotes, FederalHomeLoanBankAdvancesLongTerm]
   select: max
   # ...except the exact concept. LongTermDebt includes the current portion, so
   # by value it beat LongTermDebtNoncurrent in every filing that reports both,
@@ -553,8 +558,18 @@
   # `UnsecuredDebt` and `LoansPayable` are totals that may include a current
   # portion, so they count here (compared against the lines) and never as a
   # long-term line added to a current one. Freedom Holding files only these.
+  # JPMorgan, U.S. Bancorp and State Street file their long-term debt only as
+  # LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities: without
+  # it JPM's total debt read as its $72B of short-term borrowings, not $460B.
+  # It is a total, not a long-term line: 96 other filers (Coca-Cola, RTX)
+  # file it beside their current maturities, which a line would count twice.
+  # A bank's total FHLB advances, other borrowings and other long-term debt
+  # (current portion included) are totals for the same reason.
   xbrl: [DebtInstrumentCarryingAmount, DebtAndCapitalLeaseObligations,
-         DebtLongtermAndShorttermCombinedAmount, UnsecuredDebt, LoansPayable]
+         DebtLongtermAndShorttermCombinedAmount, UnsecuredDebt, LoansPayable,
+         LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities,
+         AdvancesFromFederalHomeLoanBanks, FederalHomeLoanBankAdvances, OtherBorrowings,
+         OtherLongTermDebt]
   select: max
   # The IFRS total of all borrowings, current and non-current.
   ifrs: [Borrowings]
