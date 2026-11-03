@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import importlib
+import os
+
+import pytest
 
 norm = importlib.import_module("src.transform.normalize")
 
@@ -1448,9 +1451,8 @@ def test_a_total_with_current_maturities_is_never_a_long_term_line():
 
 def test_a_community_banks_borrowings_are_mapped():
     """Regional banks tag their term borrowings as subordinated debt, junior
-    subordinated notes or long-term FHLB advances (long-term lines), and their
-    total FHLB advances or other borrowings, which can include short-term
-    advances, as totals. Cullen/Frost, Trustmark and ~130 more had none."""
+    subordinated notes or long-term FHLB advances: long-term lines.
+    Cullen/Frost, Trustmark and over a hundred more had no long-term debt."""
     sub = _fields(norm.standardize_company(_usgaap_cf({
         "ShortTermBorrowings": 6e6, "SubordinatedDebt": 86e6})), "debt_noncurrent")
     assert sub == {"debt_noncurrent": 86e6}
@@ -1461,8 +1463,139 @@ def test_a_community_banks_borrowings_are_mapped():
         "ShortTermBorrowings": 29e6, "FederalHomeLoanBankAdvancesLongTerm": 27e6})),
         "debt_current", "debt_noncurrent")
     assert fhlb == {"debt_current": 29e6, "debt_noncurrent": 27e6}
+
+
+def test_a_debt_component_alone_is_no_total():
+    """FHLB advances, other borrowings and other long-term debt are pieces of a
+    filer's debt. Mapped as a total they stood alone as one: Ameriprise's
+    $200M of FHLB advances against ~$3bn of debt, Community Trust's $0.28M
+    against $373M, Great Southern and AGNC at 0, with D/E near 0 to match."""
     for tag in ("AdvancesFromFederalHomeLoanBanks", "FederalHomeLoanBankAdvances",
                 "OtherBorrowings", "OtherLongTermDebt"):
-        tot = _fields(norm.standardize_company(_usgaap_cf({"ShortTermBorrowings": 508e6, tag: 328e6})),
-                      "debt_current", "debt_noncurrent", "debt_total")
-        assert tot == {"debt_current": 508e6, "debt_total": 328e6}, tag
+        for extra in ({}, {"ShortTermBorrowings": 508e6}):
+            got = _fields(norm.standardize_company(_usgaap_cf({tag: 328e6, **extra})),
+                          "debt_noncurrent", "debt_total")
+            assert got == {}, tag
+
+
+def test_a_new_debt_tag_filed_at_zero_or_below_is_not_reported():
+    """A component filed at 0 (Great Southern's FHLB advances) would read as a
+    complete, debt-free sheet; a negative one (Potomac Bancshares, -$1.22M)
+    is no debt figure at all."""
+    for tag in ("SubordinatedDebt", "JuniorSubordinatedNotes", "FederalHomeLoanBankAdvancesLongTerm",
+                "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities"):
+        for v in (0.0, -1.22e6):
+            got = _fields(norm.standardize_company(_usgaap_cf({"ShortTermBorrowings": 5e6, tag: v})),
+                          "debt_noncurrent", "debt_total")
+            assert got == {}, (tag, v)
+
+
+def _periods_cf(periods: dict[tuple[str, str, str], dict[str, float]]) -> dict:
+    """{(end, fp, form): {tag: value}} as companyfacts."""
+    facts: dict = {}
+    for (end, fp, form), tags in periods.items():
+        for t, v in tags.items():
+            facts.setdefault(t, {"units": {"USD": []}})["units"]["USD"].append(
+                {"end": end, "val": v, "fy": int(end[:4]), "fp": fp, "form": form,
+                 "filed": end[:8] + "28" if fp != "FY" else f"{int(end[:4]) + 1}-02-20"})
+    return {"cik": 1, "facts": {"us-gaap": facts}}
+
+
+#: A regional bank: its 10-K tags long-term debt, its 10-Qs only the
+#: subordinated notes that are part of it.
+_SUB_ONLY_QUARTERS = _periods_cf({
+    ("2025-12-31", "FY", "10-K"): {"ShortTermBorrowings": 40e6, "LongTermDebt": 500e6,
+                                   "SubordinatedDebt": 100e6},
+    ("2026-03-31", "Q1", "10-Q"): {"ShortTermBorrowings": 45e6, "SubordinatedDebt": 100e6},
+    ("2026-06-30", "Q2", "10-Q"): {"ShortTermBorrowings": 50e6, "SubordinatedDebt": 100e6},
+})
+
+
+def test_a_quarters_subordinated_notes_leave_the_year_end_debt_to_be_carried():
+    """A 10-Q's subordinated notes beside a 10-K's larger long-term debt are a
+    part of it, not the whole: kept, they would stop the engine carrying the
+    year-end figure into the quarter (_carried_debt_sql), and $500M of debt
+    would read as $100M."""
+    rows = norm.standardize_company(_SUB_ONLY_QUARTERS)
+    nc = {(r["period_end"], r["period_type"]): r["value"] for r in rows if r["field"] == "debt_noncurrent"}
+    assert nc == {("2025-12-31", "annual"): 500e6}
+    # A bank whose 10-K has only the notes too keeps them every quarter.
+    only = _periods_cf({k: {t: v for t, v in tags.items() if t != "LongTermDebt"}
+                        for k, tags in {
+                            ("2025-12-31", "FY", "10-K"): {"ShortTermBorrowings": 40e6, "SubordinatedDebt": 100e6},
+                            ("2026-03-31", "Q1", "10-Q"): {"ShortTermBorrowings": 45e6, "SubordinatedDebt": 100e6},
+                        }.items()})
+    nc = {r["period_end"] for r in norm.standardize_company(only) if r["field"] == "debt_noncurrent"}
+    assert nc == {"2025-12-31", "2026-03-31"}
+
+
+def test_the_engine_carries_the_year_end_debt_past_a_quarters_subordinated_notes():
+    """Through the metric engine: the quarter's long-term debt is the 10-K's
+    $500M rolled forward, not the 10-Q's $100M of notes."""
+    chdb = pytest.importorskip("chdb")  # noqa: F841
+    import chdb.session as chs
+
+    from src.load import compute, migrate
+
+    sess = chs.Session()
+    sess.query("DROP DATABASE IF EXISTS carryq")
+    sess.query("CREATE DATABASE carryq ENGINE = Atomic")
+    sess.query("USE carryq")
+    ddl = os.path.join(os.path.dirname(migrate.__file__), "..", "db", "clickhouse", "ddl")
+    for f in ("002_gold.sql", "004_lineage.sql", "020_financials_first_filed.sql"):
+        for stmt in migrate.statements(os.path.join(ddl, f)):
+            if "financials_std " in stmt or "financials_std\n" in stmt or "financials_std(" in stmt:
+                sess.query(stmt)
+    cols = [c for c in str(sess.query("SELECT name FROM system.columns WHERE database = 'carryq' "
+                                      "AND table = 'financials_std'", "CSV")).split()]
+    cols = [c.strip('"') for c in cols if c.strip('"') != "ingested_at"]
+    rows = norm.standardize_company(_SUB_ONLY_QUARTERS)
+    vals = []
+    for r in rows:
+        r = {**r, "symbol": "BANK"}
+        vals.append("(" + ",".join("NULL" if r.get(c) is None else
+                                   (repr(r[c]) if isinstance(r[c], (int, float)) and not isinstance(r[c], bool)
+                                    else ("1" if r[c] is True else "0" if r[c] is False else "'" + str(r[c]) + "'"))
+                                   for c in cols) + ")")
+    sess.query(f"INSERT INTO financials_std ({', '.join(cols)}) VALUES " + ",".join(vals))
+    got = str(sess.query(
+        "SELECT period_end, argMax(value, prio) FROM ("
+        "  SELECT period_end, value, 2 AS prio FROM financials_std "
+        "  WHERE field = 'debt_noncurrent' AND period_type = 'quarterly' "
+        "  UNION ALL SELECT period_end, value, 0 AS prio FROM ("
+        f"  {compute._carried_debt_sql(['BANK'], 'quarterly')}) WHERE period_type = 'quarterly') "
+        "GROUP BY period_end ORDER BY period_end", "CSV")).split()
+    assert got == ['"2026-03-31",500000000', '"2026-06-30",500000000']
+
+
+def test_a_component_filed_as_the_same_figure_as_current_debt_is_not_added_to_it():
+    """Hanover Bancorp tags its FHLB advances ($59.81M) both as short-term
+    borrowings and as long-term FHLB advances; as two lines its debt doubled.
+    The same figure, exactly, under both is one borrowing: the long-term
+    component gives way. Different figures both stay."""
+    same = _fields(norm.standardize_company(_usgaap_cf({
+        "ShortTermBorrowings": 59.81e6, "FederalHomeLoanBankAdvancesLongTerm": 59.81e6})),
+        "debt_current", "debt_noncurrent")
+    assert same == {"debt_current": 59.81e6}
+    near = _fields(norm.standardize_company(_usgaap_cf({
+        "ShortTermBorrowings": 33.276e6, "SubordinatedDebt": 33.303e6})),
+        "debt_current", "debt_noncurrent")
+    assert near == {"debt_current": 33.276e6, "debt_noncurrent": 33.303e6}
+
+
+def test_the_total_with_current_maturities_only_fills_in_for_a_missing_total():
+    """Ball files its debt footnote's carrying amount ($7,052M) in the 10-K and
+    the total with current maturities ($6,993M) again in a later filing. The
+    later filing won, and 11 filers' total debt fell by up to 2%. The bank
+    tag fills in only where the filer files no other total for the period."""
+    cf = {"cik": 1, "facts": {"us-gaap": {
+        "DebtCurrent": {"units": {"USD": [
+            {"end": "2025-12-31", "val": 21e6, "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}},
+        "DebtInstrumentCarryingAmount": {"units": {"USD": [
+            {"end": "2025-12-31", "val": 7052e6, "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}},
+        "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities": {"units": {"USD": [
+            {"end": "2025-12-31", "val": 6993e6, "fy": 2026, "fp": "Q1", "form": "10-Q", "filed": "2026-05-01"}]}},
+    }}}
+    rows = norm.standardize_company(cf)
+    tot = [r for r in rows if r["field"] == "debt_total" and r["period_type"] == "annual"]
+    assert [(r["tag"], r["value"]) for r in tot] == [("DebtInstrumentCarryingAmount", 7052e6)]

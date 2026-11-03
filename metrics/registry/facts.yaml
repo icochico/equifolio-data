@@ -529,8 +529,11 @@
          LongTermLineOfCredit, LongTermLineOfCreditNoncurrent,
          # Banks' term borrowings: Cullen/Frost, Trustmark and over a hundred more
          # regional banks file only these, beside short-term borrowings, and
-         # had no long-term debt. (Total FHLB advances, which can include
-         # short-term ones, are in debt_total.)
+         # had no long-term debt. Each is a part of long-term debt: a 10-Q's
+         # line gives way to the filer's own larger year-end figure, which the
+         # engine carries (normalize._components_yield_to_carried_debt), and
+         # one filed at 0 is not reported. Total FHLB advances can include
+         # short-term ones and are not mapped.
          SubordinatedDebt, JuniorSubordinatedNotes, FederalHomeLoanBankAdvancesLongTerm]
   select: max
   # ...except the exact concept. LongTermDebt includes the current portion, so
@@ -563,13 +566,13 @@
   # it JPM's total debt read as its $72B of short-term borrowings, not $460B.
   # It is a total, not a long-term line: 96 other filers (Coca-Cola, RTX)
   # file it beside their current maturities, which a line would count twice.
-  # A bank's total FHLB advances, other borrowings and other long-term debt
-  # (current portion included) are totals for the same reason.
+  # NOT here: total FHLB advances, other borrowings, other long-term debt.
+  # They are pieces of a bank's debt, and as a total one stood alone as the
+  # whole of it: Ameriprise's $200M of FHLB advances against ~$3bn of debt,
+  # Community Trust's $0.28M against $373M, AGNC at 0.
   xbrl: [DebtInstrumentCarryingAmount, DebtAndCapitalLeaseObligations,
          DebtLongtermAndShorttermCombinedAmount, UnsecuredDebt, LoansPayable,
-         LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities,
-         AdvancesFromFederalHomeLoanBanks, FederalHomeLoanBankAdvances, OtherBorrowings,
-         OtherLongTermDebt]
+         LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities]
   select: max
   # The IFRS total of all borrowings, current and non-current.
   ifrs: [Borrowings]

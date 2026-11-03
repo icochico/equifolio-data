@@ -349,6 +349,78 @@ _IFRS_CPLT = "CurrentPortionOfLongtermBorrowings"
 _IFRS_CURRENT = {"CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings", _IFRS_ST, _IFRS_CPLT}
 _IFRS_NONCURRENT = {"NoncurrentPortionOfNoncurrentBorrowings", "LongtermBorrowings"}
 
+#: Banks' term borrowings, mapped to debt_noncurrent: each is one PART of a
+#: bank's long-term debt (metrics/registry/facts.yaml).
+_DEBT_COMPONENTS = frozenset({"SubordinatedDebt", "JuniorSubordinatedNotes",
+                              "FederalHomeLoanBankAdvancesLongTerm"})
+#: The bank debt tags mapped in October 2026. Filed at 0 or below they are not
+#: reported: Great Southern's FHLB advances of 0 would read as a complete,
+#: debt-free sheet, and Potomac Bancshares filed -$1.22M.
+_BANK_DEBT_TAGS = _DEBT_COMPONENTS | {"LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities"}
+
+_BANK_LTD_TOTAL = "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities"
+
+
+def _bank_total_only_fills_in(best: dict[tuple, dict], raw: list[dict]) -> None:
+    """The total with current maturities is debt_total only where the filer
+    files no other total for the period.
+
+    JPMorgan and U.S. Bancorp file nothing else, which is why it is mapped.
+    Ball files its footnote's carrying amount ($7,052M) in the 10-K and this
+    total ($6,993M) again in a later filing, and the later filing won: eleven
+    filers' total debt fell by up to 2%.
+    """
+    for key in [k for k in best if k[0] == "debt_total"]:
+        if best[key]["tag"] != _BANK_LTD_TOTAL:
+            continue
+        # Any filing's figure for the date: an instant is one figure whichever
+        # report (10-K or a later 10-Q's comparative) carries it.
+        others = [r for r in raw if r["field"] == "debt_total" and r["period_end"] == key[1]
+                  and r["tag"] != _BANK_LTD_TOTAL]
+        if others:
+            best[key] = {**max(others, key=lambda r: (r["filed"], r["value"])), "period_type": key[2]}
+
+
+#: How far back a filer's own fuller long-term debt figure counts against a
+#: quarter's component line: the engine's carry window (compute.CARRY_DEBT_DAYS).
+_COMPONENT_CARRY_DAYS = 200
+
+
+def _components_yield_to_carried_debt(best: dict[tuple, dict]) -> None:
+    """Drop a quarter's long-term debt where it is only a component.
+
+    A regional bank's 10-K tags its long-term debt ($500M) and its 10-Qs only
+    the subordinated notes inside it ($100M). Kept, the notes become the
+    quarter's long-term debt, and the engine stops carrying the year-end figure
+    into the quarter (`compute._carried_debt_sql` carries only into periods
+    with no long-term line): $500M of debt reads as $100M. A component line
+    gives way when an earlier figure of the filer's own, from a total tag,
+    within the carry window, is larger; without one it is the best figure
+    there is and stays.
+
+    A component filed as exactly the period's current debt is that same
+    borrowing tagged twice (Hanover Bancorp: $59.81M as short-term borrowings
+    and as long-term FHLB advances) and gives way too, in any period type.
+    """
+    from datetime import date
+
+    for key in [k for k in best if k[0] == "debt_noncurrent"]:
+        cur = best.get(("debt_current", key[1], key[2]))
+        if best[key]["tag"] in _DEBT_COMPONENTS and cur and cur["value"] == best[key]["value"]:
+            del best[key]
+
+    full = sorted((k[1], r["value"]) for k, r in best.items()
+                  if k[0] == "debt_noncurrent" and r["tag"] not in _DEBT_COMPONENTS)
+    for key in [k for k in best if k[0] == "debt_noncurrent" and k[2] == "quarterly"]:
+        r = best[key]
+        if r["tag"] not in _DEBT_COMPONENTS:
+            continue
+        end = date.fromisoformat(key[1])
+        earlier = [(e, v) for e, v in full
+                   if e <= key[1] and (end - date.fromisoformat(e)).days <= _COMPONENT_CARRY_DAYS]
+        if earlier and max(earlier)[1] > r["value"]:
+            del best[key]
+
 
 def _same_figure(a: float, b: float) -> bool:
     return abs(a - b) <= 0.005 * max(abs(a), abs(b))
@@ -532,6 +604,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
             })
 
     raw = _from_balance_sheets(raw)
+    raw = [r for r in raw if not (r["tag"] in _BANK_DEBT_TAGS and r["value"] <= 0)]
 
     # PIT dedupe: keep the latest-filed value per (field, period_end, period_type),
     # and among facts from the SAME filing prefer the tag the map ranks first.
@@ -590,6 +663,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     _prefer_primary_tag_quarters(best, raw, derived_rows, max_select)
     _prefer_primary_concept(best, raw, {f["field"]: set(f["primary_concept"])
                                         for f in gmap if f.get("primary_concept")})
+    _components_yield_to_carried_debt(best)
 
     # Derived values go in last and only where nothing was reported, so a real
     # tag always wins regardless of which was filed later — and only for fields
@@ -622,6 +696,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     balance = {f["field"] for f in gmap if f.get("statement") == "balance"}
     _align_instants(best, balance,
                     {(r["period_end"], r["filed"]) for r in raw if r["field"] == "total_assets"})
+    _bank_total_only_fills_in(best, raw)
 
     # When each period's figure first became public. Every 10-Q and 10-K
     # repeats earlier periods as comparatives, so the winner above carries the

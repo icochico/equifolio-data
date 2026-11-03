@@ -522,10 +522,6 @@
   - UnsecuredDebt
   - LoansPayable
   - LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities
-  - AdvancesFromFederalHomeLoanBanks
-  - FederalHomeLoanBankAdvances
-  - OtherBorrowings
-  - OtherLongTermDebt
   select: max
   ifrs_tags:
   - Borrowings
