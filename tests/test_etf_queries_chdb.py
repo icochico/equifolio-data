@@ -8,12 +8,17 @@ that fund's key range. The answers must not change: each query is run here
 beside the SQL it replaced, frozen below, on the same fixture.
 """
 import json
+import os
 
 import pytest
 
 chdb = pytest.importorskip("chdb")
 
 from src.api import queries  # noqa: E402
+from src.load import migrate  # noqa: E402
+
+DDL_055 = os.path.join(os.path.dirname(migrate.__file__), "..", "db", "clickhouse", "ddl",
+                       "055_etf_holdings_projections.sql")
 
 # ── The SQL as it was before DATA-P-01, verbatim ─────────────────────────────
 _LATEST = ("SELECT fund_series_id, max(period_end) AS pe "
@@ -132,6 +137,10 @@ def s():
             "restricted UInt8, country LowCardinality(String), ingested_at DateTime DEFAULT now()) "
             "ENGINE = ReplacingMergeTree(ingested_at) ORDER BY (fund_series_id, period_end, holding_cusip) "
             "SETTINGS index_granularity = 128")
+    # DDL 055 twice: every migration pass re-runs it.
+    for _ in range(2):
+        for stmt in migrate.statements(DDL_055):
+            s.query(stmt)
     s.query("CREATE TABLE fund_tickers (ticker LowCardinality(String), series_id LowCardinality(String), "
             "class_id LowCardinality(String), cik UInt64, ingested_at DateTime DEFAULT now()) "
             "ENGINE = ReplacingMergeTree(ingested_at) ORDER BY (ticker, series_id, class_id)")
@@ -255,12 +264,12 @@ def test_a_fund_query_reads_only_that_funds_rows(s, name, symbol):
     assert new < table / 20, f"read {new} rows for one fund"
 
 
-def test_exposure_scans_the_table_once_not_nine_times(s):
-    """`holding_ticker` is not in the sort key, so finding the funds that hold
-    a stock reads that one column of the whole table; every later step is
-    narrowed to those funds' key ranges."""
+def test_exposure_finds_the_funds_by_ticker_not_by_scan(s):
+    """`holding_ticker` is not in the sort key. Unfiltered, the exposure query
+    read the table about nine times over (DATA-P-01); narrowed to the funds
+    that hold the stock, it still read the ticker column of every line. With
+    the `by_ticker` and `fund_latest` projections (DDL 055) it reads neither.
+    The projections speed up the frozen SQL too, so the bound is absolute."""
     _, new = _run(s, *queries.etf_exposure("AAPL"))
-    _, old = _run(s, *OLD["etf_exposure"]("AAPL"))
     table = FILLER_FUNDS * FILLER_PERIODS * FILLER_LINES
-    assert old > 2.5 * table
-    assert new < 1.2 * table
+    assert new < table / 20, f"read {new} rows to find AAPL's funds"
