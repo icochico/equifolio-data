@@ -1709,3 +1709,44 @@ def test_a_component_gives_way_only_where_the_engine_will_carry():
         ("SubordinatedDebt", "2026-03-31", 100e6, "Q1", "10-Q", "2026-05-08"),
         ("ShortTermBorrowings", "2026-03-31", 40e6, "Q1", "10-Q", "2026-05-08")])))
     assert ("2026-03-31", "quarterly") not in with_current
+
+
+def _cumulative(tag: str, points: list[tuple[str, str, float, str, str]]) -> dict:
+    """[(start, end, value, fp, filed)] of one tag, as companyfacts."""
+    return {"cik": 1, "facts": {"us-gaap": {tag: {"units": {"USD": [
+        {"start": s, "end": e, "val": v, "fy": 2026, "fp": fp, "form": "10-Q", "filed": f}
+        for s, e, v, fp, f in points]}}}}}
+
+
+def _quarters(rows, field):
+    return {r["period_end"]: r["value"] for r in rows
+            if r["field"] == field and r["period_type"] == "quarterly"}
+
+
+def test_a_cumulative_outflow_that_does_not_difference_yields_no_quarter():
+    """Buybacks are `sign: abs`. Taking the absolute value after differencing
+    turned a six-month figure below the first quarter's ($250M against $300M)
+    into a $50M second quarter, past the guard that drops a negative quarter of
+    a field that cannot be negative."""
+    rows = norm.standardize_company(_cumulative("PaymentsForRepurchaseOfCommonStock", [
+        ("2026-01-01", "2026-03-31", 300e6, "Q1", "2026-05-01"),
+        ("2026-01-01", "2026-06-30", 250e6, "Q2", "2026-08-01"),
+    ]))
+    assert _quarters(rows, "buybacks") == {"2026-03-31": 300e6}
+
+
+def test_outflows_filed_as_negatives_still_difference_into_quarters():
+    """A filer that tags its outflows negative ($-80M, then $-200M for the half)
+    bought back $120M in the second quarter, not nothing."""
+    rows = norm.standardize_company(_cumulative("PaymentsForRepurchaseOfCommonStock", [
+        ("2026-01-01", "2026-03-31", -80e6, "Q1", "2026-05-01"),
+        ("2026-01-01", "2026-06-30", -200e6, "Q2", "2026-08-01"),
+    ]))
+    assert _quarters(rows, "buybacks") == {"2026-03-31": 80e6, "2026-06-30": 120e6}
+
+
+def test_every_absolute_value_field_is_guarded_as_non_negative():
+    """A field stored as an absolute value cannot have a negative quarter, so a
+    derived one below zero is a series that does not difference."""
+    absolute = {f["field"] for f in norm.load_map() if f.get("sign") == "abs"}
+    assert absolute <= norm._NON_NEGATIVE, absolute - norm._NON_NEGATIVE

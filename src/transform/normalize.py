@@ -557,6 +557,11 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         # duration to difference, and an income-statement figure is already
         # reported per quarter by most filers.
         ytd: list[tuple[str, int, dict]] = []
+        # An absolute-value field is made positive before it is differenced,
+        # so a derived quarter below zero still shows a series that does not
+        # difference (and is dropped) rather than a bogus quarter made
+        # positive. The fourth-quarter path subtracts positive values too.
+        absolute = field.get("sign") == "abs"
         # Income statements too: a 10-Q's income statement carries the
         # year-to-date column beside the quarter, and a 10-K only the year, so
         # the fourth quarter exists nowhere but as FY - 9M. Without it 69% of
@@ -566,7 +571,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
             per_tag: dict[tuple[str, int], list[dict]] = {}
             for tag, rank, pt_, ccy in collected:
                 if ccy == "USD":
-                    per_tag.setdefault((tag, rank), []).append(pt_)
+                    per_tag.setdefault((tag, rank), []).append(
+                        {**pt_, "val": abs(pt_["val"])} if absolute else pt_)
             for (tag, rank), pts in per_tag.items():
                 ytd += [(tag, rank, d) for d in _ytd_to_quarters(pts)]
         # Money only: a per-share figure or a weighted share count does not
@@ -576,7 +582,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
             per_tag_h: dict[tuple[str, int], list[dict]] = {}
             for tag, rank, pt_, ccy in collected:
                 if ccy == "USD":
-                    per_tag_h.setdefault((tag, rank), []).append(pt_)
+                    per_tag_h.setdefault((tag, rank), []).append(
+                        {**pt_, "val": abs(pt_["val"])} if absolute else pt_)
             for (tag, rank), pts in per_tag_h.items():
                 ytd += [(tag, rank, d) for d in _first_quarter_from_half(pts)]
 
@@ -591,7 +598,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 continue
             if not _duration_ok(p, pt):  # drop YTD/partial durations for flows
                 continue
-            val = abs(p["val"]) if field.get("sign") == "abs" else p["val"]
+            val = abs(p["val"]) if absolute and is_derived != "ytd" else p["val"]
             # Translate before anything downstream sees it, so `value` is USD
             # everywhere and no consumer has to know a currency column exists.
             # A flow carries `start` and takes the period average; an instant
@@ -796,7 +803,10 @@ def _lines_over_a_mistagged_total(best: dict, derived_rows: list[dict]) -> None:
 #: Fields that cannot be negative in any period: a derived fourth quarter below
 #: zero means the year and its quarters do not describe the same periods.
 _NON_NEGATIVE = frozenset({"revenue", "cost_of_revenue", "capex", "sbc", "dividends_paid",
-                           "buybacks", "depreciation_amortization", "interest_expense"})
+                           "buybacks", "depreciation_amortization", "interest_expense",
+                           # Stored as absolute values (`sign: abs`), so never negative.
+                           "acquisitions", "capitalized_software", "debt_issued", "debt_repaid",
+                           "preferred_dividends", "preferred_issued", "claims_incurred_net"})
 
 
 def _fourth_quarters_from_quarters(best: dict, flows: set[str]) -> list[tuple]:
