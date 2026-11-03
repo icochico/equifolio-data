@@ -56,7 +56,11 @@
   period_types: [quarterly, annual, ttm]
   ttm_default: true
   definition: "Earnings before interest and taxes."
-  formula: "pretax_income + interest_expense"
+  # No interest line is no interest expense, as in executors._EBIT: a debt-free
+  # filer does not tag a zero, and the bare sum left trailing EBIT a year
+  # stale for any company with one untagged quarter (Fabrinet: TTM EBIT and
+  # EBIT margin still read September 2025 in November 2026).
+  formula: "pretax_income + coalesce(interest_expense, 0)"
   inputs: [{fact: pretax_income}, {fact: interest_expense}]
   pit: "As-of filing."
   edge_cases: "Falls back to operating_income when pretax/interest tags missing; differs from OI by non-operating items."

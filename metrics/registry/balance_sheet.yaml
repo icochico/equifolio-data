@@ -191,7 +191,10 @@
   period_types: [quarterly, annual]
   ttm_default: false
   definition: "Equity less goodwill and intangibles."
-  formula: "stockholders_equity - goodwill - intangibles"
+  # The stated rule, missing as 0, was not the formula: with no goodwill line
+  # the result was NULL, and Fabrinet, which has none, had no tangible book
+  # value after March 2020.
+  formula: "stockholders_equity - coalesce(goodwill, 0) - coalesce(intangibles, 0)"
   inputs: [{fact: stockholders_equity}, {fact: goodwill}, {fact: intangibles}]
   pit: "Period-end; missing goodwill/intangibles treated as 0."
   edge_cases: "Can be negative for goodwill-heavy rollups — valid."

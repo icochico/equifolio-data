@@ -147,3 +147,22 @@ def test_a_bar_for_a_session_still_trading_is_not_a_close():
     after = datetime(2026, 9, 28, 21, 0, tzinfo=UTC)       # 17:00 in New York
     assert [r["dt"] for r in parse_yahoo_json(doc, "X", now=during)] == ["2026-09-25"]
     assert [r["dt"] for r in parse_yahoo_json(doc, "X", now=after)] == ["2026-09-25", "2026-09-28"]
+
+
+def test_a_day_a_restart_interrupted_is_finished_later(tmp_path):
+    """The scheduler restarted at 23:40 UTC on 2 November 2026, an hour into
+    that evening's fetch. Its bronze was never parsed, and the next run wrote
+    3 November instead, so 2 November had no bar for FN or ~9,000 others."""
+    from src.ingest import eod
+
+    provider = eod.EodProvider("t", False, "test", lambda s, d, f: "{}",
+                               lambda t, s: [], ext="json")
+    sc = eod.EodScraper(["AAA"], provider=provider, data_dir=str(tmp_path))
+    sc.fetch("2026-11-02")                       # fetched, then the restart
+    sc.fetch("2026-10-30")
+    sc.silver_path("2026-10-30").parent.mkdir(parents=True)
+    sc.silver_path("2026-10-30").write_bytes(b"x")   # a finished day
+    sc.fetch("2026-10-01")                       # too old to chase
+
+    assert sc.unfinished("2026-11-03") == ["2026-11-02"]
+    assert sc.unfinished("2026-11-02") == [], "the day being run is not a leftover"

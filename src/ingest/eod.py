@@ -237,6 +237,25 @@ class EodScraper(BaseScraper):
             )
         return bdir
 
+    def unfinished(self, as_of: str, days: int = 5) -> list[str]:
+        """Earlier days fetched into bronze but never written to silver.
+
+        A run is dated by the day it starts, so one cut short (the scheduler
+        restarted at 23:40 UTC on 2 November 2026, an hour into that evening's
+        fetch) was never parsed, and the next run wrote the following day
+        instead: 2 November had no bar for FN or ~9,000 other symbols. Its
+        bronze held them. Oldest first, `as_of` itself excluded.
+        """
+        from datetime import date, timedelta
+
+        anchor = date.fromisoformat(as_of)
+        out = []
+        for n in range(days, 0, -1):
+            d = (anchor - timedelta(days=n)).isoformat()
+            if self.bronze_dir(d).is_dir() and not self.silver_path(d).exists():
+                out.append(d)
+        return out
+
     def parse(self, bronze_dir: Path) -> "pl.DataFrame":
         import polars as pl
 

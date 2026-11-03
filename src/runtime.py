@@ -284,7 +284,12 @@ def _ingest_eod(pg_conn, as_of: str) -> int:
     from src.ingest.eod import EodScraper  # provider from EOD_PROVIDER env
 
     tickers = eod_universe(pg_conn)
-    silver = EodScraper(tickers).run(as_of)
+    scraper = EodScraper(tickers)
+    # Finish a day a restart cut short first; it resumes, so only the symbols
+    # it never reached are fetched. load:all's lookback picks up its silver.
+    for day in scraper.unfinished(as_of):
+        scraper.run(day)
+    silver = scraper.run(as_of)
     return pq.read_metadata(silver).num_rows
 
 
@@ -827,6 +832,19 @@ def _company_guidance(ch_client, as_of: str, *, recent_days: int | None) -> int:
         return 0
     n = company_guidance.ingest(symbols, ch=ch_client, as_of=as_of)
     load(ch_client, "company_guidance", as_of)
+    if symbols:
+        # The week's reporters' EPS outlook too, from the release text just
+        # cached. Only the Sunday sweep read it: Fabrinet guided $3.81-$3.96
+        # a share on 2 November, and findata showed its revenue range alone
+        # until the following Sunday.
+        from pathlib import Path
+
+        from src.ingest import eps_guidance
+
+        eps_guidance.ingest_guidance(
+            symbols, as_of=as_of, releases=2, dataset="eps_guidance_recent", reported=False,
+            cache_dir=Path(os.environ.get("DATA_DIR", "./data")) / "bronze" / "release_text")
+        load(ch_client, "eps_guidance_recent", as_of)
     return n
 
 

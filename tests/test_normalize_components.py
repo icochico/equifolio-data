@@ -150,6 +150,44 @@ def test_a_cover_page_date_does_not_become_a_period():
                for r in rows)
 
 
+def _cover_only(cover_end, val=35_717_516):
+    return {
+        "cik": 1,
+        "facts": {
+            "us-gaap": {
+                "Revenues": _usd([_q("2026-06-27", "2026-09-25", 1_474, filed="2026-11-03")]),
+            },
+            "dei": {
+                "EntityCommonStockSharesOutstanding": {
+                    "units": {"shares": [
+                        {"end": cover_end, "val": val, "fy": 2027, "fp": "Q1",
+                         "filed": "2026-11-03"},
+                    ]}
+                }
+            },
+        },
+    }
+
+
+def test_a_cover_count_dated_after_its_quarter_lands_on_that_quarter():
+    """companyfacts dates the cover count only on the cover date. Dropping
+    that period dropped the count with it: Fabrinet's 10-Q of 3 November 2026
+    counts 35,717,516 shares on 23 October, and findata still served the
+    August cover, as for 1,085 of the 1,290 companies that had filed since
+    mid-October."""
+    rows = standardize_company(_cover_only("2026-10-23"))
+    assert "2026-10-23" not in {r["period_end"] for r in rows}
+    shares = [r for r in rows if r["field"] == "shares_outstanding"]
+    assert [(r["period_end"], r["period_type"], r["value"]) for r in shares] == [
+        ("2026-09-25", "quarterly", 35_717_516)]
+    assert shares[0]["first_filed"] == "2026-11-03"
+
+
+def test_a_cover_count_with_no_quarter_before_it_is_still_dropped():
+    rows = standardize_company(_cover_only("2027-03-01"))
+    assert not [r for r in rows if r["field"] == "shares_outstanding"]
+
+
 def _pretax(cf):
     return {(r["period_end"], r["period_type"]): r["value"] for r in standardize_company(cf)
             if r["field"] == "pretax_income"}

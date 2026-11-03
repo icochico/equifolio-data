@@ -410,8 +410,10 @@ def earnings_releases(cik: int, limit: int = _MAX_RELEASES) -> list[dict]:  # pr
 
 def ingest_guidance(symbols: dict[str, int] | None = None, as_of: str | None = None,
                     data_dir: str | None = None,
-                    releases: int = _MAX_RELEASES) -> int:  # pragma: no cover - network
-    """EPS guidance from each company's recent earnings releases."""
+                    releases: int = _MAX_RELEASES,
+                    **filing_opts) -> int:  # pragma: no cover - network
+    """EPS guidance from each company's recent earnings releases. `filing_opts`
+    go to `ingest_filings` (dataset, reported, cache_dir)."""
     if symbols is None:
         from src.ingest.symbols import fetch_symbols
 
@@ -429,7 +431,8 @@ def ingest_guidance(symbols: dict[str, int] | None = None, as_of: str | None = N
     if skipped:
         print(f"[eps-guidance] {len(skipped)} of {len(symbols)} companies skipped "
               f"(submissions unreadable): {', '.join(skipped[:20])}", flush=True)
-    return ingest_filings(filings, as_of=as_of, data_dir=data_dir, companies=len(symbols))
+    return ingest_filings(filings, as_of=as_of, data_dir=data_dir, companies=len(symbols),
+                          **filing_opts)
 
 
 def ingest_filings(filings: list[dict], *, as_of: str | None = None,

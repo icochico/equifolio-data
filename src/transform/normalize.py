@@ -1285,17 +1285,52 @@ def _drop_cover_page_periods(rows: list[dict], dei_fields: set[str]) -> list[dic
     A period is dropped only when EVERY field in it is a cover-page one. Where
     the same fact lands on a genuine period end alongside real statement lines,
     it is kept — the share count is wanted, just not as a period of its own.
+
+    companyfacts dates the count only on the cover date, so dropping the period
+    dropped the count: Fabrinet's 10-Q of 3 November 2026 counts 35,717,516
+    shares on 23 October and findata kept serving the August cover, as for
+    1,085 of 1,290 companies that had filed since mid-October. A cover-only row
+    moves instead onto the latest real period of its type that ended up to
+    `_COVER_LAG_DAYS` before it, which is the period its filing reports on
+    (as `filing_xbrl.add_cover_shares` does), unless that period has the field
+    already. Its `first_filed` stays the filing's, so nothing reads it earlier.
     """
     by_period: dict[tuple, list[dict]] = {}
     for r in rows:
         by_period.setdefault((r["period_end"], r["period_type"]), []).append(r)
 
+    real = {k for k, group in by_period.items() if not all(r["field"] in dei_fields for r in group)}
+    have = {(r["field"], r["period_end"], r["period_type"]) for k in real for r in by_period[k]}
+    ends: dict[str, list[str]] = {}
+    for end, ptype in real:
+        ends.setdefault(ptype, []).append(end)
     out: list[dict] = []
-    for group in by_period.values():
-        if all(r["field"] in dei_fields for r in group):
+    for key, group in by_period.items():
+        if key in real:
+            out.extend(group)
             continue
-        out.extend(group)
+        cover, ptype = key
+        before = [e for e in ends.get(ptype, ())
+                  if 0 < _days(cover) - _days(e) <= _COVER_LAG_DAYS]
+        if not before:
+            continue
+        end = max(before)
+        for r in group:
+            if (r["field"], end, ptype) not in have:
+                have.add((r["field"], end, ptype))
+                out.append({**r, "period_end": end})
     return out
+
+
+#: How long after its period a filing's cover page may be dated: a 10-K is due
+#: 60-90 days after the year ends, a late filer's later still.
+_COVER_LAG_DAYS = 120
+
+
+def _days(iso: str) -> int:
+    from datetime import date
+
+    return date.fromisoformat(iso).toordinal()
 
 
 #: How far a derived value may sit from the reported one and still count as
