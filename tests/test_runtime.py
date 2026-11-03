@@ -149,15 +149,22 @@ def test_realtime_without_clickhouse_only_ingests(monkeypatch):
     assert rec["loaded"] == [] and rec["materialize"] == []
 
 
-def test_realtime_compute_failure_does_not_lose_ingest(monkeypatch):
+def test_realtime_compute_failure_keeps_the_ingest_and_fails_the_run(monkeypatch):
+    """The filings stay ingested and marked seen, but the run is recorded as an
+    error: printing the failure and recording `ok` left the day's filers
+    without metrics until the nightly run, with no trace in job_runs."""
     feed = [{"form": "10-Q", "company": "APPLE", "cik": "0000320193",
              "accession": "a-1", "filed": "2026-07-31", "updated": ""}]
-    _realtime_env(monkeypatch, feed=feed)
+    rec = _realtime_env(monkeypatch, feed=feed)
+    marked = []
+    monkeypatch.setattr("src.db.pg.mark_seen", lambda conn, filings: marked.extend(filings) or len(filings))
     monkeypatch.setattr("src.load.compute.materialize",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
 
-    # the filings were ingested + marked seen; a compute error must not undo that
-    assert runtime._ingest_realtime(object(), "2026-07-31", ch_client=object()) == 1
+    with pytest.raises(RuntimeError, match="ingested 1 filing.*compute failed: boom"):
+        runtime._ingest_realtime(object(), "2026-07-31", ch_client=object())
+    assert [f["accession"] for f in marked] == ["a-1"]
+    assert rec["loaded"], "the ingest was loaded before compute ran"
 
 
 def test_default_runners_are_a_subset_of_scheduled_jobs():

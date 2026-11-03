@@ -31,6 +31,13 @@ def _rows(client, sql: str, params: dict) -> list[tuple]:
             for row in client.query(sql, parameters=params).result_rows]
 
 
+def _table_missing(exc: Exception) -> bool:
+    """Whether `exc` is ClickHouse saying a table does not exist (code 60):
+    a table read before its first build. Every other failure — a timeout, the
+    memory limit — must reach the caller as an error, not as an empty answer."""
+    return getattr(exc, "code", None) == 60 or "(UNKNOWN_TABLE)" in str(exc)
+
+
 def _cached(parts: list, producer):
     """Return a cached JSON response for `parts`, or run `producer` and cache it."""
     key = cache.make_key(*parts)
@@ -366,7 +373,9 @@ def _prospectus_rows(client, syms: list[str]) -> tuple[dict, dict]:
         rows = _rows(client, "SELECT symbol, field, period_type, period_end, argMax(value, filed), "
                      "min(first_filed) FROM prospectus_financials FINAL WHERE symbol IN %(syms)s "
                      "GROUP BY symbol, field, period_type, period_end", {"syms": list(listed)})
-    except Exception:  # noqa: BLE001 - tables not built yet
+    except Exception as exc:  # noqa: BLE001 - tables not built yet
+        if not _table_missing(exc):
+            raise
         return {}, {}
     extra: dict[str, list[tuple]] = {}
     for sym, *rest in rows:
@@ -402,7 +411,9 @@ def segments(symbols: str = Query(..., description="Comma-separated, at most 60"
                      "GROUP BY symbol, segment, field, period_end, months", {"syms": list(listed)})
         peers = _rows(client, "SELECT symbol, segment, peer, similarity, basis FROM segment_peers FINAL "
                       "WHERE symbol IN %(syms)s ORDER BY similarity DESC", {"syms": list(listed)})
-    except Exception:  # noqa: BLE001 - tables not built yet
+    except Exception as exc:  # noqa: BLE001 - tables not built yet
+        if not _table_missing(exc):
+            raise
         return {"items": []}
     by: dict[str, list[tuple]] = {}
     for sym, *rest in figs:
@@ -462,6 +473,7 @@ def earnings(symbol: str, limit: int = Query(24, le=60),
         released = {str(pe): str(at)[:10] for pe, _fp, at, *_ in
                     _rows(client, *queries.earnings_dates(sym, limit=max(limit, 12) + 8))}
     except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning("earnings %s: earnings-dates read failed", sym, exc_info=True)
         released = {}
     for q in quarters:
         r = released.get(q["period_end"])
@@ -483,6 +495,7 @@ def earnings(symbol: str, limit: int = Query(24, le=60),
     try:
         adjusted = _adjusted_by_quarter(client, sym, quarters)
     except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning("earnings %s: adjusted EPS read failed", sym, exc_info=True)
         adjusted = {}
     for q in quarters:
         if q["period_end"] in adjusted:
@@ -496,6 +509,7 @@ def earnings(symbol: str, limit: int = Query(24, le=60),
             actuals=[q["eps_diluted"] or q["eps_basic"] for q in quarters],
         )
     except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning("earnings %s: guidance read failed", sym, exc_info=True)
         guided = {}
     for q in quarters:
         if (g := guided.get(q["period_end"])) is not None:
@@ -759,12 +773,16 @@ def peers(symbol: str, limit: int = Query(10, le=50),
     try:
         biz_rows = [dict(zip((*cols, "similarity"), r))
                     for r in _rows(client, *queries.business_peers(sym, own_cap=own_cap))]
-    except Exception:  # noqa: BLE001 - before the first build the table is absent
+    except Exception as exc:  # noqa: BLE001 - before the first build the table is absent
+        if not _table_missing(exc):
+            raise
         biz_rows = []
     try:
         named_rows = [dict(zip((*cols, "named", "mentions"), r))
                       for r in _rows(client, *queries.named_competitors(sym, own_cap=own_cap))]
-    except Exception:  # noqa: BLE001 - before the first build the table is absent
+    except Exception as exc:  # noqa: BLE001 - before the first build the table is absent
+        if not _table_missing(exc):
+            raise
         named_rows = []
     merged = merge_peers(own_sic, sic_rows, biz_rows, limit, own_cap=own_cap,
                          named_rows=named_rows)

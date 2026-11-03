@@ -232,8 +232,12 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
                                     metrics=compute.ownership_metric_ids())
             if dirty:
                 compute.materialize(ch_client, as_of=as_of, symbols=sorted(dirty))
-        except Exception as exc:  # noqa: BLE001 - ingest already succeeded; don't lose it
-            print(f"[realtime] compute failed: {str(exc).splitlines()[0][:120]}")
+        except Exception as exc:
+            # The ingest is loaded and its filings marked seen, so failing the
+            # run loses nothing; recording it `ok` hid the gap until the
+            # nightly compute filled it.
+            raise RuntimeError(f"ingested {len(ingested)} filing(s), then compute failed: "
+                               f"{str(exc).splitlines()[0][:200]}") from exc
 
     return len(ingested)
 
