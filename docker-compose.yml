@@ -19,7 +19,7 @@ services:
   clickhouse:
     # Current LTS. 24.8 left support in 2025; the jump was tested on a copy of
     # the data volume (all tables, views and FINAL reads) before switching.
-    image: clickhouse/clickhouse-server:26.8.19.9
+    image: clickhouse/clickhouse-server:26.8.36.3
     restart: unless-stopped
     environment:
       # Creating an explicit user makes it reachable across the compose network
