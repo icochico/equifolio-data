@@ -339,9 +339,12 @@ def rank(metric: str, limit: int = 50, offset: int = 0, desc: bool = True) -> tu
 
 
 def compare(symbols: list[str], metrics: list[str]) -> tuple[str, dict]:
-    """Latest value of each metric for each symbol (a symbol x metric matrix)."""
+    """Latest value of each metric for each symbol (a symbol x metric matrix),
+    with the date it describes (`d`) and its grid (`pt`): a latest value can be
+    a trailing year, a filed year or a quarter, and up to six quarters old."""
     sql = (
-        f"SELECT symbol, metric, argMax(value, {LATEST}) AS v FROM metric_values "
+        f"SELECT symbol, metric, argMax(value, {LATEST}) AS v, "
+        f"toString(argMax(dt, {LATEST})) AS d, argMax(period_type, {LATEST}) AS pt FROM metric_values "
         "WHERE symbol IN {syms:Array(String)} AND metric IN {mets:Array(String)} "
         f"AND {_latest_grid()} GROUP BY symbol, metric"
     )

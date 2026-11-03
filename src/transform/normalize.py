@@ -219,6 +219,9 @@ def _ytd_to_quarters(points: list[dict]) -> list[dict]:
                 # `_period_type` and `_duration_ok` read it as a quarter.
                 "start": prev_end,
                 "val": cur["val"] - prev["val"],
+                # The cumulative figure it came out of: its sign is the
+                # filer's sign convention for the line (see standardize_company).
+                "cum": cur["val"],
                 # Position in the year, not the label on the filing that
                 # carried it: the fourth quarter comes out of a row stamped
                 # `fp=FY`, and calling it FY would collide with the annual
@@ -257,7 +260,7 @@ def _first_quarter_from_half(points: list[dict]) -> list[dict]:
                 continue
             out.append({**h, "start": h["start"],
                         "end": (qs - timedelta(days=1)).isoformat(),
-                        "val": h["val"] - q["val"], "fp": "Q1"})
+                        "val": h["val"] - q["val"], "cum": h["val"], "fp": "Q1"})
             break
     return out
 
@@ -557,6 +560,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         # duration to difference, and an income-statement figure is already
         # reported per quarter by most filers.
         ytd: list[tuple[str, int, dict]] = []
+        absolute = field.get("sign") == "abs"
         # Income statements too: a 10-Q's income statement carries the
         # year-to-date column beside the quarter, and a 10-K only the year, so
         # the fourth quarter exists nowhere but as FY - 9M. Without it 69% of
@@ -591,7 +595,18 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 continue
             if not _duration_ok(p, pt):  # drop YTD/partial durations for flows
                 continue
-            val = abs(p["val"]) if field.get("sign") == "abs" else p["val"]
+            if absolute and is_derived == "ytd":
+                # Differenced as filed, then read in the filer's own sign, the
+                # sign of the cumulative figure it came out of. Positive is a
+                # quarter; negative is a series that does not difference (a
+                # half-year below its first quarter), which the guard for
+                # fields that cannot be negative drops. Making it positive
+                # passed a bogus quarter; making the cumulative figures positive
+                # first broke a real negative quarter (Hasbro's Q1 2024 stock
+                # compensation, -$5.0M, made its Q2 $9.8M instead of $19.8M).
+                val = p["val"] if p.get("cum", p["val"]) >= 0 else -p["val"]
+            else:
+                val = abs(p["val"]) if absolute else p["val"]
             # Translate before anything downstream sees it, so `value` is USD
             # everywhere and no consumer has to know a currency column exists.
             # A flow carries `start` and takes the period average; an instant
@@ -796,7 +811,10 @@ def _lines_over_a_mistagged_total(best: dict, derived_rows: list[dict]) -> None:
 #: Fields that cannot be negative in any period: a derived fourth quarter below
 #: zero means the year and its quarters do not describe the same periods.
 _NON_NEGATIVE = frozenset({"revenue", "cost_of_revenue", "capex", "sbc", "dividends_paid",
-                           "buybacks", "depreciation_amortization", "interest_expense"})
+                           "buybacks", "depreciation_amortization", "interest_expense",
+                           # Stored as absolute values (`sign: abs`), so never negative.
+                           "acquisitions", "capitalized_software", "debt_issued", "debt_repaid",
+                           "preferred_dividends", "preferred_issued", "claims_incurred_net"})
 
 
 def _fourth_quarters_from_quarters(best: dict, flows: set[str]) -> list[tuple]:

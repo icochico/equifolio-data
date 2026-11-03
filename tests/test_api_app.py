@@ -21,8 +21,9 @@ class _FakeClient:
         if "argMaxIf" in sql:                          # /screen (symbol, c0, c1)
             return _FakeResult([("AAA", 25.0, 12.0), ("BBB", 18.0, 9.0)])
         if "GROUP BY symbol, metric" in sql:           # /compare (symbol, metric, value)
-            return _FakeResult([("AAA", "roe", 40.0), ("AAA", "pe_ratio", 12.0),
-                                ("BBB", "roe", 31.0)])
+            return _FakeResult([("AAA", "roe", 40.0, "2026-06-30", "ttm"),
+                                ("AAA", "pe_ratio", 12.0, "2026-06-30", "quarterly"),
+                                ("BBB", "roe", 31.0, "2025-12-31", "annual")])
         if "argMax(value" in sql:                      # /rank (symbol, value)
             return _FakeResult([("AAA", 40.0), ("BBB", 31.0)])
         return _FakeResult([("2024-12-31", 0.32, "quarterly")])  # /metrics
@@ -104,6 +105,11 @@ def test_compare_builds_symbol_metric_matrix() -> None:
     assert aaa == {"symbol": "AAA", "roe": 40.0, "pe_ratio": 12.0}
     bbb = next(row for row in d["data"] if row["symbol"] == "BBB")
     assert bbb["pe_ratio"] is None          # missing metric -> null cell
+    # Each value's period and grid, so a reader can tell a trailing year from
+    # a filed year, and a current figure from one six quarters old.
+    assert d["as_of"] == {"AAA": {"roe": {"dt": "2026-06-30", "period_type": "ttm"},
+                                  "pe_ratio": {"dt": "2026-06-30", "period_type": "quarterly"}},
+                          "BBB": {"roe": {"dt": "2025-12-31", "period_type": "annual"}}}
 
 
 def test_compare_rejects_unknown_metric_and_empty() -> None:
