@@ -55,10 +55,19 @@ class ScreenResponse(BaseModel):
     attribution: str | None = None
 
 
+class LatestAsOf(BaseModel):
+    #: the date the value describes (a period end, or the day for a daily metric)
+    dt: str
+    #: the grid it was read on: ttm, annual, quarterly, daily or snapshot
+    period_type: str
+
+
 class CompareResponse(BaseModel):
     symbols: list[str]
     metrics: list[str]
     data: list[_Row]
+    #: {symbol: {metric: as-of}} for every non-null cell
+    as_of: dict[str, dict[str, LatestAsOf]] = {}
     #: IEX's credit when a valuation metric is included (`licensing.valuation_attribution`).
     attribution: str | None = None
 

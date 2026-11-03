@@ -137,10 +137,13 @@ def compare(symbols: str, metrics: str, plan: auth.Plan = Depends(require_plan),
         sql, params = queries.compare(syms, mets)
         rows = _rows(client, sql, params)
         matrix: dict[str, dict] = {s: {} for s in syms}
-        for sym, metric, v in rows:
+        as_of: dict[str, dict] = {}
+        for sym, metric, v, d, pt in rows:
             matrix.setdefault(sym, {})[metric] = v
+            if v is not None:
+                as_of.setdefault(sym, {})[metric] = {"dt": str(d), "period_type": pt}
         data = [{"symbol": s, **{m: matrix.get(s, {}).get(m) for m in mets}} for s in syms]
-        return {"symbols": syms, "metrics": mets, "data": data,
+        return {"symbols": syms, "metrics": mets, "data": data, "as_of": as_of,
                 "attribution": licensing.valuation_attribution(mets)}
 
     return _cached(["compare", tuple(syms), tuple(mets)], producer)

@@ -52,6 +52,16 @@ def test_compare_reads_a_ttm_metric_at_its_trailing_year(s):
     assert rows[("CRDO", "pe_ratio")] == 61.3
 
 
+def test_compare_dates_each_value_and_names_its_grid(s):
+    """A latest value is up to 550 days old and may be a trailing year or a
+    filed year; the reader is told which, and when, rather than left to read
+    it as the latest quarter."""
+    rows = {(r["symbol"], r["metric"]): (r["d"], r["pt"])
+            for r in _run(s, *queries.compare(["CRDO"], ["free_cash_flow", "pe_ratio"]))}
+    assert rows[("CRDO", "free_cash_flow")] == ("2026-08-01", "ttm")
+    assert rows[("CRDO", "pe_ratio")] == ("2026-08-01", "quarterly")
+
+
 def test_rank_reads_the_trailing_year(s):
     rows = _run(s, *queries.rank("free_cash_flow", 10))
     assert [(r["symbol"], r["v"]) for r in rows] == [("CRDO", 438.6), ("ZZZ", 50.0)]

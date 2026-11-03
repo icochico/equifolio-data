@@ -33,6 +33,8 @@ class _FakeCH:
             return _Res([])
         if "FROM price_analytics" in sql:
             return _Res([])
+        if "GROUP BY symbol, metric" in sql:      # /compare
+            return _Res([("AAPL", "pe_ratio", 26.6, "2026-01-02", "daily")])
         if "FROM short_interest" in sql:
             return _Res([("2026-08-14", 5170553, 1369994, 3.77)])
         return _Res([("2026-01-02", 26.6, "daily")])

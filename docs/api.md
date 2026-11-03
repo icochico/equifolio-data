@@ -181,10 +181,18 @@ curl "https://api.findata.example/v1/compare?symbols=AAPL,MSFT&metrics=net_margi
   "data": [
     { "symbol": "AAPL", "net_margin": 26.6027, "roe": 162.5468 },
     { "symbol": "MSFT", "net_margin": 38.3394, "roe": 35.9378 }
-  ] }
+  ],
+  "as_of": {
+    "AAPL": { "net_margin": { "dt": "2026-06-27", "period_type": "ttm" },
+              "roe": { "dt": "2026-06-27", "period_type": "quarterly" } },
+    "MSFT": { "net_margin": { "dt": "2026-06-30", "period_type": "ttm" },
+              "roe": { "dt": "2026-06-30", "period_type": "quarterly" } }
+  } }
 ```
 
-Missing cells are `null`.
+Missing cells are `null`. `as_of` gives each non-null cell's date and grid: a
+latest value is the trailing year where the metric has one, else the filed
+year or quarter, and may be up to 550 days old.
 
 ### `GET /explain/{symbol}` — trace a value to its filing
 
