@@ -41,6 +41,11 @@ def _new_client():  # pragma: no cover - needs ClickHouse
         username=os.environ.get("CLICKHOUSE_USER", "default"),
         password=os.environ.get("CLICKHOUSE_PASSWORD", ""),
         database=os.environ.get("CLICKHOUSE_DB", "findata"),
+        # No server session: a pooled client outlives its requests, and a query
+        # that timed out client-side but still runs on the server would hold
+        # the session, failing the next request with SESSION_IS_LOCKED. The API
+        # keeps no session state (no SET, no temporary tables).
+        autogenerate_session_id=False,
     )
 
 

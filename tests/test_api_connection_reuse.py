@@ -207,3 +207,14 @@ def test_concurrent_requests_never_share_a_client(fake_ch):
     again = [next(deps.get_client()) for _ in range(3)]
     assert {id(c) for c in again} <= {id(c) for c in got}
     assert len(fake_ch) == 3
+
+
+def test_a_pooled_client_holds_no_server_session(fake_ch):
+    """clickhouse-connect gives each client a session id. A query that outlived
+    the client's timeout keeps running on the server and holds that session,
+    so the next request lent the same client would fail SESSION_IS_LOCKED.
+    The API keeps no session state, so its clients take none."""
+    gen = deps.get_client()
+    client = next(gen)
+    gen.close()
+    assert client.kw["autogenerate_session_id"] is False
