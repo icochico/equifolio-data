@@ -18,12 +18,12 @@ from src.load import clickhouse, migrate
 
 
 def partitions(data_dir: str, dataset: str) -> list[str]:
-    """Sorted dt= partition dates present in silver for a dataset."""
+    """Sorted dt= partition dates present in silver for a dataset: any with a
+    Parquet file, a single `data.parquet` or chunked `part-NNNN.parquet` files
+    (`clickhouse.silver_files`, which `load` reads)."""
     base = os.path.join(data_dir, "silver", dataset)
-    out: list[str] = []
-    for p in sorted(glob.glob(os.path.join(base, "dt=*", "data.parquet"))):
-        out.append(os.path.basename(os.path.dirname(p)).split("=", 1)[1])
-    return out
+    return sorted({os.path.basename(os.path.dirname(p)).split("=", 1)[1]
+                   for p in glob.glob(os.path.join(base, "dt=*", "*.parquet"))})
 
 
 def rebuild(client, data_dir: str | None = None) -> int:  # pragma: no cover - needs CH
