@@ -132,3 +132,24 @@ def test_released_fomc_statement_gives_the_target_range():
     obs = ms.obs_from_released_item(it, payload=None)
     assert {(o.series_id, o.period, o.value) for o in obs} == {
         ("fomc_target_lo", date(2026, 10, 28), 3.75), ("fomc_target_hi", date(2026, 10, 28), 4.0)}
+
+
+def test_census_keeps_the_seasonally_adjusted_total():
+    import json
+    obs = ms.parse_census(json.loads(FIX("census_marts.json")), "retail_sales")
+    assert [(o.period, o.value) for o in obs] == [(date(2026, 8, 1), 735102.0), (date(2026, 9, 1), 741877.0)]
+    starts = ms.parse_census(json.loads(FIX("census_resconst.json")), "housing_starts")
+    assert [(o.period, o.value) for o in starts] == [(date(2026, 8, 1), 1302.0), (date(2026, 9, 1), 1311.0)]
+
+
+def test_census_without_key_returns_nothing(monkeypatch):
+    monkeypatch.delenv("CENSUS_API_KEY", raising=False)
+    assert ms.fetch_census("retail_sales", date(2026, 1, 1), fetch=lambda *a, **k: 1 / 0) == []
+
+
+def test_ar539_sums_states_per_week():
+    obs = ms.parse_ar539(FIX("ar539.csv"), date(2000, 1, 1))
+    assert all(o.series_id == "claims_initial" for o in obs)
+    assert [(o.period, o.value) for o in obs][0] == (date(2026, 10, 17), 51056.0)
+    assert [o.period for o in obs] == [date(2026, 10, 17), date(2026, 10, 24)]
+    assert ms.parse_ar539(FIX("ar539.csv"), date(2026, 10, 20))[0].period == date(2026, 10, 24)

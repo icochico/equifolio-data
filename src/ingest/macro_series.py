@@ -368,3 +368,80 @@ def obs_from_released_item(item, payload) -> list[Obs]:
     if rel.source == "bea" and key in BEA_LINES:
         return obs_from_bea(key, payload, at, True)
     return []
+
+
+# --- Census (EITS) -----------------------------------------------------------------
+
+CENSUS_API = "https://api.census.gov/data/timeseries/eits/"
+#: series -> (dataset, category_code, data_type_code); seasonally adjusted rows only.
+#: The codes follow Census's EITS documentation and are confirmed on the first keyed run.
+CENSUS = {"retail_sales": ("marts", "44X72", "SM"), "housing_starts": ("resconst", "TOTAL", "STARTS")}
+_CENSUS_KEY_WARNED = False
+
+
+def parse_census(rows: list[list[str]], series_id: str) -> list[Obs]:
+    """An EITS response (a header row, then rows): the seasonally adjusted total at the level
+    data type, one observation per month. Suppressed values such as "(S)" are skipped.
+    `released_at` is the series' estimate; the scheduled poll dates new months itself."""
+    _, cat, dtype = CENSUS[series_id]
+    if not rows:
+        return []
+    head = {k: i for i, k in enumerate(rows[0])}
+    out = {}
+    for r in rows[1:]:
+        if (r[head["category_code"]] != cat or r[head["data_type_code"]] != dtype
+                or r[head["seasonally_adj"]] != "yes"):
+            continue
+        v = _num(r[head["cell_value"]])
+        t = r[head["time"]]
+        if v is None or len(t) < 7:
+            continue
+        p = date(int(t[:4]), int(t[5:7]), 1)
+        out[p] = Obs(series_id, p, v, estimated_release(series_id, p), False)
+    if rows[1:] and not out:
+        _log.warning("macro: census %s matched no rows; check category/data type codes", series_id)
+    return [out[p] for p in sorted(out)]
+
+
+def fetch_census(series_id: str, since: date, fetch=httpx_get) -> list[Obs]:
+    import os
+    global _CENSUS_KEY_WARNED
+    key = os.environ.get("CENSUS_API_KEY", "").strip()
+    if not key:
+        if not _CENSUS_KEY_WARNED:
+            _CENSUS_KEY_WARNED = True
+            _log.warning("macro: CENSUS_API_KEY is not set; retail sales and housing starts are skipped")
+        return []
+    dataset = CENSUS[series_id][0]
+    rows = fetch(CENSUS_API + dataset, {
+        "get": "cell_value,data_type_code,time_slot_id,error_data,category_code,seasonally_adj",
+        "time": f"from {since.year}-{since.month:02d}", "key": key})
+    return parse_census(rows if isinstance(rows, list) else __import__("json").loads(rows), series_id)
+
+
+# --- the Labor Department: weekly claims (ETA 539) ---------------------------------
+
+DOL_AR539 = "https://oui.doleta.gov/unemploy/csv/ar539.csv"
+
+
+def parse_ar539(text: str, since: date) -> list[Obs]:
+    """National initial claims, not seasonally adjusted: the states' initial claims (column
+    c3 of the ETA 539 report) summed per week ending `rptdate`, from `since` on."""
+    import csv
+    import io
+    total: dict[date, float] = {}
+    for r in csv.DictReader(io.StringIO(text)):
+        try:
+            d = date.fromisoformat(r["rptdate"])
+            v = float(r["c3"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if d >= since:
+            total[d] = total.get(d, 0.0) + v
+    return [Obs("claims_initial", d, total[d], estimated_release("claims_initial", d), False)
+            for d in sorted(total)]
+
+
+def fetch_claims(since: date, fetch=httpx_get) -> list[Obs]:
+    """The whole ETA 539 file (about 13 MB, every state since 1986), weeks from `since`."""
+    return parse_ar539(fetch(DOL_AR539), since)
