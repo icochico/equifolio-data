@@ -337,7 +337,14 @@ def fundamentals(symbols: str = Query(..., description="Comma-separated, at most
     for sym, *rest in rows:
         by.setdefault(sym, []).append(tuple(rest))
     today = _date.today()
-    listed, extra = _prospectus_rows(client, syms)
+    # The prospectus fill is an enrichment of up to 60 companies' statements:
+    # a failed read leaves them unfilled and is logged, rather than failing
+    # the whole batch.
+    try:
+        listed, extra = _prospectus_rows(client, syms)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning("fundamentals: prospectus fill read failed", exc_info=True)
+        listed, extra = {}, {}
     items = []
     for sym in syms:
         filed = by.get(sym, [])

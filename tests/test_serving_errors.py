@@ -63,3 +63,10 @@ def test_peers_skip_a_tier_whose_table_is_not_built(tier, tier_sql):
 def test_a_failed_peer_tier_read_fails_the_request(tier, tier_sql):
     with pytest.raises(DatabaseError):
         data.peers(symbol="KO", limit=10, plan=None, client=_Client(TIMEOUT, f"{tier} tier"))
+
+
+def test_a_failed_prospectus_fill_leaves_the_batch_unfilled_not_failed():
+    """The fill is an enrichment of up to 60 companies' statements; failing
+    the batch for it would lose every company's filed figures."""
+    out = data.fundamentals(symbols="NEWCO,KO", plan=None, client=_Client(TIMEOUT, "FROM listings"))
+    assert "items" in out
