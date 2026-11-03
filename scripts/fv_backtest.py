@@ -9,6 +9,7 @@ return in excess of SPY.
     python scripts/fv_backtest.py run    OUT_DIR  PATH_TO_API_BINARY
     python scripts/fv_backtest.py score  OUT_DIR
     python scripts/fv_backtest.py track-record OUT_DIR
+    python scripts/fv_backtest.py rate-gate BASE_DIR CAND_DIR   # macro spec §6.2
 
 `track-record` prints what each verdict went on to deliver over three years,
 relative to the average stock on the same date — the constants
@@ -749,6 +750,7 @@ def fundamentals_at(series, s, d):
 def build(out_dir: str):
     os.makedirs(out_dir, exist_ok=True)
     ch = _client()
+    rates = load_rates(ch)
     ads_listed = ({x for (x,) in ch.query("SELECT symbol FROM adr_ratios FINAL WHERE ratio != 1").result_rows}
                   if FV_BOOK_LENS else set())
     # History starts where the fails-to-deliver file did; scoring starts a
@@ -897,6 +899,7 @@ def build(out_dir: str):
                     gd = guidance_at(series, guid, s, d)
                     if gd:
                         inp["guidance"] = gd
+                inp.update(rates_at(rates, d))
                 gap_pts = guide_gap(inp)
                 key = f"{d}|{s}"
                 fh.write(json.dumps({"key": key, "inputs": inp}) + "\n")
@@ -1228,6 +1231,81 @@ def gate(base_dir: str, cand_dir: str, gap: str):
     print(json.dumps(rep, indent=1, default=str))
 
 
+# ---------------------------------------------------------------- rate-linked DCF (§6.2)
+
+#: A rate older than this before the quarter end is not that day's rate (as /v1/macro/rates).
+RATE_STALE_DAYS = 7
+
+
+def load_rates(ch) -> dict[str, list[tuple]]:  # pragma: no cover - db
+    """The 10-year nominal and real Treasury par yields (percent), oldest first. Daily
+    Treasury values are final on the day, so the latest vintage is the one known then."""
+    rows = ch.query("SELECT series_id, period, argMax(value, vintage) FROM macro_observations FINAL "
+                    "WHERE series_id IN ('ust_par_10y', 'ust_real_10y') GROUP BY series_id, period "
+                    "ORDER BY series_id, period").result_rows
+    out: dict[str, list[tuple]] = {"ust_par_10y": [], "ust_real_10y": []}
+    for sid, period, value in rows:
+        out[sid].append((period, float(value)))
+    return out
+
+
+def rates_at(rates: dict[str, list[tuple]], d) -> dict:
+    """{"rf_10y", "breakeven_10y"} as fractions on `d`: the last value on or before it, none
+    older than RATE_STALE_DAYS; the breakeven on the latest date both legs share."""
+    lo = d - timedelta(days=RATE_STALE_DAYS)
+    nom = {p: v for p, v in rates.get("ust_par_10y", []) if lo <= p <= d}
+    real = {p: v for p, v in rates.get("ust_real_10y", []) if lo <= p <= d}
+    both = sorted(set(nom) & set(real))
+    return {"rf_10y": nom[max(nom)] / 100 if nom else None,
+            "breakeven_10y": (nom[both[-1]] - real[both[-1]]) / 100 if both else None}
+
+
+#: Spec §6.2's calendar years for the calibration measure.
+CAL_YEARS = range(2018, 2026)
+
+
+def yearly_calibration(df) -> dict[int, float]:
+    """Median DCF / price per calendar year of the quarter-end dates, over rows with a DCF,
+    for the spec's years (CAL_YEARS) only."""
+    f = df[(df.dcf > 0) & (df.price > 0) & pd.to_datetime(df.date).dt.year.isin(list(CAL_YEARS))]
+    return {int(y): float(g) for y, g in (f.dcf / f.price).groupby(pd.to_datetime(f.date).dt.year).median().items()}
+
+
+def calibration_error(yearly: dict[int, float]) -> float:
+    return float(np.mean([abs(m - 1) for m in yearly.values()]))
+
+
+def rate_gate_report(base, cand, tr_base: dict, tr_cand: dict) -> dict:
+    """Spec §6.2's gate for one candidate against the flat 8% (A): the premium fit holds
+    (median DCF / price within 0.03 of 1), ranking holds (date IC no more than 0.002
+    lower), calibration through rate moves improves (lower mean distance of the yearly
+    medians from 1), and each verdict's three-year outcome is within a point of A's with
+    the order undervalued > fair > expensive kept."""
+    f = cand[(cand.dcf > 0) & (cand.price > 0)]
+    fit = float((f.dcf / f.price).median())
+    yb, yc = yearly_calibration(base), yearly_calibration(cand)
+    ib, ic = _date_ic(base), _date_ic(cand)
+    groups = ("undervalued", "fair", "expensive")
+    track_ok = all(g in tr_base and g in tr_cand and abs(tr_cand[g] - tr_base[g]) <= 0.01 for g in groups) \
+        and tr_cand.get("undervalued", 0) > tr_cand.get("fair", 0) > tr_cand.get("expensive", 0)
+    rep = {"fit_median": fit, "fit_ok": abs(fit - 1) <= 0.03,
+           "ic_base": ib, "ic_cand": ic, "ic_ok": ib is not None and ic is not None and ic >= ib - 0.002,
+           "yearly_base": yb, "yearly_cand": yc,
+           "cal_err_base": calibration_error(yb), "cal_err_cand": calibration_error(yc),
+           "track_base": tr_base, "track_cand": tr_cand, "track_ok": bool(track_ok)}
+    rep["cal_ok"] = rep["cal_err_cand"] < rep["cal_err_base"]
+    rep["passes"] = all(rep[k] for k in ("fit_ok", "ic_ok", "cal_ok", "track_ok"))
+    return rep
+
+
+def rate_gate(base_dir: str, cand_dir: str):
+    """Both dirs scored (`score`); prints the §6.2 report."""
+    rep = rate_gate_report(pd.read_parquet(os.path.join(base_dir, "scored.parquet")),
+                           pd.read_parquet(os.path.join(cand_dir, "scored.parquet")),
+                           track_record_rel(base_dir), track_record_rel(cand_dir))
+    print(json.dumps(rep, indent=1, default=str))
+
+
 def _resellable_returns(out_dir: str):
     """The build's split-free monthly returns, indexed, when it priced on resellable closes."""
     cache = os.path.join(out_dir, "load_resellable.pkl")
@@ -1368,7 +1446,7 @@ def score(out_dir: str):
     print(json.dumps(rep, indent=1, default=str))
 
 
-def track_record(out_dir: str, years: int = 3):
+def _track_frame(out_dir: str, years: int = 3):
     """Three-year outcome of each verdict, relative to the average stock.
 
     Per date: each stock's return less the universe mean that date (the
@@ -1427,6 +1505,22 @@ def track_record(out_dir: str, years: int = 3):
     no = pd.Series(False, index=df.index)
     held_e = df.get("profitability_hold", no).fillna(False).astype(bool)
     df["group"] = df.group.where(~held_e, "held_expensive")
+    return df
+
+
+def track_record_rel(out_dir: str, years: int = 3) -> dict[str, float]:
+    """Each verdict group's mean outcome relative to the average stock, as `track_record`
+    prints it (the rate gate compares these)."""
+    df = _track_frame(out_dir, years)
+    return df.groupby(["date", "group"]).rel.mean().unstack().mean().to_dict()
+
+
+def track_record(out_dir: str, years: int = 3):
+    """Three-year outcome of each verdict, relative to the average stock (`_track_frame`)."""
+    df = _track_frame(out_dir, years)
+    held = df.get("quality_hold", pd.Series(False, index=df.index)).fillna(False).astype(bool)
+    no = pd.Series(False, index=df.index)
+    held_e = df.get("profitability_hold", no).fillna(False).astype(bool)
     rel = df.groupby(["date", "group"]).rel.mean().unstack().mean()
     beat = df.groupby(["date", "group"]).beat.mean().unstack().mean()
     n = df.group.value_counts()
@@ -1548,3 +1642,5 @@ if __name__ == "__main__":
         valuation(sys.argv[2], sys.argv[3])
     elif cmd == "gate":
         gate(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif cmd == "rate-gate":
+        rate_gate(sys.argv[2], sys.argv[3])

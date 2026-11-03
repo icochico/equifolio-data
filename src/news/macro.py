@@ -583,13 +583,28 @@ def run(ch, now: datetime, fetch=httpx_get) -> int:
     if not bea_key and not _BEA_KEY_WARNED and any(i.meta["release"] in ("gdp", "pce") for i in due):
         _BEA_KEY_WARNED = True
         _log.warning("news macro: BEA_API_KEY is not set; BEA releases stay scheduled")
-    out = _resolve(due, fetch, bea_key, {})
-    return news_items.write_items(ch, out)
+    pairs: list = []
+    out = _resolve(due, fetch, bea_key, {}, pairs)
+    written = news_items.write_items(ch, out)
+    _write_observations(ch, pairs)
+    return written
 
 
-def _resolve(due: list[Item], fetch, bea_key: str, memo: dict) -> list[Item]:
+def _write_observations(ch, pairs: list) -> None:
+    """The released items' values as macro series observations (src/ingest/macro_series.py),
+    from the payloads already fetched. A failure here is logged and never touches the news."""
+    try:
+        from src.ingest import macro_series
+        for it, payload in pairs:
+            macro_series.write_release(ch, it, payload)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("news macro: observations not written: %s", type(exc).__name__)
+
+
+def _resolve(due: list[Item], fetch, bea_key: str, memo: dict, pairs: list | None = None) -> list[Item]:
     """Fetch and parse each scheduled item; the released ones. A failed source or a release that
-    is not out leaves the item out. All BLS items share one request. BEA needs `bea_key`."""
+    is not out leaves the item out. All BLS items share one request. BEA needs `bea_key`.
+    `pairs`, when given, collects (released item, payload) for the macro series."""
     out = []
     bls_due = [i for i in due if RELEASES[i.meta["release"]].source == "bls"]
     if bls_due and "bls" not in memo:
@@ -610,6 +625,8 @@ def _resolve(due: list[Item], fetch, bea_key: str, memo: dict) -> list[Item]:
             continue
         if released is not None:
             out.append(released)
+            if pairs is not None:
+                pairs.append((released, payload))
     return out
 
 

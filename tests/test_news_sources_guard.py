@@ -36,3 +36,15 @@ def test_no_code_anywhere_names_an_excluded_source():
     assert files
     hits = [(str(p.relative_to(ROOT)), h) for p in files for h in FORBIDDEN if h in p.read_text()]
     assert hits == []
+
+
+MACRO_ALLOWED = {"home.treasury.gov", "www.federalreserve.gov", "api.bls.gov", "apps.bea.gov",
+                 "api.census.gov", "oui.doleta.gov"}
+
+
+def test_macro_series_names_only_allowed_hosts():
+    """The macro series module (spec 2026-11-03 §3) reads only the agencies' own hosts."""
+    text = (ROOT / "src" / "ingest" / "macro_series.py").read_text()
+    hosts = {h.lower().rstrip(".") for h in _HOST.findall(text)}
+    assert hosts, "no host literals found: the scan is not reading the macro module"
+    assert sorted(hosts - MACRO_ALLOWED) == []

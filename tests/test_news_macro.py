@@ -421,7 +421,7 @@ def ch():
     s.query("DROP DATABASE IF EXISTS news_m")
     s.query("CREATE DATABASE news_m ENGINE = Atomic")
     s.query("USE news_m")
-    for f in ("045_news.sql", "049_news_on_request.sql"):
+    for f in ("045_news.sql", "049_news_on_request.sql", "056_macro.sql"):
         for stmt in migrate.statements(f"{migrate.DDL_DIR}/{f}"):
             s.query(stmt)
     return _Client(s)
@@ -541,3 +541,26 @@ def test_backfill_with_bea_key_fetches_bea(ch, monkeypatch):
     got = items.read_items(ch, kinds=("macro",), limit=500)
     pce = [i for i in got if i.meta["release"] == "pce"]
     assert [i.title for i in pce] == ["PCE prices +0.2% m/m, core +0.2% m/m in September"]
+
+
+# --- macro observations from the release path (macro series spec §5.1) -----------------------
+
+def test_a_released_cpi_also_writes_its_observations(ch):
+    _seed(ch, _sched("cpi", "2026-09", ref="2026-09"))
+    fetch = _fetch_for(**{"api.bls.gov": _json("bls_cpi.json")})
+    assert macro.run(ch, NOW, fetch=fetch) == 1
+    rows = ch.query("SELECT series_id, released_at, vintage_known FROM macro_observations "
+                    "WHERE series_id IN ('cpi', 'cpi_core', 'cpi_nsa')").result_rows
+    assert {r[0] for r in rows} == {"cpi", "cpi_core", "cpi_nsa"}
+    assert all(r[1] == datetime(2026, 10, 14, 12, 30) and r[2] == 1 for r in rows)
+    assert len(fetch.calls) == 1                     # no second call to the agency
+
+
+def test_an_observation_write_failure_never_blocks_the_news_item(ch, monkeypatch):
+    from src.ingest import macro_series
+    monkeypatch.setattr(macro_series, "write_observations", lambda *a, **k: 1 / 0)
+    _seed(ch, _sched("cpi", "2026-09", ref="2026-09"))
+    fetch = _fetch_for(**{"api.bls.gov": _json("bls_cpi.json")})
+    assert macro.run(ch, NOW, fetch=fetch) == 1
+    (it,) = items.read_items(ch, kinds=("macro",))
+    assert it.meta["status"] == "released"

@@ -133,6 +133,15 @@ JOBS: dict[str, Schedule] = {
     # the BLS, BEA, Fed and Treasury schedules for the next 45 days.
     "news:macro": Schedule(hour=12, every_minutes=5, until_hour=21, weekdays=WEEKDAYS),
     "news:macro-calendar": Schedule(hour=6, minute=0),
+    # Macro series (spec 2026-11-03): Treasury posts the day's curves and the Fed Board the
+    # H.15 after the close; Census releases land mornings, claims Thursdays 08:30 ET. The
+    # catch-up re-reads recent BLS/BEA values the release window missed or later revised.
+    "ingest:treasury-curve": Schedule(hour=22, minute=30, weekdays=WEEKDAYS),
+    "ingest:h15": Schedule(hour=22, minute=40, weekdays=WEEKDAYS),
+    "ingest:census": Schedule(hour=14, minute=0),
+    # 14:00 UTC: after the 08:30 ET release in winter (13:30 UTC) as well as in summer.
+    "ingest:claims": Schedule(hour=14, minute=0, weekdays=frozenset({3})),
+    "ingest:macro-catchup": Schedule(hour=23, minute=0),
     # GDELT publishes a file pair every 15 minutes, every day. The job catches up on slots it missed.
     "news:gdelt": Schedule(hour=0, every_minutes=15),
     # Why it moved, for the large movers and the top movers among the 500 largest companies, plus

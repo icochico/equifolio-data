@@ -1797,3 +1797,11 @@ def ai_review_timings(model: str, limit: int) -> tuple[str, dict]:
     return ("SELECT step_timings FROM ai_reviews FINAL WHERE model = {model:String} "
             "AND status = 'done' ORDER BY started_at DESC LIMIT {limit:UInt32}",
             {"model": model, "limit": limit})
+
+
+def macro_points(series_ids: list[str], frm: date, to: date) -> tuple[str, dict]:
+    """Every vintage of the given macro series' periods in [frm, to]."""
+    return ("SELECT series_id, period, vintage, value, released_at, vintage_known "
+            "FROM macro_observations FINAL WHERE series_id IN {ids:Array(String)} "
+            "AND period >= {frm:Date} AND period <= {to:Date} ORDER BY series_id, period, vintage"), \
+        {"ids": list(series_ids), "frm": frm, "to": to}

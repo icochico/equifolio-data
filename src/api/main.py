@@ -13,6 +13,7 @@ from src.api.routes.billing import router as billing_router
 from src.api.routes.data import router as data_router
 from src.api.routes.discover import router as discover_router
 from src.api.routes.news import router as news_router
+from src.api.routes.macro import router as macro_router
 
 _DESCRIPTION = """
 Fundamentals, metrics, and ownership data from SEC/EDGAR filings.
@@ -73,6 +74,7 @@ def dashboard() -> str:
 app.include_router(data_router, prefix="/v1", tags=["data"])
 # News feed: filings, macro, geo and price-derived "why it moved" (the latter withheld per plan).
 app.include_router(news_router, prefix="/v1", tags=["news"])
+app.include_router(macro_router, prefix="/v1", tags=["macro"])
 # Market-wide feeds for the dashboard's Discovery page (SEC filings only).
 app.include_router(discover_router, prefix="/v1/discover", tags=["discover"])
 # Operator-only key management (X-Admin-Token).

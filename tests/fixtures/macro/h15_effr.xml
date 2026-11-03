@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<message:MessageGroup xmlns:message="http://www.SDMX.org/resources/SDMXML/schemas/v1_0/message" xmlns:common="http://www.SDMX.org/resources/SDMXML/schemas/v1_0/common" xmlns:frb="http://www.federalreserve.gov/structure/compact/common" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.SDMX.org/resources/SDMXML/schemas/v1_0/message SDMXMessage.xsd http://www.federalreserve.gov/structure/compact/common frb_common.xsd">
+  <message:Header xmlns:message="http://www.SDMX.org/resources/SDMXML/schemas/v1_0/message">
+    <message:ID>H15</message:ID>
+    <message:Test>false</message:Test>
+    <message:Name>H.15 Selected Interest Rates</message:Name>
+    <message:Prepared>2026-11-03T16:40:01</message:Prepared>
+    <message:Sender id="FRB">
+      <message:Name>Federal Reserve Board</message:Name>
+      <message:Contact>
+        <message:Name>Banking Analysis Section</message:Name>
+        <message:Email>MA-BA-Releases@frb.gov</message:Email>
+      </message:Contact>
+    </message:Sender>
+  </message:Header>
+  <frb:DataSet id="H15" xmlns:kf="http://www.federalreserve.gov/structure/compact/H15_H15" xsi:schemaLocation="http://www.federalreserve.gov/structure/compact/H15_H15 H15_H15.xsd">
+    <kf:Series CURRENCY="NA" FREQ="9" INSTRUMENT="FF" MATURITY="O" SERIES_NAME="RIFSPFF_N.B" UNIT="Percent:_Per_Year" UNIT_MULT="1">
+      <frb:Obs OBS_STATUS="A" OBS_VALUE="1.13" TIME_PERIOD="1954-07-01" />
+      <frb:Obs OBS_STATUS="ND" OBS_VALUE="-9999" TIME_PERIOD="1954-07-16" />
+      <frb:Obs OBS_STATUS="A" OBS_VALUE="3.88" TIME_PERIOD="2026-10-30" />
+      <frb:Obs OBS_STATUS="A" OBS_VALUE="3.88" TIME_PERIOD="2026-11-02" />
+    </kf:Series>
+    <kf:Series CURRENCY="NA" FREQ="67" INSTRUMENT="FF" MATURITY="O" SERIES_NAME="RIFSPFF_N.BWAW" UNIT="Percent:_Per_Year" UNIT_MULT="1">
+      <frb:Obs OBS_STATUS="A" OBS_VALUE="1.11" TIME_PERIOD="1954-07-14" />
+      <frb:Obs OBS_STATUS="A" OBS_VALUE="3.88" TIME_PERIOD="2026-10-28" />
+    </kf:Series>
+  </frb:DataSet>
+</message:MessageGroup>

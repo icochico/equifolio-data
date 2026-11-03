@@ -188,6 +188,8 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "ingest:organic-growth", "ingest:organic-growth-all",
                             "classify:8k", "news:filings", "news:filings-sweep",
                             "news:macro", "news:macro-calendar", "news:gdelt",
+                            "ingest:treasury-curve", "ingest:h15", "ingest:census", "ingest:claims",
+                            "ingest:macro-catchup",
                             "news:why", "news:why-premarket",
                             "ingest:13f-bulk", "ingest:nport", "ingest:activist",
                             "ops:health", "ops:archive-bronze", "load:all", "compute:metrics", "compute:price-analytics", "compute:ratings",

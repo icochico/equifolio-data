@@ -1,0 +1,6 @@
+[["cell_value","data_type_code","time_slot_id","error_data","category_code","seasonally_adj","time"],
+["735102","SM","0","no","44X72","yes","2026-08"],
+["741877","SM","0","no","44X72","yes","2026-09"],
+["721530","SM","0","no","44X72","no","2026-09"],
+["0.9","MPCSM","0","no","44X72","yes","2026-09"],
+["80021","SM","0","no","441","yes","2026-09"]]

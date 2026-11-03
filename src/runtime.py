@@ -963,6 +963,14 @@ def _news_macro(ch_client) -> int:
     return macro.run(ch_client, datetime.now(timezone.utc))
 
 
+def _macro(job: str, ch_client) -> int:
+    """A macro series job (src/ingest/macro_series.py): run_<job>(ch, today)."""
+    from datetime import datetime, timezone
+
+    from src.ingest import macro_series
+    return getattr(macro_series, f"run_{job}")(ch_client, datetime.now(timezone.utc).date())
+
+
 def _news_macro_calendar(ch_client) -> int:
     """Schedule the next 45 days of BLS, BEA, Fed and Treasury releases (news/macro.py)."""
     from datetime import datetime, timezone
@@ -1320,6 +1328,11 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["news:filings-sweep"] = lambda: _news_filings(ch_client, 4)
         runners["news:macro"] = lambda: _news_macro(ch_client)
         runners["news:macro-calendar"] = lambda: _news_macro_calendar(ch_client)
+        runners["ingest:treasury-curve"] = lambda: _macro("treasury", ch_client)
+        runners["ingest:h15"] = lambda: _macro("h15", ch_client)
+        runners["ingest:census"] = lambda: _macro("census", ch_client)
+        runners["ingest:claims"] = lambda: _macro("claims", ch_client)
+        runners["ingest:macro-catchup"] = lambda: _macro("catchup", ch_client)
         runners["news:gdelt"] = lambda: _news_gdelt(ch_client)
         runners["news:why"] = lambda: _news_why(ch_client, "close")
         runners["news:why-premarket"] = lambda: _news_why(ch_client, "premarket")
