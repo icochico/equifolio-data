@@ -1529,10 +1529,10 @@ def test_a_quarters_subordinated_notes_leave_the_year_end_debt_to_be_carried():
     assert nc == {"2025-12-31", "2026-03-31"}
 
 
-def test_the_engine_carries_the_year_end_debt_past_a_quarters_subordinated_notes():
-    """Through the metric engine: the quarter's long-term debt is the 10-K's
-    $500M rolled forward, not the 10-Q's $100M of notes."""
-    chdb = pytest.importorskip("chdb")  # noqa: F841
+def _engine_noncurrent(cf: dict, period_type: str = "quarterly") -> list[str]:
+    """Each period's long-term debt as the metric engine reads it: the filed
+    row, else the real `_carried_debt_sql`, over `cf` normalized into chDB."""
+    pytest.importorskip("chdb")
     import chdb.session as chs
 
     from src.load import compute, migrate
@@ -1549,23 +1549,59 @@ def test_the_engine_carries_the_year_end_debt_past_a_quarters_subordinated_notes
     cols = [c for c in str(sess.query("SELECT name FROM system.columns WHERE database = 'carryq' "
                                       "AND table = 'financials_std'", "CSV")).split()]
     cols = [c.strip('"') for c in cols if c.strip('"') != "ingested_at"]
-    rows = norm.standardize_company(_SUB_ONLY_QUARTERS)
     vals = []
-    for r in rows:
+    for r in norm.standardize_company(cf):
         r = {**r, "symbol": "BANK"}
         vals.append("(" + ",".join("NULL" if r.get(c) is None else
                                    (repr(r[c]) if isinstance(r[c], (int, float)) and not isinstance(r[c], bool)
                                     else ("1" if r[c] is True else "0" if r[c] is False else "'" + str(r[c]) + "'"))
                                    for c in cols) + ")")
     sess.query(f"INSERT INTO financials_std ({', '.join(cols)}) VALUES " + ",".join(vals))
-    got = str(sess.query(
+    return str(sess.query(
         "SELECT period_end, argMax(value, prio) FROM ("
         "  SELECT period_end, value, 2 AS prio FROM financials_std "
-        "  WHERE field = 'debt_noncurrent' AND period_type = 'quarterly' "
+        f"  WHERE field = 'debt_noncurrent' AND period_type = '{period_type}' "
         "  UNION ALL SELECT period_end, value, 0 AS prio FROM ("
-        f"  {compute._carried_debt_sql(['BANK'], 'quarterly')}) WHERE period_type = 'quarterly') "
+        f"  {compute._carried_debt_sql(['BANK'], period_type)}) WHERE period_type = '{period_type}') "
         "GROUP BY period_end ORDER BY period_end", "CSV")).split()
-    assert got == ['"2026-03-31",500000000', '"2026-06-30",500000000']
+
+
+def test_the_engine_carries_the_year_end_debt_past_a_quarters_subordinated_notes():
+    """Through the metric engine: the quarter's long-term debt is the 10-K's
+    $500M rolled forward, not the 10-Q's $100M of notes."""
+    assert _engine_noncurrent(_SUB_ONLY_QUARTERS) == ['"2026-03-31",500000000', '"2026-06-30",500000000']
+
+
+def test_a_years_notes_leave_the_prior_years_debt_to_be_carried():
+    """FS Bancorp's 2023 10-K files short-term borrowings and $50M of
+    subordinated notes, no long-term total; its 2022 total ($186.5M) was
+    carried into 2023 before the notes were mapped, and kept, they stopped
+    it: 2023's debt read $144M instead of $280M. Annual periods carry too."""
+    cf = _facts([
+        ("LongTermDebt", "2022-12-31", 186.5e6, "FY", "10-K", "2023-03-15"),
+        ("ShortTermBorrowings", "2022-12-31", 20e6, "FY", "10-K", "2023-03-15"),
+        ("ShortTermBorrowings", "2023-12-31", 93.746e6, "FY", "10-K", "2024-03-15"),
+        ("SubordinatedDebt", "2023-12-31", 50e6, "FY", "10-K", "2024-03-15"),
+    ])
+    assert _engine_noncurrent(cf, "annual") == ['"2022-12-31",186500000', '"2023-12-31",186500000']
+
+
+def test_a_component_kept_where_nothing_is_carried_is_never_a_carry_source():
+    """Kustom Entertainment: a quarter with notes and no current debt keeps
+    them (nothing would be carried there), but a later period's carry must
+    still roll the year-end total forward, not those notes."""
+    cf = _facts([
+        ("LongTermDebt", "2016-12-31", 4e6, "FY", "10-K", "2017-03-15"),
+        ("SecuredDebtCurrent", "2016-12-31", 1e6, "FY", "10-K", "2017-03-15"),
+        ("SubordinatedDebt", "2017-09-30", 0.6e6, "Q3", "10-Q", "2017-11-14"),
+        ("SecuredDebtCurrent", "2017-12-31", 3.26e6, "FY", "10-K", "2018-03-29"),
+    ])
+    assert _engine_noncurrent(cf, "annual") == ['"2016-12-31",4000000', '"2017-12-31",4000000']
+
+
+def test_the_engine_and_normalize_agree_on_the_components():
+    from src.load import compute
+    assert set(compute.DEBT_COMPONENT_TAGS) == norm._DEBT_COMPONENTS
 
 
 def test_a_component_filed_as_the_same_figure_as_current_debt_is_not_added_to_it():
@@ -1599,3 +1635,61 @@ def test_the_total_with_current_maturities_only_fills_in_for_a_missing_total():
     rows = norm.standardize_company(cf)
     tot = [r for r in rows if r["field"] == "debt_total" and r["period_type"] == "annual"]
     assert [(r["tag"], r["value"]) for r in tot] == [("DebtInstrumentCarryingAmount", 7052e6)]
+
+
+def _facts(points: list[tuple[str, str, float, str, str, str]]) -> dict:
+    """[(tag, end, value, fp, form, filed)] as companyfacts."""
+    facts: dict = {}
+    for tag, end, val, fp, form, filed in points:
+        facts.setdefault(tag, {"units": {"USD": []}})["units"]["USD"].append(
+            {"end": end, "val": val, "fy": int(filed[:4]), "fp": fp, "form": form, "filed": filed})
+    return {"cik": 1, "facts": {"us-gaap": facts}}
+
+
+def _noncurrent(rows, field="debt_noncurrent"):
+    return {(r["period_end"], r["period_type"]): (r["tag"], r["value"]) for r in rows if r["field"] == field}
+
+
+def test_a_filings_own_long_term_debt_wins_over_an_equal_component():
+    """First Bancorp's June 2026 10-Q files LongTermDebt and long-term FHLB
+    advances, both $200M, after a 10-K with $290M. The tie went to the
+    component, which then gave way to the year-end figure, and with no
+    current-debt line to carry into, the quarter's debt went from $200M to
+    none. The filing's own total is its long-term debt."""
+    cf = _facts([
+        ("LongTermDebt", "2025-12-31", 290e6, "FY", "10-K", "2026-02-27"),
+        ("LongTermDebt", "2026-06-30", 200e6, "Q2", "10-Q", "2026-08-07"),
+        ("FederalHomeLoanBankAdvancesLongTerm", "2026-06-30", 200e6, "Q2", "10-Q", "2026-08-07"),
+    ])
+    nc = _noncurrent(norm.standardize_company(cf))
+    assert nc[("2026-06-30", "quarterly")] == ("LongTermDebt", 200e6)
+
+
+def test_a_later_component_only_comparative_does_not_replace_long_term_debt():
+    """Unity Bancorp's 2024 10-K files LongTermDebt of $230.8M; its 2025 10-K
+    repeats only $10.3M of subordinated debt for that date. The later filing
+    won, and 2024's debt read $10.3M; every year 2018-2024 the same."""
+    cf = _facts([
+        ("LongTermDebt", "2024-12-31", 230.814e6, "FY", "10-K", "2025-03-07"),
+        ("SubordinatedDebt", "2024-12-31", 10.31e6, "FY", "10-K", "2025-03-07"),
+        ("SubordinatedDebt", "2024-12-31", 10.31e6, "FY", "10-K", "2026-03-04"),
+        ("SubordinatedDebt", "2025-12-31", 10.31e6, "FY", "10-K", "2026-03-04"),
+    ])
+    nc = _noncurrent(norm.standardize_company(cf))
+    assert nc[("2024-12-31", "annual")] == ("LongTermDebt", 230.814e6)
+    assert nc[("2025-12-31", "annual")] == ("SubordinatedDebt", 10.31e6)   # nothing fuller
+
+
+def test_a_component_gives_way_only_where_the_engine_will_carry():
+    """A quarter's component yields to the year-end figure only when the
+    quarter has a current-debt line (the engine carries only into those);
+    without one, dropping it left the quarter with no debt at all (First
+    Guaranty, $14.2M to none)."""
+    year = [("LongTermDebt", "2025-12-31", 500e6, "FY", "10-K", "2026-02-27")]
+    no_current = _noncurrent(norm.standardize_company(_facts(year + [
+        ("SubordinatedDebt", "2026-03-31", 100e6, "Q1", "10-Q", "2026-05-08")])))
+    assert no_current[("2026-03-31", "quarterly")] == ("SubordinatedDebt", 100e6)
+    with_current = _noncurrent(norm.standardize_company(_facts(year + [
+        ("SubordinatedDebt", "2026-03-31", 100e6, "Q1", "10-Q", "2026-05-08"),
+        ("ShortTermBorrowings", "2026-03-31", 40e6, "Q1", "10-Q", "2026-05-08")])))
+    assert ("2026-03-31", "quarterly") not in with_current

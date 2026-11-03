@@ -53,6 +53,10 @@ def _and_in(symbols) -> str:
 #: that did not report one: two quarters, or one year for annual rows.
 CARRY_DEBT_DAYS = {"quarterly": 200, "annual": 400}
 
+#: A bank's long-term debt components (normalize._DEBT_COMPONENTS, not
+#: imported: the loader does not load the transform layer). Never a carry source.
+DEBT_COMPONENT_TAGS = ("FederalHomeLoanBankAdvancesLongTerm", "JuniorSubordinatedNotes", "SubordinatedDebt")
+
 
 def _carried_debt_sql(symbols=None, period_type: str | None = None) -> str:
     """Long-term debt for periods that reported current debt but no long-term
@@ -110,8 +114,13 @@ def _carried_debt_sql(symbols=None, period_type: str | None = None) -> str:
         f"      WHERE field = 'debt_noncurrent' {syms}) AS have\n"
         "  ON have.symbol = c.symbol AND have.period_end = c.period_end "
         "AND have.period_type = c.period_type\n"
+        # Carried from a long-term TOTAL only, never from a bank's debt
+        # component (`normalize._DEBT_COMPONENTS`): its subordinated notes are a
+        # part of its long-term debt, and as the newest earlier figure they
+        # would replace the year-end total the carry rolls forward.
         "ASOF JOIN (SELECT symbol, period_end, argMax(value, filed) AS v FROM financials_std\n"
-        f"      WHERE field = 'debt_noncurrent' {syms} GROUP BY symbol, period_end) AS n\n"
+        f"      WHERE field = 'debt_noncurrent' AND tag NOT IN {DEBT_COMPONENT_TAGS!r} {syms}\n"
+        "      GROUP BY symbol, period_end) AS n\n"
         "  ON n.symbol = c.symbol AND c.period_end >= n.period_end\n"
         # Unmatched ASOF LEFT JOINs read 0: no flows reported, no adjustment.
         f"ASOF LEFT JOIN ({flow}) AS fc ON fc.symbol = c.symbol AND c.period_end >= fc.period_end\n"

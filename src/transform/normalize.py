@@ -381,44 +381,63 @@ def _bank_total_only_fills_in(best: dict[tuple, dict], raw: list[dict]) -> None:
             best[key] = {**max(others, key=lambda r: (r["filed"], r["value"])), "period_type": key[2]}
 
 
-#: How far back a filer's own fuller long-term debt figure counts against a
-#: quarter's component line: the engine's carry window (compute.CARRY_DEBT_DAYS).
-_COMPONENT_CARRY_DAYS = 200
+#: How far back the engine carries a long-term total into a period that
+#: reported current debt and no long-term line (compute.CARRY_DEBT_DAYS).
+_CARRY_DEBT_DAYS = {"quarterly": 200, "annual": 400}
 
 
-def _components_yield_to_carried_debt(best: dict[tuple, dict]) -> None:
-    """Drop a quarter's long-term debt where it is only a component.
+def _components_yield_to_carried_debt(best: dict[tuple, dict], raw: list[dict]) -> None:
+    """Keep a bank's debt components from standing in for its long-term debt.
 
-    A regional bank's 10-K tags its long-term debt ($500M) and its 10-Qs only
-    the subordinated notes inside it ($100M). Kept, the notes become the
-    quarter's long-term debt, and the engine stops carrying the year-end figure
-    into the quarter (`compute._carried_debt_sql` carries only into periods
-    with no long-term line): $500M of debt reads as $100M. A component line
-    gives way when an earlier figure of the filer's own, from a total tag,
-    within the carry window, is larger; without one it is the best figure
-    there is and stays.
+    The components (`_DEBT_COMPONENTS`) are parts of long-term debt, mapped for
+    the banks that file nothing else. Where the filer does file its total,
+    the total is the period's long-term debt:
 
-    A component filed as exactly the period's current debt is that same
-    borrowing tagged twice (Hanover Bancorp: $59.81M as short-term borrowings
-    and as long-term FHLB advances) and gives way too, in any period type.
+    - Same date, any filing. Unity Bancorp's 2024 10-K files LongTermDebt of
+      $230.8M; its 2025 10-K repeats only $10.3M of subordinated debt for that
+      date, and as the later filing it won (every year 2018-2024). First
+      Bancorp's June 2026 10-Q files both at $200M and the tie went to the
+      component. A non-component figure for the date (latest filed, then
+      largest) replaces the component.
+    - Earlier date. A regional bank's 10-K tags its long-term debt ($500M) and
+      its 10-Qs only the subordinated notes inside it ($100M). Kept, the notes
+      stop the engine carrying the year-end figure into the quarter
+      (`compute._carried_debt_sql` carries only into periods with no
+      long-term line), and $500M reads as $100M. Where the engine would carry
+      (the period has a current-debt line, and the newest earlier total is
+      within its window, which never counts a component as a total) the
+      component gives way, so the period reads exactly as before banks'
+      components were mapped. Elsewhere it stays: dropped where nothing is
+      carried, the period had no debt at all (First Guaranty, $14.2M to none).
+    - A component filed as exactly the period's current debt is that borrowing
+      tagged twice (Hanover Bancorp: $59.81M as short-term borrowings and as
+      long-term FHLB advances) and gives way, in any period type.
     """
     from datetime import date
+
+    totals: dict[str, list[dict]] = {}
+    for r in raw:
+        if r["field"] == "debt_noncurrent" and r["tag"] not in _DEBT_COMPONENTS:
+            totals.setdefault(r["period_end"], []).append(r)
+    for key in [k for k in best if k[0] == "debt_noncurrent"]:
+        if best[key]["tag"] in _DEBT_COMPONENTS and key[1] in totals:
+            best[key] = {**max(totals[key[1]], key=lambda r: (r["filed"], r["value"])),
+                         "period_type": key[2]}
 
     for key in [k for k in best if k[0] == "debt_noncurrent"]:
         cur = best.get(("debt_current", key[1], key[2]))
         if best[key]["tag"] in _DEBT_COMPONENTS and cur and cur["value"] == best[key]["value"]:
             del best[key]
 
-    full = sorted((k[1], r["value"]) for k, r in best.items()
-                  if k[0] == "debt_noncurrent" and r["tag"] not in _DEBT_COMPONENTS)
-    for key in [k for k in best if k[0] == "debt_noncurrent" and k[2] == "quarterly"]:
-        r = best[key]
-        if r["tag"] not in _DEBT_COMPONENTS:
+    totals_by_date = sorted({k[1] for k, r in best.items()
+                             if k[0] == "debt_noncurrent" and r["tag"] not in _DEBT_COMPONENTS})
+    for key in [k for k in best if k[0] == "debt_noncurrent"]:
+        if best[key]["tag"] not in _DEBT_COMPONENTS or ("debt_current", key[1], key[2]) not in best:
             continue
-        end = date.fromisoformat(key[1])
-        earlier = [(e, v) for e, v in full
-                   if e <= key[1] and (end - date.fromisoformat(e)).days <= _COMPONENT_CARRY_DAYS]
-        if earlier and max(earlier)[1] > r["value"]:
+        # The engine's own rule: the newest earlier total, if recent enough.
+        earlier = [e for e in totals_by_date if e <= key[1]]
+        if earlier and ((date.fromisoformat(key[1]) - date.fromisoformat(earlier[-1])).days
+                        <= _CARRY_DEBT_DAYS[key[2]]):
             del best[key]
 
 
@@ -653,7 +672,11 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
 
     def _rank(r: dict) -> tuple:
         within = r["value"] if r["field"] in max_select else -r["tag_rank"]
-        return ((r["field"], r["tag"]) in preferred, id(r) in leads, within)
+        # On an equal value a bank debt component ranks behind any other tag:
+        # First Bancorp's $200M of LongTermDebt is its debt, the $200M of FHLB
+        # advances one part of it.
+        return ((r["field"], r["tag"]) in preferred, id(r) in leads, within,
+                r["tag"] not in _DEBT_COMPONENTS)
 
     best: dict[tuple, dict] = {}
     for r in sorted(raw, key=lambda x: (x["filed"], _rank(x))):
@@ -663,7 +686,6 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     _prefer_primary_tag_quarters(best, raw, derived_rows, max_select)
     _prefer_primary_concept(best, raw, {f["field"]: set(f["primary_concept"])
                                         for f in gmap if f.get("primary_concept")})
-    _components_yield_to_carried_debt(best)
 
     # Derived values go in last and only where nothing was reported, so a real
     # tag always wins regardless of which was filed later — and only for fields
@@ -697,6 +719,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     _align_instants(best, balance,
                     {(r["period_end"], r["filed"]) for r in raw if r["field"] == "total_assets"})
     _bank_total_only_fills_in(best, raw)
+    _components_yield_to_carried_debt(best, raw)
 
     # When each period's figure first became public. Every 10-Q and 10-K
     # repeats earlier periods as comparatives, so the winner above carries the
