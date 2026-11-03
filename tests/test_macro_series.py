@@ -52,3 +52,34 @@ def test_catalog_rows_carry_a_credit_per_series():
     rows = ms.catalog_rows()
     assert len(rows) == len(ms.SERIES)
     assert all(r[-1] for r in rows)
+
+
+BLANK_DAY = date(2026, 10, 16)   # its BC_1_5MONTH is emptied (m:null) in the fixture
+
+
+def test_treasury_par_parses_every_maturity_and_skips_blanks():
+    obs = ms.parse_treasury(FIX("treasury_par_202610.xml"), real=False)
+    last = {o.series_id: o.value for o in obs if o.period == date(2026, 10, 30)}
+    assert last["ust_par_10y"] == 4.94 and last["ust_par_3m"] == 4.16 and last["ust_par_30y"] == 5.31
+    assert len(last) == 14
+    blank_day = [o for o in obs if o.period == BLANK_DAY]
+    assert "ust_par_1_5m" not in {o.series_id for o in blank_day} and len(blank_day) == 13
+    assert all(o.vintage_known and o.released_at.hour == 22 for o in obs)  # 18:00 EDT
+
+
+def test_treasury_real_parses_the_10_year():
+    obs = ms.parse_treasury(FIX("treasury_real_202610.xml"), real=True)
+    assert {o.series_id for o in obs} == {f"ust_real_{m}" for m in ("5y", "7y", "10y", "20y", "30y")}
+    assert len({o.period for o in obs}) == 3
+
+
+def test_treasury_month_fetch_asks_for_that_month():
+    seen = {}
+
+    def fetch(url, params=None, json=None):
+        seen.update(url=url, params=params)
+        return FIX("treasury_par_202610.xml")
+
+    assert ms.fetch_treasury_month("202610", real=False, fetch=fetch)
+    assert seen["url"] == ms.TREASURY_XML
+    assert seen["params"] == {"data": "daily_treasury_yield_curve", "field_tdr_date_value_month": "202610"}

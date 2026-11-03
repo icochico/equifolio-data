@@ -164,3 +164,61 @@ def write_observations(ch, obs: list[Obs]) -> int:
                for o in obs],
               column_names=["series_id", "period", "vintage", "value", "released_at", "vintage_known"])
     return len(obs)
+
+
+# --- transport ---------------------------------------------------------------
+
+def httpx_get(url: str, params: dict | None = None, json: dict | None = None):
+    """Default `fetch`: the news macro module's GET/POST with the platform User-Agent."""
+    from src.news import macro as news_macro
+    return news_macro.httpx_get(url, params, json=json)
+
+
+def _num(v) -> float | None:
+    try:
+        x = float(str(v).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+    return x if x == x else None
+
+
+# --- Treasury ------------------------------------------------------------------
+
+TREASURY_XML = "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml"
+_TREASURY_DATA = {False: "daily_treasury_yield_curve", True: "daily_treasury_real_yield_curve"}
+_TREASURY_FIELDS = {False: {f: f"ust_par_{k}" for k, f, _ in _PAR},
+                    True: {f: f"ust_real_{k}" for k, f, _ in _REAL}}
+_CLOSE = time(18, 0)   # Treasury posts the day's curve after the close
+
+
+def parse_treasury(xml: str, real: bool) -> list[Obs]:
+    """The daily par (or real) yield curve feed: one observation per maturity per day, in
+    percent. A blank or null maturity (the 6-week bill before it existed, a short day) is
+    skipped and the others kept. Values are final on the day."""
+    import xml.etree.ElementTree as ET
+    fields = _TREASURY_FIELDS[real]
+    out: list[Obs] = []
+    for props in ET.fromstring(xml.encode() if isinstance(xml, str) else xml).iter():
+        if not props.tag.endswith("}properties"):
+            continue
+        vals = {el.tag.rsplit("}", 1)[-1]: (el.text or "") for el in props}
+        day = vals.get("NEW_DATE", "")[:10]
+        if not day:
+            continue
+        d = date.fromisoformat(day)
+        at = _et_to_utc(d, _CLOSE)
+        for field, sid in fields.items():
+            v = _num(vals.get(field))
+            if v is not None:
+                out.append(Obs(sid, d, v, at, True))
+    return out
+
+
+def fetch_treasury_month(yyyymm: str, real: bool, fetch=httpx_get) -> list[Obs]:
+    return parse_treasury(fetch(TREASURY_XML, {"data": _TREASURY_DATA[real],
+                                               "field_tdr_date_value_month": yyyymm}), real)
+
+
+def fetch_treasury_year(year: int, real: bool, fetch=httpx_get) -> list[Obs]:
+    return parse_treasury(fetch(TREASURY_XML, {"data": _TREASURY_DATA[real],
+                                               "field_tdr_date_value": str(year)}), real)
