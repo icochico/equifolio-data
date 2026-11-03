@@ -563,7 +563,7 @@ def test_rates_at_uses_last_value_within_seven_days():
 
 ## After the plan (not executed here; needs the user's go-ahead, §7)
 
-1. **Merge both branches.** Then, with one go-ahead, coordinated with equifolio-49:
+1. **Merge both branches.** Then, with one go-ahead, coordinated with equifolio-49, in this order (the backfill first: until a series has history, the jobs leave it alone rather than guess its release dates):
    - the DDL migration;
    - `python -m src.ingest.macro_series backfill 2014-01-01` against the shared ClickHouse;
    - the findata API and scheduler rebuild from a clean detached worktree;

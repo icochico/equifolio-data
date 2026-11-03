@@ -595,8 +595,8 @@ def _write_observations(ch, pairs: list) -> None:
     from the payloads already fetched. A failure here is logged and never touches the news."""
     try:
         from src.ingest import macro_series
-        obs = [o for it, payload in pairs for o in macro_series.obs_from_released_item(it, payload)]
-        macro_series.write_observations(ch, obs)
+        for it, payload in pairs:
+            macro_series.write_release(ch, it, payload)
     except Exception as exc:  # noqa: BLE001
         _log.warning("news macro: observations not written: %s", type(exc).__name__)
 

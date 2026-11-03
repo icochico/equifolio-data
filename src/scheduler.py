@@ -139,7 +139,8 @@ JOBS: dict[str, Schedule] = {
     "ingest:treasury-curve": Schedule(hour=22, minute=30, weekdays=WEEKDAYS),
     "ingest:h15": Schedule(hour=22, minute=40, weekdays=WEEKDAYS),
     "ingest:census": Schedule(hour=14, minute=0),
-    "ingest:claims": Schedule(hour=13, minute=0, weekdays=frozenset({3})),
+    # 14:00 UTC: after the 08:30 ET release in winter (13:30 UTC) as well as in summer.
+    "ingest:claims": Schedule(hour=14, minute=0, weekdays=frozenset({3})),
     "ingest:macro-catchup": Schedule(hour=23, minute=0),
     # GDELT publishes a file pair every 15 minutes, every day. The job catches up on slots it missed.
     "news:gdelt": Schedule(hour=0, every_minutes=15),

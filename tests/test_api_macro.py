@@ -113,3 +113,10 @@ def test_macro_credits_include_the_bls_notice(ch):
     # before the revision, the first print
     early = get("/v1/macro?as_of=2026-11-01")
     assert next(s for s in early["series"] if s["id"] == "cpi")["value"] == 3.0
+
+
+def test_a_leap_day_a_year_back_does_not_break_the_year_change(ch):
+    rows = [_o("ust_par_10y", D(2024, 2, 29), 4.25), _o("ust_par_10y", D(2025, 2, 28), 4.24),
+            _o("ust_par_10y", D(2025, 6, 2), 4.45), _o("ust_par_10y", D(2024, 6, 3), 4.40)]
+    s = next(x for x in get("/v1/macro?as_of=2025-06-03", rows)["series"] if x["id"] == "ust_par_10y")
+    assert s["value"] == 4.45 and s["change_year"] == pytest.approx(0.05)

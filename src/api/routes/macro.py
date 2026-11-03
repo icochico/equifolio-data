@@ -133,8 +133,10 @@ def macro_latest(as_of: date | None = Query(None), plan: auth.Plan = Depends(req
         by = {p: v for p, v, _, _ in rows}
         p, v, r, _ = rows[-1]
         prior = rows[-2][1] if len(rows) > 1 else None
-        year = next((by[q] for q in by if q.year == p.year - 1 and abs((q.replace(year=p.year) - p).days) <= 3),
-                    None)
+        # The same period a year earlier: 365 or 366 days back, give or take a few for
+        # daily series (no date arithmetic on Feb 29).
+        year = next((by[q] for q in sorted(by, key=lambda q: abs((p - q).days - 365))
+                     if abs((p - q).days - 365) <= 4), None)
         s = ms.SERIES[sid]
         out.append({"id": sid, "name": s.name, "unit": s.unit, "frequency": s.frequency,
                     "period": p.isoformat(), "value": v, "released_at": _iso(r),

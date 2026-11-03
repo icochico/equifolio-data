@@ -63,3 +63,8 @@ def test_rates_at_never_reads_ahead():
              "ust_real_10y": [(date(2026, 9, 30), 2.0)]}
     got = BT.rates_at(rates, date(2026, 10, 1))
     assert got["rf_10y"] == pytest.approx(0.045) and got["breakeven_10y"] == pytest.approx(0.025)
+
+
+def test_calibration_counts_the_spec_years_only():
+    df = frame(years={2017: [3.0], 2018: [1.0], 2025: [1.2], 2026: [5.0]})
+    assert set(BT.yearly_calibration(df)) == {2018, 2025}

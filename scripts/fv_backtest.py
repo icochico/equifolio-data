@@ -1260,9 +1260,14 @@ def rates_at(rates: dict[str, list[tuple]], d) -> dict:
             "breakeven_10y": (nom[both[-1]] - real[both[-1]]) / 100 if both else None}
 
 
+#: Spec §6.2's calendar years for the calibration measure.
+CAL_YEARS = range(2018, 2026)
+
+
 def yearly_calibration(df) -> dict[int, float]:
-    """Median DCF / price per calendar year of the quarter-end dates, over rows with a DCF."""
-    f = df[(df.dcf > 0) & (df.price > 0)]
+    """Median DCF / price per calendar year of the quarter-end dates, over rows with a DCF,
+    for the spec's years (CAL_YEARS) only."""
+    f = df[(df.dcf > 0) & (df.price > 0) & pd.to_datetime(df.date).dt.year.isin(list(CAL_YEARS))]
     return {int(y): float(g) for y, g in (f.dcf / f.price).groupby(pd.to_datetime(f.date).dt.year).median().items()}
 
 

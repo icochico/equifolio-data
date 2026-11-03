@@ -171,7 +171,7 @@ def test_new_or_revised_writes_only_changes():
 
 def test_a_new_period_seen_by_a_poll_is_dated_by_the_poll():
     o = ms.Obs("retail_sales", date(2026, 9, 1), 741877.0, datetime(2026, 10, 15, 12, 30), False)
-    (d,) = ms.dated_by_poll([o], stored={}, now=NOW)
+    (d,) = ms.dated_by_poll([o], stored={("retail_sales", date(2026, 8, 1)): 735102.0}, now=NOW)
     assert d.released_at == NOW and d.vintage_known
     # a revision of a month already stored keeps an unknown vintage
     (r,) = ms.dated_by_poll([o], stored={("retail_sales", date(2026, 9, 1)): 740000.0}, now=NOW)
@@ -186,7 +186,7 @@ def test_macro_jobs_are_scheduled_wired_and_watched():
             JOBS["ingest:treasury-curve"].weekdays) == (22, 30, WEEKDAYS)
     assert (JOBS["ingest:h15"].hour, JOBS["ingest:h15"].minute) == (22, 40)
     assert (JOBS["ingest:census"].hour, JOBS["ingest:census"].minute, JOBS["ingest:census"].weekdays) == (14, 0, None)
-    assert JOBS["ingest:claims"].weekdays == frozenset({3}) and JOBS["ingest:claims"].hour == 13
+    assert JOBS["ingest:claims"].weekdays == frozenset({3}) and JOBS["ingest:claims"].hour == 14
     assert (JOBS["ingest:macro-catchup"].hour, JOBS["ingest:macro-catchup"].minute) == (23, 0)
     assert SLA_MINUTES["ingest:treasury-curve"] == 96 * 60 and SLA_MINUTES["ingest:claims"] == 9 * 24 * 60
     runners = default_runners(ch_client=object())
@@ -224,3 +224,73 @@ class _MemCH:
             if (sid, period) not in latest or vintage >= latest[(sid, period)][0]:
                 latest[(sid, period)] = (vintage, value)
         return types.SimpleNamespace(result_rows=[(s, p, v) for (s, p), (_, v) in latest.items()])
+
+
+# --- final review fixes -------------------------------------------------------------
+
+def test_a_poll_on_a_series_with_no_history_never_claims_a_known_vintage():
+    # Before the backfill: the first poll must not stamp months as "released today, known".
+    o = ms.Obs("retail_sales", date(2026, 6, 1), 700000.0, datetime(2026, 7, 16, 12, 30), False)
+    (d,) = ms.dated_by_poll([o], stored={}, now=NOW)
+    assert not d.vintage_known and d.released_at == ms.estimated_release("retail_sales", date(2026, 6, 1))
+    # With history, only a period newer than the latest stored one is a fresh release.
+    stored = {("retail_sales", date(2026, 8, 1)): 735102.0}
+    new = ms.Obs("retail_sales", date(2026, 9, 1), 741877.0, NOW, False)
+    old = ms.Obs("retail_sales", date(2026, 5, 1), 690000.0, NOW, False)
+    got = {x.period: x for x in ms.dated_by_poll([new, old], stored=stored, now=NOW)}
+    assert got[date(2026, 9, 1)].vintage_known and got[date(2026, 9, 1)].released_at == NOW
+    assert not got[date(2026, 5, 1)].vintage_known
+
+
+def test_the_release_path_writes_its_own_period_and_revisions_only():
+    at = datetime(2026, 10, 15, 12, 30)
+    obs = [ms.Obs("cpi", date(2026, 9, 1), 331.2, at, True),
+           ms.Obs("cpi", date(2026, 8, 1), 330.0, at, True),     # stored at 330.0: unchanged
+           ms.Obs("cpi", date(2026, 7, 1), 329.5, at, True),     # stored at 329.4: revised
+           ms.Obs("cpi", date(2025, 3, 1), 320.0, at, True)]     # never stored: the backfill's job
+    stored = {("cpi", date(2026, 8, 1)): 330.0, ("cpi", date(2026, 7, 1)): 329.4}
+    got = {(o.period, o.vintage_known) for o in ms.release_observations(obs, ref=date(2026, 9, 1), stored=stored)}
+    assert got == {(date(2026, 9, 1), True), (date(2026, 7, 1), False)}
+
+
+def test_catchup_leaves_series_without_history_to_the_backfill():
+    obs = [ms.Obs("cpi", date(2026, 9, 1), 331.2, NOW, False), ms.Obs("unrate", date(2026, 9, 1), 4.3, NOW, False)]
+    stored = {("cpi", date(2026, 8, 1)): 330.0}
+    assert [(o.series_id, o.period) for o in ms.catchup_observations(obs, stored)] == [("cpi", date(2026, 9, 1))]
+
+
+def test_keyless_bls_backfill_asks_for_ten_years_at_a_time(monkeypatch):
+    monkeypatch.delenv("BLS_API_KEY", raising=False)
+    assert ms.bls_chunks(2014, 2026) == [(2014, 2023), (2024, 2026)]
+    monkeypatch.setenv("BLS_API_KEY", "k")
+    assert ms.bls_chunks(2014, 2026) == [(2014, 2026)]
+
+
+def test_a_shortened_bls_answer_is_an_error():
+    import pytest
+    with pytest.raises(RuntimeError):
+        ms.check_bls({"status": "REQUEST_NOT_PROCESSED", "message": ["too many years"], "Results": {}})
+    with pytest.raises(RuntimeError):
+        ms.check_bls({"status": "REQUEST_SUCCEEDED",
+                      "message": ["Year range has been reduced to the system-allowed limit of 10 years."],
+                      "Results": {"series": []}})
+    ms.check_bls({"status": "REQUEST_SUCCEEDED", "message": [], "Results": {"series": []}})
+
+
+def test_backfill_loads_treasury_from_its_first_years():
+    asked = []
+
+    def fetch(url, params=None, json=None):
+        if url == ms.TREASURY_XML:
+            asked.append((params["data"], params["field_tdr_date_value"]))
+            return "<feed></feed>"
+        raise RuntimeError("other sources are not under test")
+
+    ch = _MemCH()
+    try:
+        ms.backfill(ch, date(2014, 1, 1), fetch=fetch, fetch_bytes=lambda u: b"", today=date(2014, 6, 1))
+    except RuntimeError:
+        pass
+    years = {(d, int(y)) for d, y in asked}
+    assert ("daily_treasury_yield_curve", 1990) in years and ("daily_treasury_real_yield_curve", 2003) in years
+    assert ("daily_treasury_real_yield_curve", 2002) not in years

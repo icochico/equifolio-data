@@ -465,11 +465,72 @@ def new_or_revised(stored: dict[tuple[str, date], float], fetched: list[Obs]) ->
             if (o.series_id, o.period) not in stored or abs(stored[(o.series_id, o.period)] - o.value) > 1e-9]
 
 
+def _latest_periods(stored: dict[tuple[str, date], float]) -> dict[str, date]:
+    out: dict[str, date] = {}
+    for sid, period in stored:
+        if sid not in out or period > out[sid]:
+            out[sid] = period
+    return out
+
+
 def dated_by_poll(obs: list[Obs], stored: dict[tuple[str, date], float], now: datetime) -> list[Obs]:
-    """A daily poll dates what it finds by its own run: a period it sees first was released
-    since the last poll (a known vintage, to within a day); a changed one is a revision whose
-    publication day is not known."""
-    return [Obs(o.series_id, o.period, o.value, now, (o.series_id, o.period) not in stored) for o in obs]
+    """A daily poll dates what it finds by its own run only when it can know: a period newer
+    than the latest one stored for a series with history was released since the last poll
+    (a known vintage, to within a day). Anything else, a series with no history yet (before
+    the backfill) or an older period, gets the estimated release, or the poll's time for a
+    revision, with an unknown vintage."""
+    latest = _latest_periods(stored)
+    out = []
+    for o in obs:
+        if o.series_id in latest and o.period > latest[o.series_id]:
+            out.append(Obs(o.series_id, o.period, o.value, now, True))
+        elif (o.series_id, o.period) in stored:
+            out.append(Obs(o.series_id, o.period, o.value, now, False))
+        else:
+            out.append(Obs(o.series_id, o.period, o.value, estimated_release(o.series_id, o.period), False))
+    return out
+
+
+def release_observations(obs: list[Obs], ref: date | None, stored: dict[tuple[str, date], float]) -> list[Obs]:
+    """What a released news item writes: its own reference period at the release time (a
+    known vintage), and any earlier period the payload revised against what is stored, at
+    the release time with an unknown vintage. Periods never stored are the backfill's: a
+    release carries two years of history that was public long before it."""
+    out = []
+    for o in obs:
+        key = (o.series_id, o.period)
+        if o.period == ref:
+            if key not in stored or abs(stored[key] - o.value) > 1e-9:
+                out.append(o)
+        elif key in stored and abs(stored[key] - o.value) > 1e-9:
+            out.append(Obs(o.series_id, o.period, o.value, o.released_at, False))
+    return out
+
+
+def catchup_observations(obs: list[Obs], stored: dict[tuple[str, date], float]) -> list[Obs]:
+    """The catch-up's writes: new or revised values of series that already have history.
+    A series with none is left to the backfill, which dates it properly."""
+    have = {sid for sid, _ in stored}
+    return [o for o in new_or_revised(stored, obs) if o.series_id in have]
+
+
+def write_release(ch, item, payload) -> int:
+    """The news release path's observations (`release_observations`)."""
+    obs = obs_from_released_item(item, payload)
+    if not obs:
+        return 0
+    ref = item.meta.get("ref") or item.meta.get("period")
+    ref_date = None
+    if isinstance(ref, str):
+        if len(ref) == 7 and ref[4] == "-":
+            ref_date = date(int(ref[:4]), int(ref[5:7]), 1)
+        elif len(ref) == 6 and ref[4] == "Q":
+            ref_date = date(int(ref[:4]), (int(ref[5]) - 1) * 3 + 1, 1)
+        elif len(ref) == 10:
+            ref_date = date.fromisoformat(ref)
+    ids = sorted({o.series_id for o in obs})
+    stored = stored_latest(ch, ids, min(o.period for o in obs))
+    return write_observations(ch, release_observations(obs, ref_date, stored))
 
 
 def _write_new(ch, fetched: list[Obs], since: date, poll_now: datetime | None = None) -> int:
@@ -511,6 +572,23 @@ def run_census(ch, today: date, fetch=httpx_get, now: datetime | None = None) ->
 def run_claims(ch, today: date, fetch=httpx_get, now: datetime | None = None) -> int:
     since = today - timedelta(days=35)
     return _write_new(ch, fetch_claims(since, fetch), since, poll_now=now or _now())
+
+
+def bls_chunks(start_year: int, end_year: int) -> list[tuple[int, int]]:
+    """Year ranges for one BLS request each: 20 years with a registration key, 10 without."""
+    import os
+    span = 20 if os.environ.get("BLS_API_KEY", "").strip() else 10
+    return [(y, min(y + span - 1, end_year)) for y in range(start_year, end_year + 1, span)]
+
+
+def check_bls(payload: dict) -> dict:
+    """BLS answers a refused or shortened request with a status and messages, not an HTTP
+    error; a backfill must not take a truncated answer for the whole range."""
+    status = payload.get("status")
+    msgs = [m for m in payload.get("message") or [] if m]
+    if status != "REQUEST_SUCCEEDED" or any("reduced" in m.lower() or "exceed" in m.lower() for m in msgs):
+        raise RuntimeError(f"BLS request not served in full: {status}: {'; '.join(msgs)[:300]}")
+    return payload
 
 
 def _bls_request(series: list[str], start_year: int, end_year: int, fetch) -> dict:
@@ -561,7 +639,13 @@ def run_catchup(ch, today: date, fetch=httpx_get, now: datetime | None = None) -
             _log.warning("macro catch-up: BEA %s failed: %s", release, type(exc).__name__)
     recent = [o for o in obs if o.period >= today - timedelta(days=200 if SERIES[o.series_id].frequency == "Q"
                                                              else 100)]
-    return _write_new(ch, recent, today - timedelta(days=200))
+    if not recent:
+        return 0
+    sync_catalog(ch)
+    one = {(o.series_id, o.period): o for o in recent}        # last fetched wins
+    # Whole history, so a series with none is recognised and left to the backfill.
+    stored = stored_latest(ch, sorted({o.series_id for o in recent}), date(1900, 1, 1))
+    return write_observations(ch, catchup_observations(list(one.values()), stored))
 
 
 def _estimated(obs: list[Obs]) -> list[Obs]:
@@ -574,16 +658,16 @@ def backfill(ch, start: date, fetch=httpx_get, fetch_bytes=_get_bytes, today: da
     rates are exact; the rest carry estimated release dates (`vintage_known=False`)."""
     today = today or date.today()
     n = 0
-    for real, first in ((False, 1990), (True, 2003)):
-        for y in range(max(start.year, first), today.year + 1):
-            n += _write_new(ch, fetch_treasury_year(y, real, fetch), start)
+    for real, first in ((False, 1990), (True, 2003)):     # Treasury's whole history (spec §5.1)
+        for y in range(first, today.year + 1):
+            n += _write_new(ch, fetch_treasury_year(y, real, fetch), date(first, 1, 1))
     try:
         n += _write_new(ch, fetch_effr_history(start, fetch_bytes), start)
     except Exception as exc:  # noqa: BLE001 - the DDP package is being retired
         _log.warning("macro backfill: H.15 package failed: %s", type(exc).__name__)
-    for y0 in range(start.year, today.year + 1, 20):
-        n += _write_new(ch, _estimated(obs_from_bls(
-            _bls_request(list(BLS_IDS), y0, min(y0 + 19, today.year), fetch), _now(), False)), start)
+    for y0, y1 in bls_chunks(start.year, today.year):
+        payload = check_bls(_bls_request(list(BLS_IDS), y0, y1, fetch))
+        n += _write_new(ch, _estimated(obs_from_bls(payload, _now(), False)), start)
     years = ",".join(str(y) for y in range(start.year, today.year + 1))
     for release in _BEA_TABLES:
         payload = _bea_request(release, years, fetch)
