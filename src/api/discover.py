@@ -29,35 +29,29 @@ from src.api import queries
 
 import re
 
-# The newest two 13F quarters that are complete enough to compare. A quarter's
-# filings arrive over 45+ days, so the newest quarter present is a thin slice
-# of early filers; one holding at least half the filers of the busiest recent
-# quarter is settled (see `queries.holders` for the long version).
-_SETTLED = (
-    "q AS (SELECT period_end, uniqExact(holder_cik) AS filers "
-    "      FROM institutional_holdings WHERE period_end >= today() - 800 "
-    "      GROUP BY period_end), "
-    "settled AS (SELECT period_end FROM q "
-    "      WHERE filers >= (SELECT max(filers) FROM q) / 2 "
-    "      ORDER BY period_end DESC LIMIT 2)"
-)
+# The universe-wide parts of every feed are snapshots (DDL 053), recomputed by
+# ClickHouse every 15 minutes rather than rebuilt from the raw tables on each
+# request:
+#
+# - `settled`: the newest two 13F quarters complete enough to compare. A
+#   quarter's filings arrive over 45+ days, so the newest quarter present is a
+#   thin slice of early filers; one holding at least half the filers of the
+#   busiest recent quarter is settled (see `queries.holders`).
+# - `h`: how many 13F managers hold each stock in those two quarters.
+# - `listing`: one primary ticker per CIK (module docstring).
+# - `mcap`: market cap from filings (shares outstanding x the SEC-derived
+#   price), under the primary ticker.
+#
+# `profiles` maps every ticker to its CIK; it is small and read live.
+_SETTLED = "settled AS (SELECT DISTINCT period_end FROM snap_13f_holder_counts)"
 
-# One primary ticker per CIK (module docstring).
 _LISTING = (
-    "held AS (SELECT symbol, uniqExact(holder_cik) AS n FROM institutional_holdings "
-    "      WHERE period_end = (SELECT max(period_end) FROM settled) GROUP BY symbol), "
     "profiles AS (SELECT cik, symbol, any(name) AS name, any(sector) AS sector "
     "      FROM company_profiles FINAL WHERE symbol != '' GROUP BY cik, symbol), "
-    "listing AS (SELECT p.cik AS cik, "
-    "      argMax(p.symbol, (h.n, position(p.symbol, '-') = 0, -length(p.symbol))) AS symbol, "
-    "      argMax(p.name, h.n) AS name, argMax(p.sector, h.n) AS sector "
-    "      FROM profiles AS p LEFT JOIN held AS h ON h.symbol = p.symbol GROUP BY p.cik)"
+    "listing AS (SELECT cik, symbol, name, sector FROM snap_listing)"
 )
 
-# Market cap from filings (shares outstanding × the SEC-derived price), under
-# the primary ticker.
-_MCAP = ("mcap AS (SELECT symbol, argMax(value, dt) AS mc FROM metric_values "
-         "      WHERE metric = 'market_cap' GROUP BY symbol)")
+_MCAP = "mcap AS (SELECT symbol, mcap AS mc FROM snap_market_cap)"
 
 _WITH = f"WITH {_SETTLED}, {_LISTING}, {_MCAP} "
 
@@ -112,7 +106,7 @@ def insider_buys(days: int, who: str, min_cap: float, min_buyers: int,
 
 def quarters() -> tuple[str, dict]:
     """The newest 13F quarters with their filer counts, settled or not."""
-    return ("SELECT period_end, uniqExact(holder_cik) FROM institutional_holdings "
+    return ("SELECT period_end, count() FROM snap_13f_filers "
             "WHERE period_end >= today() - 400 GROUP BY period_end "
             "ORDER BY period_end DESC LIMIT 4"), {}
 
@@ -143,10 +137,7 @@ def holder_flows(direction: str, min_cap: float, min_holders: int,
                  "  AND m.mc >= {min_cap:Float64} ")
         params = {"min_cap": min_cap, "min_holders": min_holders, "lim": limit}
     sql = _WITH + (
-        ", h AS (SELECT symbol, period_end, uniqExact(holder_cik) AS n "
-        "      FROM institutional_holdings "
-        "      WHERE period_end IN (SELECT period_end FROM settled) AND symbol != '' "
-        "      GROUP BY symbol, period_end), "
+        ", h AS (SELECT symbol, period_end, n FROM snap_13f_holder_counts), "
         "cur AS (SELECT symbol, n FROM h "
         "      WHERE period_end = (SELECT max(period_end) FROM settled)), "
         "prev AS (SELECT symbol, n FROM h "
@@ -297,8 +288,7 @@ def screen(filters: list[tuple[str, str, float]], columns: list[str], order_by: 
     in_list = ", ".join(f"{{m{i}:String}}" for i in range(len(metrics)))
     out_cols = ", ".join(f"v.{col[m]}" for m in metrics)
     sql = _WITH + (
-        ", fresh AS (SELECT symbol FROM metric_values WHERE metric = 'market_cap' "
-        "      GROUP BY symbol HAVING max(dt) >= today() - {stale:UInt16}) "
+        ", fresh AS (SELECT symbol FROM snap_market_cap WHERE last_dt >= today() - {stale:UInt16}) "
         f"SELECT l.symbol, l.name, l.sector, count() OVER () AS total, {out_cols} "
         f"FROM (SELECT symbol, {', '.join(pivot)} FROM metric_values "
         f"      WHERE metric IN ({in_list}) AND {queries._latest_grid()} "

@@ -1,7 +1,9 @@
 """Universe-wide intermediates are read from snapshots, not rebuilt per request.
 
 `/holder-changes` (DATA-P-03) scanned two whole 13F quarters across every
-symbol to find the filers that reported both. The intermediates now live in
+symbol to find the filers that reported both. Every `/v1/discover/*` feed
+(DATA-P-04) rebuilt the settled 13F quarters, the primary listing of every
+company and every company's market cap. The intermediates now live in
 refreshable materialized views (DDL 052+), recomputed by ClickHouse every 15
 minutes. The answers must not change: each query is run here beside the SQL
 it replaced, frozen below, on the same fixture.
@@ -58,6 +60,75 @@ def _old_holder_changes(symbol, direction="up", limit=3):
     return sql, {"symbol": symbol.upper(), "lim": limit}
 
 
+_OLD_SETTLED = (
+    "q AS (SELECT period_end, uniqExact(holder_cik) AS filers "
+    "      FROM institutional_holdings WHERE period_end >= today() - 800 "
+    "      GROUP BY period_end), "
+    "settled AS (SELECT period_end FROM q "
+    "      WHERE filers >= (SELECT max(filers) FROM q) / 2 "
+    "      ORDER BY period_end DESC LIMIT 2)"
+)
+_OLD_LISTING = (
+    "held AS (SELECT symbol, uniqExact(holder_cik) AS n FROM institutional_holdings "
+    "      WHERE period_end = (SELECT max(period_end) FROM settled) GROUP BY symbol), "
+    "profiles AS (SELECT cik, symbol, any(name) AS name, any(sector) AS sector "
+    "      FROM company_profiles FINAL WHERE symbol != '' GROUP BY cik, symbol), "
+    "listing AS (SELECT p.cik AS cik, "
+    "      argMax(p.symbol, (h.n, position(p.symbol, '-') = 0, -length(p.symbol))) AS symbol, "
+    "      argMax(p.name, h.n) AS name, argMax(p.sector, h.n) AS sector "
+    "      FROM profiles AS p LEFT JOIN held AS h ON h.symbol = p.symbol GROUP BY p.cik)"
+)
+_OLD_MCAP = ("mcap AS (SELECT symbol, argMax(value, dt) AS mc FROM metric_values "
+             "      WHERE metric = 'market_cap' GROUP BY symbol)")
+_OLD_WITH = f"WITH {_OLD_SETTLED}, {_OLD_LISTING}, {_OLD_MCAP} "
+
+
+def _old_quarters():
+    return ("SELECT period_end, uniqExact(holder_cik) FROM institutional_holdings "
+            "WHERE period_end >= today() - 400 GROUP BY period_end "
+            "ORDER BY period_end DESC LIMIT 4"), {}
+
+
+def _old_holder_flows(direction, min_cap, min_holders, limit, symbols=None):
+    order = "DESC" if direction == "up" else "ASC"
+    if symbols:
+        where = "WHERE l.symbol IN {symbols:Array(String)} "
+        params: dict = {"symbols": symbols, "lim": limit}
+    else:
+        where = ("WHERE prev.n >= {min_holders:UInt32} "
+                 "  AND cur.n >= 0.6 * prev.n AND cur.n <= 1.75 * prev.n "
+                 "  AND m.mc >= {min_cap:Float64} ")
+        params = {"min_cap": min_cap, "min_holders": min_holders, "lim": limit}
+    sql = _OLD_WITH + (
+        ", h AS (SELECT symbol, period_end, uniqExact(holder_cik) AS n "
+        "      FROM institutional_holdings "
+        "      WHERE period_end IN (SELECT period_end FROM settled) AND symbol != '' "
+        "      GROUP BY symbol, period_end), "
+        "cur AS (SELECT symbol, n FROM h "
+        "      WHERE period_end = (SELECT max(period_end) FROM settled)), "
+        "prev AS (SELECT symbol, n FROM h "
+        "      WHERE period_end = (SELECT min(period_end) FROM settled)) "
+        "SELECT l.symbol, l.name, l.sector, prev.n, cur.n, "
+        "       toInt64(cur.n) - toInt64(prev.n) AS d, m.mc, "
+        "       (SELECT min(period_end) FROM settled), (SELECT max(period_end) FROM settled) "
+        "FROM listing AS l "
+        "INNER JOIN cur ON cur.symbol = l.symbol "
+        "INNER JOIN prev ON prev.symbol = l.symbol "
+        "LEFT JOIN mcap AS m ON m.symbol = l.symbol "
+        + where +
+        f"ORDER BY d {order} LIMIT {{lim:UInt32}}"
+    )
+    return sql, params
+
+
+def _old_screen_fresh_and_with(sql):
+    """`screen` as it was: its own `fresh` aggregate over every market cap."""
+    return sql.replace(
+        ", fresh AS (SELECT symbol FROM snap_market_cap WHERE last_dt >= today() - {stale:UInt16}) ",
+        ", fresh AS (SELECT symbol FROM metric_values WHERE metric = 'market_cap' "
+        "      GROUP BY symbol HAVING max(dt) >= today() - {stale:UInt16}) ")
+
+
 # ── Fixture ──────────────────────────────────────────────────────────────────
 DDL = os.path.join(os.path.dirname(migrate.__file__), "..", "db", "clickhouse", "ddl")
 
@@ -74,7 +145,7 @@ def _quarter_ends(n):
 
 
 Q1, Q2, Q3, Q4 = _quarter_ends(4)   # Q4 is the newest: a thin slice of early filers
-FILLER_SYMBOLS, FILLER_HOLDERS = 200, 40
+FILLER_SYMBOLS, FILLER_HOLDERS = 200, 100
 
 
 def _apply(s, *files):
@@ -130,18 +201,121 @@ def s():
              _ih(103, "AMENDCO LLC", "AAPL", Q3, 9_500, Q3 + timedelta(days=60))]
     # Has not filed Q3 yet: left out, not named as having sold everything.
     rows += [_ih(104, "LATECO", "AAPL", Q2, 88_000)]
+    # Sold out of AAPL and kept filing: one fewer AAPL manager in Q3.
+    rows += [_ih(105, "SOLDCO", "AAPL", Q2, 12_000), _ih(105, "SOLDCO", "MSFT", Q3, 10)]
     # MSFT: a few filers, so the "settled" quarter is chosen per symbol.
     for cik in range(1, 9):
         rows += [_ih(cik, f"FUND {cik}", "MSFT", Q2, 300 + cik), _ih(cik, f"FUND {cik}", "MSFT", Q3, 300 + 3 * cik)]
     # The bulk of the real table: other stocks, other filers.
+    # Each listed one gains or loses a distinct number of managers, so a
+    # ranking by that change has no ties.
     for sym in range(FILLER_SYMBOLS):
-        for h in range(FILLER_HOLDERS):
-            for pe in (Q1, Q2, Q3):
+        k = sym % 60
+        d = 3 * (k - 30) if k < 30 else 3 * (k - 29)
+        for pe, n in ((Q1, FILLER_HOLDERS), (Q2, FILLER_HOLDERS), (Q3, FILLER_HOLDERS + d)):
+            for h in range(n):
                 rows.append(_ih(200 + h, f"FILLER {h}", f"F{sym}", pe, 1 + sym + h))
+    # JPM: its common stock is the primary listing, not the preferred with
+    # the mis-scaled market cap; 30 managers hold JPM, two the preferred.
+    for cik in range(1, 31):
+        rows += [_ih(cik, f"FUND {cik}", "JPM", Q2, 50 + cik), _ih(cik, f"FUND {cik}", "JPM", Q3, 40 + 2 * cik)]
+    for cik in (1, 2):
+        rows += [_ih(cik, f"FUND {cik}", "JPM-PC", Q2, 5), _ih(cik, f"FUND {cik}", "JPM-PC", Q3, 5)]
+    rows.append(_ih(31, "FUND 31", "JPM", Q3, 70))
     s.query("INSERT INTO institutional_holdings (holder_cik, holder_name, symbol, cusip, issuer, "
             "period_end, shares, value, filed) VALUES " + ",".join(rows))
+    _discover_fixture(s)
     _snapshots(s)
     return s
+
+
+def _d(days):
+    return date.today() - timedelta(days=days)
+
+
+SECTORS = ("Energy", "Health Care", "Industrials")
+
+
+def _discover_fixture(s):
+    _apply(s, "002_gold.sql", "006_company_profiles.sql", "009_company_profile_address.sql",
+           "014_activist_event_date.sql", "011_eightk_events.sql", "025_corporate_deals.sql",
+           "030_eightk_classifications.sql", "031_eightk_securities.sql",
+           "024_company_guidance.sql", "021_earnings_dates.sql")
+    prof = [("AAPL", 320193, "Apple Inc.", "3571", "Technology"),
+            ("MSFT", 789019, "Microsoft Corp", "7372", "Technology"),
+            ("JPM", 19617, "JPMorgan Chase", "6021", "Financials"),
+            ("JPM-PC", 19617, "JPMorgan Chase", "6021", "Financials"),
+            ("XOM", 34088, "Exxon Mobil", "2911", "Energy")]
+    prof += [(f"F{i}", 1000 + i, f"Filler {i}", f"{2800 + i % 7}", SECTORS[i % 3]) for i in range(60)]
+    s.query("INSERT INTO company_profiles (symbol, cik, name, sic, industry, sector, exchange, "
+            "fiscal_year_end, fetched_at) VALUES " + ",".join(
+                f"('{sy}',{ck},'{nm}','{sic}','Ind {sic}','{sec}','NYSE','1231',now())"
+                for sy, ck, nm, sic, sec in prof))
+    mv = []
+    caps = {"AAPL": 3.5e12, "MSFT": 3.1e12, "JPM": 7e11, "JPM-PC": 9e15, "XOM": 4.6e11}
+    caps.update({f"F{i}": 1e9 * (i + 1) for i in range(60)})
+    for sym, cap in caps.items():
+        stale = sym in ("XOM", "F3")              # stopped filing: last cap long ago
+        recent = 200 if stale else 10
+        mv += [(sym, "market_cap", _d(recent + 90), "ttm", cap * 0.8),
+               (sym, "market_cap", _d(recent), "ttm", cap)]
+        for k, pt in enumerate(("quarterly", "quarterly", "quarterly", "quarterly", "quarterly", "annual")):
+            gm = 20 + (sum(map(ord, sym)) % 60) + k * 1.5
+            mv.append((sym, "gross_margin", _d(recent + 91 * k), pt, gm))
+        mv.append((sym, "pe_ratio", _d(recent), "ttm", 5 + (sum(map(ord, sym)) % 40)))
+    # The bulk of metric_values: other metrics, which no snapshot reads.
+    for i in range(60):
+        for k in range(40):
+            mv.append((f"F{i}", "revenue", _d(10 + 91 * k), "quarterly", 1e6 * k))
+    s.query("INSERT INTO metric_values (symbol, metric, dt, period_type, value, map_version) VALUES "
+            + ",".join(f"('{a}','{b}','{c}','{d}',{e},'v1')" for a, b, c, d, e in mv))
+    s.query("INSERT INTO insider_transactions (symbol, insider_name, insider_role, txn_date, code, "
+            "shares, price, value, filed) VALUES "
+            f"('AAPL','COOK TIM','CEO','{_d(5)}','P',100,200,20000,'{_d(4)}'),"
+            f"('AAPL','LEVINSON A','Director','{_d(6)}','P',50,200,10000,'{_d(5)}'),"
+            f"('JPM','DIMON J','CEO','{_d(7)}','P',1000,250,250000,'{_d(6)}'),"
+            f"('JPM-PC','DIMON J','CEO','{_d(7)}','P',1000,250,250000,'{_d(6)}'),"
+            f"('F5','BIG HOLDER','10% Owner','{_d(8)}','P',10,10,100,'{_d(7)}'),"
+            f"('F6','SELLER','CFO','{_d(8)}','S',10,10,100,'{_d(7)}'),"
+            f"('NONE','ODD','CEO','{_d(8)}','P',10,10,100,'{_d(7)}')")
+    s.query("INSERT INTO activist_positions (symbol, filer_name, filing_type, pct_of_class, shares, "
+            "event_date, filed) VALUES "
+            f"('F7','ELLIOTT','13D',7.5,1000,'{_d(20)}','{_d(15)}'),"
+            f"('F7','ELLIOTT','13D/A',9.1,1200,'{_d(12)}','{_d(10)}'),"
+            f"('JPM-PC','VANGUARD','13G',8.0,9000,'{_d(30)}','{_d(25)}'),"
+            f"('F8','BAD PARSE','13G',140,1,'{_d(30)}','{_d(25)}')")
+    s.query("INSERT INTO eightk_events (symbol, cik, company, accession, filed, accepted_at, items, url, "
+            "fetched_at) VALUES "
+            f"('JPM',19617,'JPM','0001-26-1','{_d(3)}','{_d(3)} 16:05:00',"
+            "'Results of Operations and Financial Condition · Financial Statements and Exhibits','u1',now()),"
+            f"('JPM-PC',19617,'JPM','0001-26-1','{_d(3)}','{_d(3)} 16:05:00',"
+            "'Results of Operations and Financial Condition · Financial Statements and Exhibits','u1',now()),"
+            f"('F9',1009,'F9','0002-26-1','{_d(2)}','{_d(2)} 08:00:00','Other Events','u2',now())")
+    s.query("INSERT INTO corporate_deals (symbol, cik, accession, filed, item, status, role, counterparty, "
+            "agreement, consideration, consideration_basis, cash, form, evidence, url) VALUES "
+            f"('MSFT',789019,'0003-26-1','{_d(9)}','1.01','signed','acquirer','Target Co','merger',"
+            "1e9,'cash',1e9,'8-K','e','u3'),"
+            f"('F10',1010,'0004-26-1','{_d(9)}','2.01','closed','target','Buyer Co','merger',"
+            "NULL,'',NULL,'8-K','e','u4')")
+    s.query("INSERT INTO eightk_classifications (accession, symbol, cik, filed, event_type, "
+            "event_confidence, event_probabilities, has_guidance, issues_securities, price_relevance, "
+            "price_relevance_confidence, model, questions, securities_kind, securities_confidence, headline) "
+            "VALUES "
+            f"('0005-26-1','F11',1011,'{_d(4)}','financing',0.9,'{{}}',0,0.9,3,0.8,'jev','q','at_the_market',0.9,'ATM'),"
+            f"('0006-26-1','F12',1012,'{_d(4)}','spac',0.9,'{{}}',0,0.9,3,0.8,'jev','q','common_stock',0.9,'SPAC'),"
+            f"('0007-26-1','F13',1013,'{_d(5)}','financing',0.9,'{{}}',0,0.2,3,0.8,'jev','q','convertible',0.9,'No')")
+    s.query("INSERT INTO company_guidance (symbol, cik, accession, filed, metric, basis, scope, fiscal_year, "
+            "fiscal_quarter, period_end, unit, low, high, prior_low, prior_high, evidence, url) VALUES "
+            f"('MSFT',789019,'0008-26-1','{_d(6)}','revenue','','year',2027,0,'2027-06-30','USD',"
+            "300,310,290,300,'e','u8'),"
+            f"('F14',1014,'0009-26-1','{_d(6)}','eps','non-gaap','quarter',2026,4,'2026-12-31','USD',"
+            "1.0,1.1,NULL,NULL,'e','u9')")
+    s.query("INSERT INTO earnings_releases (symbol, cik, period_end, fiscal_period, released_at, "
+            "release_date, session, form, accession, inferred_period, computed_at) VALUES "
+            f"('JPM',19617,'{Q3}','Q','{_d(3)} 06:45:00','{_d(3)}','pre','8-K','0001-26-1',0,now()),"
+            f"('JPM-PC',19617,'{Q3}','Q','{_d(3)} 06:45:00','{_d(3)}','pre','8-K','0001-26-1',0,now()),"
+            f"('AAPL',320193,'{Q3}','Q','{_d(1)} 16:30:00','{_d(1)}','post','8-K','0010-26-1',0,now()),"
+            f"('XOM',34088,'{Q3}','Q','{_d(2)} 07:00:00','{_d(2)}','pre','8-K','0011-26-1',0,now())")
 
 
 def _lit(v):
@@ -159,6 +333,11 @@ def _bind(sql, params):
 def _run(s, sql, params):
     res = s.query(_bind(sql, params), "JSONEachRow")
     return [json.loads(ln) for ln in str(res).splitlines() if ln.strip()], res.storage_rows_read()
+
+
+def _vals(rows):
+    """Rows as the routes read them: by position (generated names differ)."""
+    return [list(r.values()) for r in rows]
 
 
 def _table_rows(s, table):
@@ -190,9 +369,102 @@ def test_the_holder_fixture_exercises_what_the_query_handles(s):
 
 
 def test_holder_changes_read_only_the_symbols_rows(s):
-    """The fixture's table holds 24,000 filler rows; AAPL's are 130."""
+    """The fixture's table holds 60,000 filler rows; AAPL's are 130."""
     _, new = _run(s, *queries.holder_changes("AAPL", "up", 3))
     _, old = _run(s, *_old_holder_changes("AAPL", "up", 3))
     table = _table_rows(s, "institutional_holdings")
     assert old >= table, "the old query read the whole table"
     assert new < table / 5, f"read {new} rows of {table}"
+
+
+# ── /v1/discover/* (DATA-P-04) ───────────────────────────────────────────────
+from src.api import discover  # noqa: E402
+
+FEEDS = [
+    ("insider_buys", dict(days=90, who="all", min_cap=0, min_buyers=1, min_value=0, sort="value", limit=50)),
+    ("insider_buys", dict(days=90, who="officers", min_cap=1e12, min_buyers=2, min_value=0, sort="buyers", limit=5)),
+    ("insider_buys", dict(days=90, who="holders", min_cap=0, min_buyers=1, min_value=0, sort="value", limit=5)),
+    ("activist_stakes", dict(days=90, kind="all", min_cap=0, limit=50)),
+    ("activist_stakes", dict(days=90, kind="13D", min_cap=5e9, limit=50)),
+    ("events", dict(days=30, min_cap=0, limit=50)),
+    ("deals", dict(days=30, min_cap=0, limit=50)),
+    ("dilution", dict(days=30, min_cap=0, kinds=list(discover.DILUTIVE), min_confidence=0.5, limit=50)),
+    ("sectors", dict()),
+    ("guidance_changes", dict(days=30, limit=50)),
+    ("recent_releases", dict(days=30, min_cap=0, limit=50)),
+    ("recent_releases", dict(days=30, min_cap=1e12, limit=1)),
+]
+
+
+@pytest.mark.parametrize("name,kw", FEEDS, ids=[f"{n}-{i}" for i, (n, _) in enumerate(FEEDS)])
+def test_a_feed_answers_as_before(s, name, kw):
+    sql, params = getattr(discover, name)(**kw)
+    assert sql.startswith(discover._WITH)
+    old_sql = _OLD_WITH + sql[len(discover._WITH):]
+    new, _ = _run(s, sql, params)
+    old, _ = _run(s, old_sql, params)
+    assert _vals(new) == _vals(old)
+
+
+FLOWS = [dict(direction="up", min_cap=0, min_holders=1, limit=50),
+         dict(direction="down", min_cap=0, min_holders=1, limit=50),
+         dict(direction="up", min_cap=2e10, min_holders=20, limit=3),
+         dict(direction="up", min_cap=0, min_holders=0, limit=50, symbols=["AAPL", "JPM", "NOPE"])]
+
+
+@pytest.mark.parametrize("kw", FLOWS)
+def test_holder_flows_answer_as_before(s, kw):
+    new, _ = _run(s, *discover.holder_flows(**kw))
+    old, _ = _run(s, *_old_holder_flows(**kw))
+    assert _vals(new) == _vals(old)
+
+
+def test_quarters_answer_as_before(s):
+    assert _vals(_run(s, *discover.quarters())[0]) == _vals(_run(s, *_old_quarters())[0])
+
+
+SCREENS = [dict(filters=[], columns=[], order_by="market_cap", desc=True, min_cap=0, sector=None,
+                limit=50, offset=0),
+           dict(filters=[("gross_margin", "gt", 30.0)], columns=["pe_ratio"], order_by="pe_ratio",
+                desc=False, min_cap=1e9, sector="Energy", limit=10, offset=2)]
+
+
+@pytest.mark.parametrize("kw", SCREENS)
+def test_screen_answers_as_before(s, kw):
+    sql, params, _ = discover.screen(**kw)
+    assert sql.startswith(discover._WITH)
+    old_sql = _old_screen_fresh_and_with(_OLD_WITH + sql[len(discover._WITH):])
+    assert "snap_" not in old_sql
+    new, _ = _run(s, sql, params)
+    old, _ = _run(s, old_sql, params)
+    assert _vals(new) == _vals(old)
+
+
+def test_the_discover_fixture_exercises_what_the_feeds_handle(s):
+    """Guards the comparisons above against passing on empty answers."""
+    buys, _ = _run(s, *discover.insider_buys(90, "all", 0, 1, 0, "value", 50))
+    assert [r["l.symbol"] for r in buys] == ["JPM", "AAPL", "F5"]
+    assert buys[0]["trades"] == 1, "one Form 4 under two tickers counts once"
+    flows, _ = _run(s, *discover.holder_flows("up", 0, 1, 500))
+    assert {r["l.symbol"] for r in flows} >= {"JPM", "AAPL", "F29"}
+    assert "F0" not in {r["l.symbol"] for r in flows}, "a collapse in holders is a remapping"
+    assert {(r["prev.n"], r["cur.n"]) for r in flows if r["l.symbol"] == "JPM"} == {(30, 31)}
+    sql, params, _ = discover.screen([], [], "market_cap", True, 0, None, 50, 0)
+    syms = [r["l.symbol"] for r in _run(s, sql, params)[0]]
+    assert syms[:3] == ["AAPL", "MSFT", "JPM"]
+    assert "JPM-PC" not in syms and "XOM" not in syms and "F3" not in syms
+    rel, _ = _run(s, *discover.recent_releases(30, 0, 50))
+    assert [r["l.symbol"] for r in rel] == ["AAPL", "XOM", "JPM"], "one release per company"
+    assert len(_run(s, *discover.quarters())[0]) == 4
+
+
+@pytest.mark.parametrize("name,kw", [FEEDS[0], FEEDS[5], FEEDS[8]], ids=["buys", "events", "sectors"])
+def test_a_feed_reads_no_13f_holdings_or_market_cap_history(s, name, kw):
+    """Each feed rebuilt the 13F quarters and every market cap from the raw
+    tables; the fixture holds 60,000 filler 13F rows."""
+    sql, params = getattr(discover, name)(**kw)
+    _, new = _run(s, sql, params)
+    _, old = _run(s, _OLD_WITH + sql[len(discover._WITH):], params)
+    table = _table_rows(s, "institutional_holdings")
+    assert old > table
+    assert new < table / 5, f"read {new} rows"
