@@ -3,7 +3,9 @@
 `/holder-changes` (DATA-P-03) scanned two whole 13F quarters across every
 symbol to find the filers that reported both. Every `/v1/discover/*` feed
 (DATA-P-04) rebuilt the settled 13F quarters, the primary listing of every
-company and every company's market cap. The intermediates now live in
+company and every company's market cap. `/peers` (DATA-P-05) computed every
+company's latest market cap three times and every company's median gross
+margin, with a window function, on each call. The intermediates now live in
 refreshable materialized views (DDL 052+), recomputed by ClickHouse every 15
 minutes. The answers must not change: each query is run here beside the SQL
 it replaced, frozen below, on the same fixture.
@@ -257,18 +259,22 @@ def _discover_fixture(s):
     for sym, cap in caps.items():
         stale = sym in ("XOM", "F3")              # stopped filing: last cap long ago
         recent = 200 if stale else 10
-        mv += [(sym, "market_cap", _d(recent + 90), "ttm", cap * 0.8),
-               (sym, "market_cap", _d(recent), "ttm", cap)]
+        mv += [(sym, "market_cap", _d(recent + 30 * k), "ttm", cap * (1 - 0.02 * k)) for k in range(12)]
         for k, pt in enumerate(("quarterly", "quarterly", "quarterly", "quarterly", "quarterly", "annual")):
             gm = 20 + (sum(map(ord, sym)) % 60) + k * 1.5
             mv.append((sym, "gross_margin", _d(recent + 91 * k), pt, gm))
         mv.append((sym, "pe_ratio", _d(recent), "ttm", 5 + (sum(map(ord, sym)) % 40)))
+    # An annual-only filer keeps its latest annual margin; a NaN is no margin.
+    mv = [r for r in mv if not (r[0] == "F20" and r[1] == "gross_margin" and r[3] == "quarterly")]
+    mv.append(("F21", "gross_margin", _d(5), "quarterly", float("nan")))
+    for i in range(0, 60, 2):
+        mv.append((f"F{i}", "revenue_growth_yoy", _d(30), "ttm", 0.1))
     # The bulk of metric_values: other metrics, which no snapshot reads.
     for i in range(60):
         for k in range(40):
             mv.append((f"F{i}", "revenue", _d(10 + 91 * k), "quarterly", 1e6 * k))
     s.query("INSERT INTO metric_values (symbol, metric, dt, period_type, value, map_version) VALUES "
-            + ",".join(f"('{a}','{b}','{c}','{d}',{e},'v1')" for a, b, c, d, e in mv))
+            + ",".join(f"('{a}','{b}','{c}','{d}',{e if e == e else 'nan'},'v1')" for a, b, c, d, e in mv))
     s.query("INSERT INTO insider_transactions (symbol, insider_name, insider_role, txn_date, code, "
             "shares, price, value, filed) VALUES "
             f"('AAPL','COOK TIM','CEO','{_d(5)}','P',100,200,20000,'{_d(4)}'),"
@@ -310,6 +316,7 @@ def _discover_fixture(s):
             "300,310,290,300,'e','u8'),"
             f"('F14',1014,'0009-26-1','{_d(6)}','eps','non-gaap','quarter',2026,4,'2026-12-31','USD',"
             "1.0,1.1,NULL,NULL,'e','u9')")
+    _peers_fixture(s)
     s.query("INSERT INTO earnings_releases (symbol, cik, period_end, fiscal_period, released_at, "
             "release_date, session, form, accession, inferred_period, computed_at) VALUES "
             f"('JPM',19617,'{Q3}','Q','{_d(3)} 06:45:00','{_d(3)}','pre','8-K','0001-26-1',0,now()),"
@@ -375,6 +382,22 @@ def test_holder_changes_read_only_the_symbols_rows(s):
     table = _table_rows(s, "institutional_holdings")
     assert old >= table, "the old query read the whole table"
     assert new < table / 5, f"read {new} rows of {table}"
+
+
+def _peers_fixture(s):
+    _apply(s, "019_fails_to_deliver.sql", "022_business_peers.sql", "023_business_peers_misfit.sql",
+           "037_named_competitors.sql")
+    s.query("INSERT INTO fails_to_deliver (symbol, cusip, settlement_date, quantity, price, description) "
+            f"VALUES ('F22','000000000','{_d(30)}',10,1,'UBS AG ETRACS NOTES')")
+    old_build, build = "2026-10-01 00:00:00", "2026-10-25 00:00:00"
+    s.query("INSERT INTO business_peers (symbol, peer, similarity, computed_at, code_misfit) VALUES "
+            f"('F1','F8',0.81,'{build}',0),('F1','F9',0.77,'{build}',0),('F1','AAPL',0.52,'{build}',0),"
+            f"('F1','F2',0.66,'{build}',0),('F1','F4',0.95,'{old_build}',0),"
+            f"('F15','F16',0.5,'{build}',1),('F40','F1',0.7,'{build}',0)")
+    s.query("INSERT INTO named_competitors (cik, competitor_cik, mentions, accession, filed, computed_at) VALUES "
+            f"(1001,1015,4,'a','{_d(90)}','{build}'),(1001,1016,2,'a','{_d(90)}','{build}'),"
+            f"(1030,1001,7,'b','{_d(90)}','{build}'),(1001,19617,1,'a','{_d(90)}','{build}'),"
+            f"(1001,1017,9,'c','{_d(400)}','{old_build}')")
 
 
 # ── /v1/discover/* (DATA-P-04) ───────────────────────────────────────────────
@@ -468,3 +491,80 @@ def test_a_feed_reads_no_13f_holdings_or_market_cap_history(s, name, kw):
     table = _table_rows(s, "institutional_holdings")
     assert old > table
     assert new < table / 5, f"read {new} rows"
+
+
+# ── /peers (DATA-P-05) ───────────────────────────────────────────────────────
+_OLD_CAPS = ("caps AS (SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
+             "WHERE metric = 'market_cap' GROUP BY symbol)")
+_OLD_PEERS_CAPS = ("caps AS ("
+                   "    SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
+                   "    WHERE metric = 'market_cap' GROUP BY symbol"
+                   ")")
+_OLD_GMS = (
+    "gms AS ("
+    "    SELECT symbol, if(countIf(period_type = 'quarterly') > 0, "
+    "             quantileExactIf(0.5)(value, period_type = 'quarterly' AND rn <= 4), "
+    "             argMaxIf(value, dt, period_type = 'annual')) AS gm "
+    "    FROM (SELECT symbol, dt, period_type, value, "
+    "                 row_number() OVER (PARTITION BY symbol, period_type ORDER BY dt DESC) AS rn "
+    "          FROM metric_values WHERE metric = 'gross_margin' AND isFinite(value)) "
+    "    GROUP BY symbol"
+    ")")
+_NEW_CAPS = "caps AS (SELECT symbol, mcap FROM snap_market_cap)"
+_NEW_GMS = "gms AS (SELECT symbol, gm FROM snap_gross_margin)"
+
+
+def _old_sql(sql, *swaps):
+    """The query as it was: each snapshot read swapped back for the aggregate
+    it replaced (the rest of the query did not change)."""
+    for new, old in swaps:
+        assert sql.count(new) == 1, new
+        sql = sql.replace(new, old)
+    assert "snap_" not in sql
+    return sql
+
+
+PEER_SUBJECTS = ["F1", "F20", "F21", "AAPL", "JPM", "XOM", "NOPE"]
+
+
+@pytest.mark.parametrize("symbol", PEER_SUBJECTS)
+def test_peers_answer_as_before(s, symbol):
+    sql, params = queries.peers(symbol, 30)
+    old = _old_sql(sql, (_NEW_CAPS, _OLD_PEERS_CAPS), (_NEW_GMS, _OLD_GMS))
+    if symbol == "NOPE":   # no profile: both fail on the empty `me`, as before
+        for q in (sql, old):
+            with pytest.raises(Exception, match="Scalar subquery returned empty"):
+                _run(s, q, params)
+        return
+    assert _vals(_run(s, sql, params)[0]) == _vals(_run(s, old, params)[0])
+
+
+@pytest.mark.parametrize("symbol,own_cap", [("F1", 2e9), ("F1", None), ("F40", 4.1e10), ("NOPE", None)])
+@pytest.mark.parametrize("name", ["business_peers", "named_competitors"])
+def test_description_and_named_peers_answer_as_before(s, name, symbol, own_cap):
+    sql, params = getattr(queries, name)(symbol, own_cap=own_cap)
+    old = _old_sql(sql, (_NEW_CAPS, _OLD_CAPS))
+    assert _vals(_run(s, sql, params)[0]) == _vals(_run(s, old, params)[0])
+
+
+def test_the_peers_fixture_exercises_what_the_queries_handle(s):
+    """Guards the comparisons above against passing on empty answers."""
+    rows, _ = _run(s, *queries.peers("F1", 30))
+    syms = [r["symbol"] for r in rows]
+    assert len(syms) >= 20 and "F1" not in syms and "F22" not in syms and "F15" not in syms
+    assert {"F20", "F21"} <= set(syms)
+    biz, _ = _run(s, *queries.business_peers("F1", own_cap=2e9))
+    assert [r["symbol"] for r in biz] == ["F8", "F9", "F2", "AAPL"], "the newest build only"
+    named, _ = _run(s, *queries.named_competitors("F1", own_cap=2e9))
+    # named first, then namers; the old build's F17 is gone
+    assert [r["symbol"] for r in named] == ["F15", "F16", "JPM-PC", "F30"]
+
+
+def test_peers_read_one_row_per_company_not_its_history(s):
+    """Each company holds twelve market caps and six margins here; in the
+    table they are its whole filing history."""
+    sql, params = queries.peers("F1", 30)
+    old = _old_sql(sql, (_NEW_CAPS, _OLD_PEERS_CAPS), (_NEW_GMS, _OLD_GMS))
+    _, new_read = _run(s, sql, params)
+    _, old_read = _run(s, old, params)
+    assert new_read < old_read / 2, (new_read, old_read)

@@ -1079,6 +1079,11 @@ def fails_to_deliver(symbol: str, limit: int = 500,
     return sql, params
 
 
+#: Every symbol's latest market cap, from a snapshot (DDL 053) rather than an
+#: aggregate over every market cap ever computed, on each call (DATA-P-05).
+_CAPS = "caps AS (SELECT symbol, mcap FROM snap_market_cap)"
+
+
 def peer_identity(symbol: str) -> tuple[str, dict]:
     """The subject's own SIC and industry — needed to label peers correctly."""
     return ("SELECT sic, industry, sector FROM company_profiles "
@@ -1156,24 +1161,12 @@ def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
         "WITH me AS ("
         "    SELECT sic, sector, cik FROM company_profiles "
         "    WHERE symbol = {symbol:String} LIMIT 1"
-        "), caps AS ("
-        "    SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
-        "    WHERE metric = 'market_cap' GROUP BY symbol"
-        "), my_cap AS (SELECT mcap FROM caps WHERE symbol = {symbol:String}"
-        "), gms AS ("
-        # The median of the last four quarters, not the latest one. A single
-        # quarter can be a one-off: Cerebras' June 2026 quarter carried its
-        # IPO's stock compensation in cost of revenue and printed 14% against
-        # 31-45% before it, and its peers became foundries and packagers. A
-        # filer with no quarterly margins (an annual-only foreign filer) keeps
-        # its latest annual one.
-        "    SELECT symbol, if(countIf(period_type = 'quarterly') > 0, "
-        "             quantileExactIf(0.5)(value, period_type = 'quarterly' AND rn <= 4), "
-        "             argMaxIf(value, dt, period_type = 'annual')) AS gm "
-        "    FROM (SELECT symbol, dt, period_type, value, "
-        "                 row_number() OVER (PARTITION BY symbol, period_type ORDER BY dt DESC) AS rn "
-        "          FROM metric_values WHERE metric = 'gross_margin' AND isFinite(value)) "
-        "    GROUP BY symbol"
+        # Every company's latest market cap, and its gross margin (the median
+        # of its last four quarters, DDL 054), are snapshots recomputed every
+        # 15 minutes, not aggregated over every company's history per call.
+        "), " + _CAPS + ", "
+        "my_cap AS (SELECT mcap FROM caps WHERE symbol = {symbol:String}"
+        "), gms AS (SELECT symbol, gm FROM snap_gross_margin"
         "), my_gm AS (SELECT gm FROM gms WHERE symbol = {symbol:String}) "
         # One row per ISSUER, not per ticker.
         #
@@ -1664,8 +1657,7 @@ def business_peers(symbol: str, limit: int = 30,
     issuer excluded."""
     sql = (
         "WITH me AS (SELECT cik FROM company_profiles WHERE symbol = {symbol:String} LIMIT 1), "
-        "caps AS (SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
-        "         WHERE metric = 'market_cap' GROUP BY symbol), "
+        + _CAPS + ", "
         # The newest BUILD only, across the table: a pair that dropped out of
         # this week's matches keeps its row from an earlier build, and a
         # company whose description stopped being usable keeps all of them
@@ -1696,8 +1688,7 @@ def named_competitors(symbol: str, limit: int = 300,
     namers left Meta out."""
     sql = (
         "WITH me AS (SELECT cik FROM company_profiles WHERE symbol = {symbol:String} LIMIT 1), "
-        "caps AS (SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
-        "         WHERE metric = 'market_cap' GROUP BY symbol), "
+        + _CAPS + ", "
         # The newest build only, as for business_peers: a competitor dropped
         # from this year's 10-K keeps its row from an earlier build.
         "latest AS (SELECT max(computed_at) FROM named_competitors), "
