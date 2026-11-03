@@ -1,0 +1,166 @@
+"""U.S. macro series, point in time, from the agencies that publish them.
+
+Spec: docs/superpowers/specs/2026-11-03-macro-series-design.md. FRED is excluded
+platform-wide (its terms bar commercial use without consent, caching and AI use), so
+every series here comes from its publisher: Treasury, the Fed Board, BLS, BEA, the
+Census Bureau and the Labor Department, all public-domain U.S. government data.
+
+An observation records when its value became public (`released_at`, naive UTC) and so
+its vintage (the Eastern date). A revision is a new row; `pick_vintage` reads a period
+as it stood on a date. History backfilled from APIs that return only today's revised
+values has no known vintage: it is stored with `vintage_known=False` and `released_at`
+estimated as period end plus the series' usual lag.
+
+Parsers are pure and fixture-tested; fetchers take an injectable `fetch` (the news
+macro module's `httpx_get` by default) and hit the network.
+"""
+from __future__ import annotations
+
+import calendar as _cal
+import logging
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+_log = logging.getLogger(__name__)
+_ET = ZoneInfo("America/New_York")
+_UTC = timezone.utc
+
+CREDITS = {
+    "treasury": "Source: U.S. Department of the Treasury",
+    "fed": "Source: Board of Governors of the Federal Reserve System",
+    "bls": ("Source: U.S. Bureau of Labor Statistics. BLS.gov cannot vouch for the data or "
+            "analyses derived from these data after the data have been retrieved"),
+    "bea": "Source: U.S. Bureau of Economic Analysis",
+    "census": "Source: U.S. Census Bureau",
+    "dol": "Source: U.S. Department of Labor, Employment and Training Administration",
+}
+NO_ENDORSEMENT = "Public-domain U.S. government data; no agency endorses this product."
+
+
+@dataclass(frozen=True)
+class Series:
+    id: str
+    name: str
+    unit: str
+    frequency: str        # D, W, M, Q
+    seasonal: str         # SA, NSA
+    source: str           # treasury, fed, bls, bea, census, dol
+    source_series: str
+    lag_days: int = 0     # usual days from period end to release (backfill estimate)
+
+
+def _s(*args, **kw) -> tuple[str, Series]:
+    s = Series(*args, **kw)
+    return s.id, s
+
+
+_PAR = (("1m", "BC_1MONTH", "1-month"), ("1_5m", "BC_1_5MONTH", "6-week"), ("2m", "BC_2MONTH", "2-month"),
+        ("3m", "BC_3MONTH", "3-month"), ("4m", "BC_4MONTH", "4-month"), ("6m", "BC_6MONTH", "6-month"),
+        ("1y", "BC_1YEAR", "1-year"), ("2y", "BC_2YEAR", "2-year"), ("3y", "BC_3YEAR", "3-year"),
+        ("5y", "BC_5YEAR", "5-year"), ("7y", "BC_7YEAR", "7-year"), ("10y", "BC_10YEAR", "10-year"),
+        ("20y", "BC_20YEAR", "20-year"), ("30y", "BC_30YEAR", "30-year"))
+_REAL = (("5y", "TC_5YEAR", "5-year"), ("7y", "TC_7YEAR", "7-year"), ("10y", "TC_10YEAR", "10-year"),
+         ("20y", "TC_20YEAR", "20-year"), ("30y", "TC_30YEAR", "30-year"))
+
+SERIES: dict[str, Series] = dict(
+    [_s(f"ust_par_{k}", f"Treasury par yield, {n}", "percent", "D", "NSA", "treasury", f)
+     for k, f, n in _PAR]
+    + [_s(f"ust_real_{k}", f"Treasury real par yield, {n}", "percent", "D", "NSA", "treasury", f)
+       for k, f, n in _REAL]
+    + [
+        _s("effr", "Effective federal funds rate", "percent", "D", "NSA", "fed", "RIFSPFF_N.B"),
+        _s("fomc_target_lo", "FOMC target range, lower bound", "percent", "D", "NSA", "fed",
+           "FOMC statement"),
+        _s("fomc_target_hi", "FOMC target range, upper bound", "percent", "D", "NSA", "fed",
+           "FOMC statement"),
+        _s("cpi", "CPI-U, all items", "index", "M", "SA", "bls", "CUSR0000SA0", 13),
+        _s("cpi_core", "CPI-U, all items less food and energy", "index", "M", "SA", "bls",
+           "CUSR0000SA0L1E", 13),
+        _s("cpi_nsa", "CPI-U, all items", "index", "M", "NSA", "bls", "CUUR0000SA0", 13),
+        _s("unrate", "Unemployment rate", "percent", "M", "SA", "bls", "LNS14000000", 5),
+        _s("payrolls", "Nonfarm payrolls", "thousands", "M", "SA", "bls", "CES0000000001", 5),
+        _s("ppi_fd", "PPI, final demand", "index", "M", "SA", "bls", "WPSFD4", 14),
+        _s("jolts_openings", "Job openings", "thousands", "M", "SA", "bls",
+           "JTS000000000000000JOL", 35),
+        _s("gdp_real_saar", "Real GDP growth, annualized", "percent_saar", "Q", "SA", "bea",
+           "T10101:1", 28),
+        _s("gdp_nominal", "Nominal GDP", "billions_usd_saar", "Q", "SA", "bea", "T10105:1", 28),
+        _s("pce_price", "PCE price index", "index", "M", "SA", "bea", "T20804:1", 28),
+        _s("pce_core_price", "PCE price index less food and energy", "index", "M", "SA", "bea",
+           "T20804:25", 28),
+        _s("retail_sales", "Advance retail and food services sales", "millions_usd", "M", "SA",
+           "census", "marts:44X72:SM", 15),
+        _s("housing_starts", "Housing starts", "thousands_saar", "M", "SA", "census",
+           "resconst:TOTAL:STARTS", 17),
+        _s("claims_initial", "Initial jobless claims", "count", "W", "NSA", "dol", "ETA 539", 5),
+    ])
+
+
+@dataclass(frozen=True)
+class Obs:
+    series_id: str
+    period: date
+    value: float
+    released_at: datetime   # naive UTC
+    vintage_known: bool
+
+    @property
+    def vintage(self) -> date:
+        return self.released_at.replace(tzinfo=_UTC).astimezone(_ET).date()
+
+
+def _et_to_utc(d: date, t: time) -> datetime:
+    return datetime.combine(d, t, tzinfo=_ET).astimezone(_UTC).replace(tzinfo=None)
+
+
+def period_end(series_id: str, period: date) -> date:
+    """The last day a period covers: month end for M, quarter end for Q, the day for D/W."""
+    f = SERIES[series_id].frequency
+    if f == "M":
+        return date(period.year, period.month, _cal.monthrange(period.year, period.month)[1])
+    if f == "Q":
+        m = (period.month - 1) // 3 * 3 + 3
+        return date(period.year, m, _cal.monthrange(period.year, m)[1])
+    return period
+
+
+def estimated_release(series_id: str, period: date) -> datetime:
+    """When a backfilled value probably became public: period end plus the series' lag, at
+    08:30 Eastern (most BLS, BEA and Census releases), as naive UTC."""
+    return _et_to_utc(period_end(series_id, period) + timedelta(days=SERIES[series_id].lag_days),
+                      time(8, 30))
+
+
+def pick_vintage(rows: list[tuple[date, date, float]], as_of: date | None) -> dict[date, float]:
+    """{period: value} as known on `as_of` (None = latest): per period, the row with the
+    greatest vintage on or before it. `rows` are (period, vintage, value)."""
+    best: dict[date, tuple[date, float]] = {}
+    for period, vintage, value in rows:
+        if as_of is not None and vintage > as_of:
+            continue
+        if period not in best or vintage > best[period][0]:
+            best[period] = (vintage, value)
+    return {p: v for p, (_, v) in sorted(best.items())}
+
+
+def catalog_rows() -> list[tuple]:
+    return [(s.id, s.name, s.unit, s.frequency, s.seasonal, s.source, s.source_series,
+             CREDITS[s.source]) for s in SERIES.values()]
+
+
+def sync_catalog(ch) -> int:
+    rows = catalog_rows()
+    ch.insert("macro_series", rows, column_names=[
+        "id", "name", "unit", "frequency", "seasonal", "source", "source_series", "credit"])
+    return len(rows)
+
+
+def write_observations(ch, obs: list[Obs]) -> int:
+    if not obs:
+        return 0
+    ch.insert("macro_observations",
+              [(o.series_id, o.period, o.vintage, float(o.value), o.released_at, int(o.vintage_known))
+               for o in obs],
+              column_names=["series_id", "period", "vintage", "value", "released_at", "vintage_known"])
+    return len(obs)
