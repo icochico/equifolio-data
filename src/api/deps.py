@@ -6,6 +6,7 @@ import os
 from fastapi import Header, HTTPException, Response
 
 from src.api import auth, keys, ratelimit
+from src.api.pool import Pool
 
 
 def require_plan(response: Response,
@@ -31,7 +32,7 @@ def require_plan(response: Response,
     return plan
 
 
-def get_client():  # pragma: no cover - needs ClickHouse
+def _new_client():  # pragma: no cover - needs ClickHouse
     import clickhouse_connect
 
     return clickhouse_connect.get_client(
@@ -41,6 +42,25 @@ def get_client():  # pragma: no cover - needs ClickHouse
         password=os.environ.get("CLICKHOUSE_PASSWORD", ""),
         database=os.environ.get("CLICKHOUSE_DB", "findata"),
     )
+
+
+# One client per concurrent request, kept between requests: a new client runs
+# its own setup queries (version, timezone, system.settings) before the real
+# one. 40 is anyio's default threadpool, so every worker thread keeps one.
+_CH_POOL = Pool(lambda: _new_client(), max_idle=40)
+
+
+def get_client():
+    client = _CH_POOL.get()
+    try:
+        yield client
+    finally:
+        # A failed query leaves the HTTP client usable; urllib3 reconnects.
+        _CH_POOL.put(client)
+
+
+def _reset_for_tests() -> None:
+    _CH_POOL.clear()
 
 
 def get_pg():  # pragma: no cover - needs Postgres
