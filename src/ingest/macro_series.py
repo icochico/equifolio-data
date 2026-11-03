@@ -222,3 +222,82 @@ def fetch_treasury_month(yyyymm: str, real: bool, fetch=httpx_get) -> list[Obs]:
 def fetch_treasury_year(year: int, real: bool, fetch=httpx_get) -> list[Obs]:
     return parse_treasury(fetch(TREASURY_XML, {"data": _TREASURY_DATA[real],
                                                "field_tdr_date_value": str(year)}), real)
+
+
+# --- the Fed Board (H.15) ---------------------------------------------------------
+#
+# The Board is retiring its Data Download Program (the H15 file says so: "Build Your
+# Package" goes the week of 2026-11-09). The release page carries the last five
+# business days and is the daily source; the full DDP package, while it lasts, is the
+# history (backfill only).
+
+H15_RELEASE = "https://www.federalreserve.gov/releases/h15/"
+H15_DDP_ZIP = "https://www.federalreserve.gov/datadownload/Output.aspx?rel=H15&filetype=zip"
+EFFR_SERIES = "RIFSPFF_N.B"
+_MON = {m: i for i, m in enumerate(_cal.month_abbr) if m}
+
+
+def parse_h15_release(html: str) -> list[Obs]:
+    """The "Federal funds (effective)" row of the H.15 release table, one observation per
+    business-day column; a blank or "ND" cell is skipped."""
+    import re
+    cols = {c: date(int(y), _MON[m], int(d)) for c, y, m, d in re.findall(
+        r'<th id="(col\d+)" class="colhead">(\d{4})<br>(\w{3})<br>(\d{1,2})</th>', html)}
+    m = re.search(r'<th[^>]*id="([^"]+)"[^>]*class="stub">\s*Federal funds \(effective\)', html)
+    if not m:
+        return []
+    out = []
+    for col, raw in re.findall(rf'<td class="data" headers="{re.escape(m.group(1))} (col\d+)"[^>]*>([^<]*)</td>',
+                               html):
+        v = _num(raw.replace("&nbsp;", ""))
+        if col in cols and v is not None:
+            out.append(Obs("effr", cols[col], v, _et_to_utc(cols[col], _CLOSE), True))
+    return sorted(out, key=lambda o: o.period)
+
+
+def parse_h15_sdmx(xml: str | bytes, series_name: str = EFFR_SERIES, series_id: str = "effr") -> list[Obs]:
+    """One series out of the H.15 DDP package (SDMX): every observation with status "A";
+    "ND" (no data, value -9999) is skipped."""
+    import xml.etree.ElementTree as ET
+    out, inside = [], False
+    for event, el in ET.iterparse(__import__("io").BytesIO(xml.encode() if isinstance(xml, str) else xml),
+                                  events=("start", "end")):
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag == "Series" and event == "start":
+            inside = el.get("SERIES_NAME") == series_name
+        elif tag == "Series" and event == "end":
+            inside = False
+            el.clear()
+        elif tag == "Obs" and event == "end" and inside:
+            v = _num(el.get("OBS_VALUE"))
+            if el.get("OBS_STATUS") == "A" and v is not None:
+                d = date.fromisoformat(el.get("TIME_PERIOD"))
+                out.append(Obs(series_id, d, v, _et_to_utc(d, _CLOSE), True))
+    return out
+
+
+def _get_bytes(url: str) -> bytes:
+    import httpx
+    resp = httpx.get(url, timeout=120.0, follow_redirects=True,
+                     headers={"User-Agent": _user_agent()})
+    resp.raise_for_status()
+    return resp.content
+
+
+def _user_agent() -> str:
+    import os
+
+    from src.ingest import sec
+    return os.environ.get("SEC_USER_AGENT", sec.UA)
+
+
+def fetch_effr_recent(fetch=httpx_get) -> list[Obs]:
+    return parse_h15_release(fetch(H15_RELEASE))
+
+
+def fetch_effr_history(start: date, fetch_bytes=_get_bytes) -> list[Obs]:
+    """The full H.15 package (about 4 MB zipped), effr on or after `start`."""
+    import io
+    import zipfile
+    with zipfile.ZipFile(io.BytesIO(fetch_bytes(H15_DDP_ZIP))) as z:
+        return [o for o in parse_h15_sdmx(z.read("H15_data.xml")) if o.period >= start]

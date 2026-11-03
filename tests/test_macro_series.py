@@ -83,3 +83,17 @@ def test_treasury_month_fetch_asks_for_that_month():
     assert ms.fetch_treasury_month("202610", real=False, fetch=fetch)
     assert seen["url"] == ms.TREASURY_XML
     assert seen["params"] == {"data": "daily_treasury_yield_curve", "field_tdr_date_value_month": "202610"}
+
+
+def test_h15_release_page_reads_fed_funds_and_skips_no_data():
+    obs = ms.parse_h15_release(FIX("h15_release.html"))
+    assert [(o.period, o.value) for o in obs] == [
+        (date(2026, 10, 27), 3.88), (date(2026, 10, 28), 3.88),
+        (date(2026, 10, 30), 3.88), (date(2026, 11, 2), 3.88)]
+    assert all(o.series_id == "effr" and o.vintage_known for o in obs)
+
+
+def test_h15_sdmx_takes_the_daily_series_and_skips_no_data():
+    obs = ms.parse_h15_sdmx(FIX("h15_effr.xml"), "RIFSPFF_N.B")
+    assert [o.period for o in obs] == [date(1954, 7, 1), date(2026, 10, 30), date(2026, 11, 2)]
+    assert obs[-1].value == 3.88 and all(o.series_id == "effr" for o in obs)
