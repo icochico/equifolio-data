@@ -473,6 +473,7 @@
   - SeniorNotesCurrent
   - SecuredDebtCurrent
   - LinesOfCreditCurrent
+  - LongTermDebtAndCapitalLeaseObligationsCurrent
   ifrs_tags:
   - CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings
   - ShorttermBorrowings
