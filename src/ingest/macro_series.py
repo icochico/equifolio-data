@@ -301,3 +301,70 @@ def fetch_effr_history(start: date, fetch_bytes=_get_bytes) -> list[Obs]:
     import zipfile
     with zipfile.ZipFile(io.BytesIO(fetch_bytes(H15_DDP_ZIP))) as z:
         return [o for o in parse_h15_sdmx(z.read("H15_data.xml")) if o.period >= start]
+
+
+# --- BLS, BEA and the FOMC: the payloads the news macro job already fetched ---------
+
+BLS_IDS = {s.source_series: s.id for s in SERIES.values() if s.source == "bls"}
+#: release key -> [(NIPA line, our series id)]
+BEA_LINES = {"gdp": [(1, "gdp_real_saar")], "pce": [(1, "pce_price"), (25, "pce_core_price")],
+             "gdp_nominal": [(1, "gdp_nominal")]}
+
+
+def _bea_period(tp: str) -> date | None:
+    """BEA's "2026Q3" (quarter start) or "2026M09" (month start)."""
+    try:
+        if len(tp) == 6 and tp[4] == "Q":
+            return date(int(tp[:4]), (int(tp[5]) - 1) * 3 + 1, 1)
+        if len(tp) == 7 and tp[4] == "M":
+            return date(int(tp[:4]), int(tp[5:]), 1)
+    except ValueError:
+        return None
+    return None
+
+
+def obs_from_bls(payload, released_at: datetime, vintage_known: bool) -> list[Obs]:
+    from src.news import macro as news_macro
+    out = []
+    for sid, vals in news_macro._bls_values(payload).items():
+        if sid not in BLS_IDS:
+            continue
+        for ym, v in sorted(vals.items()):
+            out.append(Obs(BLS_IDS[sid], date(int(ym[:4]), int(ym[5:7]), 1), v, released_at, vintage_known))
+    return out
+
+
+def obs_from_bea(release: str, payload, released_at: datetime, vintage_known: bool) -> list[Obs]:
+    from src.news import macro as news_macro
+    out = []
+    for line, sid in BEA_LINES[release]:
+        vals, _ = news_macro._bea_values(payload, line)
+        for tp, v in sorted(vals.items()):
+            p = _bea_period(tp)
+            if p is not None:
+                out.append(Obs(sid, p, v, released_at, vintage_known))
+    return out
+
+
+def obs_from_released_item(item, payload) -> list[Obs]:
+    """The observations a released news macro item carries: its BLS/BEA payload's series
+    as of the release, or the FOMC target range from the statement's figures."""
+    key, at = item.meta.get("release"), item.occurred_at
+    if key == "fomc_statement":
+        f = item.meta.get("figures") or {}
+        if "low" not in f or "high" not in f:
+            return []
+        d = date.fromisoformat(item.meta["period"])
+        return [Obs("fomc_target_lo", d, float(f["low"]), at, True),
+                Obs("fomc_target_hi", d, float(f["high"]), at, True)]
+    if payload is None:
+        return []
+    from src.news import macro as news_macro
+    rel = news_macro.RELEASES.get(key)
+    if rel is None:
+        return []
+    if rel.source == "bls":
+        return obs_from_bls(payload, at, True)
+    if rel.source == "bea" and key in BEA_LINES:
+        return obs_from_bea(key, payload, at, True)
+    return []

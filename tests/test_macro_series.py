@@ -97,3 +97,38 @@ def test_h15_sdmx_takes_the_daily_series_and_skips_no_data():
     obs = ms.parse_h15_sdmx(FIX("h15_effr.xml"), "RIFSPFF_N.B")
     assert [o.period for o in obs] == [date(1954, 7, 1), date(2026, 10, 30), date(2026, 11, 2)]
     assert obs[-1].value == 3.88 and all(o.series_id == "effr" for o in obs)
+
+
+def test_bls_payload_to_observations_skips_dashes():
+    payload = {"Results": {"series": [{"seriesID": "CUSR0000SA0", "data": [
+        {"year": "2026", "period": "M09", "value": "331.2"},
+        {"year": "2026", "period": "M08", "value": "-"}]}]}}
+    obs = ms.obs_from_bls(payload, datetime(2026, 10, 15, 12, 30), True)
+    assert [(o.series_id, o.period, o.value) for o in obs] == [("cpi", date(2026, 9, 1), 331.2)]
+
+
+def test_bea_values_with_commas_and_quarters():
+    payload = {"BEAAPI": {"Results": {"Data": [
+        {"LineNumber": "1", "TimePeriod": "2026Q3", "DataValue": "31,456.7"}]}}}
+    obs = ms.obs_from_bea("gdp_nominal", payload, datetime(2026, 10, 29, 12, 30), True)
+    assert obs[0].series_id == "gdp_nominal" and obs[0].period == date(2026, 7, 1) and obs[0].value == 31456.7
+
+
+def test_bea_pce_months_map_both_lines():
+    payload = {"BEAAPI": {"Results": {"Data": [
+        {"LineNumber": "1", "TimePeriod": "2026M09", "DataValue": "127.5"},
+        {"LineNumber": "25", "TimePeriod": "2026M09", "DataValue": "126.1"}]}}}
+    obs = ms.obs_from_bea("pce", payload, datetime(2026, 10, 29, 12, 30), True)
+    assert {(o.series_id, o.period) for o in obs} == {("pce_price", date(2026, 9, 1)),
+                                                     ("pce_core_price", date(2026, 9, 1))}
+
+
+def test_released_fomc_statement_gives_the_target_range():
+    from src.news.items import Item
+    it = Item(id="x", kind="macro", symbols=[], occurred_at=datetime(2026, 10, 28, 18, 0), title="",
+              summary="", source="fed", links=[], importance=4, author="template",
+              meta={"status": "released", "release": "fomc_statement", "period": "2026-10-28",
+                    "figures": {"low": 3.75, "high": 4.0}})
+    obs = ms.obs_from_released_item(it, payload=None)
+    assert {(o.series_id, o.period, o.value) for o in obs} == {
+        ("fomc_target_lo", date(2026, 10, 28), 3.75), ("fomc_target_hi", date(2026, 10, 28), 4.0)}
