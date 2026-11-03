@@ -512,7 +512,10 @@ def holder_changes(symbol: str, direction: str = "up", limit: int = 3) -> tuple[
         "), prior AS ("
         "    SELECT max(period_end) FROM q WHERE period_end < (SELECT * FROM reported)"
         "), filed_both AS ("
-        "    SELECT holder_cik FROM institutional_holdings "
+        # Each quarter's filers, from a snapshot keyed by quarter: the holdings
+        # table's key starts with the symbol, so asking it which filers
+        # reported a quarter read the whole table.
+        "    SELECT holder_cik FROM snap_13f_filers "
         "    WHERE period_end IN ((SELECT * FROM reported), (SELECT * FROM prior)) "
         "    GROUP BY holder_cik HAVING uniqExact(period_end) = 2"
         "), pos AS ("
