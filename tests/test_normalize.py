@@ -1750,3 +1750,25 @@ def test_every_absolute_value_field_is_guarded_as_non_negative():
     derived one below zero is a series that does not difference."""
     absolute = {f["field"] for f in norm.load_map() if f.get("sign") == "abs"}
     assert absolute <= norm._NON_NEGATIVE, absolute - norm._NON_NEGATIVE
+
+
+def test_a_quarter_after_a_genuinely_negative_one_is_differenced_as_filed():
+    """Hasbro's stock compensation was -$5.0M in the first quarter of 2024
+    (forfeitures reversed it) and $14.8M for the half: the second quarter was
+    $19.8M. Making each cumulative figure positive first gave $9.8M."""
+    rows = norm.standardize_company(_cumulative("ShareBasedCompensation", [
+        ("2024-01-01", "2024-03-31", -5.0e6, "Q1", "2024-05-01"),
+        ("2024-01-01", "2024-06-30", 14.8e6, "Q2", "2024-07-31"),
+    ]))
+    assert _quarters(rows, "sbc")["2024-06-30"] == 19.8e6
+
+
+def test_a_negative_filer_whose_series_does_not_difference_yields_no_quarter():
+    """The mirror of the positive case: $-300M for the quarter, then $-250M
+    for the half, read in the filer's own sign, is a quarter of buybacks
+    below zero."""
+    rows = norm.standardize_company(_cumulative("PaymentsForRepurchaseOfCommonStock", [
+        ("2026-01-01", "2026-03-31", -300e6, "Q1", "2026-05-01"),
+        ("2026-01-01", "2026-06-30", -250e6, "Q2", "2026-08-01"),
+    ]))
+    assert _quarters(rows, "buybacks") == {"2026-03-31": 300e6}
