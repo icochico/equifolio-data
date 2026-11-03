@@ -112,16 +112,35 @@ def test_revoking_in_this_process_drops_the_cached_plan(fake_pg):
     assert keys.lookup_plan("k2") is None
 
 
-def test_a_broken_connection_is_replaced(fake_pg):
+def test_a_connection_the_server_dropped_is_replaced_without_failing_the_request(fake_pg):
+    """Postgres (or a proxy) closes idle connections; the pooled one that went
+    stale is dropped and the lookup retried on a fresh one."""
     made, _ = fake_pg
     import psycopg
 
     keys.lookup_plan("k1")
-    boom = {"n": 0}
+    stale = made[0]
+    orig = _Cur.execute
+
+    def execute(self, sql, params=None):
+        if self.conn is stale:
+            raise psycopg.OperationalError("server closed the connection unexpectedly")
+        return orig(self, sql, params)
+
+    _Cur.execute = execute
+    try:
+        assert keys.lookup_plan("k2") == "pro"
+    finally:
+        _Cur.execute = orig
+    assert stale.closed and len(made) == 2
+
+
+def test_a_lookup_that_fails_on_a_fresh_connection_too_raises(fake_pg):
+    made, _ = fake_pg
+    import psycopg
 
     def failing(self, sql, params=None):
-        boom["n"] += 1
-        raise psycopg.OperationalError("server closed the connection")
+        raise psycopg.OperationalError("connection refused")
 
     orig = _Cur.execute
     _Cur.execute = failing
@@ -130,9 +149,8 @@ def test_a_broken_connection_is_replaced(fake_pg):
             keys.lookup_plan("k2")
     finally:
         _Cur.execute = orig
-    assert made[0].closed
+    assert made and all(c.closed for c in made)
     assert keys.lookup_plan("k3") == "pro"
-    assert len(made) == 2
 
 
 @pytest.fixture

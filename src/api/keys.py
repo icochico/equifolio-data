@@ -87,10 +87,19 @@ def lookup_plan(key_hash: str) -> str | None:
     hit = _plan_cache.get(key_hash)
     if hit is not None and hit[1] > now:
         return hit[0]
-    with _LOOKUP_POOL.borrow(broken=(psycopg.Error,)) as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT plan FROM api_keys WHERE key_hash = %s AND active", (key_hash,))
-            row = cur.fetchone()
+    # Twice at most: a pooled connection the server closed while it sat idle
+    # fails once and is dropped; the retry opens a fresh one.
+    for attempt in (1, 2):
+        try:
+            with _LOOKUP_POOL.borrow(broken=(psycopg.Error,)) as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT plan FROM api_keys WHERE key_hash = %s AND active",
+                                (key_hash,))
+                    row = cur.fetchone()
+            break
+        except psycopg.OperationalError:
+            if attempt == 2:
+                raise
     plan = row[0] if row else None
     with _plan_lock:
         if plan is None:
