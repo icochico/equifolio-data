@@ -9,7 +9,7 @@
 -- and its peers became foundries and packagers. A filer with no quarterly
 -- margins (an annual-only foreign filer) keeps its latest annual one.
 CREATE MATERIALIZED VIEW IF NOT EXISTS snap_gross_margin
-REFRESH EVERY 15 MINUTE
+REFRESH EVERY 15 MINUTE OFFSET 11 MINUTE RANDOMIZE FOR 2 MINUTE
 ENGINE = MergeTree ORDER BY symbol
 AS SELECT symbol, if(countIf(period_type = 'quarterly') > 0,
               quantileExactIf(0.5)(value, period_type = 'quarterly' AND rn <= 4),

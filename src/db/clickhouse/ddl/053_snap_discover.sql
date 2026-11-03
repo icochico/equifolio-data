@@ -9,7 +9,7 @@
 -- busiest recent quarter is settled (see queries.holders for the long
 -- version). The settled quarters are the ones this snapshot holds.
 CREATE MATERIALIZED VIEW IF NOT EXISTS snap_13f_holder_counts
-REFRESH EVERY 15 MINUTE
+REFRESH EVERY 15 MINUTE OFFSET 5 MINUTE RANDOMIZE FOR 2 MINUTE
 ENGINE = MergeTree ORDER BY (symbol, period_end)
 AS WITH
     q AS (SELECT period_end, uniqExact(holder_cik) AS filers
@@ -27,7 +27,7 @@ GROUP BY symbol, period_end;
 -- newest settled quarter, which is always the common stock (ties go to a
 -- ticker without a class suffix, then the shorter one). See discover.py.
 CREATE MATERIALIZED VIEW IF NOT EXISTS snap_listing
-REFRESH EVERY 15 MINUTE
+REFRESH EVERY 15 MINUTE OFFSET 7 MINUTE RANDOMIZE FOR 2 MINUTE
 ENGINE = MergeTree ORDER BY cik
 AS WITH
     q AS (SELECT period_end, uniqExact(holder_cik) AS filers
@@ -49,7 +49,7 @@ FROM profiles AS p LEFT JOIN held AS h ON h.symbol = p.symbol GROUP BY p.cik;
 -- price) and the date it was computed for: a company whose cap stopped being
 -- recomputed has stopped filing.
 CREATE MATERIALIZED VIEW IF NOT EXISTS snap_market_cap
-REFRESH EVERY 15 MINUTE
+REFRESH EVERY 15 MINUTE OFFSET 9 MINUTE RANDOMIZE FOR 2 MINUTE
 ENGINE = MergeTree ORDER BY symbol
 AS SELECT symbol, argMax(value, dt) AS mcap, max(dt) AS last_dt
 FROM metric_values WHERE metric = 'market_cap' GROUP BY symbol;

@@ -69,3 +69,23 @@ def test_a_semicolon_inside_a_string_literal_is_not_a_comment(tmp_path):
     kept = strip_comments("SELECT 'a--b' AS x, 1 -- trailing\n")
     assert "'a--b'" in kept
     assert "trailing" not in kept
+
+
+def test_the_snapshot_refreshes_are_spread_off_the_scheduler_minutes():
+    """Five refreshable views firing together at :00/:15/:30/:45 would land on
+    load:all (07:00) and compute:metrics (07:30), which already runs near the
+    server's memory ceiling. Each view refreshes at its own offset, jittered,
+    and no window reaches a quarter-hour mark."""
+    ddl_dir = os.path.join(os.path.dirname(migrate.__file__), "..", "db", "clickhouse", "ddl")
+    windows = {}
+    for path in glob.glob(os.path.join(ddl_dir, "*.sql")):
+        for stmt in migrate.statements(path):
+            m = re.search(r"MATERIALIZED VIEW IF NOT EXISTS (\w+)\s+REFRESH EVERY 15 MINUTE"
+                          r"\s+OFFSET (\d+) MINUTE\s+RANDOMIZE FOR (\d+) MINUTE", stmt)
+            if "REFRESH" in stmt:
+                assert m, stmt[:120]
+                off, jitter = int(m.group(2)), int(m.group(3))
+                windows[m.group(1)] = (off - jitter / 2, off + jitter / 2)
+    assert len(windows) == 5
+    assert all(0 < lo and hi < 15 for lo, hi in windows.values()), windows
+    assert len({lo for lo, _ in windows.values()}) == 5, "each view at its own minute"
