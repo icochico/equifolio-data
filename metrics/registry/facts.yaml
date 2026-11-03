@@ -497,11 +497,18 @@
   unit: currency
   # The instrument-specific current lines last, for filers that use nothing
   # above (CME tags its maturing notes `UnsecuredDebtCurrent`).
+  # LongTermDebtAndCapitalLeaseObligationsCurrent, the current half of the
+  # non-current `LongTermDebtAndCapitalLeaseObligations`, last of all: Target,
+  # Lowe's, CVS and Sysco file their current maturities only there, and had no
+  # current debt (1,573 filer-periods since 2024). Placed beside
+  # LongTermDebtCurrent it displaced larger short-term paper filed with it
+  # (Coca-Cola's $4.9B of commercial paper in March 2025), because one line
+  # is picked here, not summed.
   xbrl: [DebtCurrent, LongTermDebtCurrent, ShortTermBorrowings, LoansPayableCurrent,
          NotesPayableCurrent, OtherShortTermBorrowings, ShortTermBankLoansAndNotesPayable,
          UnsecuredDebtCurrent, CommercialPaper, ConvertibleDebtCurrent,
          ConvertibleNotesPayableCurrent, SeniorNotesCurrent, SecuredDebtCurrent,
-         LinesOfCreditCurrent]
+         LinesOfCreditCurrent, LongTermDebtAndCapitalLeaseObligationsCurrent]
   # IFRS: the balance-sheet line first. A filer that splits it into short-term
   # borrowings and the current portion of long-term debt (Eni, Telus) has the
   # two added by `_reconcile_ifrs_debt`, unless they are the same figure filed

@@ -768,9 +768,9 @@ def etf_exposure(symbol: str, limit: int = 50) -> tuple[str, dict]:
     portfolio — cash and placeholder lines left out — so a fund page and this
     answer agree on it. Ties share a rank.
     """
-    # `holding_ticker` is not in the sort key, so finding the funds that hold
-    # the stock reads that one column of the table; every step after it is
-    # narrowed to those funds' key ranges. Unfiltered, `latest` aggregated
+    # `holding_ticker` is not in the sort key; the `by_ticker` projection
+    # (DDL 055) finds the funds that hold the stock and `fund_latest` their
+    # newest period. Every step after it is narrowed to those funds' key ranges. Unfiltered, `latest` aggregated
     # every fund and the rank re-read the whole table.
     held = "SELECT fund_series_id FROM etf_holdings WHERE holding_ticker = {symbol:String}"
     sql = (

@@ -705,6 +705,22 @@ def test_noncurrent_debt_still_takes_the_largest_note_without_the_exact_concept(
     assert row["value"] == 1_500e6
 
 
+def test_current_debt_reads_current_maturities_filed_with_lease_obligations():
+    """Target, Lowe's, CVS and Sysco file their current maturities only as
+    LongTermDebtAndCapitalLeaseObligationsCurrent, and had no current debt."""
+    row = _field(_instant({"LongTermDebtAndCapitalLeaseObligationsCurrent": 1_636e6,
+                           "LongTermDebtAndCapitalLeaseObligations": 14_304e6}), "debt_current")
+    assert row["value"] == 1_636e6
+
+
+def test_current_maturities_with_lease_obligations_do_not_displace_other_current_debt():
+    """One current-debt line is picked, not summed: placed early, the tag took
+    Coca-Cola's current maturities over its larger commercial paper."""
+    row = _field(_instant({"LongTermDebtAndCapitalLeaseObligationsCurrent": 1_000e6,
+                           "CommercialPaper": 5_000e6}), "debt_current")
+    assert row["tag"] == "CommercialPaper"
+
+
 def test_short_term_investments_read_debt_securities_current():
     """NVIDIA moved its marketable securities to DebtSecuritiesCurrent in fiscal
     2027 and had no short-term investments for three quarters."""

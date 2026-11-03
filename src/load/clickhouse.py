@@ -180,7 +180,8 @@ def loaded_marker(path: str) -> str:
 
 
 def load(client, dataset: str, date: str, data_dir: str | None = None,
-         newer_than: float | None = None, skip_loaded: bool = False) -> int:
+         newer_than: float | None = None, skip_loaded: bool = False,
+         files: list | None = None) -> int:
     """Insert a silver partition into its ClickHouse table. Each Parquet part is
     read and inserted separately, so memory stays bounded on a universe-scale load.
     Returns total row count.
@@ -190,10 +191,13 @@ def load(client, dataset: str, date: str, data_dir: str | None = None,
     others: besides the cost, a part written before a normalizer change goes
     back in with a fresh `ingested_at`, outranking the corrected rows — on
     23 October 2026 every five-minute poll re-inserted ~230k rows of a part
-    from the morning, total equity and restricted cash among them."""
+    from the morning, total equity and restricted cash among them.
+
+    `files` loads just those parts of the partition (`rebuild.reload` goes
+    part by part, in write order)."""
     data_dir = data_dir or os.environ.get("DATA_DIR", "./data")
     table = DATASET_TABLE[dataset]
-    files = silver_files(data_dir, dataset, date)
+    files = files if files is not None else silver_files(data_dir, dataset, date)
     if not files:
         raise FileNotFoundError(silver_file(data_dir, dataset, date))
     if newer_than is not None:

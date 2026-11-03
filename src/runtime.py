@@ -1185,8 +1185,7 @@ def _remap_ownership_symbols(pg_conn, ch_client, data_dir: str | None = None) ->
         # is table-wide, so reloading just `touched` would drop the still-blank
         # rows of partitions this pass did not need to rewrite — silver keeps
         # them, but the serving layer would quietly hold less than the lake.
-        for dt in rebuild.partitions(data_dir, dataset):
-            clickhouse.load(ch_client, dataset, dt, data_dir)
+        rebuild.reload(ch_client, data_dir, dataset)
     return filled
 
 
