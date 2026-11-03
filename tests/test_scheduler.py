@@ -21,7 +21,7 @@ def test_due_selects_the_eod_ingest_on_a_weekday_evening():
     # the 5-min real-time poller, the 2-min earnings poll and the 15-min
     # health check and the 10-min filings news job also fire at :30
     assert set(due(TUE_2230)) == {"ingest:eod", "ingest:realtime", "ingest:earnings-flash",
-                                  "ops:health", "news:filings", "news:gdelt"}
+                                  "ops:health", "news:filings", "news:gdelt", "ingest:treasury-curve"}
     # eod/realtime skip weekends; the health check deliberately does not
     assert set(due(SAT_2230)) == {"ops:health", "news:gdelt"}  # news:filings is weekdays only; GDELT runs daily
     assert set(due(SUN_0600)) == {"ingest:symbols", "ops:health", "news:macro-calendar", "news:gdelt"}  # weekly refresh

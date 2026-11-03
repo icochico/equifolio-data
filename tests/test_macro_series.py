@@ -153,3 +153,74 @@ def test_ar539_sums_states_per_week():
     assert [(o.period, o.value) for o in obs][0] == (date(2026, 10, 17), 51056.0)
     assert [o.period for o in obs] == [date(2026, 10, 17), date(2026, 10, 24)]
     assert ms.parse_ar539(FIX("ar539.csv"), date(2026, 10, 20))[0].period == date(2026, 10, 24)
+
+
+NOW = datetime(2026, 11, 3, 23, 0)
+
+
+def test_new_or_revised_writes_only_changes():
+    stored = {("cpi", date(2026, 9, 1)): 331.2}
+    fetched = [ms.Obs("cpi", date(2026, 9, 1), 331.2, NOW, False),
+               ms.Obs("cpi", date(2026, 8, 1), 330.0, NOW, False),
+               ms.Obs("unrate", date(2026, 9, 1), 4.3, NOW, False)]
+    assert [(o.series_id, o.period) for o in ms.new_or_revised(stored, fetched)] == \
+        [("cpi", date(2026, 8, 1)), ("unrate", date(2026, 9, 1))]
+    fetched[0] = ms.Obs("cpi", date(2026, 9, 1), 331.4, NOW, False)
+    assert ("cpi", date(2026, 9, 1)) in {(o.series_id, o.period) for o in ms.new_or_revised(stored, fetched)}
+
+
+def test_a_new_period_seen_by_a_poll_is_dated_by_the_poll():
+    o = ms.Obs("retail_sales", date(2026, 9, 1), 741877.0, datetime(2026, 10, 15, 12, 30), False)
+    (d,) = ms.dated_by_poll([o], stored={}, now=NOW)
+    assert d.released_at == NOW and d.vintage_known
+    # a revision of a month already stored keeps an unknown vintage
+    (r,) = ms.dated_by_poll([o], stored={("retail_sales", date(2026, 9, 1)): 740000.0}, now=NOW)
+    assert r.released_at == NOW and not r.vintage_known
+
+
+def test_macro_jobs_are_scheduled_wired_and_watched():
+    from src.api.health import SLA_MINUTES
+    from src.runtime import default_runners
+    from src.scheduler import JOBS, WEEKDAYS
+    assert (JOBS["ingest:treasury-curve"].hour, JOBS["ingest:treasury-curve"].minute,
+            JOBS["ingest:treasury-curve"].weekdays) == (22, 30, WEEKDAYS)
+    assert (JOBS["ingest:h15"].hour, JOBS["ingest:h15"].minute) == (22, 40)
+    assert (JOBS["ingest:census"].hour, JOBS["ingest:census"].minute, JOBS["ingest:census"].weekdays) == (14, 0, None)
+    assert JOBS["ingest:claims"].weekdays == frozenset({3}) and JOBS["ingest:claims"].hour == 13
+    assert (JOBS["ingest:macro-catchup"].hour, JOBS["ingest:macro-catchup"].minute) == (23, 0)
+    assert SLA_MINUTES["ingest:treasury-curve"] == 96 * 60 and SLA_MINUTES["ingest:claims"] == 9 * 24 * 60
+    runners = default_runners(ch_client=object())
+    for job in ("ingest:treasury-curve", "ingest:h15", "ingest:census", "ingest:claims", "ingest:macro-catchup"):
+        assert job in runners
+
+
+def test_run_treasury_reads_the_previous_month_early_in_a_month():
+    asked = []
+
+    def fetch(url, params=None, json=None):
+        asked.append((params["data"], params["field_tdr_date_value_month"]))
+        return FIX("treasury_par_202610.xml") if "real" not in params["data"] else FIX("treasury_real_202610.xml")
+
+    ch = _MemCH()
+    n = ms.run_treasury(ch, date(2026, 11, 2), fetch=fetch)
+    assert ("daily_treasury_yield_curve", "202610") in asked and ("daily_treasury_yield_curve", "202611") in asked
+    assert n == len({(o[0], o[1]) for o in ch.rows["macro_observations"]})
+    assert ms.run_treasury(ch, date(2026, 11, 2), fetch=fetch) == 0     # nothing new the second time
+
+
+class _MemCH:
+    """Just enough ClickHouse for the runners: inserts kept, `stored_latest` answered from them."""
+
+    def __init__(self):
+        self.rows = {"macro_observations": [], "macro_series": []}
+
+    def insert(self, table, data, column_names, settings=None):
+        self.rows[table].extend(tuple(r) for r in data)
+
+    def query(self, sql, parameters=None):
+        import types
+        latest = {}
+        for sid, period, vintage, value, *_ in self.rows["macro_observations"]:
+            if (sid, period) not in latest or vintage >= latest[(sid, period)][0]:
+                latest[(sid, period)] = (vintage, value)
+        return types.SimpleNamespace(result_rows=[(s, p, v) for (s, p), (_, v) in latest.items()])

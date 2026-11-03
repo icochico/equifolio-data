@@ -445,3 +445,159 @@ def parse_ar539(text: str, since: date) -> list[Obs]:
 def fetch_claims(since: date, fetch=httpx_get) -> list[Obs]:
     """The whole ETA 539 file (about 13 MB, every state since 1986), weeks from `since`."""
     return parse_ar539(fetch(DOL_AR539), since)
+
+
+# --- runs: scheduled jobs, the catch-up, the backfill ---------------------------------
+
+def stored_latest(ch, series_ids: list[str], since: date) -> dict[tuple[str, date], float]:
+    """The latest stored vintage's value of each (series, period) from `since` on."""
+    rows = ch.query(
+        "SELECT series_id, period, argMax(value, vintage) FROM macro_observations FINAL "
+        "WHERE series_id IN {ids:Array(String)} AND period >= {since:Date} GROUP BY series_id, period",
+        parameters={"ids": list(series_ids), "since": since}).result_rows
+    return {(s, p): v for s, p, v in rows}
+
+
+def new_or_revised(stored: dict[tuple[str, date], float], fetched: list[Obs]) -> list[Obs]:
+    """The fetched observations not stored yet, or whose value moved off the latest stored one."""
+    return [o for o in fetched
+            if (o.series_id, o.period) not in stored or abs(stored[(o.series_id, o.period)] - o.value) > 1e-9]
+
+
+def dated_by_poll(obs: list[Obs], stored: dict[tuple[str, date], float], now: datetime) -> list[Obs]:
+    """A daily poll dates what it finds by its own run: a period it sees first was released
+    since the last poll (a known vintage, to within a day); a changed one is a revision whose
+    publication day is not known."""
+    return [Obs(o.series_id, o.period, o.value, now, (o.series_id, o.period) not in stored) for o in obs]
+
+
+def _write_new(ch, fetched: list[Obs], since: date, poll_now: datetime | None = None) -> int:
+    sync_catalog(ch)
+    ids = sorted({o.series_id for o in fetched})
+    if not ids:
+        return 0
+    stored = stored_latest(ch, ids, since)
+    one = {(o.series_id, o.period): o for o in fetched if o.period >= since}   # last fetched wins
+    fresh = new_or_revised(stored, list(one.values()))
+    if poll_now is not None:
+        fresh = dated_by_poll(fresh, stored, poll_now)
+    return write_observations(ch, fresh)
+
+
+def _now() -> datetime:
+    return datetime.now(_UTC).replace(tzinfo=None)
+
+
+def run_treasury(ch, today: date, fetch=httpx_get) -> int:
+    """This month's nominal and real curves; on the 1st to 3rd, last month's as well."""
+    months = [today.strftime("%Y%m")]
+    if today.day <= 3:
+        months.insert(0, (today.replace(day=1) - timedelta(days=1)).strftime("%Y%m"))
+    obs = [o for m in months for real in (False, True) for o in fetch_treasury_month(m, real, fetch)]
+    return _write_new(ch, obs, date(int(months[0][:4]), int(months[0][4:]), 1))
+
+
+def run_h15(ch, today: date, fetch=httpx_get) -> int:
+    return _write_new(ch, fetch_effr_recent(fetch), today - timedelta(days=10))
+
+
+def run_census(ch, today: date, fetch=httpx_get, now: datetime | None = None) -> int:
+    since = (today - timedelta(days=120)).replace(day=1)
+    obs = [o for sid in CENSUS for o in fetch_census(sid, since, fetch)]
+    return _write_new(ch, obs, since, poll_now=now or _now())
+
+
+def run_claims(ch, today: date, fetch=httpx_get, now: datetime | None = None) -> int:
+    since = today - timedelta(days=35)
+    return _write_new(ch, fetch_claims(since, fetch), since, poll_now=now or _now())
+
+
+def _bls_request(series: list[str], start_year: int, end_year: int, fetch) -> dict:
+    import os
+
+    from src.news import macro as news_macro
+    body = {"seriesid": series, "startyear": str(start_year), "endyear": str(end_year)}
+    key = os.environ.get("BLS_API_KEY", "").strip()
+    if key:
+        body["registrationkey"] = key
+    out = fetch(news_macro.BLS_V2 if key else news_macro.BLS_V1, None, json=body)
+    return news_macro._as_json(out)
+
+
+#: release key -> (NIPA table, frequency)
+_BEA_TABLES = {"gdp": ("T10101", "Q"), "pce": ("T20804", "M"), "gdp_nominal": ("T10105", "Q")}
+
+
+def _bea_request(release: str, years: str, fetch) -> dict | None:
+    import os
+
+    from src.news import macro as news_macro
+    key = os.environ.get("BEA_API_KEY", "").strip()
+    if not key:
+        return None
+    table, freq = _BEA_TABLES[release]
+    return news_macro._as_json(fetch(news_macro.BEA_API, {
+        "UserID": key, "method": "GetData", "datasetname": "NIPA", "TableName": table,
+        "Frequency": freq, "Year": years, "ResultFormat": "JSON"}))
+
+
+def run_catchup(ch, today: date, fetch=httpx_get, now: datetime | None = None) -> int:
+    """Re-read recent BLS and BEA values and store any the release path missed or that were
+    revised since: the news job tries a release only inside its six-hour window. What this
+    finds was public by now, but when exactly is not known, so `vintage_known` is False."""
+    now = now or _now()
+    obs: list[Obs] = []
+    try:
+        obs += obs_from_bls(_bls_request(list(BLS_IDS), today.year - 1, today.year, fetch), now, False)
+    except Exception as exc:  # noqa: BLE001 - one agency down must not stop the other
+        _log.warning("macro catch-up: BLS failed: %s", type(exc).__name__)
+    for release in _BEA_TABLES:
+        try:
+            payload = _bea_request(release, f"{today.year - 1},{today.year}", fetch)
+            if payload is not None:
+                obs += obs_from_bea(release, payload, now, False)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("macro catch-up: BEA %s failed: %s", release, type(exc).__name__)
+    recent = [o for o in obs if o.period >= today - timedelta(days=200 if SERIES[o.series_id].frequency == "Q"
+                                                             else 100)]
+    return _write_new(ch, recent, today - timedelta(days=200))
+
+
+def _estimated(obs: list[Obs]) -> list[Obs]:
+    return [Obs(o.series_id, o.period, o.value, estimated_release(o.series_id, o.period), False) for o in obs]
+
+
+def backfill(ch, start: date, fetch=httpx_get, fetch_bytes=_get_bytes, today: date | None = None) -> int:
+    """History from `start`: Treasury nominal from 1990 and real from 2003 at the latest,
+    effr from the H.15 package, BLS in 20-year requests, BEA, Census and claims. Daily
+    rates are exact; the rest carry estimated release dates (`vintage_known=False`)."""
+    today = today or date.today()
+    n = 0
+    for real, first in ((False, 1990), (True, 2003)):
+        for y in range(max(start.year, first), today.year + 1):
+            n += _write_new(ch, fetch_treasury_year(y, real, fetch), start)
+    try:
+        n += _write_new(ch, fetch_effr_history(start, fetch_bytes), start)
+    except Exception as exc:  # noqa: BLE001 - the DDP package is being retired
+        _log.warning("macro backfill: H.15 package failed: %s", type(exc).__name__)
+    for y0 in range(start.year, today.year + 1, 20):
+        n += _write_new(ch, _estimated(obs_from_bls(
+            _bls_request(list(BLS_IDS), y0, min(y0 + 19, today.year), fetch), _now(), False)), start)
+    years = ",".join(str(y) for y in range(start.year, today.year + 1))
+    for release in _BEA_TABLES:
+        payload = _bea_request(release, years, fetch)
+        if payload is not None:
+            n += _write_new(ch, _estimated(obs_from_bea(release, payload, _now(), False)), start)
+    for sid in CENSUS:
+        n += _write_new(ch, fetch_census(sid, start, fetch), start)
+    n += _write_new(ch, fetch_claims(start, fetch), start)
+    return n
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI
+    import sys
+
+    from src.cli import _ch_client
+    if len(sys.argv) != 3 or sys.argv[1] != "backfill":
+        sys.exit("usage: python -m src.ingest.macro_series backfill YYYY-MM-DD")
+    print(backfill(_ch_client(), date.fromisoformat(sys.argv[2])))
