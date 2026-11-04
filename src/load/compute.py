@@ -567,7 +567,58 @@ def _annual_snapshot_sql(capable_sql: str) -> str:
     were routed to the quarterly path and got no valuation from either. The two
     paths stay disjoint, so a quarterly filer's TTM is never replaced by a stale
     year. Visibility still keys on the ORIGINAL filing date.
+
+    A filer whose quarters come from 6-K releases alone is here too, and its
+    releases are newer than its year: Nebius's P/S read 74x on a $530M fiscal
+    year when its trailing four quarters were $1.36B. So revenue is the latest
+    released trailing year that ends no earlier than the 20-F's (as of the 20-F's
+    date), and each later release is a row of its own from its date, on the
+    20-F's balance sheet and share count. Only revenue: the releases carry no
+    cash flow or interest, and the other figures stay the filed year's.
     """
+    a = _annual_year_sql(capable_sql)
+    q = _released_ttm_revenue_sql()
+    # The release rows' years, for filers with no XBRL quarter at all: on the
+    # annual path by construction, and cheap to name, where `capable_sql` runs
+    # the whole quarterly window again (80s to 107s for the view).
+    a_released = _annual_year_sql(_XBRL_QUARTERS_SQL)
+    better = "q.ttm_revenue > 0 AND q.period_end >= a.period_end"
+    return (
+        f"SELECT a.* REPLACE (if({better}, q.ttm_revenue, a.ttm_revenue) AS ttm_revenue)\n"
+        f"FROM ({a}) AS a ASOF LEFT JOIN ({q}) AS q ON a.symbol = q.symbol AND a.filed >= q.filed\n"
+        "UNION ALL\n"
+        "SELECT a.* REPLACE (q.filed AS filed, q.ttm_revenue AS ttm_revenue)\n"
+        f"FROM ({q}) AS q ASOF INNER JOIN ({a_released}) AS a ON q.symbol = a.symbol AND q.filed >= a.filed\n"
+        "WHERE q.period_end > a.period_end AND q.filed > a.filed"
+    )
+
+
+#: Filers with a quarter of revenue from a filing's own XBRL, not a 6-K release.
+_XBRL_QUARTERS_SQL = ("SELECT DISTINCT symbol FROM financials_std WHERE period_type = 'quarterly' "
+                      "AND field = 'revenue' AND NOT startsWith(tag, '6-K:')")
+
+
+def _released_ttm_revenue_sql() -> str:
+    """(symbol, period_end, filed, ttm_revenue): trailing revenue over four
+    consecutive quarters, for filers with any quarter from a 6-K release,
+    visible from the first filing of its latest quarter."""
+    contiguous = "dateDiff('day', min(period_end) OVER w4, period_end) <= 300"
+    return (
+        "SELECT symbol, period_end, filed, ttm_revenue FROM (\n"
+        "    SELECT symbol, period_end, max(qfiled) OVER w4 AS filed,\n"
+        f"        if(count(rev) OVER w4 = 4 AND {contiguous}, sum(rev) OVER w4, NULL) AS ttm_revenue\n"
+        "    FROM (SELECT symbol, period_end, argMax(value, filed) AS rev, min(first_filed) AS qfiled\n"
+        "          FROM financials_std WHERE period_type = 'quarterly' AND field = 'revenue'\n"
+        "            AND symbol IN (SELECT DISTINCT symbol FROM financials_std WHERE period_type = 'quarterly'\n"
+        "                           AND field = 'revenue' AND startsWith(tag, '6-K:'))\n"
+        "          GROUP BY symbol, period_end)\n"
+        "    WINDOW w4 AS (PARTITION BY symbol ORDER BY period_end ROWS BETWEEN 3 PRECEDING AND CURRENT ROW)\n"
+        ") WHERE ttm_revenue IS NOT NULL"
+    )
+
+
+def _annual_year_sql(capable_sql: str) -> str:
+    """One snapshot row per filed year (`_annual_snapshot_sql`)."""
     a_cols = ",\n".join(f"    anyIfOrNull(v, field = '{f}') AS {f}" for f in _SNAP_Q_FIELDS)
     ttm = ",\n".join(f"    ({expr}) AS {name}" for name, expr in _SNAP_TTM.items())
     ttm += f",\n    if({_SHARES} > 0, net_income / {_SHARES}, NULL) AS ttm_eps"
@@ -608,11 +659,9 @@ def _fundamentals_snapshot_sql() -> str:
     # has quarterly revenue but its balance sheet and share count only in the
     # 20-F: on the quarterly path its market value, P/E and net debt were all
     # NULL. Quarters count here only when some come from a filing's XBRL.
-    xbrl_quarters = ("SELECT DISTINCT symbol FROM financials_std WHERE period_type = 'quarterly' "
-                     "AND field = 'revenue' AND NOT startsWith(tag, '6-K:')")
     capable = (f"SELECT DISTINCT symbol FROM ({quarterly}) "
                "WHERE (ttm_revenue IS NOT NULL OR ttm_eps IS NOT NULL) "
-               f"AND symbol IN ({xbrl_quarters})")
+               f"AND symbol IN ({_XBRL_QUARTERS_SQL})")
     has_annual = ("SELECT DISTINCT symbol FROM financials_std WHERE period_type = 'annual' "
                   "AND field IN ('revenue', 'operating_income', 'pretax_income')")
     # A filer leaves the quarterly path ONLY if the annual path takes it — its
