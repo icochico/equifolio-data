@@ -384,6 +384,36 @@ def _bank_total_only_fills_in(best: dict[tuple, dict], raw: list[dict]) -> None:
             best[key] = {**max(others, key=lambda r: (r["filed"], r["value"])), "period_type": key[2]}
 
 
+#: How close face less discount must come to the balance-sheet lines for the
+#: footnote to read as face value.
+_FACE_VALUE_TOLERANCE = 0.05
+
+
+def _face_value_footnote_gives_way(best: dict[tuple, dict]) -> None:
+    """Drop a DebtInstrumentCarryingAmount total that is face value.
+
+    The tag means the carrying amount, but some filers put the principal
+    there: Nebius's $4,836.8M sits beside a $650.4M unamortized discount and
+    $4,127.7M of balance-sheet debt. Total debt takes the larger of the lines
+    and the total (the CoreWeave rule), so face value put $0.7B too much in
+    its net debt and EV. Where face less the period's discount is within
+    `_FACE_VALUE_TOLERANCE` of the lines, the lines are the debt. The
+    discount (`debt_discount`) is read only for this; a footnote with no
+    discount filed, or one the discount does not explain, stands.
+    """
+    for key in [k for k in best if k[0] == "debt_total"]:
+        total = best[key]
+        if total["tag"] != "DebtInstrumentCarryingAmount":
+            continue
+        disc = best.get(("debt_discount",) + key[1:])
+        lines = [best[(f,) + key[1:]]["value"] for f in ("debt_current", "debt_noncurrent")
+                 if (f,) + key[1:] in best]
+        if not disc or disc["value"] <= 0 or not lines or sum(lines) <= 0:
+            continue
+        if abs(total["value"] - disc["value"] - sum(lines)) <= _FACE_VALUE_TOLERANCE * sum(lines):
+            del best[key]
+
+
 #: How far back the engine carries a long-term total into a period that
 #: reported current debt and no long-term line (compute.CARRY_DEBT_DAYS).
 _CARRY_DEBT_DAYS = {"quarterly": 200, "annual": 400}
@@ -735,6 +765,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                     {(r["period_end"], r["filed"]) for r in raw if r["field"] == "total_assets"})
     _bank_total_only_fills_in(best, raw)
     _components_yield_to_carried_debt(best, raw)
+    _face_value_footnote_gives_way(best)
 
     # When each period's figure first became public. Every 10-Q and 10-K
     # repeats earlier periods as comparatives, so the winner above carries the
