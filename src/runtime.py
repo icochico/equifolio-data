@@ -844,7 +844,7 @@ def _company_guidance(ch_client, as_of: str, *, recent_days: int | None) -> int:
     if symbols == {}:
         return 0
     n = company_guidance.ingest(symbols, ch=ch_client, as_of=as_of)
-    load(ch_client, "company_guidance", as_of)
+    load(ch_client, "company_guidance", as_of, skip_loaded=True)
     if symbols:
         # The week's reporters' EPS outlook too, from the release text just
         # cached. Only the Sunday sweep read it: Fabrinet guided $3.81-$3.96
