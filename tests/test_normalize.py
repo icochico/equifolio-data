@@ -1825,5 +1825,13 @@ def test_a_debt_figure_larger_than_all_liabilities_is_a_scale_error():
     liabilities, and Contango a thousand times its debt: no debt line can
     exceed the liabilities it is part of."""
     got = {r["field"]: r["value"] for r in norm.standardize_company(_bal(
-        {"LongTermDebt": 4.035e12, "ConvertibleNotesPayable": 4.04e6, "Liabilities": 6.1e6}))}
-    assert "debt_total" not in got and "debt_noncurrent" not in got
+        {"LongTermDebt": 4.035e12, "LongTermDebtNoncurrent": 4.04e6, "Liabilities": 6.1e6}))}
+    assert "debt_total" not in got
+
+
+def test_debt_a_utility_shows_under_capitalization_is_kept():
+    """Tucson Electric's Liabilities leave out the $2.5bn of long-term debt it
+    shows under capitalization: debt above liabilities, but no scale error."""
+    got = {r["field"]: r["value"] for r in norm.standardize_company(_bal(
+        {"LongTermDebt": 2.525e9, "Liabilities": 1.9e9}))}
+    assert got["debt_total"] == 2.525e9

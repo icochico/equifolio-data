@@ -788,22 +788,26 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
 
 
 
-#: Debt fields, each part of a period's liabilities.
-_DEBT_FIELDS = ("debt_total", "debt_noncurrent", "debt_current")
+#: Only the total: LongTermDebt counts there by value, which is where a
+#: mis-scaled tag gets in. A line's own errors are older and judged elsewhere,
+#: and here a broken liabilities total would cost real debt (Bluerock Homes'
+#: $251M of notes beside $2.7M of "liabilities").
+_DEBT_FIELDS = ("debt_total",)
+#: A debt figure this many times the period's liabilities is a scale error.
+_DEBT_OVER_LIABILITIES = 10
 
 
 def _debt_within_liabilities(best: dict) -> None:
-    """Drop a debt figure larger than the period's total liabilities.
-
-    Debt is a liability, so no debt line can exceed them; one that does is a
-    scale error in the filing. AXIM Biotechnologies tagged LongTermDebt at
-    $4.0 trillion beside $6M of liabilities, Contango Silver & Gold a thousand
-    times its notes. Taken by value (`select: max`), such a tag became the
-    company's debt. Five percent of slack covers a rounded liabilities total.
+    """Drop a debt total ten times the period's total liabilities: a scale
+    error in the filing. AXIM Biotechnologies tagged LongTermDebt at $4.0
+    trillion beside $6M of liabilities, Contango Silver & Gold a thousand times
+    its notes; taken by value (`select: max`), such a tag became the company's
+    debt. Not merely above them: a utility's `Liabilities` can leave out the
+    long-term debt it shows under capitalization (Tucson Electric's $2.5bn).
     """
     for key in [k for k in best if k[0] in _DEBT_FIELDS]:
         liab = best.get(("total_liabilities", key[1], key[2]))
-        if liab and liab["value"] > 0 and best[key]["value"] > 1.05 * liab["value"]:
+        if liab and liab["value"] > 0 and best[key]["value"] > _DEBT_OVER_LIABILITIES * liab["value"]:
             del best[key]
 
 
