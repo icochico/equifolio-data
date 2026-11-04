@@ -647,7 +647,8 @@ _MC = f"(p.close * {_SH} / {_R})"  # market cap
 # A filer with no debt line is debt-free, not of unknown value: the bare
 # `f.net_debt` is NULL there, which blanked EV, EV/EBITDA and EV/revenue for
 # every debt-free company. The rule the market snapshot already applies.
-_EV = f"({_MC} + coalesce(f.net_debt, 0 - coalesce(f.cash_and_equivalents, 0)))"  # enterprise value
+_EV = (f"({_MC} + coalesce(f.net_debt, 0 - coalesce(f.cash_and_equivalents, 0)"
+       " - coalesce(f.short_term_investments, 0)))")  # enterprise value
 
 
 #: A snapshot filed longer ago than this describes a company that has stopped

@@ -37,14 +37,15 @@ def test_pe_guards_negative_earnings() -> None:
 def test_ev_uses_market_cap_plus_net_debt() -> None:
     ev = E.render("enterprise_value")
     assert (f"(p.close * {E._SH} / {R}) + "
-            "coalesce(f.net_debt, 0 - coalesce(f.cash_and_equivalents, 0))") in ev
+            "coalesce(f.net_debt, 0 - coalesce(f.cash_and_equivalents, 0) - coalesce(f.short_term_investments, 0))") in ev
 
 
 def test_a_filer_with_no_debt_line_still_has_an_enterprise_value() -> None:
     # The market snapshot's rule: no debt filed is debt-free, so EV is the
     # market cap less cash. The bare net_debt blanked EV for Doximity.
     for mid in ("enterprise_value", "ev_ebitda", "ev_revenue"):
-        assert "coalesce(f.net_debt, 0 - coalesce(f.cash_and_equivalents, 0))" in E.render(mid), mid
+        assert ("coalesce(f.net_debt, 0 - coalesce(f.cash_and_equivalents, 0)"
+                " - coalesce(f.short_term_investments, 0))") in E.render(mid), mid
 
 
 def test_valuation_puts_price_and_fundamentals_on_one_security() -> None:

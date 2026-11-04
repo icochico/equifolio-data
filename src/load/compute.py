@@ -394,6 +394,7 @@ _SNAP_TTM = {
     "ttm_fcf": FCF, "ttm_dividends": "dividends_paid",
 }
 _SNAP_Q_FIELDS = ["shares_diluted", "debt_current", "debt_noncurrent", "debt_total", "cash_and_equivalents",
+                  "short_term_investments",
                   "stockholders_equity", "total_assets", "total_liabilities",
                   "retained_earnings", "current_assets", "current_liabilities",
                   "eps_diluted", "revenue", "operating_income", "depreciation_amortization",
@@ -407,6 +408,7 @@ _SNAP_Q_FIELDS = ["shares_diluted", "debt_current", "debt_noncurrent", "debt_tot
 #: snapshots carried no cash, so net debt counted as zero and EV as market cap
 #: (Aehr among them, $116M of cash unseen).
 _SNAP_INSTANTS = ("debt_current", "debt_noncurrent", "debt_total", "cash_and_equivalents",
+                  "short_term_investments",
                   "stockholders_equity", "total_assets", "total_liabilities",
                   "retained_earnings", "current_assets", "current_liabilities")
 
@@ -486,10 +488,10 @@ def _quarterly_snapshot_sql() -> str:
         # rule, market cap less cash, and drop the debt altogether.
         "    (coalesce(greatest(coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total),\n"
         "              coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total)\n"
-        "       - coalesce(cash_and_equivalents, 0)) AS net_debt,\n"
+        "       - coalesce(cash_and_equivalents, 0) - coalesce(short_term_investments, 0)) AS net_debt,\n"
         # Beside net_debt for the market snapshot, which reads a company that
         # files no debt line as debt-free rather than as having no EV.
-        "    cash_and_equivalents,\n"
+        "    cash_and_equivalents, short_term_investments,\n"
         "    stockholders_equity, total_assets, total_liabilities, retained_earnings,\n"
         "    (current_assets - current_liabilities) AS working_capital,\n"
         f"{ttm}\n"
@@ -574,10 +576,10 @@ def _annual_snapshot_sql(capable_sql: str) -> str:
         f"    {_SHARES} AS shares_outstanding, shares_filed,\n"
         "    (coalesce(greatest(coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total),\n"
         "              coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total)\n"
-        "       - coalesce(cash_and_equivalents, 0)) AS net_debt,\n"
+        "       - coalesce(cash_and_equivalents, 0) - coalesce(short_term_investments, 0)) AS net_debt,\n"
         # Beside net_debt for the market snapshot, which reads a company that
         # files no debt line as debt-free rather than as having no EV.
-        "    cash_and_equivalents,\n"
+        "    cash_and_equivalents, short_term_investments,\n"
         "    stockholders_equity, total_assets, total_liabilities, retained_earnings,\n"
         "    (current_assets - current_liabilities) AS working_capital,\n"
         f"{ttm}\n"
