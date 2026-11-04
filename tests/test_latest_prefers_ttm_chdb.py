@@ -101,3 +101,46 @@ def test_a_value_years_old_is_not_the_latest(s):
             for r in _run(s, *queries.compare(["NOC"], ["gross_margin", "pe_ratio"]))}
     assert ("NOC", "gross_margin") not in rows
     assert rows[("NOC", "pe_ratio")] == 19.0
+
+
+def test_a_multiple_the_last_price_could_not_make_is_no_latest_value(s):
+    """VIAV's P/E stopped once its trailing EPS turned negative; its last one,
+    308 on 28 January, was served beside a 2 November market cap as current."""
+    s.query("INSERT INTO metric_values (symbol, metric, dt, period_type, value) VALUES "
+            "('VIAV','market_cap','2026-01-28','quarterly',4000.0),"
+            "('VIAV','pe_ratio','2026-01-28','quarterly',308.4),"
+            "('VIAV','market_cap','2026-11-02','quarterly',6858.0),"
+            "('VIAV','price_to_sales','2026-11-02','quarterly',4.5)")
+    rows = {(r["symbol"], r["metric"]): r["v"]
+            for r in _run(s, *queries.compare(["VIAV"], ["pe_ratio", "price_to_sales", "market_cap"]))}
+    assert ("VIAV", "pe_ratio") not in rows
+    assert rows[("VIAV", "price_to_sales")] == 4.5 and rows[("VIAV", "market_cap")] == 6858.0
+    assert "VIAV" not in [r["symbol"] for r in _run(s, *queries.rank("pe_ratio", 50))]
+
+
+def test_a_ratio_the_latest_quarter_could_not_make_is_no_latest_value(s):
+    """A quarterly ratio that stopped a quarter before the company's latest
+    one (FLNC's interest coverage, IREN's cash ratio) is not its current
+    value. The same grid's newest date decides, per company; an older filed
+    year then stands."""
+    s.query("INSERT INTO metric_values (symbol, metric, dt, period_type, value) VALUES "
+            "('NBX','roe','2026-03-31','quarterly',-19.7),"
+            "('NBX','gross_margin','2026-06-30','ttm',74.3),"
+            "('NBX','gross_margin','2026-06-30','quarterly',77.0),"
+            "('NBX','roe','2025-12-31','annual',2.0),"
+            "('NBX','gross_margin','2025-12-31','annual',70.0)")
+    rows = {(r["symbol"], r["metric"]): (r["v"], r["pt"])
+            for r in _run(s, *queries.compare(["NBX"], ["roe", "gross_margin"]))}
+    assert rows[("NBX", "gross_margin")] == (74.3, "ttm")
+    # The quarterly ROE is stale; the filed year, the newest annual date, stands.
+    assert rows[("NBX", "roe")] == (2.0, "annual")
+
+
+def test_a_value_that_is_not_a_number_is_no_latest_value(s):
+    """ARM's debt-to-equity is stored as NaN (no borrowings) and was served."""
+    s.query("INSERT INTO metric_values (symbol, metric, dt, period_type, value) VALUES "
+            "('ARMX','debt_to_equity','2026-03-31','quarterly',0.0),"
+            "('ARMX','debt_to_equity','2026-06-30','quarterly',nan),"
+            "('ARMX','current_ratio','2026-06-30','quarterly',5.25)")
+    rows = {(r["symbol"], r["metric"]) for r in _run(s, *queries.compare(["ARMX"], ["debt_to_equity", "current_ratio"]))}
+    assert rows == {("ARMX", "current_ratio")}, "neither the NaN nor the quarter before it"

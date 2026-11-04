@@ -31,7 +31,8 @@ def test_screen_builder_pivots_and_binds():
     assert "c0 >= {v0:Float64}" in sql and "c1 <= {v1:Float64}" in sql
     assert "argMaxIf(value, (dt, period_type = 'ttm'), metric = {m0:String}) AS c0" in sql
     assert "ORDER BY c0 DESC" in sql
-    assert "roe" not in sql                               # no user string as SQL identifier
+    # no user string as SQL identifier (the latest-value filter's own registry lists aside)
+    assert "roe" not in sql.replace(queries._latest_grid(), "")
 
 
 def test_since_windowing_on_series_builders():
