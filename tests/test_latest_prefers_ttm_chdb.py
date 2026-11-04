@@ -144,3 +144,22 @@ def test_a_value_that_is_not_a_number_is_no_latest_value(s):
             "('ARMX','current_ratio','2026-06-30','quarterly',5.25)")
     rows = {(r["symbol"], r["metric"]) for r in _run(s, *queries.compare(["ARMX"], ["debt_to_equity", "current_ratio"]))}
     assert rows == {("ARMX", "current_ratio")}, "neither the NaN nor the quarter before it"
+
+
+def test_a_13f_quarter_not_yet_due_is_neither_latest_nor_charted(s):
+    """Ownership computed on 30 September 2026's early filers (MU 5.4%,
+    against ~79% in June) was stored before the 45-day deadline; no reader
+    serves a quarter until its filings are due."""
+    from datetime import date, timedelta
+
+    from metrics.engine.executors import THIRTEEN_F_DUE_DAYS
+    recent = (date.today() - timedelta(days=THIRTEEN_F_DUE_DAYS - 15)).isoformat()
+    settled = (date.today() - timedelta(days=THIRTEEN_F_DUE_DAYS + 80)).isoformat()
+    s.query("INSERT INTO metric_values (symbol, metric, dt, period_type, value) VALUES "
+            f"('MUX','institutional_ownership_pct','{settled}','quarterly',79.3),"
+            f"('MUX','institutional_ownership_pct','{recent}','quarterly',5.4)")
+    rows = {(r["symbol"], r["metric"]): r["v"]
+            for r in _run(s, *queries.compare(["MUX"], ["institutional_ownership_pct"]))}
+    assert rows[("MUX", "institutional_ownership_pct")] == 79.3
+    series = [r["value"] for r in _run(s, *queries.metric_series("MUX", "institutional_ownership_pct"))]
+    assert series == [79.3]

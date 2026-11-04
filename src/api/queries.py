@@ -66,7 +66,23 @@ def _latest_grid() -> str:
             f"AND dt >= today() - {LATEST_MAX_AGE_DAYS} GROUP BY symbol, period_type)) "
             f"AND (metric NOT IN ({val}) OR (symbol, dt) IN ("
             "SELECT symbol, max(dt) FROM metric_values WHERE metric = 'market_cap' GROUP BY symbol) "
-            "OR symbol NOT IN (SELECT symbol FROM metric_values WHERE metric = 'market_cap')))")
+            "OR symbol NOT IN (SELECT symbol FROM metric_values WHERE metric = 'market_cap')))"
+            f" AND {_due_13f()}")
+
+
+def _due_13f() -> str:
+    """No 13F quarter is served before its filings are due: 30 September 2026's
+    ownership, computed on its early filers, read MU at 5.4% against ~79%."""
+    from metrics.engine.executors import THIRTEEN_F_DUE_DAYS
+
+    names = ", ".join(f"'{m}'" for m in thirteen_f_metrics())
+    return f"(metric NOT IN ({names}) OR dt <= today() - {THIRTEEN_F_DUE_DAYS})"
+
+
+@functools.lru_cache(maxsize=1)
+def thirteen_f_metrics() -> tuple[str, ...]:
+    return tuple(sorted(m for m, x in _registry().metrics.items()
+                        if (x.raw or {}).get("category") == "institutional"))
 
 
 #: Categories of metrics built from the filings alone; their latest value must
@@ -136,7 +152,7 @@ def metric_series(symbol: str, metric: str, since: str | None = None,
         params["ptype"] = period_type
     sql = ("SELECT dt, value, period_type FROM metric_values "
            "WHERE symbol = {symbol:String} AND metric = {metric:String}"
-           f"{floor}{grid} ORDER BY dt")
+           f"{floor}{grid} AND {_due_13f()} ORDER BY dt")
     return sql, params
 
 
