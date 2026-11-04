@@ -157,3 +157,56 @@ def test_a_new_listing_is_projected_at_its_latest_lag():
     nxt = project(rels, today=date(2026, 10, 1))[0]
     assert nxt["period_end"] == date(2026, 9, 30) and nxt["method"] == "latest_lag"
     assert date(2026, 11, 8) <= nxt["expected"] <= date(2026, 11, 15)
+
+
+# ZIM: a 20-F a year, its quarters on 6-K (`sixk_releases` says which).
+ZIM = [
+    f("20-F", "2025-03-20", "2024-12-31", "2025-03-20T10:00:00.000Z", "20f24"),
+    f("6-K", "2024-11-20", "", "2024-11-20T12:05:00.000Z", "q324"),
+    f("6-K", "2025-03-12", "", "2025-03-12T11:05:00.000Z", "fy24"),
+    f("6-K", "2025-03-12", "", "2025-03-12T11:06:00.000Z", "notice"),
+    f("6-K", "2025-05-19", "", "2025-05-19T11:07:00.000Z", "q125"),
+    f("6-K", "2025-06-05", "", "2025-06-05T10:00:00.000Z", "q125-interim"),
+    f("6-K", "2025-08-20", "", "2025-08-20T11:07:00.000Z", "q225"),
+    f("6-K", "2025-11-20", "", "2025-11-20T12:17:00.000Z", "q325"),
+    f("20-F", "2026-03-18", "2025-12-31", "2026-03-18T10:00:00.000Z", "20f25"),
+    f("6-K", "2026-03-09", "", "2026-03-09T11:09:00.000Z", "fy25"),
+    f("6-K", "2026-05-20", "", "2026-05-20T11:05:00.000Z", "q126"),
+    f("6-K", "2026-08-19", "", "2026-08-19T11:17:00.000Z", "q226"),
+]
+ZIM_6K = {"q324": date(2024, 9, 30), "fy24": date(2024, 12, 31), "q125": date(2025, 3, 31),
+          "q125-interim": date(2025, 3, 31), "q225": date(2025, 6, 30), "q325": date(2025, 9, 30),
+          "fy25": date(2025, 12, 31), "q126": date(2026, 3, 31), "q226": date(2026, 6, 30)}
+
+
+def test_six_k_filings_are_kept_for_the_classifier():
+    cols = {"form": ["6-K", "6-K/A"], "filingDate": ["2026-01-01"] * 2, "reportDate": [""] * 2,
+            "acceptanceDateTime": [""] * 2, "accessionNumber": ["a", "b"], "items": ["", ""]}
+    assert [r["accession"] for r in ed.filings(cols)] == ["a"]
+
+
+def test_a_foreign_filers_quarters_come_from_its_results_six_ks():
+    rels = ed.releases(ZIM, ZIM_6K)
+    got = [(r["period_end"], r["released_at"].date(), r["form"], r["annual"]) for r in rels]
+    assert got == [
+        (date(2024, 9, 30), date(2024, 11, 20), "6-K", False),
+        # The year's results went out a week before the 20-F.
+        (date(2024, 12, 31), date(2025, 3, 12), "6-K", True),
+        # The announcement, not the interim report a fortnight later.
+        (date(2025, 3, 31), date(2025, 5, 19), "6-K", False),
+        (date(2025, 6, 30), date(2025, 8, 20), "6-K", False),
+        (date(2025, 9, 30), date(2025, 11, 20), "6-K", False),
+        (date(2025, 12, 31), date(2026, 3, 9), "6-K", True),
+        (date(2026, 3, 31), date(2026, 5, 20), "6-K", False),
+        (date(2026, 6, 30), date(2026, 8, 19), "6-K", False),
+    ]
+    # Before: the 20-Fs alone, and the next date a year away.
+    assert [r["period_end"] for r in ed.releases(ZIM)] == [date(2024, 12, 31), date(2025, 12, 31)]
+
+
+def test_a_foreign_filers_next_quarter_is_projected():
+    nxt = ed.project(ed.releases(ZIM, ZIM_6K), date(2026, 11, 4))[0]
+    assert nxt["period_end"] == date(2026, 9, 30)
+    # The September quarter a year earlier came 51 days on, on a Thursday.
+    assert nxt["expected"] == date(2026, 11, 19)
+    assert not nxt["annual"]

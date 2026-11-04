@@ -52,6 +52,12 @@ RELEASE_WINDOW_DAYS = 120
 #: A company silent for longer than this has stopped reporting (acquired,
 #: delisted, deregistered) and gets no projection.
 DORMANT_DAYS = 400
+#: How long after a period end a foreign filer's results 6-K can still be its
+#: release: a smaller one publishes its annual results four months on.
+SIXK_WINDOW_DAYS = 150
+#: How far back a foreign filer's 6-Ks are classified: enough for its last
+#: four releases and the same quarter a year before them.
+SIXK_SINCE_DAYS = 520
 
 _OPEN = 9 * 60 + 30
 _CLOSE = 16 * 60
@@ -97,7 +103,7 @@ def filings(cols: dict) -> list[dict]:
     out = []
     for i in range(n):
         f = form[i]
-        if f in PERIODIC or (f == "8-K" and "2.02" in str(items[i] or "").split(",")):
+        if f in PERIODIC or f == "6-K" or (f == "8-K" and "2.02" in str(items[i] or "").split(",")):
             out.append({"form": f, "filed": filed[i], "report": report[i],
                         "accepted": accepted[i], "accession": acc[i]})
     return out
@@ -168,7 +174,7 @@ def _next_period(periods: list[date]) -> date:
     return _add_months_end(last, 3) if _month_end(last) else last + timedelta(days=91)
 
 
-def releases(rows: list[dict]) -> list[dict]:
+def releases(rows: list[dict], six_k: dict[str, date] | None = None) -> list[dict]:
     """One release per reported period, oldest first.
 
     For each period a 10-Q or 10-K reports, the release is the Item 2.02 8-K
@@ -176,6 +182,11 @@ def releases(rows: list[dict]) -> list[dict]:
     itself. When there are several — a preliminary announcement in January,
     full results in February — the last one is the results. With none, the
     periodic report is the release.
+
+    `six_k` maps a foreign filer's results 6-Ks to the period each reports
+    (`sixk_releases`). Its quarters and half years have no periodic report, so
+    each is a release of its own; its year's release is the results 6-K, not
+    the 20-F filed months later.
     """
     periodic: dict[date, dict] = {}
     for r in rows:
@@ -217,7 +228,34 @@ def releases(rows: list[dict]) -> list[dict]:
             out.append({"period_end": nxt, "annual": bool(year_ago and year_ago[-1]["annual"]),
                         "released_at": t, "session": session(t), "accession": r["accession"],
                         "form": r["form"], "inferred_period": True})
+    if six_k:
+        out = _with_six_k(out, rows, six_k)
     return out
+
+
+def _with_six_k(out: list[dict], rows: list[dict], six_k: dict[str, date]) -> list[dict]:
+    """`releases` with a foreign filer's results 6-Ks: the first one for each
+    period is its release (a later 6-K for the same period is the interim
+    report or annual accounts that follow the announcement)."""
+    first: dict[date, tuple[datetime, dict]] = {}
+    for r in rows:
+        p = six_k.get(r["accession"]) if r["form"] == "6-K" else None
+        t = _when(r) if p else None
+        if t is None or not 0 < (t.date() - p).days <= SIXK_WINDOW_DAYS:
+            continue
+        if p not in first or t < first[p][0]:
+            first[p] = (t, r)
+    annual_ends = [x["period_end"] for x in out if x["annual"]]
+    for p, (t, r) in sorted(first.items()):
+        row = {"released_at": t, "session": session(t), "accession": r["accession"],
+               "form": "6-K", "inferred_period": False}
+        same = [x for x in out if abs((x["period_end"] - p).days) <= 12]
+        if same:
+            if t < same[0]["released_at"]:
+                same[0].update(row)
+            continue
+        out.append({"period_end": p, "annual": any(same_quarter(a, p) for a in annual_ends), **row})
+    return sorted(out, key=lambda x: x["period_end"])
 
 
 # ---------------------------------------------------------------------------
@@ -298,9 +336,10 @@ def backtest(rels: list[dict]) -> list[int]:
 # Rows (pure)
 
 def rows_for(cik: int, symbols: list[str], filing_rows: list[dict], today: date,
-             computed_at: str) -> tuple[list[dict], list[dict]]:
+             computed_at: str, six_k: dict[str, date] | None = None,
+             ) -> tuple[list[dict], list[dict]]:
     """(release rows, projection rows) for one filer, one per ticker."""
-    rels = releases(filing_rows)
+    rels = releases(filing_rows, six_k)
     proj = project(rels, today)
     rel_rows, proj_rows = [], []
     for sym in symbols:
@@ -393,11 +432,12 @@ def download_bulk(dest: Path, attempts: int = 3) -> Path:  # pragma: no cover - 
     raise OSError(f"submissions archive download failed after {attempts} attempts: {last}")
 
 
-def fetch_one(cik: int) -> list[dict]:  # pragma: no cover - network
+def fetch_one(cik: int) -> tuple[str, list[dict]]:  # pragma: no cover - network
+    """(company name, filing rows) from a filer's submissions document."""
     from src.ingest import sec
 
     doc = json.loads(sec.get_text(SUBMISSIONS_URL.format(cik=cik)))
-    return filings(doc.get("filings", {}).get("recent", {}))
+    return doc.get("name", ""), filings(doc.get("filings", {}).get("recent", {}))
 
 
 def _cik_symbols() -> dict[int, list[str]]:  # pragma: no cover - network
@@ -420,11 +460,11 @@ def _write(rel_rows: list[dict], proj_rows: list[dict], part: str, data_dir: str
 
 
 def build(by_cik: dict[int, list[dict]], cik_symbols: dict[int, list[str]], today: date,
-          ) -> tuple[list[dict], list[dict]]:
+          six_k: dict[int, dict[str, date]] | None = None) -> tuple[list[dict], list[dict]]:
     ts = datetime.now(UTC).replace(tzinfo=None).isoformat(sep=" ", timespec="seconds")
     rel_rows, proj_rows = [], []
     for cik, rows in by_cik.items():
-        r, p = rows_for(cik, cik_symbols.get(cik, []), rows, today, ts)
+        r, p = rows_for(cik, cik_symbols.get(cik, []), rows, today, ts, (six_k or {}).get(cik))
         rel_rows += r
         proj_rows += p
     return rel_rows, proj_rows
@@ -437,8 +477,11 @@ def ingest_bulk(as_of: str, data_dir: str | None = None,
     root = Path(data_dir) / "bronze" / "sec" / "submissions"
     zip_path = download_bulk(root / f"dt={as_of}" / "submissions.zip")
     cik_symbols = _cik_symbols()
-    rel_rows, proj_rows = build(read_bulk(zip_path, set(cik_symbols)), cik_symbols,
-                                date.fromisoformat(as_of))
+    by_cik = read_bulk(zip_path, set(cik_symbols))
+    # The week's new 6-Ks are classified here, so a foreign filer not yet due
+    # (its first quarter on file, or one reporting early) is still picked up.
+    rel_rows, proj_rows = build(by_cik, cik_symbols, date.fromisoformat(as_of),
+                                classify_six_k(by_cik, {}, data_dir, date.fromisoformat(as_of)))
     _write(rel_rows, proj_rows, as_of, data_dir)
     # Keep only the newest archive: each is the whole history again.
     for old in root.glob("dt=*"):
@@ -449,6 +492,34 @@ def ingest_bulk(as_of: str, data_dir: str | None = None,
     if ch is not None:
         _load(ch, as_of)
     return len(rel_rows)
+
+
+def classify_six_k(by_cik: dict[int, list[dict]], names: dict[int, str], data_dir: str,
+                   today: date, workers: int = 6) -> dict[int, dict[str, date]]:  # pragma: no cover
+    """Each foreign filer's results 6-Ks, asking Jev about the ones not yet
+    cached. Without a TypeSafe key, the cached answers alone. Filers run side
+    by side: Jev's answer, not the SEC's rate, is the slow part."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from src.ingest import sixk_releases
+
+    client = sixk_releases.client()
+    todo = [(cik, rows) for cik, rows in by_cik.items()
+            if sixk_releases.fye_month(rows) is not None and any(r["form"] == "6-K" for r in rows)]
+
+    def one(item):
+        cik, rows = item
+        try:
+            answers = (sixk_releases.classify(cik, names.get(cik, ""), rows, data_dir, client,
+                                              since=today - timedelta(days=SIXK_SINCE_DAYS))
+                       if client else sixk_releases.cached(data_dir, cik))
+        except Exception as exc:  # noqa: BLE001 - one filer must not stop the run
+            print(f"[sixk-dates] {cik}: {str(exc)[:120]}", flush=True)
+            answers = sixk_releases.cached(data_dir, cik)
+        return cik, sixk_releases.releases_of(rows, answers)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return dict(pool.map(one, todo))
 
 
 def due_ciks(ch, today: date) -> list[int]:  # pragma: no cover - needs ClickHouse
@@ -476,12 +547,14 @@ def ingest_due(as_of: str, data_dir: str | None = None,
     today = date.fromisoformat(as_of)
     cik_symbols = _cik_symbols()
     by_cik: dict[int, list[dict]] = {}
+    names: dict[int, str] = {}
     for cik in due_ciks(ch, today):
         try:
-            by_cik[cik] = fetch_one(cik)
+            names[cik], by_cik[cik] = fetch_one(cik)
         except Exception:  # noqa: BLE001 - one filer must not stop the run
             continue
-    rel_rows, proj_rows = build(by_cik, cik_symbols, today)
+    rel_rows, proj_rows = build(by_cik, cik_symbols, today,
+                                classify_six_k(by_cik, names, data_dir, today))
     part = f"{as_of}-due"
     _write(rel_rows, proj_rows, part, data_dir)
     _load(ch, part)
@@ -510,6 +583,15 @@ def main() -> int:  # pragma: no cover - operator entry point
         print("releases:", ingest_bulk(as_of, ch=_ch_client()))
     elif mode == "due":
         print("filers refreshed:", ingest_due(as_of))
+    elif mode == "sixk":
+        # One-off: classify every foreign filer's recent 6-Ks from the newest
+        # archive, so the next bulk run has their quarters.
+        data_dir = os.environ.get("DATA_DIR", "./data")
+        root = Path(data_dir) / "bronze" / "sec" / "submissions"
+        zips = sorted(root.glob("dt=*/submissions.zip"))
+        by_cik = read_bulk(zips[-1], set(_cik_symbols()))
+        found = classify_six_k(by_cik, {}, data_dir, datetime.now(UTC).date())
+        print("foreign filers:", len(found), "results 6-Ks:", sum(len(v) for v in found.values()))
     elif mode == "backtest":
         data_dir = os.environ.get("DATA_DIR", "./data")
         root = Path(data_dir) / "bronze" / "sec" / "submissions"
