@@ -410,12 +410,14 @@ def test_annual_only_filers_get_a_snapshot_from_their_filed_years():
     """A 20-F filer has no quarters; its filed year IS a trailing twelve months.
     Without this, Shell, Cameco and RELX had full statements and no valuation."""
     from src.load import compute
-    sql = compute._annual_snapshot_sql("SELECT 1")
+    sql = compute._annual_year_sql("SELECT 1")
     assert "period_type = 'annual'" in sql
     assert "(revenue) AS ttm_revenue" in sql, "the filed year is used as-is, not summed"
     assert f"net_income / {compute._SHARES}" in sql
-    assert "OVER w4" not in sql, "no window: nothing is summed on this path"
+    assert "OVER w4" not in sql, "no window: nothing filed for the year is summed"
     assert "min(first_filed)" in sql, "visibility keys on the original filing date"
+    # Only 6-K released quarters are summed, and only into revenue.
+    assert "startsWith(tag, '6-K:')" in compute._released_ttm_revenue_sql()
 
 
 def test_paths_are_disjoint_and_routed_by_whether_quarters_yield_a_ttm():
@@ -514,6 +516,71 @@ def test_a_metric_scoped_run_inserts_before_it_deletes():
     assert "ingested_at < toDateTime('2026-10-14 00:45:00')" in client.commands[deletes[-1]]
 
 
+def test_no_f_score_from_quarters_that_carry_none_of_its_inputs():
+    """Nebius's 6-K quarters carry revenue alone: four rows made a 'full' year,
+    every signal on a missing figure counted as a fail, and it scored 0/9
+    while its filed 2025 passes at least five. A score needs four quarters of
+    net income and operating cash flow and the period's total assets."""
+    from chdb import session as chs
+
+    sess = chs.Session()
+    for ddl in _DDL:
+        sess.query(ddl)
+    qs = ["2024-03-31", "2024-06-30", "2024-09-30", "2024-12-31",
+          "2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"]
+    vals = []
+    for i, q in enumerate(qs):
+        # Nebius's shape: 2024's 6-Ks carry net income, 2025's revenue, and
+        # each year end its 20-F's total assets.
+        if i < 4:
+            vals.append(f"('REV','{q}','quarterly','net_income',-100,'{q}')")
+        else:
+            vals += [f"('REV','{q}','quarterly','revenue',{100 + 10 * i},'{q}')",
+                     f"('REV','{q}','quarterly','cost_of_revenue',{30 + i},'{q}')"]
+        if q.endswith("12-31"):
+            vals.append(f"('REV','{q}','quarterly','total_assets',1000,'{q}')")
+        for field, v in (("revenue", 100 + 10 * i), ("cost_of_revenue", 30), ("net_income", 10 + i),
+                         ("operating_cash_flow", 15 + i), ("total_assets", 1000), ("current_assets", 300),
+                         ("current_liabilities", 200), ("debt_noncurrent", 100), ("shares_diluted", 50)):
+            vals.append(f"('FULL','{q}','quarterly','{field}',{v},'{q}')")
+    sess.query("INSERT INTO financials_std (symbol, period_end, period_type, field, value, filed) VALUES "
+               + ",".join(vals))
+    compute.materialize(_Client(sess))
+    out = str(sess.query("SELECT symbol, value FROM metric_values WHERE metric = 'piotroski_f_score' "
+                         "AND dt = '2025-12-31'", "CSV")).strip()
+    sess.close()
+    got = dict(line.replace('"', "").split(",") for line in out.splitlines())
+    assert "REV" not in got, got
+    assert "FULL" in got, got
+
+
+def test_interest_coverage_is_operating_income_over_interest():
+    """Nebius's 2025: operating income -$611.7M, pretax +$13.8M on non-operating
+    gains, interest $61.5M. Struck on pretax plus interest its coverage read
+    1.22x where the Financial Health rating, on operating income, read -9.9x.
+    Coverage is operating income first; pretax plus interest only for a filer
+    that tags no operating income."""
+    from chdb import session as chs
+
+    sess = chs.Session()
+    for ddl in _DDL:
+        sess.query(ddl)
+    vals = []
+    for q in ("2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"):
+        for sym, field, v in (("OPS", "operating_income", -150), ("OPS", "pretax_income", 3.45),
+                              ("OPS", "interest_expense", 15.375), ("OPS", "revenue", 130),
+                              ("NOOI", "pretax_income", 20), ("NOOI", "interest_expense", 5), ("NOOI", "revenue", 100)):
+            vals.append(f"('{sym}','{q}','quarterly','{field}',{v},'{q}')")
+    sess.query("INSERT INTO financials_std (symbol, period_end, period_type, field, value, filed) VALUES "
+               + ",".join(vals))
+    compute.materialize(_Client(sess))
+    out = str(sess.query("SELECT symbol, round(value, 2) FROM metric_values WHERE metric = 'interest_coverage' "
+                         "AND dt = '2025-12-31' AND period_type = 'ttm'", "CSV")).strip()
+    sess.close()
+    got = dict(line.replace('"', "").split(",") for line in out.splitlines())
+    assert got == {"OPS": "-9.76", "NOOI": "5"}, got
+
+
 def test_a_metric_the_registry_declares_ttm_is_trailing_twelve_months():
     """free_cash_flow, fcf_margin and the margins are declared TTM, but the
     engine evaluated each quarter alone: CRDO's free cash flow read $82.9M, its
@@ -576,6 +643,53 @@ def test_a_filer_whose_quarters_come_only_from_6k_releases_keeps_its_annual_snap
                          "WHERE symbol = 'FPI' ORDER BY filed DESC LIMIT 1", "CSV")).strip()
     sess.close()
     assert out.split(",") == ["9000", "100"], out
+
+
+def test_a_6k_filers_trailing_revenue_is_its_released_quarters_on_its_20f_balance_sheet():
+    """Nebius's P/S and EV/Revenue were struck on its fiscal year ($530M) while
+    its 6-Ks had already put the trailing four quarters at $1.36B. Each release
+    of a fourth consecutive quarter is a snapshot from its own date, carrying the
+    latest 20-F's balance sheet and share count; a 20-F filed after a newer
+    trailing year takes that trailing revenue rather than its own year's."""
+    from chdb import session as chs
+
+    sess = chs.Session()
+    for ddl in _DDL:
+        sess.query(ddl)
+    vals = []
+    for field, v in (("revenue", 4600), ("net_income", 400), ("stockholders_equity", 9000),
+                     ("shares_diluted", 100), ("total_assets", 20000)):
+        vals.append(f"('FPI','2025-12-31','annual','{field}',{v},'2026-04-30','2026-04-30','us-gaap')")
+    for q, rev, filed in (("2025-03-31", 1000, "2025-05-13"), ("2025-06-30", 1100, "2025-08-12"),
+                          ("2025-09-30", 1200, "2025-11-12"), ("2025-12-31", 1300, "2026-02-12"),
+                          ("2026-03-31", 1500, "2026-05-13"), ("2026-06-30", 2000, "2026-08-12")):
+        vals.append(f"('FPI','{q}','quarterly','revenue',{rev},'{filed}','{filed}','6-K:0001-{filed}')")
+    sess.query("INSERT INTO financials_std VALUES " + ",".join(vals))
+    rows = str(sess.query(
+        f"SELECT filed, ttm_revenue, stockholders_equity, shares_outstanding "
+        f"FROM ({compute._fundamentals_snapshot_sql()}) WHERE symbol = 'FPI' ORDER BY filed", "CSV")).strip()
+    sess.close()
+    got = [r.replace('"', "").split(",") for r in rows.splitlines()]
+    # The 20-F's own date: the trailing year to December, which is its fiscal year.
+    # Then each release: 1100+1200+1300+1500 and 1200+1300+1500+2000.
+    assert got == [["2026-04-30", "4600", "9000", "100"],
+                   ["2026-05-13", "5100", "9000", "100"],
+                   ["2026-08-12", "6000", "9000", "100"]], rows
+
+
+def test_an_annual_filer_without_released_quarters_keeps_its_years_revenue():
+    from chdb import session as chs
+
+    sess = chs.Session()
+    for ddl in _DDL:
+        sess.query(ddl)
+    vals = [f"('FPA','2025-12-31','annual','{f}',{v},'2026-03-01','2026-03-01','us-gaap')"
+            for f, v in (("revenue", 5000), ("stockholders_equity", 9000), ("shares_diluted", 100))]
+    sess.query("INSERT INTO financials_std VALUES " + ",".join(vals))
+    out = str(sess.query(f"SELECT ttm_revenue FROM ({compute._fundamentals_snapshot_sql()}) "
+                         "WHERE symbol = 'FPA'", "CSV")).strip()
+    sess.close()
+    assert out == "5000", out
 
 
 def test_revenue_growth_needs_two_full_trailing_years_of_revenue():

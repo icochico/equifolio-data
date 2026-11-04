@@ -594,6 +594,17 @@
   ifrs: [Borrowings]
   sign: as_reported
 
+- id: debt_discount
+  name: Unamortized Debt Discount
+  statement: balance
+  unit: currency
+  # Read only to test the footnote total: a DebtInstrumentCarryingAmount that
+  # less this discount is the balance sheet's debt was filed at face value
+  # (Nebius: $4,836.8M less $650.4M against $4,127.7M of lines), and gives way
+  # to the lines (transform/normalize.py `_face_value_footnote_gives_way`).
+  xbrl: [DebtInstrumentUnamortizedDiscountPremiumNet, DebtInstrumentUnamortizedDiscount]
+  sign: as_reported
+
 - id: ppe_net
   name: Property, Plant & Equipment (net)
   statement: balance

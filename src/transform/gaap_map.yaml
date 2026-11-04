@@ -529,6 +529,14 @@
   select: max
   ifrs_tags:
   - Borrowings
+- field: debt_discount
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - DebtInstrumentUnamortizedDiscountPremiumNet
+  - DebtInstrumentUnamortizedDiscount
 - field: ppe_net
   statement: balance
   unit: currency

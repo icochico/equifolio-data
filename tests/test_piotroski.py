@@ -21,7 +21,9 @@ def test_yoy_lags_all_ratios_by_four_quarters() -> None:
 def test_guards_on_full_year_and_prior_year() -> None:
     sql = E.render("piotroski_f_score")
     assert "count(*) OVER w4 = 4" in sql       # full trailing year for TTM
-    assert "full AND roa_prev IS NOT NULL" in sql  # a prior year to compare to
+    assert "full AND full_prev AND roa_prev IS NOT NULL" in sql  # a prior year to compare to
+    # Both years carry their figures, not just four rows (Nebius read 0/9).
+    assert "count(net_income) OVER w4 = 4 AND count(operating_cash_flow) OVER w4 = 4" in sql
 
 
 def test_accrual_signal_ocf_gt_ni() -> None:

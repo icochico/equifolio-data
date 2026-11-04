@@ -31,3 +31,10 @@ def test_every_metric_input_resolves() -> None:
                 assert inp["fact"] in reg.facts, f"{mid}: bad fact {inp['fact']}"
             if "metric" in inp:
                 assert inp["metric"] in reg.metrics, f"{mid}: bad metric {inp['metric']}"
+
+
+def test_the_institutional_flow_is_a_share_count() -> None:
+    # Tagged currency, it reached the AI review as "$35.7M" for Nebius's
+    # 35.7 million shares bought, and the review flagged its own reading.
+    reg = R.load()
+    assert reg.metrics["institutional_net_flow"].raw["unit"] == "shares"

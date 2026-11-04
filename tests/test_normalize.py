@@ -1484,6 +1484,32 @@ def test_a_banks_long_term_debt_is_mapped():
     assert jpm == {"debt_current": 72.4e9, "debt_total": 460.5e9}
 
 
+def test_a_footnote_at_face_value_gives_way_to_the_balance_sheet():
+    """Nebius's 20-F tags $4,836.8M as DebtInstrumentCarryingAmount beside a
+    $650.4M unamortized discount: face less discount ($4,186.4M) is about its
+    balance-sheet debt ($4,127.7M), so the footnote figure is face value, not
+    carrying, and as the larger total it put $0.7B of debt into net debt and EV."""
+    nbis = _fields(norm.standardize_company(_usgaap_cf({
+        "LongTermDebtCurrent": 24.5e6, "LongTermDebtNoncurrent": 4103.2e6,
+        "DebtInstrumentCarryingAmount": 4836.8e6, "DebtInstrumentUnamortizedDiscountPremiumNet": 650.4e6})),
+        "debt_current", "debt_noncurrent", "debt_total")
+    assert nbis == {"debt_current": 24.5e6, "debt_noncurrent": 4103.2e6}
+
+
+def test_a_footnote_total_stands_where_the_discount_does_not_explain_it():
+    # CoreWeave-style: lines on its own extension elements, the footnote the
+    # only standard total. A discount that leaves it far above the lines, or
+    # no discount at all, leaves the footnote as filed.
+    far = _fields(norm.standardize_company(_usgaap_cf({
+        "LongTermDebtCurrent": 1.0e9, "DebtInstrumentCarryingAmount": 35.6e9,
+        "DebtInstrumentUnamortizedDiscountPremiumNet": 0.4e9})), "debt_total")
+    none = _fields(norm.standardize_company(_usgaap_cf({
+        "LongTermDebtCurrent": 24.5e6, "LongTermDebtNoncurrent": 4103.2e6,
+        "DebtInstrumentCarryingAmount": 4836.8e6})), "debt_total")
+    assert far == {"debt_total": 35.6e9}
+    assert none == {"debt_total": 4836.8e6}
+
+
 def test_a_total_with_current_maturities_is_never_a_long_term_line():
     """96 filers (Coca-Cola, RTX, Amphenol...) file the same total beside a
     current-maturities line; as a long-term line it would count that portion
