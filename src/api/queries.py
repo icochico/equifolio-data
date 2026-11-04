@@ -1647,7 +1647,8 @@ def earnings_releases_latest(symbol: str, limit: int = 4) -> tuple[str, dict]:
 
     A foreign filer's 20-F/40-F is left out: its results went out months
     earlier on a 6-K, so the annual report's filing date is not the day the
-    market learned the numbers. Those 6-K dates come from `six_k_quarters`."""
+    market learned the numbers. Those 6-K releases are rows here once the
+    filer's 6-Ks are classified (form '6-K'); `six_k_quarters` fills the rest."""
     return ("SELECT period_end, fiscal_period, release_date, session, form "
             "FROM earnings_releases FINAL WHERE symbol = {symbol:String} "
             "AND form NOT IN ('20-F', '20-F/A', '40-F', '40-F/A') "

@@ -561,6 +561,37 @@ def ingest_due(as_of: str, data_dir: str | None = None,
     return len(by_cik)
 
 
+def ingest_foreign(as_of: str, data_dir: str | None = None,
+                   ch=None) -> int:  # pragma: no cover - network
+    """Rebuild every foreign filer's releases and projections with its 6-Ks."""
+    from src.cli import _ch_client
+    from src.ingest import sixk_releases
+
+    data_dir = data_dir or os.environ.get("DATA_DIR", "./data")
+    ch = ch or _ch_client()
+    today = date.fromisoformat(as_of)
+    root = Path(data_dir) / "bronze" / "sec" / "submissions"
+    zips = sorted(root.glob("dt=*/submissions.zip"))
+    cik_symbols = _cik_symbols()
+    archived = read_bulk(zips[-1], set(cik_symbols))
+    foreign = [cik for cik, rows in archived.items()
+               if sixk_releases.fye_month(rows) is not None
+               and any(r["form"] == "6-K" for r in rows)]
+    by_cik: dict[int, list[dict]] = {}
+    names: dict[int, str] = {}
+    for cik in foreign:
+        try:
+            names[cik], by_cik[cik] = fetch_one(cik)
+        except Exception:  # noqa: BLE001 - one filer must not stop the run
+            by_cik[cik] = archived[cik]
+    rel_rows, proj_rows = build(by_cik, cik_symbols, today,
+                                classify_six_k(by_cik, names, data_dir, today))
+    part = f"{as_of}-foreign"
+    _write(rel_rows, proj_rows, part, data_dir)
+    _load(ch, part)
+    return len(by_cik)
+
+
 def _load(ch, part: str) -> None:  # pragma: no cover - needs ClickHouse
     from src.load import clickhouse
 
@@ -584,14 +615,10 @@ def main() -> int:  # pragma: no cover - operator entry point
     elif mode == "due":
         print("filers refreshed:", ingest_due(as_of))
     elif mode == "sixk":
-        # One-off: classify every foreign filer's recent 6-Ks from the newest
-        # archive, so the next bulk run has their quarters.
-        data_dir = os.environ.get("DATA_DIR", "./data")
-        root = Path(data_dir) / "bronze" / "sec" / "submissions"
-        zips = sorted(root.glob("dt=*/submissions.zip"))
-        by_cik = read_bulk(zips[-1], set(_cik_symbols()))
-        found = classify_six_k(by_cik, {}, data_dir, datetime.now(UTC).date())
-        print("foreign filers:", len(found), "results 6-Ks:", sum(len(v) for v in found.values()))
+        # One-off: every foreign filer's recent 6-Ks classified (filers taken
+        # from the newest archive), then its releases and projections rebuilt
+        # from a fresh submissions document and loaded.
+        print("foreign filers refreshed:", ingest_foreign(as_of))
     elif mode == "backtest":
         data_dir = os.environ.get("DATA_DIR", "./data")
         root = Path(data_dir) / "bronze" / "sec" / "submissions"
