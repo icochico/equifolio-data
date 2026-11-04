@@ -232,7 +232,14 @@ EXECUTORS = {
 # and ReplacingMergeTree only collapses the copies when it next merges. Until
 # then every sum below read each holding once per load: 25.5M raw rows against
 # 9.2M distinct, and institutional ownership up to 2.8x its true value.
-_HOLD = """(
+#: Days after a quarter's end before its 13F holdings are read: the 45-day
+#: filing deadline, and a few days for the last filings to load. The filer
+#: count alone admitted a quarter long before the large managers filed:
+#: on 4 November 2026, 30 September read MU at 5.4% institutional ownership
+#: and MRVL at 5.6% (79.3% at 30 June) on two thousand early small filers.
+THIRTEEN_F_DUE_DAYS = 50
+
+_HOLD = f"""(
     SELECT h.symbol, h.holder_cik, h.period_end, h.shares, h.value, h.filed
     FROM institutional_holdings AS h FINAL
     INNER JOIN (
@@ -241,7 +248,9 @@ _HOLD = """(
                 max(filers) OVER (PARTITION BY symbol) AS peak
             FROM (
                 SELECT symbol, period_end, count(DISTINCT holder_cik) AS filers
-                FROM institutional_holdings GROUP BY symbol, period_end
+                FROM institutional_holdings
+                WHERE period_end <= today() - {THIRTEEN_F_DUE_DAYS}
+                GROUP BY symbol, period_end
             )
         ) WHERE filers >= peak / 2
     ) AS s ON h.symbol = s.symbol AND h.period_end = s.period_end
@@ -1038,6 +1047,8 @@ def smart_money_score() -> str:
         "WITH agg AS (\n"
         "    SELECT symbol, period_end, sum(shares) AS sh\n"
         f"    FROM institutional_holdings FINAL WHERE filed <= {{as_of}} AND holder_cik IN ({ciks})\n"
+        # A whitelisted fund that has not filed the quarter yet is no seller.
+        f"      AND addDays(period_end, {THIRTEEN_F_DUE_DAYS}) <= {{as_of}}\n"
         "    GROUP BY symbol, period_end\n"
         "),\n"
         "flow AS (\n"

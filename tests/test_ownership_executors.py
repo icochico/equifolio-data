@@ -62,3 +62,15 @@ def test_settledness_is_measured_per_symbol() -> None:
     every quarter, so a global filer threshold would erase it entirely."""
     sql = E.render("institutional_ownership_pct")
     assert "max(filers) OVER (PARTITION BY symbol)" in sql
+
+
+def test_no_13f_quarter_is_read_before_its_filings_are_due() -> None:
+    """The filer count admitted 30 September 2026 on 4 November, before the
+    large managers filed: MU read 5.4% institutional ownership, MRVL 5.6%
+    against 79.3% at 30 June. A quarter waits for its 45-day deadline."""
+    for metric in ("institutional_holders_count", "institutional_ownership_pct",
+                   "institutional_net_flow", "ownership_concentration",
+                   "institutional_new_positions", "institutional_closed_positions"):
+        sql = E.render(metric)
+        assert f"period_end <= today() - {E.THIRTEEN_F_DUE_DAYS}" in sql, metric
+    assert f"addDays(period_end, {E.THIRTEEN_F_DUE_DAYS}) <=" in E.render("smart_money_score")
