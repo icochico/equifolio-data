@@ -760,6 +760,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     for key, r, src_key in _liabilities_from_balance(best):
         best[key] = r
         first[key] = first.get(src_key) or r["filed"]
+    _debt_within_liabilities(best)
     # A period's fiscal label is its own report's. companyfacts stamps each
     # value with the fy/fp of the filing it came from, so a comparative wore
     # the next year's label: Marvell's Q1 fiscal 2026 read fiscal 2027 Q1, its
@@ -785,6 +786,25 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     rows = _drop_cover_page_periods(rows, dei_fields)
     return sorted(rows, key=lambda r: (r["field"], r["period_end"]))
 
+
+
+#: Debt fields, each part of a period's liabilities.
+_DEBT_FIELDS = ("debt_total", "debt_noncurrent", "debt_current")
+
+
+def _debt_within_liabilities(best: dict) -> None:
+    """Drop a debt figure larger than the period's total liabilities.
+
+    Debt is a liability, so no debt line can exceed them; one that does is a
+    scale error in the filing. AXIM Biotechnologies tagged LongTermDebt at
+    $4.0 trillion beside $6M of liabilities, Contango Silver & Gold a thousand
+    times its notes. Taken by value (`select: max`), such a tag became the
+    company's debt. Five percent of slack covers a rounded liabilities total.
+    """
+    for key in [k for k in best if k[0] in _DEBT_FIELDS]:
+        liab = best.get(("total_liabilities", key[1], key[2]))
+        if liab and liab["value"] > 0 and best[key]["value"] > 1.05 * liab["value"]:
+            del best[key]
 
 
 def _lines_over_a_mistagged_total(best: dict, derived_rows: list[dict]) -> None:
