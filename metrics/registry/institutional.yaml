@@ -40,7 +40,7 @@
   category: institutional
   tier: 1
   needs_price: false
-  unit: currency        # shares delta; value variant needs price
+  unit: shares          # a share count; the value variant needs a price
   period_types: [quarterly]
   ttm_default: false
   definition: "Change in aggregate institutional shares held vs. the prior quarter."
