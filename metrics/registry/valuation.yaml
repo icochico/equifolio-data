@@ -12,11 +12,11 @@
   valid_range: [1000, 2e13]
   period_types: [daily]
   ttm_default: false
-  definition: "Share price times shares: the larger of the latest weighted diluted count
-    and the latest cover-page count of shares outstanding. The cover is the current
-    count; the diluted count also covers classes the cover may omit and shares a
-    convertible security would add."
-  formula: "price * greatest(shares_diluted, shares_outstanding) / adr_ratio"
+  definition: "Share price times shares outstanding: the latest cover-page count, unless
+    it is under 80% of the latest weighted diluted count (a cover listing one class of
+    several), when the diluted count is used. Shares a convertible would add are not
+    counted."
+  formula: "price * if(shares_outstanding >= 0.8 * shares_diluted, shares_outstanding, shares_diluted) / adr_ratio"
   inputs: [{price: close}, {fact: shares_diluted}, {fact: shares_outstanding}]
   # adr_ratio: ordinary shares per traded depositary share (adr_ratios table),
   # 1 for anything that is not an ADS. The rule and its cases are at `_SH` in

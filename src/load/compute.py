@@ -389,8 +389,8 @@ def build_views(client, reg: R.Registry, symbols=None) -> None:
 _SNAP_TTM = {
     "ttm_revenue": "revenue",
     "ttm_ebitda": "operating_income + depreciation_amortization",
-    # No interest line is no interest (see executors._EBIT).
-    "ttm_ebit": "pretax_income + coalesce(interest_expense, 0)",
+    # Operating income, else pretax + interest (see executors._EBIT).
+    "ttm_ebit": "coalesce(operating_income, pretax_income + coalesce(interest_expense, 0))",
     "ttm_fcf": FCF, "ttm_dividends": "dividends_paid",
 }
 _SNAP_Q_FIELDS = ["shares_diluted", "debt_current", "debt_noncurrent", "debt_total", "cash_and_equivalents",

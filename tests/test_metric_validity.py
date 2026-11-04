@@ -131,3 +131,34 @@ def test_debt_to_ebitda_has_no_value_when_ebitda_is_not_positive():
     ok = run(debt_total=500e6, cash_and_equivalents=100e6, operating_income=150e6,
              depreciation_amortization=50e6)
     assert ok == pytest.approx(2.0)
+
+
+def _run_inline(mid: str, **v) -> float | None:
+    import re
+
+    import compile_sql as CS
+    chdb = pytest.importorskip("chdb")
+    expr = CS.inline(mid, R.load())
+    cols = sorted(set(re.findall(r"f\.(\w+)", expr)))
+    row = ", ".join(f"toNullable(toFloat64({v.get(c, 'NULL')})) AS {c}" for c in cols)
+    out = str(chdb.query(f"SELECT {expr} AS x FROM (SELECT {row}) AS f", "CSV")).strip()
+    return float(out) if out not in ("\\N", "") else None
+
+
+def test_ebit_is_operating_income():
+    """Alphabet's trailing pretax income carried ~$127bn of gains on equity
+    securities: EBIT read $290.7bn against $157.0bn of operating income, above
+    its own EBITDA, and ROIC 40% against ~23%. EBIT is operating income."""
+    assert _run_inline("ebit", operating_income=157.0e9, pretax_income=290.7e9,
+                       interest_expense=0) == pytest.approx(157.0e9)
+
+
+def test_ebit_falls_back_to_pretax_plus_interest_without_an_operating_line():
+    """Fluence and most banks file no operating income."""
+    assert _run_inline("ebit", pretax_income=50e6, interest_expense=10e6) == pytest.approx(60e6)
+
+
+def test_every_ebit_reads_operating_income_first():
+    from src.load import compute
+    assert E._EBIT.startswith("coalesce(operating_income,")
+    assert compute._SNAP_TTM["ttm_ebit"] == E._EBIT

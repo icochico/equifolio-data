@@ -55,13 +55,15 @@
   unit: currency
   period_types: [quarterly, annual, ttm]
   ttm_default: true
-  definition: "Earnings before interest and taxes."
-  # No interest line is no interest expense, as in executors._EBIT: a debt-free
-  # filer does not tag a zero, and the bare sum left trailing EBIT a year
-  # stale for any company with one untagged quarter (Fabrinet: TTM EBIT and
-  # EBIT margin still read September 2025 in November 2026).
-  formula: "pretax_income + coalesce(interest_expense, 0)"
-  inputs: [{fact: pretax_income}, {fact: interest_expense}]
+  definition: "Earnings before interest and taxes: operating income; pretax income plus
+    interest expense for a filer that reports no operating income."
+  # Operating income, not pretax + interest, which counted investment gains and
+  # interest income: Alphabet's trailing EBIT read $290.7bn against $157.0bn of
+  # operating income, above its own EBITDA. The fallback keeps a filer with no
+  # operating line (Fluence, banks); no interest line there is no interest
+  # expense, as a debt-free filer does not tag a zero (Fabrinet).
+  formula: "coalesce(operating_income, pretax_income + coalesce(interest_expense, 0))"
+  inputs: [{fact: operating_income}, {fact: pretax_income}, {fact: interest_expense}]
   pit: "As-of filing."
   edge_cases: "Falls back to operating_income when pretax/interest tags missing; differs from OI by non-operating items."
   difficulty: med

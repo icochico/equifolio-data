@@ -94,7 +94,8 @@ def valuation_sql(as_of: str) -> str:
                            for c, m in COLUMNS)
     # When the count the market value is struck on became known: a split after
     # it is not yet in the filed count (`apply_pending_splits`).
-    known = "if(c.shares > f.shares_outstanding, c.known, f.filed) AS shares_known"
+    known = (f"if(c.shares >= {E.PARTIAL_COVER} * f.shares_outstanding, c.known, f.filed) "
+             "AS shares_known")
     return (f"SELECT p.symbol AS symbol, p.close AS price, p.dt AS price_date, "
             f"p.source AS price_source, {known},\n    {cols}\n{frm}")
 

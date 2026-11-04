@@ -75,7 +75,12 @@ _TOTAL_DEBT = (
 )
 # No interest line is no interest expense: a debt-free filer does not tag a
 # zero, and the bare sum made its EBIT, NOPAT and ROIC NULL.
-_EBIT = "pretax_income + coalesce(interest_expense, 0)"
+# EBIT is operating income. Pretax income plus interest counted investment
+# gains and interest income as operating earnings: Alphabet's trailing EBIT read
+# $290.7bn against $157.0bn of operating income (above its own EBITDA), and a
+# cash-rich operating loser such as CrowdStrike showed positive EBIT and ROIC.
+# A filer with no operating line (Fluence, most banks) keeps pretax + interest.
+_EBIT = "coalesce(operating_income, pretax_income + coalesce(interest_expense, 0))"
 
 #: Free cash flow: operating cash flow less capital spending, where capital
 #: spending is PP&E purchases plus capitalised software, whichever were filed.
@@ -661,7 +666,22 @@ _R = "if(r.ratio > 0, r.ratio, 1)"
 # takes the cover when issuance raised it and ignores it when it is partial;
 # after buybacks the two sit within a percent of each other. A missing cover
 # joins as 0, which leaves the diluted count.
-_SH = f"greatest(f.shares_outstanding * {_K('f.shares_filed')}, c.shares * {_K('c.shares_filed')})"
+#
+# The larger of the two, though, priced shares a convertible would add into
+# market cap: TMDX read 17% above its 34.7M shares outstanding (40.7M diluted),
+# LEU 10%, RKLB 5%. Market value is the shares outstanding, so the cover count
+# stands unless it is under PARTIAL_COVER of the diluted count, which is how a
+# one-class cover or a placeholder looks (200 of 5,839 filers); then the
+# diluted count. Above it (4,318 within 5%), the cover is the current count.
+PARTIAL_COVER = 0.8
+
+
+def _value_shares(diluted: str, cover: str) -> str:
+    """The shares a market value is struck on (see PARTIAL_COVER)."""
+    return f"if({cover} >= {PARTIAL_COVER} * {diluted}, {cover}, {diluted})"
+
+
+_SH = _value_shares(f"f.shares_outstanding * {_K('f.shares_filed')}", f"c.shares * {_K('c.shares_filed')}")
 _MC = f"(p.close * {_SH} / {_R})"  # market cap
 # A filer with no debt line is debt-free, not of unknown value: the bare
 # `f.net_debt` is NULL there, which blanked EV, EV/EBITDA and EV/revenue for

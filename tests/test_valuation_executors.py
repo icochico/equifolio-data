@@ -109,3 +109,21 @@ def test_an_issuers_classes_are_pooled_when_their_split_does_not_add_up() -> Non
     sql = E.render("institutional_ownership_pct")
     assert "HAVING count() > 1 AND max(hld / den) > 1 AND sum(hld) <= sum(den)" in sql
     assert "if(c.grp > 0, c.pooled, p.num / nullIf(p.den, 0)) * 100" in sql
+
+
+def test_market_value_counts_the_shares_outstanding_unless_the_cover_is_partial() -> None:
+    """The larger of the diluted and cover counts priced if-converted notes
+    into market cap: TMDX read 17% above its 34.7M shares outstanding (40.7M
+    diluted), LEU 10%, RKLB 5%. The cover count is the market value's unless
+    it lists one class of several (under 80% of the diluted count: FOX's
+    placeholder, Mastercard's class A), when the diluted count stands."""
+    import chdb
+
+    def shares(dil, cov):
+        return float(str(chdb.query(f"SELECT {E._value_shares(str(dil), str(cov))}", "CSV")).strip())
+
+    assert shares(40.71e6, 34.68e6) == 34.68e6        # TMDX: the cover
+    assert shares(100e6, 120e6) == 120e6              # issuance after the quarter: the cover
+    assert shares(100e6, 50e6) == 100e6               # one class of several: diluted
+    assert shares(100e6, 0) == 100e6                  # no cover: diluted
+    assert f">= {E.PARTIAL_COVER} * " in E._MC and "greatest(" not in E._SH
