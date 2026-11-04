@@ -516,6 +516,44 @@ def test_a_metric_scoped_run_inserts_before_it_deletes():
     assert "ingested_at < toDateTime('2026-10-14 00:45:00')" in client.commands[deletes[-1]]
 
 
+def test_no_f_score_from_quarters_that_carry_none_of_its_inputs():
+    """Nebius's 6-K quarters carry revenue alone: four rows made a 'full' year,
+    every signal on a missing figure counted as a fail, and it scored 0/9
+    while its filed 2025 passes at least five. A score needs four quarters of
+    net income and operating cash flow and the period's total assets."""
+    from chdb import session as chs
+
+    sess = chs.Session()
+    for ddl in _DDL:
+        sess.query(ddl)
+    qs = ["2024-03-31", "2024-06-30", "2024-09-30", "2024-12-31",
+          "2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"]
+    vals = []
+    for i, q in enumerate(qs):
+        # Nebius's shape: 2024's 6-Ks carry net income, 2025's revenue, and
+        # each year end its 20-F's total assets.
+        if i < 4:
+            vals.append(f"('REV','{q}','quarterly','net_income',-100,'{q}')")
+        else:
+            vals += [f"('REV','{q}','quarterly','revenue',{100 + 10 * i},'{q}')",
+                     f"('REV','{q}','quarterly','cost_of_revenue',{30 + i},'{q}')"]
+        if q.endswith("12-31"):
+            vals.append(f"('REV','{q}','quarterly','total_assets',1000,'{q}')")
+        for field, v in (("revenue", 100 + 10 * i), ("cost_of_revenue", 30), ("net_income", 10 + i),
+                         ("operating_cash_flow", 15 + i), ("total_assets", 1000), ("current_assets", 300),
+                         ("current_liabilities", 200), ("debt_noncurrent", 100), ("shares_diluted", 50)):
+            vals.append(f"('FULL','{q}','quarterly','{field}',{v},'{q}')")
+    sess.query("INSERT INTO financials_std (symbol, period_end, period_type, field, value, filed) VALUES "
+               + ",".join(vals))
+    compute.materialize(_Client(sess))
+    out = str(sess.query("SELECT symbol, value FROM metric_values WHERE metric = 'piotroski_f_score' "
+                         "AND dt = '2025-12-31'", "CSV")).strip()
+    sess.close()
+    got = dict(line.replace('"', "").split(",") for line in out.splitlines())
+    assert "REV" not in got, got
+    assert "FULL" in got, got
+
+
 def test_interest_coverage_is_operating_income_over_interest():
     """Nebius's 2025: operating income -$611.7M, pretax +$13.8M on non-operating
     gains, interest $61.5M. Struck on pretax plus interest its coverage read

@@ -912,12 +912,18 @@ def institutional_new_positions() -> str:
 
 
 # --- Piotroski F-Score: 9 YoY fundamental-strength signals (0..9) ------------
+#: The figures a Piotroski year must carry: four quarters of the two flows its
+#: profitability signals sum, and the assets they are scaled by.
+_F_SCORE_INPUTS = ("count(net_income) OVER w4 = 4 AND count(operating_cash_flow) OVER w4 = 4 "
+                   "AND total_assets IS NOT NULL")
+
+
 def piotroski_f_score() -> str:
     gp = "coalesce(gross_profit, revenue - cost_of_revenue)"
     return (
         "-- piotroski_f_score: sum of 9 binary signals (each vs one year ago)\n"
         "SELECT symbol, period_end,\n"
-        "    if(full AND roa_prev IS NOT NULL,\n"
+        "    if(full AND full_prev AND roa_prev IS NOT NULL,\n"
         "         ifNull(ni_ttm > 0, 0)\n"
         "       + ifNull(ocf_ttm > 0, 0)\n"
         "       + ifNull(roa > roa_prev, 0)\n"
@@ -931,6 +937,7 @@ def piotroski_f_score() -> str:
         "FROM (\n"
         "    SELECT symbol, period_end, full, ni_ttm, ocf_ttm, shares_diluted,\n"
         "        roa, leverage, current_ratio, gross_margin, asset_turnover,\n"
+        "        lagInFrame(full, 4) OVER wsym AS full_prev,\n"
         "        lagInFrame(roa, 4) OVER wsym AS roa_prev,\n"
         "        lagInFrame(leverage, 4) OVER wsym AS leverage_prev,\n"
         "        lagInFrame(current_ratio, 4) OVER wsym AS current_ratio_prev,\n"
@@ -941,7 +948,10 @@ def piotroski_f_score() -> str:
         # On one share basis: a reverse split is no buyback (Energous' 1-for-30
         # passed the "no dilution" test while it tripled its share count).
         "        SELECT symbol, period_end, shares_diluted_on_basis AS shares_diluted,\n"
-        f"            ({ENOUGH}) AS full,\n"
+        # A year is scored on its figures, not on four rows: Nebius's 6-K
+        # quarters carry revenue alone (2024's net income alone), every signal
+        # on a missing figure counted as a fail, and it read 0/9.
+        f"            ({ENOUGH} AND {_F_SCORE_INPUTS}) AS full,\n"
         f"            {ttm('net_income')} AS ni_ttm,\n"
         f"            {ttm('operating_cash_flow')} AS ocf_ttm,\n"
         f"            {ttm('net_income')} / nullIf(total_assets, 0) AS roa,\n"
