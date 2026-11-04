@@ -27,9 +27,19 @@ def ttm(expr: str) -> str:
     return f"sum({expr}) OVER w4"
 
 
+#: The trailing year and the quarter before it: a year's opening balance is the
+#: prior year's closing one, the fifth quarter-end back.
+W5 = "PARTITION BY symbol ORDER BY period_end ROWS BETWEEN 4 PRECEDING AND CURRENT ROW"
+
+
 def avg_bal(expr: str) -> str:
-    """(begin + end)/2 average of a balance over the TTM window."""
-    return f"(({expr}) + first_value({expr}) OVER w4) / 2"
+    """(begin + end)/2 average of a balance over the TTM window, begin being
+    the balance a year before the period end. The window's own first row is
+    three quarters back: NVDA's ROE read 110.9% against 117.2%. Without a fifth
+    quarter, that first row stands in."""
+    begin = (f"if(count(*) OVER w5 = 5, first_value({expr}) OVER w5, "
+             f"first_value({expr}) OVER w4)")
+    return f"(({expr}) + {begin}) / 2"
 
 
 def _return_on(metric_id: str, numerator: str, denominator: str) -> str:
@@ -49,7 +59,7 @@ def _return_on(metric_id: str, numerator: str, denominator: str) -> str:
         f"          if(({denominator}) > 0, ({numerator}) / ({denominator}) * 100, nan)),\n"
         f"       NULL) AS {metric_id}\n"
         f"FROM financials_q\n"
-        f"WINDOW w4 AS ({W4})\n"
+        f"WINDOW w4 AS ({W4}), w5 AS ({W5})\n"
         f"ORDER BY symbol, period_end"
     )
 
@@ -479,7 +489,7 @@ def _win_ratio(metric_id: str, num: str, den: str, scale: int = 1) -> str:
         f"SELECT symbol, period_end,\n"
         f"    if({ENOUGH}, ({num}) / nullIf({den}, 0){s}, NULL) AS {metric_id}\n"
         f"FROM financials_q\n"
-        f"WINDOW w4 AS ({W4})\n"
+        f"WINDOW w4 AS ({W4}), w5 AS ({W5})\n"
         f"ORDER BY symbol, period_end"
     )
 
@@ -517,7 +527,7 @@ def cash_conversion_cycle() -> str:
         "-- cash_conversion_cycle: DSO + DIO - DPO\n"
         "SELECT symbol, period_end,\n"
         f"    if({ENOUGH}, ({dso}) + ({dio}) - ({dpo}), NULL) AS cash_conversion_cycle\n"
-        f"FROM financials_q WINDOW w4 AS ({W4})\n"
+        f"FROM financials_q WINDOW w4 AS ({W4}), w5 AS ({W5})\n"
         "ORDER BY symbol, period_end"
     )
 
