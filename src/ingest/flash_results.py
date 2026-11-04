@@ -565,6 +565,56 @@ def ingest(
     return res
 
 
+#: A fiscal fourth quarter's EPS and share counts as its release printed them.
+#:
+#: The 10-K reports the year and never its last three months, so the fourth
+#: quarter's per-share figures are arithmetic (`normalize._fourth_quarter_eps`):
+#: the year less three rounded quarters, matching the release to the cent in
+#: 46-68% of cases. Being filed later, they outranked the release: Micron's
+#: fiscal 2026 Q4 read $32.99 against the $32.87 it printed. Where a release
+#: figure passed this module's gates, a copy of it is filed a day after the
+#: arithmetic, keeping the release's `first_filed` so it is public from the
+#: release. Flows are left alone: the year less nine months states them
+#: exactly, and a release table read in error would outrank a correct figure.
+#: Mid-year quarters too: their 10-Q is the filed accounting.
+RELEASE_FOURTH_QUARTER_SQL = """
+INSERT INTO financials_std (symbol, cik, statement, period_end, period_type, fy, fp, field, value,
+                            filed, map_version, tag, first_filed)
+SELECT r.symbol, r.rcik, r.statement, r.period_end, 'quarterly', r.rfy, r.rfp, r.field, r.rv,
+       addDays(l.lf, 1), r.rmv, r.rtag, r.ff
+FROM (
+    SELECT symbol, statement, period_end, field, argMax(value, filed) AS rv, max(filed) AS rf,
+           argMax(cik, filed) AS rcik, argMax(fy, filed) AS rfy, argMax(fp, filed) AS rfp,
+           argMax(map_version, filed) AS rmv, argMax(tag, filed) AS rtag,
+           min(first_filed) AS ff
+    FROM financials_std FINAL
+    WHERE period_type = 'quarterly' AND startsWith(tag, '8-K:')
+      AND field IN ('eps_diluted', 'eps_basic', 'shares_diluted', 'shares_basic')
+    GROUP BY symbol, statement, period_end, field
+) AS r
+INNER JOIN (
+    SELECT symbol, statement, period_end, field, argMax(value, filed) AS lv, max(filed) AS lf,
+           argMax(tag, filed) AS lt
+    FROM financials_std FINAL
+    WHERE period_type = 'quarterly'
+      AND field IN ('eps_diluted', 'eps_basic', 'shares_diluted', 'shares_basic')
+    GROUP BY symbol, statement, period_end, field
+) AS l ON l.symbol = r.symbol AND l.statement = r.statement AND l.period_end = r.period_end
+      AND l.field = r.field
+WHERE NOT startsWith(l.lt, '8-K:') AND l.lf > r.rf
+  AND (r.symbol, r.period_end) IN (
+      SELECT symbol, period_end FROM financials_std WHERE period_type = 'annual')
+  AND abs(l.lv - r.rv) > if(startsWith(r.field, 'eps'), 0.005, 0.005 * abs(r.rv))
+"""
+
+
+def release_fourth_quarters(ch) -> int:  # pragma: no cover - needs ClickHouse
+    """Apply `RELEASE_FOURTH_QUARTER_SQL`; returns the rows it wrote."""
+    before = ch.query("SELECT count() FROM financials_std").result_rows[0][0]
+    ch.command(RELEASE_FOURTH_QUARTER_SQL)
+    return ch.query("SELECT count() FROM financials_std").result_rows[0][0] - before
+
+
 def main() -> int:  # pragma: no cover - operator entry point
     import os
     import sys
