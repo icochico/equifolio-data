@@ -516,6 +516,33 @@ def test_a_metric_scoped_run_inserts_before_it_deletes():
     assert "ingested_at < toDateTime('2026-10-14 00:45:00')" in client.commands[deletes[-1]]
 
 
+def test_interest_coverage_is_operating_income_over_interest():
+    """Nebius's 2025: operating income -$611.7M, pretax +$13.8M on non-operating
+    gains, interest $61.5M. Struck on pretax plus interest its coverage read
+    1.22x where the Financial Health rating, on operating income, read -9.9x.
+    Coverage is operating income first; pretax plus interest only for a filer
+    that tags no operating income."""
+    from chdb import session as chs
+
+    sess = chs.Session()
+    for ddl in _DDL:
+        sess.query(ddl)
+    vals = []
+    for q in ("2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"):
+        for sym, field, v in (("OPS", "operating_income", -150), ("OPS", "pretax_income", 3.45),
+                              ("OPS", "interest_expense", 15.375), ("OPS", "revenue", 130),
+                              ("NOOI", "pretax_income", 20), ("NOOI", "interest_expense", 5), ("NOOI", "revenue", 100)):
+            vals.append(f"('{sym}','{q}','quarterly','{field}',{v},'{q}')")
+    sess.query("INSERT INTO financials_std (symbol, period_end, period_type, field, value, filed) VALUES "
+               + ",".join(vals))
+    compute.materialize(_Client(sess))
+    out = str(sess.query("SELECT symbol, round(value, 2) FROM metric_values WHERE metric = 'interest_coverage' "
+                         "AND dt = '2025-12-31' AND period_type = 'ttm'", "CSV")).strip()
+    sess.close()
+    got = dict(line.replace('"', "").split(",") for line in out.splitlines())
+    assert got == {"OPS": "-9.76", "NOOI": "5"}, got
+
+
 def test_a_metric_the_registry_declares_ttm_is_trailing_twelve_months():
     """free_cash_flow, fcf_margin and the margins are declared TTM, but the
     engine evaluated each quarter alone: CRDO's free cash flow read $82.9M, its

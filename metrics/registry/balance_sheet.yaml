@@ -161,9 +161,13 @@
   valid_range: [-1000, 1000]
   period_types: [ttm]
   ttm_default: true
-  definition: "EBIT over interest expense."
-  formula: "ebit / interest_expense"
-  inputs: [{metric: ebit}, {fact: interest_expense}]
+  definition: "Operating income over interest expense."
+  # Operating income first, as the Financial Health rating reads it: pretax
+  # plus interest counts gains below the operating line, and Nebius's 2025 read
+  # 1.22x on pretax plus interest against -9.9x on its -$611.7M operating loss.
+  # EBIT only for a filer that tags no operating income.
+  formula: "coalesce(operating_income, ebit) / interest_expense"
+  inputs: [{fact: operating_income}, {metric: ebit}, {fact: interest_expense}]
   pit: "Both TTM, as-of filing."
   edge_cases: "Null when interest_expense <= 0 (no debt / capitalised interest)."
   difficulty: low
