@@ -21,7 +21,9 @@ yet nulls that horizon and every later one, rather than guess.
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from datetime import date, timedelta
+from datetime import date
+
+from src.transform.market_calendar import sessions_between
 
 HORIZONS = (1, 5, 21)
 #: A horizon may use the symbol's last close up to this many trading days old.
@@ -33,11 +35,15 @@ SPLIT_SIZED = 1.7
 #: How far an overnight ratio may sit from a recorded split's and still be
 #: that split: the ex-day carries the day's own move as well.
 SPLIT_MATCH_TOL = 0.25
-#: Weekdays a horizon may lack from the calendar and still be read as market
-#: holidays: one in a day or a week, two in a month (Christmas and New Year).
-#: More means IEX is missing sessions (a backfill under way, a failed day), and
-#: counting on regardless would stretch "a week after" into two.
-HOLIDAYS_ALLOWED = {1: 1, 5: 1, 21: 2}
+#: Scheduled sessions a horizon may lack from the calendar and still be read
+#: as the market's own closures: an unscheduled one (a national day of
+#: mourning) is in no holiday rule. More means IEX is missing sessions (a
+#: backfill under way, a failed day), and counting on regardless would stretch
+#: "a week after" into two. Holidays themselves are counted from the
+#: exchange's rules (`market_calendar`): a fixed allowance of two in a month
+#: marked every December release a gap, its 21 sessions spanning Christmas,
+#: New Year and Martin Luther King Day — Micron's +62% month went missing.
+UNSCHEDULED_ALLOWED = 1
 
 Bar = tuple[date, float]
 RELEASE_KEYS = ("period_end", "fiscal_period", "release_date", "session", "form")
@@ -68,11 +74,6 @@ def split_jump(prev: float, close: float) -> float | None:
         return None
     r = prev / close
     return r if r >= SPLIT_SIZED or r <= 1 / SPLIT_SIZED else None
-
-
-def _weekdays_between(a: date, b: date) -> int:
-    """Weekdays in (a, b]."""
-    return sum(1 for k in range(1, (b - a).days + 1) if (a + timedelta(days=k)).weekday() < 5)
 
 
 def _close_at(closes: list[Bar], dates: list[date], calendar: list[date], ci: int) -> float | None:
@@ -120,7 +121,7 @@ def measure(release: dict, closes: list[Bar], spy: list[Bar],
             moves[key] = spy_moves[key] = None
             continue
         dn = calendar[ci]
-        if _weekdays_between(b, dn) - h > HOLIDAYS_ALLOWED[h]:
+        if sessions_between(b, dn) - h > UNSCHEDULED_ALLOWED:
             moves[key] = spy_moves[key] = None
             note = note or "gap"
             continue
