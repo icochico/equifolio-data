@@ -209,3 +209,49 @@ def test_a_failed_refetch_keeps_the_payload_already_stored(tmp_path):
     sc.fetch("2026-11-04")
     sc.fetch("2026-11-04")
     assert (sc.bronze_dir("2026-11-04") / "AAA.json").read_text() == "pending"
+
+
+def test_a_payload_fetched_before_the_last_close_is_fetched_again(tmp_path, monkeypatch):
+    """A run that starts after midnight UTC is dated the next day: 3 November
+    2026's evening fetch ran at 00:22 UTC and wrote dt=2026-11-04, so the run
+    on the evening of the 4th found every symbol present, settled on the 3rd,
+    and would have fetched no 4 November bar at all. A payload taken before
+    the latest session's close is not that session's."""
+    import os
+    from datetime import UTC, datetime
+
+    from src.ingest import eod
+
+    calls: list[str] = []
+
+    def counting(symbol, date, full_history):
+        calls.append(symbol)
+        return "final"
+
+    provider = eod.EodProvider("t", False, "test", counting, lambda t, s: [], ext="json",
+                               settled=lambda text: True)
+    sc = eod.EodScraper(["AAA"], provider=provider, data_dir=str(tmp_path))
+    dest = sc.bronze_dir("2026-11-04") / "AAA.json"
+    dest.parent.mkdir(parents=True)
+    dest.write_text("final")
+    fetched = datetime(2026, 11, 4, 1, 57, tzinfo=UTC).timestamp()       # the 3rd, 20:57 NY
+    os.utime(dest, (fetched, fetched))
+
+    monkeypatch.setattr(eod, "_utcnow", lambda: datetime(2026, 11, 4, 23, 0, tzinfo=UTC))
+    sc.fetch("2026-11-04")                     # the 4th's evening run: its close has passed
+    assert calls == ["AAA"]
+
+    calls.clear()
+    monkeypatch.setattr(eod, "_utcnow", lambda: datetime(2026, 11, 4, 15, 0, tzinfo=UTC))
+    os.utime(dest, (fetched, fetched))
+    sc.fetch("2026-11-04")                     # mid-session on the 4th: the 3rd's close is the latest
+    assert calls == []
+
+
+def test_the_latest_close_skips_the_weekend():
+    from datetime import UTC, datetime
+
+    from src.ingest import eod
+
+    # Monday 9 Nov 2026, 10:00 New York: the latest close is Friday's.
+    assert eod.latest_close(datetime(2026, 11, 9, 15, 0, tzinfo=UTC)) == datetime(2026, 11, 6, 21, 30, tzinfo=UTC)

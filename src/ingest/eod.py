@@ -55,6 +55,28 @@ class EodProvider:
     settled: Callable[[str], bool] | None = None
 
 
+def _utcnow():
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC)
+
+
+def latest_close(now):
+    """The most recent weekday 16:30 New York at or before `now`, in UTC: the
+    close of the latest session a payload can carry (holidays count as
+    sessions, which only costs a refetch)."""
+    from datetime import UTC, datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    ny = ZoneInfo("America/New_York")
+    day = now.astimezone(ny).date()
+    while True:
+        close = datetime(day.year, day.month, day.day, 16, 30, tzinfo=ny)
+        if day.weekday() < 5 and close <= now:
+            return close.astimezone(UTC)
+        day -= timedelta(days=1)
+
+
 # --- adapters (delegate to the per-vendor pure fns) -------------------------
 
 def _tiingo_raw(symbol: str, date: str, full_history: bool) -> str:
@@ -222,13 +244,17 @@ class EodScraper(BaseScraper):
 
         ok = skipped = 0
         failures: list[tuple[str, str]] = []
+        cutoff = latest_close(_utcnow()).timestamp()
         for sym in self.symbols:
             dest = bdir / f"{sym}.{self.provider.ext}"
             # A stored payload is skipped only once its newest bar is final.
             # The 05:00 settle run reruns the evening's date; skipping every
             # file present left 3 November 2026 with a close for 5,143 of
             # ~14,000 symbols, Yahoo having served the rest without one yet.
-            if dest.exists() and dest.stat().st_size > 0 and (
+            # And one fetched before the latest session closed is not that
+            # session's: a run that starts after midnight UTC is dated the next
+            # day, so the next evening's run found every symbol present.
+            if dest.exists() and dest.stat().st_size > 0 and dest.stat().st_mtime >= cutoff and (
                     self.provider.settled is None or self.provider.settled(dest.read_text())):
                 skipped += 1
                 continue
