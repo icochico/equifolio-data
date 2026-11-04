@@ -985,7 +985,28 @@ def _fourth_quarter_eps(best: dict) -> list[tuple]:
                                      "value": float(round(q4_shares[0])),
                                      "tag": f"{year_sh['tag']}-Q1..Q3", "arithmetic": True},
                             (shares_fld, y["period_end"], "annual")))
-    return out
+    return _dilution_checked(out, best)
+
+
+def _dilution_checked(out: list[tuple], best: dict) -> list[tuple]:
+    """Drop a derived diluted EPS that dilution could not produce: above the
+    basic figure on a profit, or below it on a loss. A loss year's diluted EPS
+    is its basic one while its profitable quarters are diluted, so the year
+    less three quarters overstates a profitable fourth: Viavi's fiscal 2026
+    came to $0.15 diluted against $0.14 basic (its release: $0.13)."""
+    eps = {k: r["value"] for k, r, _ in out}
+    eps.update({k: r["value"] for k, r in best.items() if k[0] == "eps_basic"})
+    kept = []
+    for key, row, src in out:
+        if key[0] == "eps_diluted":
+            basic = eps.get(("eps_basic", key[1], key[2]))
+            ni = best.get(("net_income", key[1], key[2]))
+            if basic is not None and ni and (
+                    (ni["value"] > 0 and row["value"] > basic + 0.005)
+                    or (ni["value"] < 0 and row["value"] < basic - 0.005)):
+                continue
+        kept.append((key, row, src))
+    return kept
 
 
 def _liabilities_from_balance(best: dict) -> list[tuple]:

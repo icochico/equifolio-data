@@ -891,6 +891,36 @@ def test_the_fourth_quarter_eps_is_the_year_less_three_when_net_income_agrees():
     assert q4(7.35) is None
 
 
+def test_a_fourth_quarter_profit_is_never_diluted_above_its_basic_eps():
+    """VIAV fiscal 2026: a loss year, so its diluted EPS is its basic one, but
+    its profitable quarters are diluted. The year less three quarters then put
+    the fourth's diluted EPS at $0.15 above its basic $0.14, which dilution
+    cannot do (its release: $0.13). Such a figure is refused, not stored."""
+    def pt(start, end, val, fp, filed):
+        return {"start": start, "end": end, "val": val, "fp": fp, "fy": 2026, "filed": filed}
+    # (start, end, fp, filed, basic, diluted, net income, basic shares, diluted shares)
+    quarters = [("2025-06-29", "2025-09-27", "Q1", "2025-11-05", -0.60, -0.60, -150e6, 245e6, 245e6),
+                ("2025-09-28", "2025-12-27", "Q2", "2026-02-04", 0.10, 0.09, 25e6, 245e6, 255e6),
+                ("2025-12-28", "2026-03-28", "Q3", "2026-05-06", 0.20, 0.19, 50e6, 245e6, 250e6)]
+    fy = ("2025-06-29", "2026-06-27", "FY", "2026-08-13")
+
+    def series(i, year):
+        return [pt(q[0], q[1], q[i], q[2], q[3]) for q in quarters] + [pt(*fy[:2], year, *fy[2:])]
+
+    cf = {"cik": 912093, "facts": {"us-gaap": {
+        "EarningsPerShareBasic": {"units": {"USD/shares": series(4, -0.13)}},
+        "EarningsPerShareDiluted": {"units": {"USD/shares": series(5, -0.13)}},
+        "NetIncomeLoss": {"units": {"USD": series(6, -30e6)}},
+        "WeightedAverageNumberOfSharesOutstandingBasic": {"units": {"shares": [
+            pt(q[0], q[1], q[7], q[2], q[3]) for q in quarters]}},
+        "WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": [
+            pt(q[0], q[1], q[8], q[2], q[3]) for q in quarters]}}}}}
+    got = {(r["field"], r["period_end"], r["period_type"]): r["value"]
+           for r in norm.standardize_company(cf)}
+    assert got[("eps_basic", "2026-06-27", "quarterly")] == 0.17
+    assert ("eps_diluted", "2026-06-27", "quarterly") not in got
+
+
 # ---- IFRS debt -----------------------------------------------------------
 
 def _ifrs_cf(tags: dict[str, float], end: str = "2025-12-31") -> dict:
