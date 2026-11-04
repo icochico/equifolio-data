@@ -72,6 +72,35 @@ def candidates_sql(since: str) -> str:
     GROUP BY o.symbol, o.field, o.period_end, o.period_type, o.filed"""
 
 
+def dropped_face_value_sql(since: str) -> str:
+    """Old face-value debt totals the re-ingest no longer writes.
+
+    `normalize._face_value_footnote_gives_way` drops a DebtInstrumentCarryingAmount
+    total that the period's discount reconciles to the balance-sheet lines, so
+    the re-ingest writes no total for that period and `candidates_sql`, which
+    needs a re-ingested row to compare, never sees the old one; it would keep
+    being served (Nebius: $4,836.8M against $4,127.7M of lines). A period where
+    the re-ingest wrote the discount and no total is one where the rule fired.
+    """
+    return f"""
+    WITH fresh AS (
+      SELECT symbol, period_end, period_type,
+             countIf(field = 'debt_discount') AS discounts,
+             countIf(field = 'debt_total') AS totals
+      FROM financials_std
+      WHERE ingested_at >= '{since}' AND field IN ('debt_discount', 'debt_total')
+      GROUP BY symbol, period_end, period_type)
+    SELECT o.symbol, any(o.cik), o.field, toString(o.period_end), o.period_type,
+           toString(o.filed), any(o.tag), argMax(o.value, o.ingested_at), NULL, NULL
+    FROM financials_std AS o
+    INNER JOIN fresh AS f
+      ON f.symbol = o.symbol AND f.period_end = o.period_end AND f.period_type = o.period_type
+    WHERE o.ingested_at < '{since}' AND o.field = 'debt_total'
+      AND o.tag = 'DebtInstrumentCarryingAmount' AND f.discounts > 0 AND f.totals = 0
+    GROUP BY o.symbol, o.field, o.period_end, o.period_type, o.filed
+    ORDER BY o.symbol, o.period_end"""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--since", required=True, help="when the re-ingest started (ClickHouse time)")
@@ -100,6 +129,12 @@ def main() -> int:
         keep.append({"symbol": sym, "cik": cik, "field": field, "period_end": pe,
                      "period_type": pt, "filed": filed, "tag": tag, "value": value,
                      "current_value": fresh, "current_filed": fresh_filed})
+    dropped = ch.query(dropped_face_value_sql(a.since)).result_rows
+    print(f"[purge] {len(dropped):,} face-value debt totals the re-ingest dropped", flush=True)
+    for sym, cik, field, pe, pt, filed, tag, value, _, _ in dropped:
+        keep.append({"symbol": sym, "cik": cik, "field": field, "period_end": pe,
+                     "period_type": pt, "filed": filed, "tag": tag, "value": value,
+                     "current_value": None, "current_filed": None})
     df = pl.DataFrame(keep, infer_schema_length=None)
     df.write_parquet(a.out)
     if df.is_empty():
