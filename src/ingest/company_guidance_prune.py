@@ -4,8 +4,8 @@
 
 A filing the backfill re-read is authoritative in the backfill's partition.
 Its rows in older partitions that the new parser no longer produces (Aehr's
-half-year outlooks, stored as years) are removed. Each older partition's
-original is first copied to data/quarantine/company_guidance-<dt>-pruned-by-<as_of>/, then
+half-year outlooks, stored as years) are removed. Each changed part
+is first copied to data/quarantine/company_guidance-<dt>-pruned-by-<as_of>/, then
 rewritten without them. Then ClickHouse drops every row of the re-read
 filings, and every company_guidance partition is reloaded, so the table holds
 exactly the silver.
@@ -61,29 +61,33 @@ def main(as_of: str, apply: bool) -> None:  # pragma: no cover - operator tool
     if not reread:
         print(f"no re-read filings recorded for {as_of}; nothing to prune")
         return
-    new = pl.read_parquet(silver / f"dt={as_of}" / "data.parquet")
+    # Every part of the partition: a day's runs each write their own.
+    parts = sorted((silver / f"dt={as_of}").glob("*.parquet"))
+    new = pl.concat([pl.read_parquet(f) for f in parts], how="diagonal_relaxed")
     total = 0
     changed: list[Path] = []
     for part in sorted(silver.glob("dt=*")):
-        if part.name == f"dt={as_of}" or not (part / "data.parquet").exists():
+        if part.name == f"dt={as_of}":
             continue
-        old = pl.read_parquet(part / "data.parquet")
-        drop = superseded(old, new, reread)
-        if drop.height:
+        for f in sorted(part.glob("*.parquet")):
+            old = pl.read_parquet(f)
+            drop = superseded(old, new, reread)
+            if not drop.height:
+                continue
             total += drop.height
-            changed.append(part)
+            changed.append(f)
             sample = drop.head(3).select("accession", "metric", "period_end").rows()
-            print(f"{part.name}: {drop.height} superseded (e.g. {sample})")
+            print(f"{part.name}/{f.name}: {drop.height} superseded (e.g. {sample})")
             if apply:
                 q = root / "quarantine" / f"company_guidance-{part.name[3:]}-pruned-by-{as_of}"
-                if (q / "data.parquet").exists():
-                    raise SystemExit(f"{q / 'data.parquet'} already exists; refusing to overwrite")
+                if (q / f.name).exists():
+                    raise SystemExit(f"{q / f.name} already exists; refusing to overwrite")
                 q.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(part / "data.parquet", q / "data.parquet")
+                shutil.copy2(f, q / f.name)
                 old.join(drop.select("accession", "metric", "basis", "period_end"),
                          on=["accession", "metric", "basis", "period_end"], how="anti"
-                         ).write_parquet(part / "data.parquet")
-    print(f"{total} row(s) superseded in {len(changed)} partition(s); {len(reread)} filings re-read")
+                         ).write_parquet(f)
+    print(f"{total} row(s) superseded in {len(changed)} part(s); {len(reread)} filings re-read")
     eightk = root / "silver" / "company_guidance_8k"
     eightk_parts = sorted(p for p in eightk.glob("dt=*") if any(p.glob("*.parquet")))
     shared = reread_in((pl.read_parquet(f, columns=["accession"])
@@ -102,7 +106,7 @@ def main(as_of: str, apply: bool) -> None:  # pragma: no cover - operator tool
     ch.command(f"ALTER TABLE company_guidance DELETE WHERE accession IN ({accessions}) "
                "SETTINGS mutations_sync = 2")
     for part in sorted(silver.glob("dt=*")):
-        if (part / "data.parquet").exists():
+        if any(part.glob("*.parquet")):
             load(ch, "company_guidance", part.name[3:])
     # company_guidance_8k shares the table, so the delete took its rows too.
     for part in eightk_parts:

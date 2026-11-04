@@ -1039,6 +1039,7 @@ def ingest_filings(filings: list[dict], *, ch=None, as_of: str | None = None,
     the earnings-release scan never reads. Each caller writes its own silver
     dataset so neither run overwrites the other's partition."""
     import os
+    import time
     from datetime import UTC, datetime
     from pathlib import Path
 
@@ -1092,10 +1093,16 @@ def ingest_filings(filings: list[dict], *, ch=None, as_of: str | None = None,
     schema.update({"cik": pl.Int64, "fiscal_year": pl.Int64, "fiscal_quarter": pl.Int64,
                    "low": pl.Float64, "high": pl.Float64, "prior_low": pl.Float64,
                    "prior_high": pl.Float64})
-    pl.DataFrame(rows, schema=schema).write_parquet(out / "data.parquet")
+    # A part per run, never one data.parquet: the earnings-flash poll reads a
+    # company at a time into the day's partition, every two minutes, and each
+    # run rewrote the file. Fabrinet's 2 November guidance then lived only in
+    # ClickHouse, and a reload from silver dropped it. The reads list likewise
+    # gathers every run's filings rather than keeping the last run's.
+    pl.DataFrame(rows, schema=schema).write_parquet(out / f"part-{time.time_ns()}.parquet")
     reads = reads_path(root, dataset, as_of)
     reads.parent.mkdir(parents=True, exist_ok=True)
-    reads.write_text("\n".join(reread))
+    before = reads.read_text().split() if reads.exists() else []
+    reads.write_text("\n".join(dict.fromkeys(before + reread)))
     of = companies if companies is not None else len(tickers)
     print(f"[{dataset.replace('_', '-')}] {len(rows)} figure(s) from {len(guided)} of {of} "
           f"companies; refused: {refused}", flush=True)

@@ -91,7 +91,8 @@ def process(
             print(f"[flash] {symbols[0]} dates: {str(exc)[:120]}", flush=True)
         try:
             company_guidance.ingest({s: cik for s in symbols}, ch=ch, as_of=as_of)
-            load(ch, "company_guidance", as_of)
+            # Only this run's part: the day's earlier ones are already in.
+            load(ch, "company_guidance", as_of, skip_loaded=True)
         except Exception as exc:  # noqa: BLE001
             print(f"[flash] {symbols[0]} guidance: {str(exc)[:120]}", flush=True)
         done.append(f)
