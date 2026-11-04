@@ -50,6 +50,9 @@ class EodProvider:
     parse: Callable[[str, str], list[dict]]
     #: bronze file extension for the raw payload
     ext: str = "txt"
+    #: raw_text -> whether its newest session has its final close. A rerun
+    #: fetches a stored payload again when this says no; None: always final.
+    settled: Callable[[str], bool] | None = None
 
 
 # --- adapters (delegate to the per-vendor pure fns) -------------------------
@@ -78,6 +81,12 @@ def _yahoo_parse(text: str, symbol: str) -> list[dict]:
     return parse(text, symbol)
 
 
+def _yahoo_settled(text: str) -> bool:
+    from src.ingest.yahoo_eod import settled
+
+    return settled(text)
+
+
 def _stooq_raw(symbol: str, date: str, full_history: bool) -> str:
     from src.ingest.stooq import BASE, _get
 
@@ -99,7 +108,8 @@ PROVIDERS: dict[str, EodProvider] = {
     # only: Yahoo grants no redistribution right, so the paid tier must never
     # be backed by this — see redistributable_providers().
     "yahoo": EodProvider("yahoo", False, "Yahoo Finance ToS: no redistribution",
-                         _yahoo_raw, _yahoo_parse, ext="json"),
+                         _yahoo_raw, _yahoo_parse, ext="json",
+                         settled=_yahoo_settled),
 }
 
 
@@ -214,13 +224,20 @@ class EodScraper(BaseScraper):
         failures: list[tuple[str, str]] = []
         for sym in self.symbols:
             dest = bdir / f"{sym}.{self.provider.ext}"
-            if dest.exists() and dest.stat().st_size > 0:
+            # A stored payload is skipped only once its newest bar is final.
+            # The 05:00 settle run reruns the evening's date; skipping every
+            # file present left 3 November 2026 with a close for 5,143 of
+            # ~14,000 symbols, Yahoo having served the rest without one yet.
+            if dest.exists() and dest.stat().st_size > 0 and (
+                    self.provider.settled is None or self.provider.settled(dest.read_text())):
                 skipped += 1
                 continue
             try:
                 raw = self.provider.fetch_raw(sym, date, self.full_history)
             except Exception as exc:  # noqa: BLE001 - one symbol is not the run
                 failures.append((sym, f"{type(exc).__name__}: {exc}"))
+                if dest.exists() and dest.stat().st_size > 0:
+                    skipped += 1          # the stored payload stands
                 continue
             dest.write_text(raw)
             ok += 1

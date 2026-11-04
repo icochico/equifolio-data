@@ -189,6 +189,27 @@ def parse_yahoo_json(doc: dict, symbol: str, now: datetime | None = None) -> lis
     return rows
 
 
+def settled(text: str, now: datetime | None = None) -> bool:
+    """Whether a stored payload's newest session yields a bar.
+
+    Yahoo stamps a session as soon as it closes, but for an hour or more after
+    it can serve the bar with a null close (NVDA at 01:57 UTC on 4 November
+    2026, `meta` already at 206.69). Such a payload, or one taken while the
+    session still traded, is unsettled: a later run should fetch it again.
+    A payload with no bars at all has nothing to wait for.
+    """
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return True
+    results = ((doc or {}).get("chart") or {}).get("result") or []
+    stamps = (results[0] or {}).get("timestamp") if results else None
+    if not stamps:
+        return True
+    last = datetime.fromtimestamp(stamps[-1], UTC).date().isoformat()
+    return any(r["dt"] == last for r in parse_yahoo_json(doc, "_", now))
+
+
 def fetch_raw(symbol: str, as_of: str, full_history: bool) -> str:
     return _get(symbol, as_of, full_history)
 

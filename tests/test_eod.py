@@ -166,3 +166,46 @@ def test_a_day_a_restart_interrupted_is_finished_later(tmp_path):
 
     assert sc.unfinished("2026-11-03") == ["2026-11-02"]
     assert sc.unfinished("2026-11-02") == [], "the day being run is not a leftover"
+
+
+def test_a_rerun_refetches_a_symbol_whose_last_bar_had_not_settled(tmp_path):
+    """The 05:00 settle run reruns the evening's date, and the resume skipped
+    every symbol already on disk, so a bar Yahoo had not closed yet was never
+    fetched again: 3 November 2026 had a close for 5,143 of ~14,000 symbols
+    after both runs. A stored payload the provider calls unsettled is fetched
+    again; a settled one still is not."""
+    from src.ingest import eod
+
+    calls: list[str] = []
+
+    def counting(symbol, date, full_history):
+        calls.append(symbol)
+        return "pending" if len(calls) <= 2 and symbol == "AAA" else "final"
+
+    provider = eod.EodProvider("t", False, "test", counting, lambda t, s: [], ext="json",
+                               settled=lambda text: text != "pending")
+    sc = eod.EodScraper(["AAA", "BBB"], provider=provider, data_dir=str(tmp_path))
+    sc.fetch("2026-11-04")
+    assert calls == ["AAA", "BBB"]
+
+    sc.fetch("2026-11-04")          # the settle run
+    assert calls == ["AAA", "BBB", "AAA"], "only the unsettled payload is fetched again"
+    assert (sc.bronze_dir("2026-11-04") / "AAA.json").read_text() == "final"
+
+
+def test_a_failed_refetch_keeps_the_payload_already_stored(tmp_path):
+    """Refetching an unsettled payload must not lose the bars it does have."""
+    from src.ingest import eod
+
+    def first_then_fail(symbol, date, full_history):
+        if (tmp_path / "x").exists():
+            raise OSError("rate limited")
+        (tmp_path / "x").write_text("")
+        return "pending"
+
+    provider = eod.EodProvider("t", False, "test", first_then_fail, lambda t, s: [], ext="json",
+                               settled=lambda text: False)
+    sc = eod.EodScraper(["AAA"], provider=provider, data_dir=str(tmp_path))
+    sc.fetch("2026-11-04")
+    sc.fetch("2026-11-04")
+    assert (sc.bronze_dir("2026-11-04") / "AAA.json").read_text() == "pending"

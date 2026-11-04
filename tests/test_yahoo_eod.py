@@ -110,3 +110,35 @@ def test_an_index_symbol_keeps_its_caret():
     """^GSPC and ^VIX are stored under Yahoo's own names, caret included, so
     the market Fear & Greed can read them back by the symbol it asked for."""
     assert {r["symbol"] for r in parse(json.dumps(DOC), "^VIX")} == {"^VIX"}
+
+
+def test_a_payload_whose_last_session_has_no_close_is_unsettled():
+    """NVDA, fetched 01:57 UTC on 4 November 2026: Yahoo already stamped the
+    3 November session and its 202.06 -> 206.69 move in `meta`, but the bar's
+    close was still null. Stored as it was, the day had no close for NVDA or
+    ~8,500 other symbols until the next evening's run."""
+    from datetime import UTC, datetime
+
+    from src.ingest.yahoo_eod import settled
+
+    def doc(last_close):
+        snap = int(datetime(2026, 11, 3, 21, 0, tzinfo=UTC).timestamp())   # 16:00 EST
+        return json.dumps({"chart": {"result": [{
+            "meta": {"regularMarketTime": snap, "regularMarketPrice": 206.69},
+            "timestamp": [1793629800, 1793716200],                   # 2 and 3 Nov, 09:30 NY
+            "indicators": {"quote": [{"open": [1, 1], "high": [1, 1], "low": [1, 1],
+                                      "close": [202.06, last_close],
+                                      "volume": [119272200, 90303192]}],
+                           "adjclose": [{"adjclose": [202.06, last_close]}]}}]}})
+
+    assert not settled(doc(None))
+    assert settled(doc(206.69))
+
+
+def test_a_payload_with_no_bars_counts_as_settled():
+    """An unknown or delisted symbol has nothing to wait for; refetching it on
+    every run would only spend the rate budget."""
+    from src.ingest.yahoo_eod import settled
+
+    assert settled('{"chart": {"result": []}}')
+    assert settled("not json")
