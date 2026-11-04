@@ -760,6 +760,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     for key, r, src_key in _liabilities_from_balance(best):
         best[key] = r
         first[key] = first.get(src_key) or r["filed"]
+    _debt_within_liabilities(best)
     # A period's fiscal label is its own report's. companyfacts stamps each
     # value with the fy/fp of the filing it came from, so a comparative wore
     # the next year's label: Marvell's Q1 fiscal 2026 read fiscal 2027 Q1, its
@@ -785,6 +786,29 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     rows = _drop_cover_page_periods(rows, dei_fields)
     return sorted(rows, key=lambda r: (r["field"], r["period_end"]))
 
+
+
+#: Only the total: LongTermDebt counts there by value, which is where a
+#: mis-scaled tag gets in. A line's own errors are older and judged elsewhere,
+#: and here a broken liabilities total would cost real debt (Bluerock Homes'
+#: $251M of notes beside $2.7M of "liabilities").
+_DEBT_FIELDS = ("debt_total",)
+#: A debt figure this many times the period's liabilities is a scale error.
+_DEBT_OVER_LIABILITIES = 10
+
+
+def _debt_within_liabilities(best: dict) -> None:
+    """Drop a debt total ten times the period's total liabilities: a scale
+    error in the filing. AXIM Biotechnologies tagged LongTermDebt at $4.0
+    trillion beside $6M of liabilities, Contango Silver & Gold a thousand times
+    its notes; taken by value (`select: max`), such a tag became the company's
+    debt. Not merely above them: a utility's `Liabilities` can leave out the
+    long-term debt it shows under capitalization (Tucson Electric's $2.5bn).
+    """
+    for key in [k for k in best if k[0] in _DEBT_FIELDS]:
+        liab = best.get(("total_liabilities", key[1], key[2]))
+        if liab and liab["value"] > 0 and best[key]["value"] > _DEBT_OVER_LIABILITIES * liab["value"]:
+            del best[key]
 
 
 def _lines_over_a_mistagged_total(best: dict, derived_rows: list[dict]) -> None:

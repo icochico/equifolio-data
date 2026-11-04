@@ -343,6 +343,7 @@
   taxonomy: us-gaap
   tags:
   - PaymentsOfDividendsCommonStock
+  - PaymentsOfOrdinaryDividends
   - PaymentsOfDividends
   ifrs_tags:
   - DividendsPaidClassifiedAsFinancingActivities
@@ -491,6 +492,7 @@
   - ConvertibleDebt
   - SeniorNotes
   - SecuredDebt
+  - ConvertibleLongTermNotesPayable
   - LongTermNotesPayable
   - LongTermLoansPayable
   - OtherLongTermDebtNoncurrent
@@ -523,6 +525,7 @@
   - UnsecuredDebt
   - LoansPayable
   - LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities
+  - LongTermDebt
   select: max
   ifrs_tags:
   - Borrowings

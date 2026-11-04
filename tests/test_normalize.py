@@ -1802,3 +1802,36 @@ def test_a_negative_filer_whose_series_does_not_difference_yields_no_quarter():
         ("2026-01-01", "2026-06-30", -250e6, "Q2", "2026-08-01"),
     ]))
     assert _quarters(rows, "buybacks") == {"2026-03-31": 300e6}
+
+
+def _bal(tags: dict[str, float], end: str = "2026-06-30") -> dict:
+    def pt(v):
+        return {"end": end, "val": v, "fy": 2026, "fp": "Q2", "form": "10-Q", "filed": "2026-08-10"}
+    return {"cik": 1819994, "facts": {"us-gaap": {t: {"units": {"USD": [pt(v)]}} for t, v in tags.items()}}}
+
+
+def test_long_term_debt_counts_as_a_total_beside_a_smaller_noncurrent_line():
+    """Rocket Lab files its convertible notes only as LongTermDebt ($13.1M; $152M
+    a year earlier) beside a $1.7M LongTermDebtNoncurrent loan, which the
+    non-current line prefers: its debt read $1.7M."""
+    got = {r["field"]: r["value"] for r in norm.standardize_company(_bal(
+        {"LongTermDebt": 13.129e6, "LongTermDebtNoncurrent": 1.716e6, "Liabilities": 790e6}))}
+    assert got["debt_total"] == 13.129e6
+    assert got["debt_noncurrent"] == 1.716e6
+
+
+def test_a_debt_figure_larger_than_all_liabilities_is_a_scale_error():
+    """AXIM Biotechnologies tagged LongTermDebt at $4.0 trillion beside $6M of
+    liabilities, and Contango a thousand times its debt: no debt line can
+    exceed the liabilities it is part of."""
+    got = {r["field"]: r["value"] for r in norm.standardize_company(_bal(
+        {"LongTermDebt": 4.035e12, "LongTermDebtNoncurrent": 4.04e6, "Liabilities": 6.1e6}))}
+    assert "debt_total" not in got
+
+
+def test_debt_a_utility_shows_under_capitalization_is_kept():
+    """Tucson Electric's Liabilities leave out the $2.5bn of long-term debt it
+    shows under capitalization: debt above liabilities, but no scale error."""
+    got = {r["field"]: r["value"] for r in norm.standardize_company(_bal(
+        {"LongTermDebt": 2.525e9, "Liabilities": 1.9e9}))}
+    assert got["debt_total"] == 2.525e9
