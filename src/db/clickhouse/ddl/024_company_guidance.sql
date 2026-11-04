@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS company_guidance (
     scope           LowCardinality(String),   -- 'quarter' | 'year'
     fiscal_year     UInt16,
     fiscal_quarter  UInt8,                    -- 0 for a year
-    period_end      Date,                     -- month end of the fiscal period
+    period_end      Date,                     -- fiscal period end: the month end, or a 52/53-week filer's own date
     unit            LowCardinality(String),
     low             Float64,
     high            Float64,

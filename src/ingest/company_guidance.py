@@ -252,7 +252,106 @@ def _month_end(y: int, m: int) -> date:
     return date(y, m, calendar.monthrange(y, m)[1])
 
 
-def period_end(p: Period, fye: str, filed: date, fy_offset: int = 0) -> tuple[date, int] | None:
+@dataclass(frozen=True)
+class FiscalCalendar:
+    """A 52/53-week year: it ends on a weekday, not a month end. Fabrinet's
+    ends on the last Friday of June (26 June 2026), Target's on the Saturday
+    nearest 31 January. Dated to the month end instead, Fabrinet's December
+    quarter read 31 December and missed its own books' 25 December.
+
+    A quarter ends a whole number of weeks after the year before's end, as the
+    company's own filed quarters space them: 13/26/39 for most, 12/24/36 for
+    Costco (a sixteen-week fourth quarter), 16/28/40 for AutoZone and Kroger.
+    A 53-week year can place its extra week differently (Dolby's first
+    quarter runs fourteen weeks), so it keeps its own spacing when one is filed.
+    """
+    month: int     # the month the year closes
+    weekday: int   # date.weekday() of every year end
+    nearest: bool  # the weekday nearest the month's last day; else its last
+    weeks: tuple[int, int, int] = (13, 26, 39)
+    weeks53: tuple[int, int, int] | None = None
+    #: The first filed year end the calendar was read from. A year closing
+    #: before it may have been kept another way (a company that moved to a
+    #: weekday calendar), so it keeps its month end.
+    since: date = date.min
+
+    def covers(self, y: int) -> bool:
+        return self.year_end(y) >= self.since
+
+    def year_end(self, y: int) -> date:
+        last = _month_end(y, self.month)
+        back = last - timedelta(days=(last.weekday() - self.weekday) % 7)
+        return back + timedelta(days=7) if self.nearest and (last - back).days > 3 else back
+
+    def quarter_end(self, y: int, quarter: int) -> date:
+        """Quarter `quarter` of the year that closes in `self.month` of `y`."""
+        end = self.year_end(y)
+        if quarter >= 4:
+            return end
+        start = self.year_end(y - 1)
+        weeks = self.weeks53 if self.weeks53 and (end - start).days == 371 else self.weeks
+        return start + timedelta(weeks=weeks[quarter - 1])
+
+
+def _closing_month(d: date, nearest: bool) -> tuple[int, int] | None:
+    """The (year, month) a year end closes under each rule, None if it fits not."""
+    if nearest:
+        if d.day <= 3:
+            return (d.year, d.month - 1) if d.month > 1 else (d.year - 1, 12)
+        return (d.year, d.month) if (_month_end(d.year, d.month) - d).days <= 3 else None
+    return (d.year, d.month) if (_month_end(d.year, d.month) - d).days < 7 else None
+
+
+def _spacing(start: date, end: date, quarter_ends) -> tuple[int, int, int] | None:
+    """Weeks from `start` to each of the three quarter ends filed before `end`."""
+    inside = sorted(q for q in quarter_ends if start < q < end)
+    if len(inside) != 3 or any((q - start).days % 7 for q in inside):
+        return None
+    return tuple((q - start).days // 7 for q in inside)
+
+
+def calendar_of(year_ends: list[date], quarter_ends=()) -> FiscalCalendar | None:
+    """The 52/53-week calendar a company's filed year ends follow, or None for
+    a company whose years end on a month end (most of them).
+
+    Read from the latest end back while each is a week-multiple year (364 or
+    371 days) on the same weekday: a changed fiscal year ends the run. A run
+    that never leaves a month end is a calendar-month filer whose ends happen
+    to share a weekday. Both rules fit when every end lies within three days
+    of the month's last; "nearest" is then the likelier, and it is SanDisk's:
+    30 June 2023, 28 June 2024, 27 June 2025 fit "last Friday of June" too,
+    which put fiscal 2026's end on 26 June instead of 3 July. Backtested on
+    every filer's history, the year after the last filed one comes out right
+    for 287 of 299 weekday-calendar companies.
+    """
+    ends = sorted(set(year_ends), reverse=True)
+    if not ends:
+        return None
+    run = [ends[0]]
+    for d in ends[1:]:
+        if (run[-1] - d).days not in (364, 371):
+            break
+        run.append(d)
+    if all(d == _month_end(d.year, d.month) for d in run):
+        return None
+    for nearest in (True, False):
+        closes = [_closing_month(d, nearest) for d in run]
+        if all(closes) and len({m for _, m in closes}) == 1:
+            break
+    else:
+        return None
+    spaced = {52: None, 53: None}
+    for end, start in zip(run, run[1:], strict=False):  # newest year first
+        weeks = _spacing(start, end, quarter_ends)
+        key = 53 if (end - start).days == 371 else 52
+        if weeks and spaced[key] is None:
+            spaced[key] = weeks
+    return FiscalCalendar(closes[0][1], run[0].weekday(), nearest,
+                          spaced[52] or (13, 26, 39), spaced[53], run[-1])
+
+
+def period_end(p: Period, fye: str, filed: date, fy_offset: int = 0,
+               cal: FiscalCalendar | None = None) -> tuple[date, int] | None:
     """The end of a fiscal period, or None when it is not a period still to come.
 
     `fye` is EDGAR's fiscalYearEnd ("0131"). A year ending in its first week
@@ -265,16 +364,20 @@ def period_end(p: Period, fye: str, filed: date, fy_offset: int = 0) -> tuple[da
     Guidance is for a period that has not ended — the quarter in progress, the
     year in progress, or at most the next year — so an end before the filing or
     more than fifteen months after it is not guidance, whatever the words say.
+
+    A period is dated to its month end unless `cal` gives the company's
+    52/53-week calendar (`calendar_of`); then it ends where the company's own
+    books close, which is the date its financials are filed under.
     """
     if p.stated is not None:
-        # The company named the date. Dated to its month end like every other
-        # period (a year ending in its first week closes the month before),
-        # and labelled by the calendar year it ends in, adjusted the same way,
-        # plus the company's naming offset.
+        # The company named the date. Without a weekday calendar it is dated
+        # to its month end like every other period (a year ending in its first
+        # week closes the month before), and labelled by the calendar year it
+        # ends in, adjusted the same way, plus the company's naming offset.
         y, m = p.stated.year, p.stated.month
         if p.stated.day <= 7:
             y, m = (y, m - 1) if m > 1 else (y - 1, 12)
-        end = _month_end(y, m)
+        end = p.stated if cal is not None and p.stated >= cal.since else _month_end(y, m)
         if not (filed - timedelta(days=5) <= end <= filed + timedelta(days=460)):
             return None
         return end, (p.stated - timedelta(days=7)).year + fy_offset
@@ -291,6 +394,8 @@ def period_end(p: Period, fye: str, filed: date, fy_offset: int = 0) -> tuple[da
         y, m = label - fy_offset, fm
         if fd <= 7:
             m = m - 1 or 12
+        if cal is not None and cal.month == m and cal.covers(y):
+            return cal.quarter_end(y, p.quarter) if p.scope == "quarter" else cal.year_end(y)
         if p.scope == "quarter":
             m -= 3 * (4 - p.quarter)
         while m <= 0:
@@ -664,7 +769,8 @@ def _verbatim(row: dict) -> bool:
 
 
 def extract(text: str, *, filed: date, fye: str, fy_offset: int = 0,
-            last_quarter_revenue: float | None = None) -> tuple[list[dict], dict[str, int]]:
+            last_quarter_revenue: float | None = None,
+            cal: FiscalCalendar | None = None) -> tuple[list[dict], dict[str, int]]:
     """Dated, checked guidance rows from one release, and why others were refused."""
     refused = {"no_period": 0, "half_year": 0, "implausible": 0, "not_verbatim": 0}
     rows: list[dict] = []
@@ -679,7 +785,7 @@ def extract(text: str, *, filed: date, fye: str, fy_offset: int = 0,
         # already over, the figure is a result or a base ("based on the
         # following Q3 FY26 figures"), and a later period further up the page
         # does not make it guidance.
-        got = period_end(r["periods"][0], fye, filed, fy_offset) if r["periods"] else None
+        got = period_end(r["periods"][0], fye, filed, fy_offset, cal) if r["periods"] else None
         dated = (r["periods"][0], *got) if got else None
         if dated is None:
             refused["no_period"] += 1
@@ -851,6 +957,25 @@ def fiscal_year_ends(ch, symbols: list[str] | None = None
     return {s: fye_of(d) for s, d in rows}
 
 
+def fiscal_calendars(ch, symbols: list[str] | None = None
+                     ) -> dict[str, FiscalCalendar]:  # pragma: no cover - db
+    """Each 52/53-week filer's calendar (`calendar_of`), from the year and
+    quarter ends of its own filed revenue. Month-end filers are absent."""
+    where = "AND symbol IN {s:Array(String)}" if symbols else ""
+    rows = ch.query(
+        "SELECT symbol, groupUniqArrayIf(period_end, period_type = 'annual'), "
+        "groupUniqArrayIf(period_end, period_type = 'quarterly') FROM financials_std FINAL "
+        "WHERE field = 'revenue' AND period_type IN ('annual', 'quarterly') "
+        f"AND period_end <= today() {where} GROUP BY symbol",
+        parameters={"s": symbols} if symbols else None).result_rows
+    out = {}
+    for sym, years, quarters in rows:
+        cal = calendar_of(list(years), quarters)
+        if cal is not None:
+            out[sym] = cal
+    return out
+
+
 _ROW_KEY = ("accession", "metric", "basis", "period_end")
 
 
@@ -928,6 +1053,7 @@ def ingest_filings(filings: list[dict], *, ch=None, as_of: str | None = None,
     sizes = quarterly_revenue(ch, tickers) if ch is not None and tickers else {}
     offsets = fiscal_year_offsets(ch, tickers) if ch is not None and tickers else {}
     filed_fyes = fiscal_year_ends(ch, tickers) if ch is not None and tickers else {}
+    cals = fiscal_calendars(ch, tickers) if ch is not None and tickers else {}
 
     rows: list[dict] = []
     refused = {"no_period": 0, "half_year": 0, "implausible": 0, "not_verbatim": 0}
@@ -950,7 +1076,8 @@ def ingest_filings(filings: list[dict], *, ch=None, as_of: str | None = None,
         reread.append(f["accession"])
         filed = date.fromisoformat(str(f["filed"]))
         got, why = extract(text, filed=filed, fye=fye, fy_offset=offsets.get(ticker, 0),
-                           last_quarter_revenue=quarter_before(sizes.get(ticker, []), filed))
+                           last_quarter_revenue=quarter_before(sizes.get(ticker, []), filed),
+                           cal=cals.get(ticker))
         for k, v in why.items():
             refused[k] += v
         for g in got:

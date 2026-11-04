@@ -8,7 +8,9 @@ from datetime import date
 import pytest
 
 from src.ingest.company_guidance import (
+    FiscalCalendar,
     Period,
+    calendar_of,
     extract,
     parse_release,
     period_end,
@@ -17,9 +19,9 @@ from src.ingest.company_guidance import (
 )
 
 
-def rows(text, filed, fye="1231", offset=0, last_q=None):
+def rows(text, filed, fye="1231", offset=0, last_q=None, cal=None):
     got, _ = extract(text, filed=date.fromisoformat(filed), fye=fye, fy_offset=offset,
-                     last_quarter_revenue=last_q)
+                     last_quarter_revenue=last_q, cal=cal)
     return got
 
 
@@ -141,6 +143,78 @@ def test_a_quarter_without_a_year_is_the_next_one_not_a_year_out():
     assert period_end(Period("quarter", 0, 1, 0), "1231", date(2026, 4, 29)) is None
     assert period_end(Period("quarter", 0, 3, 0), "1231", date(2026, 7, 29)) == \
         (date(2026, 9, 30), 2026)
+
+
+def _dates(*xs):
+    return [date.fromisoformat(x) for x in xs]
+
+
+#: Fabrinet's filed year and quarter ends: the last Friday of June.
+FN_YEARS = _dates("2016-06-24", "2017-06-30", "2018-06-29", "2019-06-28", "2020-06-26",
+                  "2021-06-25", "2022-06-24", "2023-06-30", "2024-06-28", "2025-06-27",
+                  "2026-06-26")
+FN_QUARTERS = _dates("2025-09-26", "2025-12-26", "2026-03-27", "2026-09-25")
+
+
+def test_a_52_53_week_quarter_ends_on_the_companys_own_date_not_the_month_end():
+    # Fabrinet, 2 November 2026. Its December quarter closes on Friday 25
+    # December; dated 31 December, the guidance missed the quarter it guides.
+    cal = calendar_of(FN_YEARS, FN_QUARTERS)
+    assert (cal.month, cal.weekday, cal.nearest) == (6, 4, False)
+    r = one("Fabrinet expects second quarter revenue to be in the range of $1.6 billion to "
+            "$1.65 billion.", "2026-11-02", fye="0626", last_q=1.4e9, cal=cal)
+    assert (r["period_end"], r["fiscal_year"], r["fiscal_quarter"]) == ("2026-12-25", 2027, 2)
+    assert period_end(Period("year", 2027, 0, 0), "0626", date(2026, 11, 2), cal=cal) == \
+        (date(2027, 6, 25), 2027)
+
+
+def test_a_year_ending_on_the_weekday_nearest_the_month_end_can_end_in_the_next_month():
+    # SanDisk: the Friday nearest 30 June, which in 2026 was 3 July. Its
+    # earlier ends fit "last Friday of June" as well; that read 26 June.
+    cal = calendar_of(_dates("2023-06-30", "2024-06-28", "2025-06-27"))
+    assert (cal.month, cal.nearest) == (6, True)
+    assert cal.year_end(2026) == date(2026, 7, 3)
+    # Target: the Saturday nearest 31 January, sometimes 1 February.
+    target = calendar_of(_dates("2025-02-01", "2026-01-31"))
+    assert (target.month, target.nearest, target.year_end(2027)) == (1, True, date(2027, 1, 30))
+
+
+def test_quarters_keep_the_spacing_the_company_files():
+    # Costco: twelve-week quarters and a sixteen-week fourth.
+    cal = calendar_of(_dates("2024-09-01", "2025-08-31", "2026-08-30"),
+                      _dates("2024-11-24", "2025-02-16", "2025-05-11",
+                             "2025-11-23", "2026-02-15", "2026-05-10"))
+    assert cal.weeks == (12, 24, 36)
+    assert cal.quarter_end(2027, 1) == date(2026, 11, 22)
+    # Dolby's 53rd week falls in its first quarter (fiscal 2016, from 25 September 2015).
+    dlb = calendar_of(_dates("2014-09-26", "2015-09-25", "2016-09-30", "2017-09-29"),
+                      _dates("2016-01-01", "2016-04-01", "2016-07-01",
+                             "2016-12-30", "2017-03-31", "2017-06-30"))
+    assert (dlb.weeks, dlb.weeks53) == ((13, 26, 39), (14, 27, 40))
+
+
+def test_month_end_filers_and_changed_years_have_no_weekday_calendar():
+    assert calendar_of(_dates("2023-12-31", "2024-12-31", "2025-12-31")) is None
+    assert calendar_of([]) is None
+    # A 52-week run that moved to December is read from the new end only.
+    assert calendar_of(_dates("2023-12-30", "2024-12-28", "2025-12-31")) is None
+
+
+def test_years_before_the_calendar_was_filed_keep_their_month_end():
+    # Read from 2024-2026 only: a company that moved to a weekday calendar in
+    # 2024 kept month ends before it, which the calendar cannot speak for.
+    cal = calendar_of(_dates("2024-06-28", "2025-06-27", "2026-06-26"))
+    assert period_end(Period("quarter", 2023, 2, 0), "0626", date(2022, 11, 7), cal=cal) == \
+        (date(2022, 12, 31), 2023)
+    assert period_end(Period("quarter", 2024, 2, 0), "0626", date(2023, 11, 6), cal=cal) == \
+        (date(2023, 12, 29), 2024)
+
+
+def test_a_stated_year_end_is_kept_exactly_for_a_52_53_week_filer():
+    cal = calendar_of(FN_YEARS)
+    p = Period("year", 0, 0, 0, stated=date(2027, 6, 25))
+    assert period_end(p, "0626", date(2026, 11, 2), cal=cal) == (date(2027, 6, 25), 2027)
+    assert period_end(p, "0626", date(2026, 11, 2)) == (date(2027, 6, 30), 2027)
 
 
 def test_a_figure_the_wrong_size_for_its_period_is_refused():
