@@ -110,11 +110,12 @@ def test_a_trailing_year_growth_says_so():
 def test_market_cap_names_the_share_count_it_uses():
     # Marvell's market cap was price x 921.2M weighted diluted shares while the
     # explanation named only the 876.9M on the cover: it explained a figure it
-    # did not produce. Market value takes the larger of the two.
+    # did not produce. Market value takes the cover count, or the diluted one
+    # where the cover is partial: the explanation names both and the rule.
     assert set(lineage.fact_inputs("market_cap")) == {"shares_diluted", "shares_outstanding"}
     entry = lineage._registry()["market_cap"]
-    assert "diluted" in entry["definition"] and "larger" in entry["definition"]
-    assert "greatest(shares_diluted, shares_outstanding)" in entry["formula"]
+    assert "diluted" in entry["definition"] and "80%" in entry["definition"]
+    assert "if(shares_outstanding >= 0.8 * shares_diluted, shares_outstanding, shares_diluted)" in entry["formula"]
 
 
 def test_a_source_links_to_the_filer_by_cik():
