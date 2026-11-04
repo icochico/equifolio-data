@@ -624,6 +624,15 @@ def _compute_metrics(ch_client) -> int:
         r = ch_client.query(sql).result_rows
         return r[0][0] if r else 0
 
+    # A fiscal fourth quarter's EPS as its release printed it, over the 10-K's
+    # arithmetic; the copies it writes make their symbols dirty below.
+    from src.ingest.flash_results import release_fourth_quarters
+
+    try:
+        release_fourth_quarters(ch_client)
+    except Exception as exc:  # noqa: BLE001 - the metrics still run
+        print(f"[compute] release fourth quarters: {str(exc)[:160]}", flush=True)
+
     # first run (nothing materialized) -> full rebuild; otherwise recompute only
     # the symbols loaded in the last ~day (nightly incremental).
     if not _scalar("SELECT count() FROM metric_values"):

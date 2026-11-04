@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sys
+
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "metrics" / "engine"))
@@ -102,3 +104,30 @@ def test_stability_damps_a_percent_series_in_percent():
     assert "nullIf(100 + abs(avg(g) OVER w20), 0)" in E.EXECUTORS["revenue_stability"]()
     assert "(100 + abs(avg(m) OVER w20))" in E.EXECUTORS["fcf_stability"]()
     assert "(1 + abs(avg(m) OVER w20))" in E.EXECUTORS["eps_stability"]()  # dollars, not percent
+
+
+def test_debt_to_ebitda_has_no_value_when_ebitda_is_not_positive():
+    """CRWD read 79.9x and NET 6.9x: net cash over negative EBITDA is a
+    positive quotient of two negatives, not leverage. The registry's own edge
+    case: null when EBITDA <= 0 (NaN, which no reader serves)."""
+    import math
+    import re
+
+    import compile_sql as CS
+    chdb = pytest.importorskip("chdb")
+
+    expr = CS.inline("debt_to_ebitda", R.load())
+    cols = sorted(set(re.findall(r"f\.(\w+)", expr)))
+
+    def run(**v):
+        row = ", ".join(f"toNullable(toFloat64({v.get(c, 'NULL')})) AS {c}" for c in cols)
+        out = str(chdb.query(f"SELECT {expr} AS x FROM (SELECT {row}) AS f", "CSV")).strip()
+        return float(out) if out not in ("\\N", "") else None
+
+    # CRWD, TTM to 31 July 2026: debt 746M, cash 5,014M; operating loss.
+    crwd = run(debt_total=746e6, cash_and_equivalents=5013.6e6, operating_income=-140e6,
+               depreciation_amortization=86.6e6)
+    assert crwd is None or math.isnan(crwd)
+    ok = run(debt_total=500e6, cash_and_equivalents=100e6, operating_income=150e6,
+             depreciation_amortization=50e6)
+    assert ok == pytest.approx(2.0)

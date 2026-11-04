@@ -46,9 +46,59 @@ def _latest_grid() -> str:
     # stops: Northrop moved its cost of sales to custom tags in 2025 and its
     # last computable gross margin, from 2024, was served as current — one of
     # 2,698 such values the weekly audit counted. Unknown reads as "—".
+    #
+    # Nor is a value latest once the company has newer figures the metric could
+    # not be built from. A multiple is current only at the company's newest
+    # valuation date: VIAV's P/E stopped when its trailing EPS turned negative
+    # and its last one, 308 in January, was served beside a November market
+    # cap. A ratio from the filings is current only at the company's newest
+    # date on its own grid: FLNC's interest coverage stopped a year before its
+    # latest quarter. 2,873 multiples and 11,930 such ratios were served so.
+    # And NaN, stored where a ratio has no meaning (ARM's debt to equity with
+    # no borrowings), is no value at all.
+    fund = ", ".join(f"'{m}'" for m in filing_metrics())
+    val = ", ".join(f"'{m}'" for m in price_multiples())
     return (f"((metric NOT IN ({names}) OR period_type = 'ttm' "
             f"OR (period_type = 'annual' AND dt >= today() - {ANNUAL_MAX_AGE_DAYS})) "
-            f"AND dt >= today() - {LATEST_MAX_AGE_DAYS})")
+            f"AND dt >= today() - {LATEST_MAX_AGE_DAYS} AND isFinite(value) "
+            f"AND (metric NOT IN ({fund}) OR (symbol, period_type, dt) IN ("
+            f"SELECT symbol, period_type, max(dt) FROM metric_values WHERE metric IN ({fund}) "
+            f"AND dt >= today() - {LATEST_MAX_AGE_DAYS} GROUP BY symbol, period_type)) "
+            f"AND (metric NOT IN ({val}) OR (symbol, dt) IN ("
+            "SELECT symbol, max(dt) FROM metric_values WHERE metric = 'market_cap' GROUP BY symbol) "
+            "OR symbol NOT IN (SELECT symbol FROM metric_values WHERE metric = 'market_cap')))")
+
+
+#: Categories of metrics built from the filings alone; their latest value must
+#: sit on the company's newest date of its grid (see `_latest_grid`).
+FILING_CATEGORIES = ("balance_sheet", "capital_allocation", "cash_flow", "efficiency", "growth",
+                     "income_statement", "profitability", "quality", "stability")
+
+
+def _registry():
+    import os
+    import sys
+
+    eng = os.path.join(os.path.dirname(__file__), "..", "..", "metrics", "engine")
+    if eng not in sys.path:
+        sys.path.insert(0, eng)
+    import registry as R
+
+    return R.load()
+
+
+@functools.lru_cache(maxsize=1)
+def filing_metrics() -> tuple[str, ...]:
+    return tuple(sorted(m for m, x in _registry().metrics.items()
+                        if (x.raw or {}).get("category") in FILING_CATEGORIES))
+
+
+@functools.lru_cache(maxsize=1)
+def price_multiples() -> tuple[str, ...]:
+    """Valuation metrics other than the market cap itself: each is current only
+    at the company's newest market-cap date."""
+    return tuple(sorted(m for m, x in _registry().metrics.items()
+                        if (x.raw or {}).get("category") == "valuation" and m != "market_cap"))
 
 
 #: How old a filed year may be and still stand in for a TTM metric's latest value.

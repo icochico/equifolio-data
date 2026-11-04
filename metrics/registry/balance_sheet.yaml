@@ -144,7 +144,9 @@
   period_types: [ttm]
   ttm_default: true
   definition: "Net debt over trailing EBITDA (leverage)."
-  formula: "net_debt / ebitda"
+  # Net cash over negative EBITDA is a positive quotient of two negatives:
+  # CRWD read 79.9x, NET 6.9x. NaN, as debt_to_equity writes it: no reader serves it.
+  formula: "if(ebitda > 0, net_debt / ebitda, nan)"
   inputs: [{metric: net_debt}, {metric: ebitda}]
   pit: "Net debt period-end; EBITDA TTM."
   edge_cases: "Null when EBITDA <= 0; negative when net cash."

@@ -380,7 +380,9 @@
   name: Dividends Paid
   statement: cashflow
   unit: currency
-  xbrl: [PaymentsOfDividendsCommonStock, PaymentsOfDividends]
+  # Alphabet moved to PaymentsOfOrdinaryDividends in its 2026 second quarter,
+  # after issuing preferred stock; untagged, its dividends stopped in March.
+  xbrl: [PaymentsOfDividendsCommonStock, PaymentsOfOrdinaryDividends, PaymentsOfDividends]
   ifrs: [DividendsPaidClassifiedAsFinancingActivities, DividendsPaid]
   sign: abs
 
@@ -528,6 +530,8 @@
   # outranks any one instrument it contains.
   xbrl: [LongTermDebtNoncurrent, LongTermDebt, ConvertibleDebtNoncurrent,
          ConvertibleNotesPayable, ConvertibleDebt, SeniorNotes, SecuredDebt,
+         # Fluence files its $392M of convertible notes only as this.
+         ConvertibleLongTermNotesPayable,
          LongTermNotesPayable, LongTermLoansPayable, OtherLongTermDebtNoncurrent,
          LongTermDebtAndCapitalLeaseObligations, NotesPayable,
          # CME files its $3.4B of notes only as `UnsecuredLongTermDebt`, and
@@ -579,7 +583,12 @@
   # Community Trust's $0.28M against $373M, AGNC at 0.
   xbrl: [DebtInstrumentCarryingAmount, DebtAndCapitalLeaseObligations,
          DebtLongtermAndShorttermCombinedAmount, UnsecuredDebt, LoansPayable,
-         LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities]
+         LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities,
+         # Long-term debt including its current maturities, by the taxonomy's
+         # definition. A total: Rocket Lab's $152M of convertible notes are filed
+         # only as LongTermDebt beside a $1.7M LongTermDebtNoncurrent loan, which
+         # the non-current line prefers, and read as its whole debt.
+         LongTermDebt]
   select: max
   # The IFRS total of all borrowings, current and non-current.
   ifrs: [Borrowings]

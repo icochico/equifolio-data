@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from src.api import discover as dq
+from src.api import queries
 
 
 def test_items_are_split_and_classified():
@@ -94,8 +95,11 @@ def test_screen_keeps_one_current_listing_and_binds_every_value():
     assert metrics == ["roe", "debt_to_equity", "fcf_yield", "market_cap"]
     assert "SELECT symbol FROM listing" in sql and "SELECT symbol FROM fresh" in sql
     assert params["v0"] == 15.0 and params["sector"] == "Technology"
-    # No metric id or threshold is spliced into the SQL text.
-    assert "'roe'" not in sql and "15.0" not in sql
+    # No requested metric id or threshold is spliced into the SQL text: each is
+    # bound (the registry's own category lists in the latest-value filter are
+    # the only metric names written in).
+    assert "metric = {m0:String}" in sql and params["m0"] == "roe" and "15.0" not in sql
+    assert "'roe'" not in sql.replace(queries._latest_grid(), "")
     # A zero debt / equity is a real zero now that debt gaps are filled at source.
     assert "argMaxIf(value, (dt, period_type = 'ttm'), metric = {m1:String}) AS c1" in sql and "nullIf" not in sql
     assert "ORDER BY v.c0 DESC NULLS LAST" in sql

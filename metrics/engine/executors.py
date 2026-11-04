@@ -27,9 +27,19 @@ def ttm(expr: str) -> str:
     return f"sum({expr}) OVER w4"
 
 
+#: The trailing year and the quarter before it: a year's opening balance is the
+#: prior year's closing one, the fifth quarter-end back.
+W5 = "PARTITION BY symbol ORDER BY period_end ROWS BETWEEN 4 PRECEDING AND CURRENT ROW"
+
+
 def avg_bal(expr: str) -> str:
-    """(begin + end)/2 average of a balance over the TTM window."""
-    return f"(({expr}) + first_value({expr}) OVER w4) / 2"
+    """(begin + end)/2 average of a balance over the TTM window, begin being
+    the balance a year before the period end. The window's own first row is
+    three quarters back: NVDA's ROE read 110.9% against 117.2%. Without a fifth
+    quarter, that first row stands in."""
+    begin = (f"if(count(*) OVER w5 = 5, first_value({expr}) OVER w5, "
+             f"first_value({expr}) OVER w4)")
+    return f"(({expr}) + {begin}) / 2"
 
 
 def _return_on(metric_id: str, numerator: str, denominator: str) -> str:
@@ -49,7 +59,7 @@ def _return_on(metric_id: str, numerator: str, denominator: str) -> str:
         f"          if(({denominator}) > 0, ({numerator}) / ({denominator}) * 100, nan)),\n"
         f"       NULL) AS {metric_id}\n"
         f"FROM financials_q\n"
-        f"WINDOW w4 AS ({W4})\n"
+        f"WINDOW w4 AS ({W4}), w5 AS ({W5})\n"
         f"ORDER BY symbol, period_end"
     )
 
@@ -232,7 +242,14 @@ EXECUTORS = {
 # and ReplacingMergeTree only collapses the copies when it next merges. Until
 # then every sum below read each holding once per load: 25.5M raw rows against
 # 9.2M distinct, and institutional ownership up to 2.8x its true value.
-_HOLD = """(
+#: Days after a quarter's end before its 13F holdings are read: the 45-day
+#: filing deadline, and a few days for the last filings to load. The filer
+#: count alone admitted a quarter long before the large managers filed:
+#: on 4 November 2026, 30 September read MU at 5.4% institutional ownership
+#: and MRVL at 5.6% (79.3% at 30 June) on two thousand early small filers.
+THIRTEEN_F_DUE_DAYS = 50
+
+_HOLD = f"""(
     SELECT h.symbol, h.holder_cik, h.period_end, h.shares, h.value, h.filed
     FROM institutional_holdings AS h FINAL
     INNER JOIN (
@@ -241,7 +258,9 @@ _HOLD = """(
                 max(filers) OVER (PARTITION BY symbol) AS peak
             FROM (
                 SELECT symbol, period_end, count(DISTINCT holder_cik) AS filers
-                FROM institutional_holdings GROUP BY symbol, period_end
+                FROM institutional_holdings
+                WHERE period_end <= today() - {THIRTEEN_F_DUE_DAYS}
+                GROUP BY symbol, period_end
             )
         ) WHERE filers >= peak / 2
     ) AS s ON h.symbol = s.symbol AND h.period_end = s.period_end
@@ -470,7 +489,7 @@ def _win_ratio(metric_id: str, num: str, den: str, scale: int = 1) -> str:
         f"SELECT symbol, period_end,\n"
         f"    if({ENOUGH}, ({num}) / nullIf({den}, 0){s}, NULL) AS {metric_id}\n"
         f"FROM financials_q\n"
-        f"WINDOW w4 AS ({W4})\n"
+        f"WINDOW w4 AS ({W4}), w5 AS ({W5})\n"
         f"ORDER BY symbol, period_end"
     )
 
@@ -508,7 +527,7 @@ def cash_conversion_cycle() -> str:
         "-- cash_conversion_cycle: DSO + DIO - DPO\n"
         "SELECT symbol, period_end,\n"
         f"    if({ENOUGH}, ({dso}) + ({dio}) - ({dpo}), NULL) AS cash_conversion_cycle\n"
-        f"FROM financials_q WINDOW w4 AS ({W4})\n"
+        f"FROM financials_q WINDOW w4 AS ({W4}), w5 AS ({W5})\n"
         "ORDER BY symbol, period_end"
     )
 
@@ -647,7 +666,8 @@ _MC = f"(p.close * {_SH} / {_R})"  # market cap
 # A filer with no debt line is debt-free, not of unknown value: the bare
 # `f.net_debt` is NULL there, which blanked EV, EV/EBITDA and EV/revenue for
 # every debt-free company. The rule the market snapshot already applies.
-_EV = f"({_MC} + coalesce(f.net_debt, 0 - coalesce(f.cash_and_equivalents, 0)))"  # enterprise value
+_EV = (f"({_MC} + coalesce(f.net_debt, 0 - coalesce(f.cash_and_equivalents, 0)"
+       " - coalesce(f.short_term_investments, 0)))")  # enterprise value
 
 
 #: A snapshot filed longer ago than this describes a company that has stopped
@@ -1037,6 +1057,8 @@ def smart_money_score() -> str:
         "WITH agg AS (\n"
         "    SELECT symbol, period_end, sum(shares) AS sh\n"
         f"    FROM institutional_holdings FINAL WHERE filed <= {{as_of}} AND holder_cik IN ({ciks})\n"
+        # A whitelisted fund that has not filed the quarter yet is no seller.
+        f"      AND addDays(period_end, {THIRTEEN_F_DUE_DAYS}) <= {{as_of}}\n"
         "    GROUP BY symbol, period_end\n"
         "),\n"
         "flow AS (\n"

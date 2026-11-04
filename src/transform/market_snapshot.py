@@ -73,7 +73,8 @@ def _inline(frm: str, target: str, replacement: str) -> str:
 #: debt-free company files: Lemonade and Fluence had no enterprise value, so
 #: no EV/Sales for the forward arm. As the backtest reads it, no debt line is
 #: no debt, and the cash still comes off.
-_NET_DEBT = "coalesce(f.net_debt, 0 - coalesce(f.cash_and_equivalents, 0))"
+_NET_DEBT = ("coalesce(f.net_debt, 0 - coalesce(f.cash_and_equivalents, 0)"
+             " - coalesce(f.short_term_investments, 0))")
 
 
 def _ev_with_no_debt_as_zero(expr: str) -> str:
