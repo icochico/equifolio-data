@@ -61,6 +61,19 @@ def _utcnow():
     return datetime.now(UTC)
 
 
+#: A payload stored this long after the latest close stands as it is. Yahoo can
+#: serve a closed session with a null close for an hour or more (NVDA, 4.5 h
+#: after the close on 3 November 2026); a bar still without one hours later
+#: never traded, and refetching ~3,500 such symbols at 05:00 on 5 November got
+#: the run rate-limited until 16:00 UTC, holding the load and metrics behind it.
+SETTLE_GRACE_SECONDS = 6 * 3600
+
+#: Fetch failures in a row after which a run stops. A throttled symbol spends
+#: ~85 s in backoff, so a rate-limited run otherwise holds the one scheduler
+#: lane for hours. What it fetched is kept; the next run resumes from there.
+MAX_CONSECUTIVE_FAILURES = 25
+
+
 def latest_close(now):
     """The most recent weekday 16:30 New York at or before `now`, in UTC: the
     close of the latest session a payload can carry (holidays count as
@@ -245,6 +258,7 @@ class EodScraper(BaseScraper):
         ok = skipped = 0
         failures: list[tuple[str, str]] = []
         cutoff = latest_close(_utcnow()).timestamp()
+        in_a_row = 0
         for sym in self.symbols:
             dest = bdir / f"{sym}.{self.provider.ext}"
             # A stored payload is skipped only once its newest bar is final.
@@ -254,8 +268,10 @@ class EodScraper(BaseScraper):
             # And one fetched before the latest session closed is not that
             # session's: a run that starts after midnight UTC is dated the next
             # day, so the next evening's run found every symbol present.
+            # One taken long after the close is final whatever it holds.
             if dest.exists() and dest.stat().st_size > 0 and dest.stat().st_mtime >= cutoff and (
-                    self.provider.settled is None or self.provider.settled(dest.read_text())):
+                    dest.stat().st_mtime >= cutoff + SETTLE_GRACE_SECONDS
+                    or self.provider.settled is None or self.provider.settled(dest.read_text())):
                 skipped += 1
                 continue
             try:
@@ -264,7 +280,13 @@ class EodScraper(BaseScraper):
                 failures.append((sym, f"{type(exc).__name__}: {exc}"))
                 if dest.exists() and dest.stat().st_size > 0:
                     skipped += 1          # the stored payload stands
+                in_a_row += 1
+                if in_a_row >= MAX_CONSECUTIVE_FAILURES:
+                    print(f"[eod] stopping after {in_a_row} failures in a row; "
+                          f"the next run resumes at {sym}", flush=True)
+                    break
                 continue
+            in_a_row = 0
             dest.write_text(raw)
             ok += 1
 

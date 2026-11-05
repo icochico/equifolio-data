@@ -168,7 +168,7 @@ def test_a_day_a_restart_interrupted_is_finished_later(tmp_path):
     assert sc.unfinished("2026-11-02") == [], "the day being run is not a leftover"
 
 
-def test_a_rerun_refetches_a_symbol_whose_last_bar_had_not_settled(tmp_path):
+def test_a_rerun_refetches_a_symbol_whose_last_bar_had_not_settled(tmp_path, monkeypatch):
     """The 05:00 settle run reruns the evening's date, and the resume skipped
     every symbol already on disk, so a bar Yahoo had not closed yet was never
     fetched again: 3 November 2026 had a close for 5,143 of ~14,000 symbols
@@ -185,9 +185,17 @@ def test_a_rerun_refetches_a_symbol_whose_last_bar_had_not_settled(tmp_path):
     provider = eod.EodProvider("t", False, "test", counting, lambda t, s: [], ext="json",
                                settled=lambda text: text != "pending")
     sc = eod.EodScraper(["AAA", "BBB"], provider=provider, data_dir=str(tmp_path))
+    import os
+    from datetime import UTC, datetime
+
+    evening = datetime(2026, 11, 4, 1, 57, tzinfo=UTC)          # the 3rd's evening run
+    monkeypatch.setattr(eod, "_utcnow", lambda: evening)
     sc.fetch("2026-11-04")
     assert calls == ["AAA", "BBB"]
+    for f in sc.bronze_dir("2026-11-04").iterdir():
+        os.utime(f, (evening.timestamp(), evening.timestamp()))
 
+    monkeypatch.setattr(eod, "_utcnow", lambda: datetime(2026, 11, 4, 5, 0, tzinfo=UTC))
     sc.fetch("2026-11-04")          # the settle run
     assert calls == ["AAA", "BBB", "AAA"], "only the unsettled payload is fetched again"
     assert (sc.bronze_dir("2026-11-04") / "AAA.json").read_text() == "final"
@@ -255,3 +263,56 @@ def test_the_latest_close_skips_the_weekend():
 
     # Monday 9 Nov 2026, 10:00 New York: the latest close is Friday's.
     assert eod.latest_close(datetime(2026, 11, 9, 15, 0, tzinfo=UTC)) == datetime(2026, 11, 6, 21, 30, tzinfo=UTC)
+
+
+def test_a_payload_fetched_hours_after_the_close_is_final(tmp_path, monkeypatch):
+    """A bar Yahoo still has no close for hours after the session is one that
+    never traded. On 5 November 2026 ~3,500 thin OTC symbols kept a null last
+    close, the 05:00 settle run refetched every one, Yahoo rate-limited it, and
+    the run held the scheduler until 16:00 UTC: no load, no metrics that day.
+    Taken long enough after the close, a stored payload stands as it is."""
+    import os
+    from datetime import UTC, datetime
+
+    from src.ingest import eod
+
+    calls: list[str] = []
+
+    def counting(symbol, date, full_history):
+        calls.append(symbol)
+        return "pending"
+
+    provider = eod.EodProvider("t", False, "test", counting, lambda t, s: [], ext="json",
+                               settled=lambda text: False)
+    sc = eod.EodScraper(["EARLY", "LATE"], provider=provider, data_dir=str(tmp_path))
+    bdir = sc.bronze_dir("2026-11-05")
+    bdir.mkdir(parents=True)
+    for sym, at in (("EARLY", datetime(2026, 11, 5, 1, 57, tzinfo=UTC)),    # 4.5 h after the close
+                    ("LATE", datetime(2026, 11, 5, 4, 10, tzinfo=UTC))):    # 6.7 h after
+        (bdir / f"{sym}.json").write_text("pending")
+        os.utime(bdir / f"{sym}.json", (at.timestamp(), at.timestamp()))
+
+    monkeypatch.setattr(eod, "_utcnow", lambda: datetime(2026, 11, 5, 5, 0, tzinfo=UTC))
+    sc.fetch("2026-11-05")
+    assert calls == ["EARLY"]
+
+
+def test_a_rate_limited_run_stops_instead_of_holding_the_scheduler(tmp_path):
+    """Every throttled symbol waits ~85 s in backoff; thousands of them held the
+    one scheduler lane for eleven hours. A run whose fetches keep failing stops,
+    keeping what it has, and the next run resumes from there."""
+    from src.ingest import eod
+
+    calls: list[str] = []
+
+    def throttled(symbol, date, full_history):
+        calls.append(symbol)
+        if symbol == "AAA":
+            return "{}"
+        raise OSError("HTTP Error 429")
+
+    provider = eod.EodProvider("t", False, "test", throttled, lambda t, s: [], ext="json")
+    syms = ["AAA"] + [f"S{i:03d}" for i in range(200)]
+    sc = eod.EodScraper(syms, provider=provider, data_dir=str(tmp_path))
+    sc.fetch("2026-11-05")
+    assert len(calls) == 1 + eod.MAX_CONSECUTIVE_FAILURES
