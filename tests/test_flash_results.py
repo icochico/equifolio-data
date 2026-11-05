@@ -171,3 +171,39 @@ def test_without_the_10k_the_quarter_is_still_refused():
     tables, end, h = _crwd()
     h.annual["net_income"].pop(end)
     assert "net_income" not in fr.extract(tables, end, h).quarter
+
+
+def _lite() -> tuple[list, date, fr.History]:
+    """Lumentum's fiscal 2026 fourth-quarter release (8-K 0001628280-26-055726).
+    The latest diluted count on file is the next quarter's 101.7M, after the
+    count moved: it implies -$70.4 a share, near neither figure printed."""
+    m = 1e6
+    tables = [[["", "Three Months Ended", "", "", "Years Ended", ""],
+               ["", "June 27, 2026", "March 28, 2026", "June 28, 2025", "June 27, 2026",
+                "June 28, 2025"],
+               ["Net income (loss)", "(7,161.7)", "123.4", "(36.1)", "(6,935.1)", "(25.9)"],
+               ["Diluted", "(84.65)", "1.28", "(0.52)", "(92.96)", "(0.38)"],
+               ["Shares used in per share calculation - diluted on GAAP basis",
+                "84.6", "96.2", "72.0", "74.6", "69.6"],
+               ["Shares used in per share calculation - diluted on non-GAAP basis",
+                "101.1", "95.2", "72.0", "90.2", "71.2"]]]
+    end = date(2026, 6, 27)
+    q = [date(2025, 6, 28), date(2025, 9, 27), date(2025, 12, 27), date(2026, 3, 28)]
+    h = fr.History(shares_diluted=101.7 * m)
+    h.quarterly = {"net_income": dict(zip(q, [-36.1 * m, 43.1 * m, 60.1 * m, 123.4 * m])),
+                   "eps_diluted": {q[0]: -0.52}}
+    h.annual = {"net_income": {date(2025, 6, 28): -25.9 * m}}
+    return tables, end, h
+
+
+def test_a_quarters_eps_is_proven_by_the_count_its_release_printed():
+    tables, end, h = _lite()
+    r = fr.extract(tables, end, h)
+    assert r.quarter["net_income"] == -7_161.7e6
+    assert r.quarter["eps_diluted"] == -84.65
+
+
+def test_the_non_gaap_count_proves_nothing():
+    tables, end, h = _lite()
+    tables[0].pop(4)
+    assert "eps_diluted" not in fr.extract(tables, end, h).quarter

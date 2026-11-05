@@ -254,6 +254,24 @@ def _tol(scale: float, ref: float, per_share: bool) -> float:
     return max(0.6 * scale, 0.0005 * abs(ref))
 
 
+_GAAP_DILUTED_COUNT = re.compile(
+    r"^(weighted[\s-]+average\s+)?shares\s+used\b(?!.*non-?gaap).*\bdiluted\b"
+    r"|^weighted[\s-]+average\b(?!.*non-?gaap).*\bdiluted\b.*\bshares\b"
+)
+
+
+def _release_counts(tables) -> list[float]:
+    """The first figure of each GAAP diluted share-count row: the quarter's."""
+    out = []
+    for t in tables:
+        for row in t:
+            if _GAAP_DILUTED_COUNT.match(_label(row)):
+                nums = _numbers(row)
+                if nums and nums[0] > 0:
+                    out.append(nums[0])
+    return out
+
+
 def _quarter_beside_both_years(
     vals: list[float], year_ago: float | None, year: float | None, prior: float | None,
     scale: float,
@@ -384,6 +402,20 @@ def extract(tables: list[list[list[str]]], period_end: date, hist: History) -> R
                 if len(near) > 1 and near[1][0] < 2 * near[0][0] + 0.005:
                     near = near[:0]
                 confirmed = {c: None for _, c in near[:1]}
+            if ni is not None and not confirmed:
+                # The latest count on file can be a later quarter's after the
+                # count moved (Lumentum: 101.7M against the 84.6M its fourth
+                # quarter was computed on). The release's own GAAP diluted
+                # count, first column, divides its net income to the cent.
+                hits = {
+                    c
+                    for n in _release_counts(named)
+                    for s in SCALES
+                    for c in candidates
+                    if abs(c - ni / (n * s)) <= max(0.005, 0.005 * abs(ni / (n * s)))
+                }
+                if len(hits) == 1:
+                    confirmed = {hits.pop(): None}
         pick = None
         if len(confirmed) == 1:
             pick = next(iter(confirmed))
