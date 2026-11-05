@@ -1953,3 +1953,28 @@ def test_other_long_term_debt_adds_to_a_named_instrument_beside_it():
 def test_other_long_term_debt_never_adds_to_a_total():
     cf = _tmdx({"LongTermDebtNoncurrent": 494_003e3})
     assert _june(cf, "debt_noncurrent") == 494_003e3
+
+
+def test_no_fourth_quarter_eps_where_the_share_count_moved_within_the_year():
+    """Lumentum fiscal 2026: -$92.96 for the year, $0.06 + $1.10 + $1.99 in the
+    10-Qs, so the year less three quarters gave -$96.11. Its release printed
+    -$84.65: converts equitized in the fourth quarter took the count from 71.5M
+    to 84.6M, and EPS struck over different counts does not add up to the
+    year's. With the count moved that far, no figure is better than that one."""
+    def pt(start, end, val, fp, filed):
+        return {"start": start, "end": end, "val": val, "fp": fp, "fy": 2026, "filed": filed}
+    # (start, end, fp, filed, basic EPS, net income, basic shares)
+    quarters = [("2025-06-29", "2025-09-27", "Q1", "2025-11-05", 0.06, 4.2e6, 70.3e6),
+                ("2025-09-28", "2025-12-27", "Q2", "2026-02-04", 1.10, 78.2e6, 71.1e6),
+                ("2025-12-28", "2026-03-28", "Q3", "2026-05-06", 1.99, 144.2e6, 71.5e6)]
+    fy = ("2025-06-29", "2026-06-27", "FY", "2026-08-17")
+
+    def series(i, year):
+        return [pt(q[0], q[1], q[i], q[2], q[3]) for q in quarters] + [pt(*fy[:2], year, *fy[2:])]
+
+    cf = {"cik": 1633978, "facts": {"us-gaap": {
+        "EarningsPerShareBasic": {"units": {"USD/shares": series(4, -92.96)}},
+        "NetIncomeLoss": {"units": {"USD": series(5, -6_935.1e6)}},
+        "WeightedAverageNumberOfSharesOutstandingBasic": {"units": {"shares": series(6, 74.6e6)}}}}}
+    got = {(r["field"], r["period_end"], r["period_type"]) for r in norm.standardize_company(cf)}
+    assert ("eps_basic", "2026-06-27", "quarterly") not in got

@@ -1082,6 +1082,17 @@ def _fourth_quarter_shares(best: dict, shares_fld: str, end: str,
     return q4, 3.5 * _rounding_unit(vals)
 
 
+def _count_moved(best: dict, shares_fld: str, end: str, quarter_ends: list[str]) -> bool:
+    """Whether the year's weighted count puts the fourth quarter's more than a
+    tenth from the third's: the share count moved within the year."""
+    year = best.get((shares_fld, end, "annual"))
+    qs = [best.get((shares_fld, q, "quarterly")) for q in quarter_ends]
+    if not year or not all(qs) or qs[-1]["value"] <= 0:
+        return False
+    q4 = 4 * year["value"] - sum(q["value"] for q in qs)
+    return not 0.9 <= q4 / qs[-1]["value"] <= 1.1
+
+
 def _fourth_quarter_eps(best: dict) -> list[tuple]:
     """Fourth-quarter EPS, and the share count it is struck over.
 
@@ -1136,6 +1147,15 @@ def _fourth_quarter_eps(best: dict) -> list[tuple]:
             q4 = round(y["value"] - sum(r["value"] for _, r in inside), 2)
             q4_shares = _fourth_quarter_shares(best, shares_fld, y["period_end"],
                                                [r["period_end"] for _, r in inside])
+            # Judged on the basic count: a loss year holds its diluted count
+            # at basic, which only looks like a move.
+            if q4_shares is None and _count_moved(best, "shares_basic", y["period_end"],
+                                                  [r["period_end"] for _, r in inside]):
+                # EPS struck over counts that far apart does not add up to the
+                # year's: Lumentum's fourth quarter came to -$96.11 that way
+                # against a released -$84.65, converts having taken its count
+                # from 71.5M to 84.6M. No figure beats that one.
+                continue
             tag = f"{y['tag']}-Q1..Q3"
             if q4_shares:
                 count, slack = q4_shares
