@@ -2018,3 +2018,59 @@ def test_contract_assets_are_not_receivables_without_that_proof():
     got = [r for r in norm.standardize_company(_lite_receivables(unrelated))
            if r["field"] == "receivables"]
     assert got == []
+
+
+def test_cost_of_revenue_is_revenue_less_gross_profit_where_untagged():
+    """Lumentum tags cost of sales in two parts, ex-amortization ($599.5M) and
+    amortization ($19.1M), and no total: it had no cost of revenue, so days of
+    inventory and payables dated from 2020. Revenue $1,262.6M less gross
+    profit $644.0M is the $618.6M of its income statement."""
+    def pt(val):
+        return {"start": "2026-06-28", "end": "2026-09-26", "val": val, "fp": "Q1", "fy": 2027,
+                "form": "10-Q", "filed": "2026-11-03", "accn": "a"}
+    cf = {"cik": 1633978, "facts": {"us-gaap": {
+        "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": [pt(1_262.6e6)]}},
+        "GrossProfit": {"units": {"USD": [pt(644.0e6)]}}}}}
+    got = {r["field"]: r for r in norm.standardize_company(cf) if r["period_type"] == "quarterly"}
+    assert round(got["cost_of_revenue"]["value"] / 1e6, 1) == 618.6
+    assert got["cost_of_revenue"]["first_filed"] == "2026-11-03"
+
+    cf["facts"]["us-gaap"]["CostOfRevenue"] = {"units": {"USD": [pt(600e6)]}}
+    got = {r["field"]: r for r in norm.standardize_company(cf) if r["period_type"] == "quarterly"}
+    assert got["cost_of_revenue"]["value"] == 600e6, "a tagged cost stands"
+
+
+def test_a_filing_after_a_split_still_on_the_old_basis_is_put_on_the_new_one():
+    """CrowdStrike split 4-for-1 on 3 June 2026 and filed its first-quarter
+    10-Q the next day with every count still pre-split: 257.9M diluted shares,
+    its comparative quarter the 248.4M first filed a year before. Everything
+    downstream reads a count filed after a split as on the new basis, so its
+    July market cap came out at $47bn for ~$190bn."""
+    def pt(start, end, val, filed, form="10-Q"):
+        return {"start": start, "end": end, "val": val, "fp": "Q1", "fy": 2027,
+                "form": form, "filed": filed, "accn": filed}
+    diluted = [pt("2025-02-01", "2025-04-30", 248_432_000, "2025-06-04"),
+               pt("2025-05-01", "2025-07-31", 249_909_000, "2025-08-28"),
+               pt("2025-08-01", "2025-10-31", 251_326_000, "2025-12-03"),
+               pt("2025-02-01", "2025-04-30", 248_432_000, "2026-06-04"),
+               pt("2026-02-01", "2026-04-30", 257_881_000, "2026-06-04"),
+               pt("2025-05-01", "2025-07-31", 999_634_000, "2026-08-27"),
+               pt("2026-05-01", "2026-07-31", 1_044_469_000, "2026-08-27")]
+    eps = [pt("2026-02-01", "2026-04-30", 0.11, "2026-06-04"),
+           pt("2026-05-01", "2026-07-31", 0.01, "2026-08-27")]
+    cf = {"cik": 1535527, "facts": {
+        "us-gaap": {
+            "WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": diluted}},
+            "EarningsPerShareDiluted": {"units": {"USD/shares": eps}},
+            "StockholdersEquityNoteStockSplitConversionRatio1": {"units": {"pure": [
+                {"end": "2026-06-03", "val": 4, "form": "10-Q", "filed": "2026-08-27",
+                 "fy": 2027, "fp": "Q2", "accn": "x"}]}}},
+        "dei": {"EntityCommonStockSharesOutstanding": {"units": {"shares": [
+            {"end": "2026-05-28", "val": 254_564_820, "form": "10-Q", "filed": "2026-06-04",
+             "fy": 2027, "fp": "Q1", "accn": "y"}]}}}}}
+    got = {(r["field"], r["period_end"]): r["value"] for r in norm.standardize_company(cf)
+           if r["period_type"] == "quarterly"}
+    assert got[("shares_diluted", "2026-04-30")] == 4 * 257_881_000
+    assert got[("eps_diluted", "2026-04-30")] == 0.11 / 4
+    assert got[("shares_diluted", "2025-10-31")] == 251_326_000, "filed before the split"
+    assert got[("shares_diluted", "2026-07-31")] == 1_044_469_000

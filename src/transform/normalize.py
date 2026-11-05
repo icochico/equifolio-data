@@ -839,6 +839,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
             })
 
     raw = _from_balance_sheets(raw)
+    raw = _onto_the_split_basis(raw, cf, gmap)
     raw = [r for r in raw if not (r["tag"] in _BANK_DEBT_TAGS and r["value"] <= 0)]
 
     # PIT dedupe: keep the latest-filed value per (field, period_end, period_type),
@@ -965,6 +966,9 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     for key, r, src_key in _liabilities_from_balance(best):
         best[key] = r
         first[key] = first.get(src_key) or r["filed"]
+    for key, r, src_keys in _cost_from_gross_profit(best):
+        best[key] = r
+        first[key] = max((first.get(k) or r["filed"]) for k in src_keys)
     _debt_within_liabilities(best)
     # A period's fiscal label is its own report's. companyfacts stamps each
     # value with the fy/fp of the filing it came from, so a comparative wore
@@ -1256,6 +1260,88 @@ def _dilution_checked(out: list[tuple], best: dict) -> list[tuple]:
                 continue
         kept.append((key, row, src))
     return kept
+
+
+#: How long after a split a filing can still come out on the old basis.
+_SPLIT_LAG_DAYS = 120
+
+
+def _onto_the_split_basis(raw: list[dict], cf: dict, gmap: list[dict]) -> list[dict]:
+    """Put a filing made after a split, but still on the old basis, on the new one.
+
+    Everything downstream takes a share count filed after a split to be on the
+    new basis (executors._K). CrowdStrike split 4-for-1 on 3 June 2026 and filed
+    its first-quarter 10-Q the next day with every count pre-split — 257.9M
+    diluted shares, its comparative quarter the 248.4M first filed a year
+    earlier — and its July market cap read $47bn for ~$190bn. A filing that
+    repeats a pre-split count unchanged is on the old basis: its counts are
+    multiplied by the ratio and its per-share figures divided by it.
+    """
+    from src.ingest.splits import corroborated
+
+    try:
+        confirmed, _ = corroborated(cf)
+    except Exception:  # noqa: BLE001 - a malformed split tag is no split
+        return raw
+    if not confirmed:
+        return raw
+    unit = {f["field"]: f.get("unit") for f in gmap}
+    shares = [r for r in raw if unit.get(r["field"]) == "shares" and r["value"] > 0]
+    scale: dict[str, float] = {}
+    for when, ratio in confirmed:
+        if _same_figure(ratio, 1.0):
+            continue
+        stale: set[str] = set()
+        before = {(r["field"], r["period_end"], r["period_type"]): r["value"]
+                  for r in shares if r["filed"] < when}
+        for r in shares:
+            if not when <= r["filed"] or _days_between(when, r["filed"]) > _SPLIT_LAG_DAYS:
+                continue
+            v = before.get((r["field"], r["period_end"], r["period_type"]))
+            if v and _same_figure(r["value"], v):
+                stale.add(r["filed"])
+        for filed in stale:
+            scale[filed] = scale.get(filed, 1.0) * ratio
+    if not scale:
+        return raw
+    out = []
+    for r in raw:
+        k = scale.get(r["filed"])
+        if k and unit.get(r["field"]) == "shares":
+            r = {**r, "value": r["value"] * k}
+        elif k and unit.get(r["field"]) == "per_share":
+            r = {**r, "value": r["value"] / k}
+        out.append(r)
+    return out
+
+
+def _cost_from_gross_profit(best: dict) -> list[tuple]:
+    """Cost of revenue as revenue less gross profit, where no cost line is tagged.
+
+    Lumentum tags cost of sales in two parts, before amortization ($599.5M)
+    and amortization ($19.1M), with no total, so it had no cost of revenue
+    and its days of inventory and payables were served from 2020. Gross profit
+    is revenue less that cost by definition: $1,262.6M less $644.0M. Only
+    where the result lies between zero and revenue.
+
+    Returns (key, row, keys of the figures it came from).
+    """
+    out: list[tuple] = []
+    for (field, end, pt), gp in best.items():
+        if field != "gross_profit" or ("cost_of_revenue", end, pt) in best:
+            continue
+        rev = best.get(("revenue", end, pt))
+        if rev is None:
+            continue
+        cost = rev["value"] - gp["value"]
+        if not 0 <= cost <= rev["value"]:
+            continue
+        out.append((("cost_of_revenue", end, pt),
+                    {**gp, "field": "cost_of_revenue", "value": float(cost),
+                     "filed": max(gp["filed"], rev["filed"]),
+                     "tag": "revenue-GrossProfit", "arithmetic": True},
+                    [("gross_profit", end, pt), ("revenue", end, pt)]))
+    return out
 
 
 def _liabilities_from_balance(best: dict) -> list[tuple]:
