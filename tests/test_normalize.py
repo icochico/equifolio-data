@@ -1861,3 +1861,49 @@ def test_debt_a_utility_shows_under_capitalization_is_kept():
     got = {r["field"]: r["value"] for r in norm.standardize_company(_bal(
         {"LongTermDebt": 2.525e9, "Liabilities": 1.9e9}))}
     assert got["debt_total"] == 2.525e9
+
+
+def test_a_quarter_spans_a_tag_switch_when_both_tags_carry_the_same_figures():
+    """Alphabet moved its dividends from PaymentsOfDividends to
+    PaymentsOfOrdinaryDividends in its 2026 second-quarter 10-Q. The first
+    quarter ($2,542M) is only under the old tag and the half year ($5,231M)
+    only under the new one, so neither tag's series held Q2 and the quarter
+    went missing. Both tags give $4,977M and $7,513M for 2025's half and nine
+    months: they are the same line, and Q2 is $2,689M."""
+    def pt(start, end, val, fp, filed):
+        return {"start": start, "end": end, "val": val, "fp": fp, "fy": 2026,
+                "form": "10-Q", "filed": filed, "accn": filed}
+    cf = {"cik": 1652044, "facts": {"us-gaap": {
+        "PaymentsOfDividends": {"units": {"USD": [
+            pt("2025-01-01", "2025-06-30", 4_977e6, "Q2", "2025-07-24"),
+            pt("2025-01-01", "2025-09-30", 7_513e6, "Q3", "2025-10-30"),
+            pt("2026-01-01", "2026-03-31", 2_542e6, "Q1", "2026-04-30")]}},
+        "PaymentsOfOrdinaryDividends": {"units": {"USD": [
+            pt("2025-01-01", "2025-06-30", 4_977e6, "Q2", "2026-07-23"),
+            pt("2025-01-01", "2025-09-30", 7_513e6, "Q3", "2026-10-29"),
+            pt("2026-01-01", "2026-06-30", 5_231e6, "Q2", "2026-07-23"),
+            pt("2026-01-01", "2026-09-30", 8_167e6, "Q3", "2026-10-29")]}}}}}
+    q = {r["period_end"]: r for r in norm.standardize_company(cf)
+         if r["field"] == "dividends_paid" and r["period_type"] == "quarterly"}
+    assert q["2026-06-30"]["value"] == 2_689e6
+    assert q["2026-06-30"]["first_filed"] == "2026-07-23"
+    assert q["2026-09-30"]["value"] == 2_936e6
+
+
+def test_a_quarter_never_spans_two_tags_that_disagree():
+    """Two tags of one field can be different lines (all dividends against
+    common only); differencing one's half year against the other's quarter
+    would be neither."""
+    def pt(start, end, val, fp):
+        return {"start": start, "end": end, "val": val, "fp": fp, "fy": 2026,
+                "form": "10-Q", "filed": "2026-07-23", "accn": "a"}
+    cf = {"cik": 1, "facts": {"us-gaap": {
+        "PaymentsOfDividends": {"units": {"USD": [
+            pt("2025-01-01", "2025-06-30", 5_100e6, "Q2"),
+            pt("2026-01-01", "2026-03-31", 2_600e6, "Q1")]}},
+        "PaymentsOfOrdinaryDividends": {"units": {"USD": [
+            pt("2025-01-01", "2025-06-30", 4_977e6, "Q2"),
+            pt("2026-01-01", "2026-06-30", 5_231e6, "Q2")]}}}}}
+    q = {r["period_end"] for r in norm.standardize_company(cf)
+         if r["field"] == "dividends_paid" and r["period_type"] == "quarterly"}
+    assert "2026-06-30" not in q

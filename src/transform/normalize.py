@@ -231,6 +231,52 @@ def _ytd_to_quarters(points: list[dict]) -> list[dict]:
     return out
 
 
+def _spans(points: list[dict]) -> dict[tuple, float]:
+    """(start, end) -> value, the latest filed winning."""
+    out: dict[tuple, tuple[str, float]] = {}
+    for p in points:
+        k = (p.get("start"), p.get("end"))
+        if k[0] and k[1] and (k not in out or (p.get("filed") or "") >= out[k][0]):
+            out[k] = (p.get("filed") or "", p["val"])
+    return {k: v for k, (_, v) in out.items()}
+
+
+def _predecessors_across_a_tag_switch(points: list[dict],
+                                      others: list[list[dict]]) -> list[dict]:
+    """Points another tag of the field lends this one's cumulative series: the
+    year-to-date figure just before one of its own, which it lacks.
+
+    A filer that retags a line mid-year leaves each tag a broken series:
+    Alphabet's 2026 first-quarter dividends are only under PaymentsOfDividends,
+    its half year only under PaymentsOfOrdinaryDividends, so no tag held the
+    second quarter. Lent only by a tag that gives the same figure for every
+    span both report, and at least one: the same line, not a sibling (all
+    dividends against common only). Marked `lent`; a quarter that ends on a
+    lent point is that tag's own to derive.
+    """
+    mine = _spans(points)
+    out: list[dict] = []
+    for other in others:
+        theirs = _spans(other)
+        shared = mine.keys() & theirs.keys()
+        if not shared or not all(_same_figure(mine[k], theirs[k]) for k in shared):
+            continue
+        for p in other:
+            start, end = p.get("start"), p.get("end")
+            if not start or not end or (start, end) in mine:
+                continue
+            try:
+                e = date.fromisoformat(end)
+                follows = any(s == start and 45 <= (date.fromisoformat(n) - e).days <= 120
+                              for s, n in mine)
+            except ValueError:
+                continue
+            if follows:
+                out.append({**p, "lent": True})
+                mine[(start, end)] = p["val"]
+    return out
+
+
 def _first_quarter_from_half(points: list[dict]) -> list[dict]:
     """The first quarter, as the half-year less the second quarter.
 
@@ -602,7 +648,10 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 if ccy == "USD":
                     per_tag.setdefault((tag, rank), []).append(pt_)
             for (tag, rank), pts in per_tag.items():
-                ytd += [(tag, rank, d) for d in _ytd_to_quarters(pts)]
+                lent = _predecessors_across_a_tag_switch(
+                    pts, [o for k, o in per_tag.items() if k != (tag, rank)])
+                ytd += [(tag, rank, d) for d in _ytd_to_quarters(pts + lent)
+                        if not d.get("lent")]
         # Money only: a per-share figure or a weighted share count does not
         # add across quarters, and H1 - Q2 of either is not a first quarter
         # (SpaceX's came out at -985 million shares).
