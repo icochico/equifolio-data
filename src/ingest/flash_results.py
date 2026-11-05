@@ -260,15 +260,27 @@ _GAAP_DILUTED_COUNT = re.compile(
 )
 
 
+#: A heading over Basic and Diluted count rows ("Weighted-average shares used
+#: in computing net income (loss) per share:").
+_COUNT_HEADING = re.compile(
+    r"^(weighted[\s-]+average\s+)?(common\s+)?shares\s+used\b(?!.*non-?gaap)"
+    r"|^weighted[\s-]+average\s+(common\s+)?shares\b(?!.*non-?gaap)"
+)
+
+
 def _release_counts(tables) -> list[float]:
-    """The first figure of each GAAP diluted share-count row: the quarter's."""
+    """The first figure of each GAAP diluted share-count row: the quarter's.
+    The row is named as one, or is a "Diluted" row under a count heading."""
     out = []
     for t in tables:
+        under = False
         for row in t:
-            if _GAAP_DILUTED_COUNT.match(_label(row)):
-                nums = _numbers(row)
-                if nums and nums[0] > 0:
-                    out.append(nums[0])
+            label, nums = _label(row), _numbers(row)
+            if not nums:
+                under = bool(_COUNT_HEADING.match(label))
+                continue
+            if (_GAAP_DILUTED_COUNT.match(label) or (under and label == "diluted")) and nums[0] > 0:
+                out.append(nums[0])
     return out
 
 

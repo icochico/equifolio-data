@@ -209,3 +209,19 @@ def test_the_non_gaap_count_proves_nothing():
     tables, end, h = _lite()
     tables[1].pop(1)
     assert "eps_diluted" not in fr.extract(tables, end, h).quarter
+
+
+def test_a_count_printed_under_a_shares_heading_proves_the_eps():
+    """CrowdStrike's 4:1 split came after this release: the latest diluted
+    count on file is post-split, 1,044M, and implies $0.04 against the $0.15
+    printed. The release's own count sits under a heading, as "Diluted"."""
+    tables, end, h = _crwd()
+    h.shares_diluted = 1_044.469e6
+    h.quarterly["eps_diluted"] = {date(2025, 1, 31): -0.35}
+    tables[0] += [
+        ["Diluted net income (loss) per share", "0.15", "(0.35)", "(0.65)", "(0.06)"],
+        ["Weighted-average shares used in computing net income (loss) per share:"],
+        ["Basic", "252,566", "246,933", "250,576", "244,750"],
+        ["Diluted", "258,133", "246,933", "250,576", "244,750"],
+    ]
+    assert fr.extract(tables, end, h).quarter["eps_diluted"] == 0.15
