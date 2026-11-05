@@ -114,10 +114,11 @@ _COMPONENT = re.compile(
 #: "Dividend Declared: $0.66 per share". Micron's dividend sentence ran into its
 #: outlook table, and $0.15 became its quarter's EPS guidance. Matched against
 #: the words immediately before the amount.
-_DIVIDEND = re.compile(r"\bdividends?\b[^$.;]{0,40}$", re.I)
-#: A basis named as a column heading, in order: "FQ3-26 GAAP (1) Outlook
-#: Non-GAAP (2) Outlook".
-_COLUMN = re.compile(r"\bnon[-\s]?GAAP\b|\badjusted\b|(?<![-\w])GAAP\b", re.I)
+_DIVIDEND = re.compile(r"\bdividends?\b(?:[^.;]|\.\d){0,60}$", re.I)
+#: Two bases named side by side as column titles: "FQ3-26 GAAP (1) Outlook
+#: Non-GAAP (2) Outlook". Farther apart they are prose, not a table's head.
+_COLUMNS = re.compile(
+    r"(?<![-\w])(?P<a>GAAP|non[-\s]?GAAP)\b[^$.;]{0,40}?(?<![-\w])(?P<b>non[-\s]?GAAP|GAAP)\b", re.I)
 
 
 def _money(text: str) -> float | None:
@@ -191,16 +192,21 @@ def _table_row(sentence: str, context: str) -> list[dict] | None:
         return None
     after = sentence[eps.end():]
     ranges = [m for m in re.finditer(_RANGE, after) if not m.group("single")]
-    if len(ranges) < 2 or ranges[0].start() > 20:
+    # The row's two cells: right after its label, and next to each other. A
+    # reconciliation puts an adjustment between them, and a row whose cells
+    # are elsewhere in a long run of text is not this row.
+    if len(ranges) < 2 or ranges[0].start() > 20 or after[ranges[0].end():ranges[1].start()].strip():
         return None
     header = f"{context} {sentence[:eps.start()]}"
-    cols: list[str] = []
-    for m in _COLUMN.finditer(header):
-        basis = "gaap" if m.group(0).upper() == "GAAP" else "non-gaap"
-        if basis not in cols:
-            cols.append(basis)
+    if _RECONCILIATION.search(header) or re.search(r"reconciliation", header, re.I):
+        return None
+    heads = list(_COLUMNS.finditer(header))
+    if not heads:
+        return None
+    a, b = heads[-1].group("a"), heads[-1].group("b")
+    cols = ["gaap" if x.upper() == "GAAP" else "non-gaap" for x in (a, b)]
     scope = _scope_of(header)
-    if len(cols) != 2 or scope is None:
+    if cols[0] == cols[1] or scope is None:
         return None
     out = []
     for basis, m in zip(cols, ranges[:2], strict=False):
@@ -304,6 +310,12 @@ def parse_guidance(text: str) -> list[dict]:
         # withdrawn one it is being changed from.
         if _UPDATE.search(sentence) and len(matches) > 1:
             matches = matches[-1:]
+        # A sentence quoting a dividend gives no lone figure as EPS: the next
+        # amount after one is its annualised rate or another payout, not the
+        # outlook ("$0.2875 per share ($1.15 annualized)").
+        if any(m.group("single") and _DIVIDEND.search(sentence[max(0, m.start() - 80):m.start()])
+               for m in matches):
+            matches = [m for m in matches if not m.group("single")]
         for m in matches:
             if m.group("mid"):
                 mid, pm = _money(m.group("mid")), _money(m.group("pm"))
