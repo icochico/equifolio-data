@@ -110,6 +110,18 @@ _COMPONENT = re.compile(
 )
 
 
+#: The amount is a dividend: "declared a quarterly dividend of $0.15 per share",
+#: "Dividend Declared: $0.66 per share". Micron's dividend sentence ran into its
+#: outlook table, and $0.15 became its quarter's EPS guidance. Matched against
+#: the words immediately before the amount.
+_DIVIDEND = re.compile(r"\bdividends?\b(?:[^.;]|\.\d){0,60}$", re.I)
+#: Two bases named side by side as column titles: "FQ3-26 GAAP (1) Outlook
+#: Non-GAAP (2) Outlook". Farther apart they are prose, not a table's head.
+_COLUMNS = re.compile(
+    r"(?<![-\w])(?P<a>GAAP|non[-\s]?GAAP)\b[^$.;]{0,40}?"
+    r"(?<![-\w])(?P<b>non[-\s]?GAAP|GAAP)\b", re.I)
+
+
 def _money(text: str) -> float | None:
     raw = text.strip()
     negative = raw.startswith("(") or "(" in raw or raw.lstrip("$ ").startswith("-")
@@ -145,17 +157,75 @@ _TITLE = re.compile(r"^[^.;:!?]{0,100}\b(?:outlook|guidance)$", re.I)
 
 def segments(text: str) -> list[tuple[str, bool]]:
     """Sentences and list items, each flagged True when it is a bullet."""
+    return [(piece, kind == "bullet") for piece, kind in _pieces(text)]
+
+
+def _pieces(text: str) -> list[tuple[str, str]]:
+    """Sentences and list items, each with how it began: after a bullet
+    ("bullet"), after a footnote marker ("note": the same table or sentence
+    run on), or after a sentence end ("text")."""
     clean = re.sub(r"\s+", " ", text)
-    out: list[tuple[str, bool]] = []
-    pos, bullet = 0, False
+    out: list[tuple[str, str]] = []
+    pos, kind = 0, "text"
     for m in _BREAK.finditer(clean):
         piece = clean[pos:m.start()].strip()
         if piece:
-            out.append((piece, bullet))
-        pos, bullet = m.end(), m.group(1) is not None
+            out.append((piece, kind))
+        pos = m.end()
+        if m.group(1) is not None:
+            kind = "bullet"
+        else:
+            kind = "note" if clean[m.start() - 1] == ")" else "text"
     piece = clean[pos:].strip()
     if piece:
-        out.append((piece, bullet))
+        out.append((piece, kind))
+    return out
+
+
+def _table_row(sentence: str, context: str) -> list[dict] | None:
+    """An outlook table's EPS row with one range per column: Micron's
+    "Diluted earnings per share $18.90 ± $0.40 $19.15 ± $0.40" under "GAAP
+    (1) Outlook Non-GAAP (2) Outlook". `context` is the table's heading and
+    column titles, split off by their footnote markers. None when the row is
+    not two ranges under two named bases."""
+    eps = _EPS_PHRASE.search(sentence)
+    if eps is None:
+        return None
+    after = sentence[eps.end():]
+    ranges = [m for m in re.finditer(_RANGE, after) if not m.group("single")]
+    # The row's two cells: right after its label, and next to each other. A
+    # reconciliation puts an adjustment between them, and a row whose cells
+    # are elsewhere in a long run of text is not this row.
+    if (len(ranges) < 2 or ranges[0].start() > 20
+            or after[ranges[0].end():ranges[1].start()].strip()):
+        return None
+    header = f"{context} {sentence[:eps.start()]}"
+    if _RECONCILIATION.search(header) or re.search(r"reconciliation", header, re.I):
+        return None
+    heads = list(_COLUMNS.finditer(header))
+    if not heads:
+        return None
+    a, b = heads[-1].group("a"), heads[-1].group("b")
+    cols = ["gaap" if x.upper() == "GAAP" else "non-gaap" for x in (a, b)]
+    scope = _scope_of(header)
+    if cols[0] == cols[1] or scope is None:
+        return None
+    out = []
+    for basis, m in zip(cols, ranges[:2], strict=False):
+        if m.group("mid"):
+            mid, pm = _money(m.group("mid")), _money(m.group("pm"))
+            if mid is None or pm is None:
+                return None
+            low, high = round(mid - abs(pm), 4), round(mid + abs(pm), 4)
+        else:
+            low, high = _money(m.group("low")), _money(m.group("high"))
+            if low is None or high is None:
+                return None
+        if not (_MIN_EPS <= low <= _MAX_EPS and _MIN_EPS <= high <= _MAX_EPS):
+            return None
+        evidence = (header + sentence[eps.start():])[-400:]
+        out.append({"scope": scope, "basis": basis, "eps_low": min(low, high),
+                    "eps_high": max(low, high), "evidence": evidence})
     return out
 
 
@@ -190,7 +260,23 @@ def parse_guidance(text: str) -> list[dict]:
     # it. A bullet in it need not repeat "expected".
     heading: str | None = None
     outlook = False
-    for sentence, bullet in segments(text):
+    # The pieces a footnote marker split off before this one: a table's
+    # heading and column titles ("...third quarter of 2026: FQ3-26 GAAP (1)",
+    # "Outlook Non-GAAP (2)").
+    chain: list[str] = []
+    prev = ""
+    for sentence, kind in _pieces(text):
+        bullet = kind == "bullet"
+        chain = [*chain, prev][-3:] if kind == "note" else []
+        prev = sentence
+        row = _table_row(sentence, " ".join(chain)) if chain else None
+        if row:
+            for r in row:
+                key = (r["scope"], r["basis"], r["eps_low"], r["eps_high"])
+                if key not in seen:
+                    seen.add(key)
+                    out.append(r)
+            continue
         if sentence.endswith(":") or (not bullet and _TITLE.match(sentence)):
             heading = _scope_of(sentence)
             outlook = outlook or bool(_FORWARD.search(sentence))
@@ -226,6 +312,12 @@ def parse_guidance(text: str) -> list[dict]:
         # withdrawn one it is being changed from.
         if _UPDATE.search(sentence) and len(matches) > 1:
             matches = matches[-1:]
+        # A sentence quoting a dividend gives no lone figure as EPS: the next
+        # amount after one is its annualised rate or another payout, not the
+        # outlook ("$0.2875 per share ($1.15 annualized)").
+        if any(m.group("single") and _DIVIDEND.search(sentence[max(0, m.start() - 80):m.start()])
+               for m in matches):
+            matches = [m for m in matches if not m.group("single")]
         for m in matches:
             if m.group("mid"):
                 mid, pm = _money(m.group("mid")), _money(m.group("pm"))
@@ -243,6 +335,8 @@ def parse_guidance(text: str) -> list[dict]:
             if _MAGNITUDE.match(sentence[m.end():]):
                 continue
             if _COMPONENT.search(sentence[max(0, m.start() - 60):m.start()]):
+                continue
+            if _DIVIDEND.search(sentence[max(0, m.start() - 60):m.start()]):
                 continue
             if low > high:
                 low, high = high, low

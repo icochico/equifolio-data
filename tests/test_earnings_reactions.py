@@ -209,3 +209,29 @@ def test_filed_releases_win_over_6k_dates_for_the_same_quarter():
     assert [(r["period_end"], r["form"]) for r in got] == [(date(2026, 6, 28), "8-K"),
                                                          (date(2026, 3, 31), "6-K")]
     assert len(er.merge_releases(filed, six_k, limit=1)) == 1
+
+
+def sessions(start: date, end: date) -> list[date]:
+    from src.transform.market_calendar import is_session
+    return [start + timedelta(days=k) for k in range((end - start).days + 1)
+            if is_session(start + timedelta(days=k))]
+
+
+def test_a_december_release_spans_three_holidays_and_is_no_gap():
+    # Micron, 17 Dec 2025 after the close: 21 sessions on is 20 January, past
+    # Christmas, New Year and Martin Luther King Day. It was marked a gap.
+    cal = sessions(date(2025, 12, 1), date(2026, 2, 13))
+    spy = [(d, 100.0) for d in cal]
+    closes = [(d, 225.66 if d <= date(2025, 12, 17) else 365.575) for d in cal]
+    out = er.measure({**rel(date(2025, 12, 17)), "period_end": date(2025, 11, 27)}, closes, spy, [])
+    assert out["note"] is None
+    assert out["moves"]["21"] == 0.62
+
+
+def test_two_missing_sessions_in_a_month_are_still_a_gap():
+    cal = sessions(date(2026, 8, 3), date(2026, 10, 30))
+    i = cal.index(WED)
+    missing = {cal[i + 7], cal[i + 8]}
+    thin = [d for d in cal if d not in missing]
+    out = er.measure(rel(WED), flat(cal=thin), [(d, 100.0) for d in thin], [])
+    assert out["moves"]["21"] is None and out["note"] == "gap"
