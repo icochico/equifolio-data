@@ -1978,3 +1978,43 @@ def test_no_fourth_quarter_eps_where_the_share_count_moved_within_the_year():
         "WeightedAverageNumberOfSharesOutstandingBasic": {"units": {"shares": series(6, 74.6e6)}}}}}
     got = {(r["field"], r["period_end"], r["period_type"]) for r in norm.standardize_company(cf)}
     assert ("eps_basic", "2026-06-27", "quarterly") not in got
+
+
+def _lite_receivables(contract_assets: dict[str, float]) -> dict:
+    """Lumentum's balance sheets and its cash flow's change in receivables."""
+    ends = ["2024-06-29", "2024-09-28", "2024-12-28", "2025-03-29", "2025-06-28", "2025-09-27"]
+    ytd = {("2024-06-30", "2024-09-28"): 3.8e6, ("2024-06-30", "2024-12-28"): 32.2e6,
+           ("2024-06-30", "2025-03-29"): 64.4e6, ("2024-06-30", "2025-06-28"): 58.7e6,
+           ("2025-06-29", "2025-09-27"): 56.9e6}
+
+    def inst(end, val):
+        return {"end": end, "val": val, "fp": "Q1", "fy": 2026, "form": "10-Q",
+                "filed": "2025-11-05", "accn": end}
+    return {"cik": 1633978, "facts": {"us-gaap": {
+        "ContractWithCustomerAssetNet": {"units": {"USD": [
+            inst(e, contract_assets[e]) for e in ends]}},
+        "Assets": {"units": {"USD": [inst(e, 5e9) for e in ends]}},
+        "IncreaseDecreaseInAccountsReceivable": {"units": {"USD": [
+            {"start": a, "end": b, "val": v, "fp": "Q1", "fy": 2026, "form": "10-Q",
+             "filed": "2025-11-05", "accn": b} for (a, b), v in ytd.items()]}}}}}
+
+
+_LITE_CA = {"2024-06-29": 194.7e6, "2024-09-28": 198.5e6, "2024-12-28": 226.9e6,
+            "2025-03-29": 255.7e6, "2025-06-28": 250.0e6, "2025-09-27": 307.0e6}
+
+
+def test_receivables_tagged_as_contract_assets_are_proven_by_the_cash_flow():
+    """Lumentum tags its trade receivables ContractWithCustomerAssetNet
+    ($625.7M at September 2026) and had no receivables at all, so DSO was
+    served from 2018. The line's quarterly change is its cash flow's change in
+    receivables ($3.8M, $28.4M, ... $56.9M) in 4 of 5 quarters: it is them."""
+    got = {r["period_end"]: r["value"] for r in norm.standardize_company(_lite_receivables(_LITE_CA))
+           if r["field"] == "receivables"}
+    assert got["2025-09-27"] == 307.0e6 and got["2024-06-29"] == 194.7e6
+
+
+def test_contract_assets_are_not_receivables_without_that_proof():
+    unrelated = {e: v * (1 + 0.3 * i) for i, (e, v) in enumerate(_LITE_CA.items())}
+    got = [r for r in norm.standardize_company(_lite_receivables(unrelated))
+           if r["field"] == "receivables"]
+    assert got == []

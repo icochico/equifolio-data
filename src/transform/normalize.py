@@ -500,6 +500,58 @@ def _cash_net_of_restricted(best: dict[tuple, dict], usgaap: dict) -> None:
                 break
 
 
+_CONTRACT_ASSETS = "ContractWithCustomerAssetNet"
+_AR_CHANGE = "IncreaseDecreaseInAccountsReceivable"
+
+
+def _receivables_from_contract_assets(best: dict[tuple, dict], usgaap: dict) -> None:
+    """Receivables a filer tags as contract assets, where its cash flow proves it.
+
+    Lumentum tags its trade receivables ContractWithCustomerAssetNet ($625.7M
+    at September 2026) and had no receivables line, so its DSO and cash
+    conversion cycle were served from 2018. Contract assets are usually
+    another line; here each quarter's change in it is the cash flow's change
+    in receivables ($3.8M, $28.4M, -$5.7M, $56.9M...). Taken only where that
+    holds in at least three quarters and three in four checked, and then for
+    every balance date the line has, over the mapped tags.
+    """
+    filed: dict[str, str] = {}
+    level: dict[str, float] = {}
+    for p in _points(usgaap, _CONTRACT_ASSETS, "USD"):
+        if "start" not in p and p.get("filed", "") >= filed.get(p["end"], ""):
+            filed[p["end"]], level[p["end"]] = p.get("filed", ""), p["val"]
+    if len(level) < 4:
+        return
+    flows = _points(usgaap, _AR_CHANGE, "USD")
+    change = _spans(flows)
+    for d in _ytd_to_quarters(flows):
+        change.setdefault((d["start"], d["end"]), d["val"])
+    ends = sorted(level)
+    checks = matches = 0
+    for prev, end in zip(ends, ends[1:]):
+        c = next((v for (a, b), v in change.items() if b == end and 45 <= _days_between(a, b) <= 120
+                  and abs(_days_between(prev, a)) <= 3), None)
+        if c is None:
+            continue
+        checks += 1
+        if abs((level[end] - level[prev]) - c) <= max(0.005 * abs(level[end]), 0.02 * abs(c)):
+            matches += 1
+    if matches < 3 or matches < 0.75 * checks:
+        return
+    for (field, end, pt), row in list(best.items()):
+        if field != "total_assets" or end not in level:
+            continue
+        best[("receivables", end, pt)] = {
+            **row, "field": "receivables", "value": level[end], "tag": _CONTRACT_ASSETS}
+
+
+def _days_between(a: str, b: str) -> int:
+    try:
+        return (date.fromisoformat(b) - date.fromisoformat(a)).days
+    except ValueError:
+        return 10_000
+
+
 #: How close face less discount must come to the balance-sheet lines for the
 #: footnote to read as face value.
 _FACE_VALUE_TOLERANCE = 0.05
@@ -887,6 +939,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     _face_value_footnote_gives_way(best)
     _other_debt_beside_an_instrument(best, raw)
     _cash_net_of_restricted(best, usgaap)
+    _receivables_from_contract_assets(best, usgaap)
 
     # When each period's figure first became public. Every 10-Q and 10-K
     # repeats earlier periods as comparatives, so the winner above carries the
