@@ -993,7 +993,61 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     dei_fields = {f["field"] for f in gmap if f.get("taxonomy") == "dei"}
     rows = _align_basic_scale(_rescale_share_counts(_rescale_cover_counts(list(best.values()))))
     rows = _drop_cover_page_periods(rows, dei_fields)
+    rows = _one_date_per_period(rows, dei_fields)
     return sorted(rows, key=lambda r: (r["field"], r["period_end"]))
+
+
+#: Period ends closer than this are one period dated two ways.
+_SAME_PERIOD_DAYS = 7
+
+
+def _one_date_per_period(rows: list[dict], dei_fields: set[str]) -> list[dict]:
+    """One date for a period a filer dated two ways.
+
+    Aehr's first quarter of fiscal 2024 ended 31 August 2023 in its 10-Q and
+    30 August in the next year's comparative, once it moved to a 52/53-week
+    calendar; Marvell's first quarter of fiscal 2015 is 30 April and 3 May.
+    Two quarters a day apart made every trailing-year window over them count
+    the quarter twice. Within a period type, ends under a week apart are one
+    period, dated as its latest filing dates it; per field the latest filing's
+    figure stands, public from the earliest. Cover-page counts keep their own
+    dates.
+    """
+    by_type: dict[str, list[dict]] = defaultdict(list)
+    for r in rows:
+        if r["field"] not in dei_fields:
+            by_type[r["period_type"]].append(r)
+    canonical: dict[tuple[str, str], str] = {}
+    for pt, rs in by_type.items():
+        ends = sorted({r["period_end"] for r in rs})
+        clusters: list[list[str]] = []
+        for e in ends:
+            if clusters and _days_between(clusters[-1][-1], e) < _SAME_PERIOD_DAYS:
+                clusters[-1].append(e)
+            else:
+                clusters.append([e])
+        for c in clusters:
+            if len(c) < 2:
+                continue
+            latest = max((r for r in rs if r["period_end"] in c), key=lambda r: (r["filed"], r["period_end"]))
+            for e in c:
+                canonical[(pt, e)] = latest["period_end"]
+    if not canonical:
+        return rows
+    out: dict[tuple, dict] = {}
+    others: list[dict] = []
+    for r in rows:
+        end = canonical.get((r["period_type"], r["period_end"])) if r["field"] not in dei_fields else None
+        if end is None:
+            others.append(r)
+            continue
+        key = (r["field"], end, r["period_type"])
+        prev = out.get(key)
+        first = min(x for x in (r["first_filed"], prev["first_filed"] if prev else None) if x)
+        if prev is None or (r["filed"], r["period_end"] == end) > (prev["filed"], prev["period_end"] == end):
+            prev = r
+        out[key] = {**prev, "period_end": end, "first_filed": first}
+    return others + list(out.values())
 
 
 
