@@ -409,7 +409,7 @@ def extract(tables: list[list[list[str]]], period_end: date, hist: History) -> R
                 # count, first column, divides its net income to the cent.
                 hits = {
                     c
-                    for n in _release_counts(named)
+                    for n in _release_counts(tables)
                     for s in SCALES
                     for c in candidates
                     if abs(c - ni / (n * s)) <= max(0.005, 0.005 * abs(ni / (n * s)))

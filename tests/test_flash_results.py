@@ -182,7 +182,9 @@ def _lite() -> tuple[list, date, fr.History]:
                ["", "June 27, 2026", "March 28, 2026", "June 28, 2025", "June 27, 2026",
                 "June 28, 2025"],
                ["Net income (loss)", "(7,161.7)", "123.4", "(36.1)", "(6,935.1)", "(25.9)"],
-               ["Diluted", "(84.65)", "1.28", "(0.52)", "(92.96)", "(0.38)"],
+               ["Diluted", "(84.65)", "1.28", "(0.52)", "(92.96)", "(0.38)"]],
+              # The GAAP to non-GAAP reconciliation, whose header names no period.
+              [["Loss on debt extinguishment", "7,756.6", "—", "—", "7,756.6", "—"],
                ["Shares used in per share calculation - diluted on GAAP basis",
                 "84.6", "96.2", "72.0", "74.6", "69.6"],
                ["Shares used in per share calculation - diluted on non-GAAP basis",
@@ -205,5 +207,5 @@ def test_a_quarters_eps_is_proven_by_the_count_its_release_printed():
 
 def test_the_non_gaap_count_proves_nothing():
     tables, end, h = _lite()
-    tables[0].pop(4)
+    tables[1].pop(1)
     assert "eps_diluted" not in fr.extract(tables, end, h).quarter
