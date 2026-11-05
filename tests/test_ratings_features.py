@@ -48,6 +48,22 @@ def test_ttm_sums_four_known_quarters_and_respects_first_filed():
     assert f["period_end"] == "2026-03-31"
 
 
+def test_ttm_keeps_its_quarters_while_the_latest_is_four_months_old():
+    # GRAIL on 4 November 2026: quarters to June 2026 filed, the September
+    # 10-Q not yet. The 400-day lookback cut September 2025 off that day, left
+    # three quarters and fell back to fiscal 2025, beside a quarter growth
+    # still read from June: the growth and health factors mixed periods.
+    ends = [date(2024, 9, 30), date(2024, 12, 31)] + Q
+    rev = [30.0, 38.3, 31.8, 35.5, 36.2, 43.6, 40.8, 44.7]
+    rows = quarters("X", "revenue", zip(ends, rev))
+    rows += [("X", "fs", "annual", date(2025, 12, 31), "revenue", 147.2, date(2026, 3, 12)),
+             ("X", "fs", "annual", date(2024, 12, 31), "revenue", 125.6, date(2025, 3, 12))]
+    f = F.features_at(store(rows), date(2026, 11, 4), ratio_lag_days=75).row(0, named=True)
+    assert f["period_end"] == "2026-06-30"
+    assert f["rev_ttm"] == pytest.approx(36.2 + 43.6 + 40.8 + 44.7)
+    assert f["rev_growth_ttm"] == pytest.approx((36.2 + 43.6 + 40.8 + 44.7) / (38.3 + 31.8 + 35.5 + 30.0) - 1)
+
+
 def test_ttm_falls_back_to_annual_when_quarters_are_missing():
     rows = [("X", "fs", "annual", date(2025, 12, 31), "revenue", 500.0, date(2026, 2, 20)),
             ("X", "fs", "annual", date(2024, 12, 31), "revenue", 400.0, date(2025, 2, 20))]

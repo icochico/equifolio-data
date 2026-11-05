@@ -133,16 +133,26 @@ def _visible(store: Store, as_of: date, lag: int) -> pl.DataFrame:
     ).filter(pl.col("dt") > as_of - timedelta(days=STALE_DAYS + 400))
 
 
+#: How old a trailing year's latest quarter may be, and how far its four
+#: quarters may spread. The lookback is their sum: at 400 days a latest quarter
+#: 127 days old lost its first one, and every filer fell back to its fiscal
+#: year in the weeks before its next 10-Q (GRAIL, 4 November 2026).
+TTM_MAX_AGE_DAYS = 200
+TTM_MAX_SPAN_DAYS = 300
+
+
 def _ttm(v: pl.DataFrame, metric: str, cutoff: date, name: str) -> pl.DataFrame:
     """Four consecutive quarters ending within 200 days of `cutoff`, else the
     latest fiscal year within 460 days."""
     q = (v.filter((pl.col("metric") == metric) & (pl.col("period_type") == "quarterly")
-                  & (pl.col("dt") <= cutoff) & (pl.col("dt") > cutoff - timedelta(days=400)))
+                  & (pl.col("dt") <= cutoff)
+                  & (pl.col("dt") > cutoff - timedelta(days=TTM_MAX_AGE_DAYS + TTM_MAX_SPAN_DAYS)))
          .sort("dt", descending=True).group_by("symbol", maintain_order=True).head(4)
          .group_by("symbol").agg(pl.col("value").sum().alias(name), pl.col("dt").max().alias(f"{name}_end"),
                                  pl.col("dt").min().alias("_first"), pl.len().alias("_n"))
-         .filter((pl.col("_n") == 4) & ((pl.col(f"{name}_end") - pl.col("_first")).dt.total_days() <= 300)
-                 & ((pl.lit(cutoff) - pl.col(f"{name}_end")).dt.total_days() <= 200))
+         .filter((pl.col("_n") == 4)
+                 & ((pl.col(f"{name}_end") - pl.col("_first")).dt.total_days() <= TTM_MAX_SPAN_DAYS)
+                 & ((pl.lit(cutoff) - pl.col(f"{name}_end")).dt.total_days() <= TTM_MAX_AGE_DAYS))
          .select("symbol", name, f"{name}_end", pl.lit("q").alias(f"{name}_kind")))
     a = (v.filter((pl.col("metric") == metric) & (pl.col("period_type") == "annual")
                   & (pl.col("dt") <= cutoff) & (pl.col("dt") > cutoff - timedelta(days=460)))
