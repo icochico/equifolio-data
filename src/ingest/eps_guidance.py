@@ -118,7 +118,8 @@ _DIVIDEND = re.compile(r"\bdividends?\b(?:[^.;]|\.\d){0,60}$", re.I)
 #: Two bases named side by side as column titles: "FQ3-26 GAAP (1) Outlook
 #: Non-GAAP (2) Outlook". Farther apart they are prose, not a table's head.
 _COLUMNS = re.compile(
-    r"(?<![-\w])(?P<a>GAAP|non[-\s]?GAAP)\b[^$.;]{0,40}?(?<![-\w])(?P<b>non[-\s]?GAAP|GAAP)\b", re.I)
+    r"(?<![-\w])(?P<a>GAAP|non[-\s]?GAAP)\b[^$.;]{0,40}?"
+    r"(?<![-\w])(?P<b>non[-\s]?GAAP|GAAP)\b", re.I)
 
 
 def _money(text: str) -> float | None:
@@ -195,7 +196,8 @@ def _table_row(sentence: str, context: str) -> list[dict] | None:
     # The row's two cells: right after its label, and next to each other. A
     # reconciliation puts an adjustment between them, and a row whose cells
     # are elsewhere in a long run of text is not this row.
-    if len(ranges) < 2 or ranges[0].start() > 20 or after[ranges[0].end():ranges[1].start()].strip():
+    if (len(ranges) < 2 or ranges[0].start() > 20
+            or after[ranges[0].end():ranges[1].start()].strip()):
         return None
     header = f"{context} {sentence[:eps.start()]}"
     if _RECONCILIATION.search(header) or re.search(r"reconciliation", header, re.I):
