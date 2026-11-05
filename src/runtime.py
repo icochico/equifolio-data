@@ -633,6 +633,17 @@ def _compute_metrics(ch_client) -> int:
     except Exception as exc:  # noqa: BLE001 - the metrics still run
         print(f"[compute] release fourth quarters: {str(exc)[:160]}", flush=True)
 
+    # The metrics pivot reads financials_std without FINAL (the box runs near its
+    # memory ceiling), so a fact re-normalized under its old key had two
+    # versions until a merge, and the pivot took either: after the 5 November
+    # 2026 rebuild 12.5M keys were doubled, and Lumentum's DSO read 19.8 days
+    # off a superseded $100M of receivables against 45.5 off the $625.7M filed.
+    # The table is ~250 MB; merging it is cheap.
+    try:
+        ch_client.command("OPTIMIZE TABLE financials_std FINAL")
+    except Exception as exc:  # noqa: BLE001 - the metrics still run
+        print(f"[compute] merge of financials_std skipped: {str(exc)[:160]}", flush=True)
+
     # first run (nothing materialized) -> full rebuild; otherwise recompute only
     # the symbols loaded in the last ~day (nightly incremental).
     if not _scalar("SELECT count() FROM metric_values"):

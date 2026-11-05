@@ -259,6 +259,29 @@ def test_compute_metrics_full_first_then_incremental(monkeypatch):
     assert seen["symbols"] == ["AAPL", "MSFT"]
 
 
+def test_compute_metrics_merges_financials_std_before_reading_it(monkeypatch):
+    """The metrics pivot reads financials_std without FINAL; a re-normalize
+    leaves a fact's old and new versions under one key until a merge, and the
+    pivot picked either: Lumentum's DSO read 19.8 days off a superseded $100M
+    of receivables, against 45.5 off the $625.7M filed."""
+    import types
+    order = []
+    monkeypatch.setattr("src.load.compute.materialize",
+                        lambda client, symbols=None, **kw: order.append("materialize") or 1)
+    monkeypatch.setattr("src.ingest.flash_results.release_fourth_quarters",
+                        lambda ch: order.append("release") or 0)
+
+    class _CH:
+        def query(self, sql):
+            return types.SimpleNamespace(result_rows=[(0,)])
+
+        def command(self, sql):
+            order.append(sql)
+
+    runtime._compute_metrics(_CH())
+    assert order == ["release", "OPTIMIZE TABLE financials_std FINAL", "materialize"]
+
+
 def test_pg_recorder_forwards_to_record_job_run(monkeypatch):
     seen = {}
     monkeypatch.setattr("src.db.pg.record_job_run",
