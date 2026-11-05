@@ -72,3 +72,39 @@ def test_running_it_again_adds_nothing(s):
     n = str(s.query("SELECT count() FROM financials_std", "CSV")).strip()
     s.query(FR.RELEASE_FOURTH_QUARTER_SQL)
     assert str(s.query("SELECT count() FROM financials_std", "CSV")).strip() == n
+
+
+def _flows(s):
+    s.query("INSERT INTO financials_std VALUES " + ",".join([
+        # CrowdStrike fiscal 2026: the 10-K revised the first three quarters, so
+        # its year less their first-filed nine months put Q4 at $59.4M; the
+        # release printed $38.7M beside the very year the 10-K then filed.
+        _r("CRWD", "2026-01-31", "annual", "net_income", -162.502e6, "2026-03-03", "8-K:0001535527-26-000007"),
+        _r("CRWD", "2026-01-31", "annual", "net_income", -162.502e6, "2026-03-05", "NetIncomeLoss"),
+        _r("CRWD", "2026-01-31", "quarterly", "net_income", 38.691e6, "2026-03-03", "8-K:0001535527-26-000007"),
+        _r("CRWD", "2026-01-31", "quarterly", "net_income", 59.377e6, "2026-03-05", "NetIncomeLoss"),
+        # A year the 10-K changed after the release: its own arithmetic stands.
+        _r("XYZ", "2026-01-31", "annual", "net_income", 100e6, "2026-03-03", "8-K:0000000001-26-000001"),
+        _r("XYZ", "2026-01-31", "annual", "net_income", 95e6, "2026-03-05", "NetIncomeLoss"),
+        _r("XYZ", "2026-01-31", "quarterly", "net_income", 30e6, "2026-03-03", "8-K:0000000001-26-000001"),
+        _r("XYZ", "2026-01-31", "quarterly", "net_income", 25e6, "2026-03-05", "NetIncomeLoss"),
+    ]))
+
+
+def _latest_of(s, sym, field):
+    out = str(s.query(
+        "SELECT argMax(value, filed) AS v FROM financials_std "
+        f"WHERE symbol = '{sym}' AND period_type = 'quarterly' AND field = '{field}'",
+        "JSONEachRow")).strip()
+    return json.loads(out)["v"]
+
+
+def test_a_fourth_quarter_the_release_printed_beside_the_filed_year_outranks_arithmetic(s):
+    _flows(s)
+    s.query(FR.RELEASE_FOURTH_QUARTER_FLOWS_SQL)
+    assert _latest_of(s, "CRWD", "net_income") == 38.691e6
+    assert _latest_of(s, "XYZ", "net_income") == 25e6, "the year moved after the release"
+    assert _latest(s, "2026-09-03", "net_income")["v"] == 37.6e9, "no release year to match"
+    n = str(s.query("SELECT count() FROM financials_std", "CSV")).strip()
+    s.query(FR.RELEASE_FOURTH_QUARTER_FLOWS_SQL)
+    assert str(s.query("SELECT count() FROM financials_std", "CSV")).strip() == n

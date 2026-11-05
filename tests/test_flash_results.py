@@ -112,3 +112,42 @@ def test_a_header_may_name_the_fiscal_quarter_instead_of_the_date():
     assert fr.names_period(h, date(2026, 8, 2), fiscal_quarter=2, fiscal_year=2027)
     assert not fr.names_period(h, date(2026, 8, 2), fiscal_quarter=3, fiscal_year=2027)
     assert not fr.names_period(h, date(2026, 8, 2))
+
+
+def _crwd() -> tuple[list, date, fr.History]:
+    """CrowdStrike's fiscal 2026 fourth-quarter release (8-K 0001535527-26-000007)
+    against what it had filed, re-read once its 10-K was in."""
+    k = 1e3
+    tables = [[["", "Three Months Ended January 31,", "", "Year Ended January 31,", ""],
+               ["", "2026", "2025", "2026", "2025"],
+               ["Total revenue", "1,305,375", "1,058,538", "4,812,005", "3,953,624"],
+               ["Net income (loss) attributable to CrowdStrike", "38,691", "(86,286)",
+                "(162,502)", "(15,241)"]]]
+    end = date(2026, 1, 31)
+    q = [date(2025, 1, 31), date(2025, 4, 30), date(2025, 7, 31), date(2025, 10, 31)]
+    h = fr.History(shares_diluted=251e6)
+    h.quarterly = {
+        "revenue": dict(zip(q, [1_058_538 * k, 1_103_434 * k, 1_168_952 * k, 1_234_244 * k])),
+        # Q1 and Q2 as later restated, Q3 as first filed: the 10-K had revised all
+        # three, so they no longer add up to its year with the release's quarter.
+        "net_income": dict(zip(q, [-86_286 * k, -104_264 * k, -70_153 * k, -33_997 * k])),
+    }
+    h.annual = {"revenue": {date(2025, 1, 31): 3_953_624 * k, end: 4_812_005 * k},
+                "net_income": {date(2025, 1, 31): -15_241 * k, end: -162_502 * k}}
+    return tables, end, h
+
+
+def test_a_fourth_quarter_is_confirmed_by_the_year_its_10k_filed():
+    """The filed quarters plus the release's $38.7M do not make the year: the
+    10-K revised the first three. The release's year column is the 10-K's
+    -$162.5M to the dollar, which proves the row, and so its quarter."""
+    tables, end, h = _crwd()
+    r = fr.extract(tables, end, h)
+    assert r.quarter["net_income"] == 38_691e3
+    assert r.annual["net_income"] == -162_502e3
+
+
+def test_without_the_10k_the_quarter_is_still_refused():
+    tables, end, h = _crwd()
+    h.annual["net_income"].pop(end)
+    assert "net_income" not in fr.extract(tables, end, h).quarter

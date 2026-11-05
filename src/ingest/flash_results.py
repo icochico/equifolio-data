@@ -265,6 +265,9 @@ def extract(tables: list[list[list[str]]], period_end: date, hist: History) -> R
             for f, by in d.items()
         }
 
+    # The year a 10-K has since filed for this period, where a re-read finds one.
+    year_filed = {f: v for f, by in hist.annual.items() for e, v in by.items()
+                  if abs((e - period_end).days) <= 10}
     hist = History(before(hist.quarterly), before(hist.annual), hist.shares_diluted)
     res = Result(period_end)
     ytd_n = hist.ytd_before("revenue", period_end)
@@ -318,6 +321,19 @@ def extract(tables: list[list[list[str]]], period_end: date, hist: History) -> R
                                 if y != c and _close(
                                     ytd[0] + c, y, max(2.0 * scale, 1e-6 * abs(y))
                                 ):
+                                    confirmed[round(c, 4)] = y
+                    # A fourth quarter whose filed quarters no longer add up to
+                    # the year: the 10-K revised them. CrowdStrike's restated
+                    # first three plus the release's $38.7M missed its year by
+                    # $20.7M; the release's year column is the 10-K's -$162.5M
+                    # to the dollar, which proves the row, and so its quarter.
+                    y0 = year_filed.get(fld)
+                    if is_q4 and not per_share and y0 is not None and not confirmed:
+                        for c in others:
+                            if any(_close(c, f, tol) for f in filed_values):
+                                continue
+                            for y in others:
+                                if y != c and _close(y, y0, max(2.0 * scale, 1e-6 * abs(y0))):
                                     confirmed[round(c, 4)] = y
                     for c in others:
                         if not any(_close(c, f, tol) for f in filed_values):
@@ -607,11 +623,63 @@ WHERE NOT startsWith(l.lt, '8-K:') AND l.lf > r.rf
   AND abs(l.lv - r.rv) > if(startsWith(r.field, 'eps'), 0.005, 0.005 * abs(r.rv))
 """
 
+#: A fourth quarter's flows, where the release printed them beside the year
+#: its 10-K then filed. The year less nine months is exact only while the
+#: nine months stand: CrowdStrike's 10-K revised its first three quarters of
+#: fiscal 2026, so the year less their first-filed figures put its fourth
+#: quarter's net income at $59.4M against the release's $38.7M. A release year
+#: equal to the 10-K's says nothing moved after the release, so its quarter is
+#: the one; where the 10-K changed the year, its own arithmetic stands.
+RELEASE_FOURTH_QUARTER_FLOWS_SQL = """
+INSERT INTO financials_std (symbol, cik, statement, period_end, period_type, fy, fp, field, value,
+                            filed, map_version, tag, first_filed)
+SELECT r.symbol, r.rcik, r.statement, r.period_end, 'quarterly', r.rfy, r.rfp, r.field, r.rv,
+       addDays(l.lf, 1), r.rmv, r.rtag, r.ff
+FROM (
+    SELECT symbol, statement, period_end, field, argMax(value, filed) AS rv, max(filed) AS rf,
+           argMax(cik, filed) AS rcik, argMax(fy, filed) AS rfy, argMax(fp, filed) AS rfp,
+           argMax(map_version, filed) AS rmv, argMax(tag, filed) AS rtag,
+           min(first_filed) AS ff
+    FROM financials_std FINAL
+    WHERE period_type = 'quarterly' AND startsWith(tag, '8-K:') AND statement IN ('income', 'cashflow')
+      AND field NOT IN ('eps_diluted', 'eps_basic', 'shares_diluted', 'shares_basic')
+    GROUP BY symbol, statement, period_end, field
+) AS r
+INNER JOIN (
+    SELECT symbol, statement, period_end, field, argMax(value, filed) AS lv, max(filed) AS lf,
+           argMax(tag, filed) AS lt
+    FROM financials_std FINAL
+    WHERE period_type = 'quarterly'
+    GROUP BY symbol, statement, period_end, field
+) AS l ON l.symbol = r.symbol AND l.statement = r.statement AND l.period_end = r.period_end
+      AND l.field = r.field
+INNER JOIN (
+    SELECT symbol, statement, period_end, field, argMax(value, filed) AS rav
+    FROM financials_std FINAL
+    WHERE period_type = 'annual' AND startsWith(tag, '8-K:')
+    GROUP BY symbol, statement, period_end, field
+) AS ra ON ra.symbol = r.symbol AND ra.statement = r.statement AND ra.period_end = r.period_end
+       AND ra.field = r.field
+INNER JOIN (
+    SELECT symbol, statement, period_end, field, argMax(value, filed) AS lav,
+           argMax(tag, filed) AS lat
+    FROM financials_std FINAL
+    WHERE period_type = 'annual'
+    GROUP BY symbol, statement, period_end, field
+) AS la ON la.symbol = r.symbol AND la.statement = r.statement AND la.period_end = r.period_end
+       AND la.field = r.field
+WHERE NOT startsWith(l.lt, '8-K:') AND l.lf > r.rf AND NOT startsWith(la.lat, '8-K:')
+  AND abs(ra.rav - la.lav) <= 0.0005 * abs(la.lav)
+  AND abs(l.lv - r.rv) > 0.005 * abs(r.rv)
+"""
+
 
 def release_fourth_quarters(ch) -> int:  # pragma: no cover - needs ClickHouse
-    """Apply `RELEASE_FOURTH_QUARTER_SQL`; returns the rows it wrote."""
+    """Apply `RELEASE_FOURTH_QUARTER_SQL` and `RELEASE_FOURTH_QUARTER_FLOWS_SQL`;
+    returns the rows they wrote."""
     before = ch.query("SELECT count() FROM financials_std").result_rows[0][0]
     ch.command(RELEASE_FOURTH_QUARTER_SQL)
+    ch.command(RELEASE_FOURTH_QUARTER_FLOWS_SQL)
     return ch.query("SELECT count() FROM financials_std").result_rows[0][0] - before
 
 
