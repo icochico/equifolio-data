@@ -126,4 +126,7 @@ def test_market_value_counts_the_shares_outstanding_unless_the_cover_is_partial(
     assert shares(100e6, 120e6) == 120e6              # issuance after the quarter: the cover
     assert shares(100e6, 50e6) == 100e6               # one class of several: diluted
     assert shares(100e6, 0) == 100e6                  # no cover: diluted
+    # IREN's fiscal-year-end row has no diluted count (its Q4 count is in the
+    # 10-K only): the cover stands, as greatest() let it; NULL lost its market cap.
+    assert float(str(chdb.query(f"SELECT {E._value_shares('NULL', '394.06e6')}", "CSV")).strip()) == 394.06e6
     assert f">= {E.PARTIAL_COVER} * " in E._MC and "greatest(" not in E._SH

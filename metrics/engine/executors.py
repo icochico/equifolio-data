@@ -677,8 +677,11 @@ PARTIAL_COVER = 0.8
 
 
 def _value_shares(diluted: str, cover: str) -> str:
-    """The shares a market value is struck on (see PARTIAL_COVER)."""
-    return f"if({cover} >= {PARTIAL_COVER} * {diluted}, {cover}, {diluted})"
+    """The shares a market value is struck on (see PARTIAL_COVER). With no
+    diluted count the cover stands, as greatest() let it: IREN's fiscal-year-end
+    row carries none (its Q4 count is in the 10-K only), and a NULL comparison
+    cost it its market cap."""
+    return f"if({diluted} IS NULL OR {cover} >= {PARTIAL_COVER} * {diluted}, {cover}, {diluted})"
 
 
 _SH = _value_shares(f"f.shares_outstanding * {_K('f.shares_filed')}", f"c.shares * {_K('c.shares_filed')}")
