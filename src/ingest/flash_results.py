@@ -254,6 +254,27 @@ def _tol(scale: float, ref: float, per_share: bool) -> float:
     return max(0.6 * scale, 0.0005 * abs(ref))
 
 
+def _quarter_beside_both_years(
+    vals: list[float], year_ago: float | None, year: float | None, prior: float | None,
+    scale: float,
+) -> float | None:
+    """A fourth quarter's row holding this year and last as their 10-Ks filed
+    them: the two figures left are the quarter and the year-ago quarter, told
+    apart by which sits within 10% of the year-ago quarter on file. None unless
+    exactly one does."""
+    if year_ago is None or year is None or prior is None:
+        return None
+    rest = [v for v in vals
+            if not _close(v, year, max(2.0 * scale, 1e-6 * abs(year)))
+            and not _close(v, prior, max(2.0 * scale, 1e-6 * abs(prior)))]
+    if len(vals) != 4 or len(rest) != 2:
+        return None
+    near = [abs(v - year_ago) <= 0.1 * abs(year_ago) for v in rest]
+    if near.count(True) != 1:
+        return None
+    return rest[near.index(False)]
+
+
 def extract(tables: list[list[list[str]]], period_end: date, hist: History) -> Result:
     """The quarter ending `period_end`, every field that passes the gates."""
 
@@ -294,6 +315,7 @@ def extract(tables: list[list[list[str]]], period_end: date, hist: History) -> R
             hist.annual.get(fld, {}).values()
         )
         ytd = hist.ytd_before(fld, period_end)
+        prior_year = hist.year_ago_ytd(fld, period_end, 4) if is_q4 else None
         candidates: set[float] = set()
         confirmed: dict[float, float | None] = {}
         for t in named:
@@ -308,6 +330,15 @@ def extract(tables: list[list[list[str]]], period_end: date, hist: History) -> R
                     if year_ago is None or not any(
                         _close(v, year_ago, _tol(scale, year_ago, per_share)) for v in vals
                     ):
+                        # The 10-K restated the year-ago quarter: CrowdStrike's
+                        # fiscal 2025 Q4 is on file as -$88.3M, its release
+                        # printed -$86.3M. Both years in the row, each its
+                        # 10-K's to the dollar, prove the row instead.
+                        q = (_quarter_beside_both_years(vals, year_ago, year_filed.get(fld),
+                                                        prior_year, scale)
+                             if is_q4 and not per_share else None)
+                        if q is not None:
+                            confirmed[round(q, 4)] = year_filed[fld]
                         continue
                     tol = _tol(scale, year_ago, per_share)
                     others = [v for v in vals if not _close(v, year_ago, tol)]

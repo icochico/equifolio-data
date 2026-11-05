@@ -147,6 +147,26 @@ def test_a_fourth_quarter_is_confirmed_by_the_year_its_10k_filed():
     assert r.annual["net_income"] == -162_502e3
 
 
+def test_a_fourth_quarter_is_confirmed_when_the_year_ago_quarter_was_restated():
+    """What CrowdStrike actually had on file: fiscal 2025's fourth quarter is the
+    restated year less restated quarters, -$88.3M, against the -$86.3M the release
+    printed, so no figure in the row is the filed year-ago quarter. Both years
+    are the 10-Ks' to the dollar; of the two figures left, the one nearer the
+    filed year-ago quarter is that column, and the other is the quarter."""
+    tables, end, h = _crwd()
+    h.quarterly["net_income"][date(2025, 1, 31)] = -88_252e3
+    r = fr.extract(tables, end, h)
+    assert r.quarter["net_income"] == 38_691e3
+    assert r.annual["net_income"] == -162_502e3
+
+
+def test_a_restated_year_ago_needs_both_years_filed():
+    tables, end, h = _crwd()
+    h.quarterly["net_income"][date(2025, 1, 31)] = -88_252e3
+    h.annual["net_income"].pop(date(2025, 1, 31))
+    assert "net_income" not in fr.extract(tables, end, h).quarter
+
+
 def test_without_the_10k_the_quarter_is_still_refused():
     tables, end, h = _crwd()
     h.annual["net_income"].pop(end)
