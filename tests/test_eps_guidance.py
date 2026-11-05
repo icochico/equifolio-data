@@ -245,3 +245,34 @@ def test_a_quote_does_not_glue_a_result_to_the_next_sentence():
             "said Matt Murphy, Marvell’s Chairman and CEO. “We expect year-over-year revenue growth "
             "to accelerate each quarter in fiscal 2027.")
     assert parse_guidance(text) == []
+
+
+# Micron's release, March 2026: a dividend sentence, then the outlook table.
+MU_OUTLOOK = (
+    "On March 18, 2026, Micron’s Board of Directors declared a quarterly dividend of $0.15 per "
+    "share, payable in cash on April 15, 2026, to shareholders of record as of the close of "
+    "business on March 30, 2026. 1 Business Outlook The following table presents Micron’s "
+    "guidance for the third quarter of 2026: FQ3-26 GAAP (1) Outlook Non-GAAP (2) Outlook "
+    "Revenue $33.5 billion ± $750 million $33.5 billion ± $750 million Gross margin "
+    "Approximately 81% Approximately 81% Operating expenses Approximately $1.60 billion "
+    "Approximately $1.40 billion Diluted earnings per share $18.90 ± $0.40 $19.15 ± $0.40 "
+    "Further information regarding Micron’s business outlook is included in the prepared "
+    "remarks and slides, which have been posted at investors.micron.com .")
+
+
+def test_a_two_column_outlook_table_gives_each_column_its_basis():
+    rows = sorted(parse_guidance(MU_OUTLOOK), key=lambda r: r["basis"])
+    got = [(r["scope"], r["basis"], r["eps_low"], r["eps_high"]) for r in rows]
+    assert got == [("quarter", "gaap", 18.5, 19.3), ("quarter", "non-gaap", 18.75, 19.55)]
+
+
+@pytest.mark.parametrize("text", [
+    # The dividend ran into the outlook table and was read as Micron's EPS.
+    "On December 17, 2025, Micron’s Board of Directors declared a quarterly dividend of $0.115 "
+    "per share, payable on January 14, 2026. 1 Business Outlook Non-GAAP diluted earnings per "
+    "share guidance for the second quarter is expected to be strong.",
+    "Dividend Declared: $0.66 per share payable December 31; non-GAAP EPS guidance for the full "
+    "year is reaffirmed.",
+])
+def test_a_dividend_is_never_the_guidance(text):
+    assert parse_guidance(text) == []
