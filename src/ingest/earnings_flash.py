@@ -80,7 +80,7 @@ def process(
             )
         try:
             rel, proj = earnings_dates.build(
-                {cik: earnings_dates.fetch_one(cik)},
+                {cik: earnings_dates.fetch_one(cik)[1]},
                 earnings_dates._cik_symbols(),
                 date.fromisoformat(as_of),
             )

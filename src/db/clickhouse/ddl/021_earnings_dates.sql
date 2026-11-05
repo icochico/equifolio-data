@@ -3,8 +3,10 @@
 -- calendars (Finnhub, Yahoo) the dashboard used before.
 --
 -- A release is the Item 2.02 8-K furnishing the earnings press release, or,
--- for a company that issues none, the 10-Q/10-K itself. EDGAR's acceptance
--- stamp dates it and gives the session (bmo / dmh / amc, US Eastern).
+-- for a company that issues none, the 10-Q/10-K itself; for a foreign filer,
+-- the first 6-K that releases the period's results (`ingest/sixk_releases`).
+-- EDGAR's acceptance stamp dates it and gives the session (bmo / dmh / amc,
+-- US Eastern).
 CREATE TABLE IF NOT EXISTS earnings_releases (
     symbol          LowCardinality(String),
     cik             UInt64,
@@ -13,7 +15,7 @@ CREATE TABLE IF NOT EXISTS earnings_releases (
     released_at     DateTime,                 -- US Eastern, naive
     release_date    Date,
     session         LowCardinality(String),
-    form            LowCardinality(String),   -- '8-K' when a release was furnished
+    form            LowCardinality(String),   -- '8-K' or '6-K' when a release was furnished
     accession       String,
     inferred_period UInt8,                    -- 1: results out, report not yet filed
     computed_at     DateTime,
