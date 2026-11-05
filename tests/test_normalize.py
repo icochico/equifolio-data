@@ -2080,8 +2080,8 @@ def test_one_quarter_dated_two_ways_is_one_quarter():
     """Aehr's first quarter of fiscal 2024 ended 31 August 2023 in its 10-Q and
     30 August in the next year's comparative, once it moved to a 52/53-week
     calendar: two quarters of $20.6M a day apart, and every trailing-year sum
-    over them counted the quarter twice. Ends under a week apart are one
-    period, dated as the latest filing dates it."""
+    over them counted the quarter twice. Within a field, ends under a week
+    apart are one period, dated as the latest filing dates it."""
     def pt(start, end, val, filed):
         return {"start": start, "end": end, "val": val, "fp": "Q1", "fy": 2024,
                 "form": "10-Q", "filed": filed, "accn": filed}
@@ -2094,6 +2094,6 @@ def test_one_quarter_dated_two_ways_is_one_quarter():
             pt("2023-06-01", "2023-08-31", 5_100e3, "2023-10-12")]}}}}}
     rows = [r for r in norm.standardize_company(cf) if r["period_type"] == "quarterly"]
     got = sorted((r["field"], r["period_end"]) for r in rows)
-    assert got == [("net_income", "2023-08-30"), ("revenue", "2023-08-30"), ("revenue", "2023-11-30")]
+    assert got == [("net_income", "2023-08-31"), ("revenue", "2023-08-30"), ("revenue", "2023-11-30")]
     rev = next(r for r in rows if r["field"] == "revenue" and r["period_end"] == "2023-08-30")
     assert rev["first_filed"] == "2023-10-12"
