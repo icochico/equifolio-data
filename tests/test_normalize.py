@@ -1907,3 +1907,49 @@ def test_a_quarter_never_spans_two_tags_that_disagree():
     q = {r["period_end"] for r in norm.standardize_company(cf)
          if r["field"] == "dividends_paid" and r["period_type"] == "quarterly"}
     assert "2026-06-30" not in q
+
+
+def _tmdx(extra: dict | None = None) -> dict:
+    """TransMedics' 30 June 2026 balance sheet, as its Q2 10-Q tags it."""
+    def inst(val, end="2026-06-30"):
+        return {"end": end, "val": val, "fp": "Q2", "fy": 2026, "form": "10-Q",
+                "filed": "2026-07-30", "accn": "a"}
+    tags = {"Cash": 472_675e3, "RestrictedCash": 18_438e3, "RestrictedCashNoncurrent": 18_438e3,
+            "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents": 491_113e3,
+            "ConvertibleDebtNoncurrent": 454_260e3, "OtherLongTermDebtNoncurrent": 39_743e3,
+            "LongTermDebtCurrent": 20_000e3, **(extra or {})}
+    return {"cik": 1756262, "facts": {"us-gaap": {
+        t: {"units": {"USD": [inst(v)]}} for t, v in tags.items()}}}
+
+
+def _june(cf: dict, field: str) -> float | None:
+    return next((r["value"] for r in norm.standardize_company(cf)
+                 if r["field"] == field and r["period_end"] == "2026-06-30"
+                 and r["period_type"] == "quarterly"), None)
+
+
+def test_cash_is_the_balance_sheet_line_not_the_total_with_restricted_cash():
+    """TransMedics files its balance-sheet `Cash` ($472.7M) and the cash-flow
+    statement's total with restricted cash ($491.1M), but no cash-and-
+    equivalents line, so the total stood in for cash. Its own restricted cash
+    ($18.4M) is the whole difference: the line is `Cash`."""
+    assert _june(_tmdx(), "cash_and_equivalents") == 472_675e3
+
+
+def test_cash_keeps_the_total_where_restricted_cash_does_not_explain_it():
+    """A `Cash` line that is only part of cash and equivalents (cash beside
+    money-market funds) is not the balance-sheet line."""
+    cf = _tmdx({"Cash": 300_000e3})
+    assert _june(cf, "cash_and_equivalents") == 491_113e3
+
+
+def test_other_long_term_debt_adds_to_a_named_instrument_beside_it():
+    """TransMedics' balance sheet: convertible senior notes $454.3M and a term
+    loan as "long-term debt, net" $39.7M (OtherLongTermDebtNoncurrent), with no
+    total. By value the notes alone were its long-term debt."""
+    assert _june(_tmdx(), "debt_noncurrent") == 454_260e3 + 39_743e3
+
+
+def test_other_long_term_debt_never_adds_to_a_total():
+    cf = _tmdx({"LongTermDebtNoncurrent": 494_003e3})
+    assert _june(cf, "debt_noncurrent") == 494_003e3

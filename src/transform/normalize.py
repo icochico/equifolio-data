@@ -430,6 +430,76 @@ def _bank_total_only_fills_in(best: dict[tuple, dict], raw: list[dict]) -> None:
             best[key] = {**max(others, key=lambda r: (r["filed"], r["value"])), "period_type": key[2]}
 
 
+#: Named instruments: a balance sheet can list one of these beside a line of
+#: other long-term debt, where a total (LongTermDebtNoncurrent) already holds it.
+_DEBT_INSTRUMENTS = frozenset({
+    "ConvertibleDebtNoncurrent", "ConvertibleNotesPayable", "ConvertibleDebt", "SeniorNotes",
+    "SecuredDebt", "ConvertibleLongTermNotesPayable", "UnsecuredLongTermDebt",
+    "SeniorLongTermNotes", "SecuredLongTermDebt"})
+_OTHER_DEBT = "OtherLongTermDebtNoncurrent"
+
+
+def _other_debt_beside_an_instrument(best: dict[tuple, dict], raw: list[dict]) -> None:
+    """A named instrument and a line of other long-term debt filed together are
+    two lines, and long-term debt is both.
+
+    TransMedics' balance sheet lists convertible senior notes ($454.3M) and its
+    term loan as "long-term debt, net" ($39.7M, OtherLongTermDebtNoncurrent),
+    with no total; by value the notes alone were its long-term debt. Only from
+    one filing, and never onto a total or onto the other line itself.
+    """
+    for key in [k for k in best if k[0] == "debt_noncurrent"]:
+        cur = best[key]
+        if cur["tag"] not in _DEBT_INSTRUMENTS:
+            continue
+        other = [r for r in raw if r["field"] == "debt_noncurrent" and r["tag"] == _OTHER_DEBT
+                 and r["period_end"] == key[1] and r["filed"] == cur["filed"] and r["value"] > 0]
+        if other:
+            best[key] = {**cur, "value": cur["value"] + other[0]["value"],
+                         "tag": f"{cur['tag']}+{_OTHER_DEBT}"}
+
+
+_CASH_TOTAL = "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"
+#: The filer's restricted cash, as one figure or as its current and non-current parts.
+_RESTRICTED_CASH = (("RestrictedCash",), ("RestrictedCashAndCashEquivalents",),
+                    ("RestrictedCashCurrent", "RestrictedCashNoncurrent"),
+                    ("RestrictedCashAndCashEquivalentsCurrent", "RestrictedCashAndCashEquivalentsNoncurrent"),
+                    ("RestrictedCashNoncurrent",), ("RestrictedCashCurrent",))
+
+
+def _cash_net_of_restricted(best: dict[tuple, dict], usgaap: dict) -> None:
+    """Cash is the balance-sheet `Cash` line where the total standing in for it
+    is that line plus the filer's own restricted cash.
+
+    TransMedics files `Cash` ($472.7M) and the cash-flow statement's total with
+    restricted cash ($491.1M), and no cash-and-equivalents line; the total
+    ranked first and served as cash. Its restricted cash, $18.4M, is the whole
+    difference. Where restricted cash does not explain the gap, `Cash` may be
+    only part of the line (cash beside money-market funds) and the total stays.
+    """
+    def at(tag: str) -> dict[str, float]:
+        out: dict[str, tuple[str, float]] = {}
+        for p in _points(usgaap, tag, "USD"):
+            if "start" not in p and (p["end"] not in out or p.get("filed", "") >= out[p["end"]][0]):
+                out[p["end"]] = (p.get("filed", ""), p["val"])
+        return {e: v for e, (_, v) in out.items()}
+
+    keys = [k for k in best if k[0] == "cash_and_equivalents" and best[k]["tag"] == _CASH_TOTAL]
+    if not keys:
+        return
+    cash = at("Cash")
+    restricted = [[at(t) for t in group] for group in _RESTRICTED_CASH]
+    for key in keys:
+        end, total = key[1], best[key]["value"]
+        if end not in cash or cash[end] >= total:
+            continue
+        for parts in restricted:
+            if all(end in p for p in parts) and _same_figure(
+                    cash[end] + sum(p[end] for p in parts), total):
+                best[key] = {**best[key], "value": cash[end], "tag": "Cash"}
+                break
+
+
 #: How close face less discount must come to the balance-sheet lines for the
 #: footnote to read as face value.
 _FACE_VALUE_TOLERANCE = 0.05
@@ -815,6 +885,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     _bank_total_only_fills_in(best, raw)
     _components_yield_to_carried_debt(best, raw)
     _face_value_footnote_gives_way(best)
+    _other_debt_beside_an_instrument(best, raw)
+    _cash_net_of_restricted(best, usgaap)
 
     # When each period's figure first became public. Every 10-Q and 10-K
     # repeats earlier periods as comparatives, so the winner above carries the
