@@ -195,7 +195,7 @@ def load(client, dataset: str, date: str, data_dir: str | None = None,
     23 October 2026 every five-minute poll re-inserted ~230k rows of a part
     from the morning, total equity and restricted cash among them.
 
-    `files` loads just those parts of the partition (`rebuild.reload` goes
+    `files` loads just those parts of the partition (`rebuild.rebuild` goes
     part by part, in write order)."""
     data_dir = data_dir or os.environ.get("DATA_DIR", "./data")
     table = DATASET_TABLE[dataset]

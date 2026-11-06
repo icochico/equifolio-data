@@ -77,3 +77,63 @@ def test_datasets_sharing_a_table_interleave_by_write_time(tmp_path):
     bulk = _part(tmp_path / "silver" / "etf_holdings", "2026-10-05", "data.parquet", 2_000)
     order = rebuild.table_parts(str(tmp_path))["etf_holdings"]
     assert order == [("fund_holdings_edgar", "2026-10-01", edgar), ("etf_holdings", "2026-10-05", bulk)]
+
+
+def _frame(base, dt, rows, mtime):
+    import polars as pl
+
+    d = base / f"dt={dt}"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "data.parquet"
+    pl.DataFrame(rows, schema={"symbol": pl.Utf8, "v": pl.Int64}).write_parquet(p)
+    os.utime(p, (mtime, mtime))
+    return str(p)
+
+
+def _rows(*symbols):
+    return [{"symbol": s, "v": i} for i, s in enumerate(symbols)]
+
+
+def test_a_snapshot_dataset_rebuilds_from_its_newest_run_only(tmp_path):
+    """Each listings / ticker_epochs run is the whole truth and deletes the
+    table's older rows when it loads (clickhouse.replace_older). Reloaded week
+    by week, a ticker epoch since corrected came back beside the fix."""
+    base = tmp_path / "silver" / "ticker_epochs"
+    _frame(base, "2026-10-04", _rows("OLD", "KEEP"), 1_000)
+    new = _frame(base, "2026-10-11", _rows("KEEP"), 2_000)
+    _frame(base, "2026-10-18", [], 3_000)   # an empty run deletes nothing
+    plan = rebuild.table_plan(str(tmp_path))["ticker_epochs"]
+    assert plan == [("ticker_epochs", "2026-10-11", new, None)]
+
+
+def test_splits_keep_older_rows_when_a_run_found_under_half(tmp_path):
+    """The splits job replaces older rows only when its run found at least half
+    of those stored: a failed archive read must not wipe the table. Each run
+    is otherwise the whole truth — a split re-dated from a period end to its
+    effective day was applied twice after a rebuild loaded both weeks."""
+    base = tmp_path / "silver" / "corporate_actions"
+    _frame(base, "2026-10-04", _rows(*"ABCDEFGHIJ"), 1_000)
+    full = _frame(base, "2026-10-11", _rows(*"ABCDEFGHIK"), 2_000)
+    thin = _frame(base, "2026-10-18", _rows("A"), 3_000)
+    plan = rebuild.table_plan(str(tmp_path))["corporate_actions"]
+    assert [(p[1], p[3]) for p in plan] == [("2026-10-11", None), ("2026-10-18", None)]
+    assert [p[2] for p in plan] == [full, thin]
+
+
+def test_a_symbol_scoped_snapshot_keeps_each_symbols_newest_run(tmp_path):
+    """segment_* and prospectus_financials replace a symbol's older rows when
+    a run rebuilds it, and leave other symbols' rows alone."""
+    base = tmp_path / "silver" / "segment_financials"
+    first = _frame(base, "2026-10-04", _rows("X", "Y", "Y"), 1_000)
+    second = _frame(base, "2026-10-11", _rows("X"), 2_000)
+    plan = rebuild.table_plan(str(tmp_path))["segment_financials"]
+    assert plan == [("segment_financials", "2026-10-04", first, {"Y"}),
+                    ("segment_financials", "2026-10-11", second, {"X"})]
+
+
+def test_other_datasets_rebuild_every_part(tmp_path):
+    base = tmp_path / "silver" / "eod"
+    a = _frame(base, "2026-10-04", _rows("X"), 1_000)
+    b = _frame(base, "2026-10-11", _rows("X"), 2_000)
+    assert rebuild.table_plan(str(tmp_path))["eod_bars"] == [
+        ("eod", "2026-10-04", a, None), ("eod", "2026-10-11", b, None)]
