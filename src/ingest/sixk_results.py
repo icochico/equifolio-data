@@ -27,6 +27,8 @@ later XBRL figure for the same period supersedes them.
 """
 from __future__ import annotations
 
+import bisect
+import functools
 import re
 import time
 from datetime import date, timedelta
@@ -143,15 +145,18 @@ def _column_headers(t: list[list[str]]) -> list[str]:
     spacer cell takes the header to its left."""
     if not t:
         return []
+    # Each row's label is tested once, not once per column: proving a company
+    # rebuilt these headers 24,760 times and spent 117 s of its 178 s here.
+    rows = [r for r in t[:_HEADER_ROWS] if r and not _matches_any(r[0])]
     width = max(len(r) for r in t[:_HEADER_ROWS])
-    heads = [" ".join(r[j] for r in t[:_HEADER_ROWS] if j < len(r) and not _matches_any(r[0])).strip()
-             for j in range(width)]
+    heads = [" ".join(r[j] for r in rows if j < len(r)).strip() for j in range(width)]
     for j in range(2, width):  # never from column 0, the row labels
         if not heads[j]:
             heads[j] = heads[j - 1]
     return heads
 
 
+@functools.lru_cache(maxsize=65_536)
 def _matches_any(label: str) -> bool:
     lb = _label([label])
     return any(_matches(f, lb) for f in FIELDS)
@@ -215,7 +220,29 @@ def _pair(a: set[float], b: set[float], target: float, rel_tol: float) -> tuple[
     def part(v: float) -> bool:
         return abs(v) >= MIN_PART * abs(target) and abs(v - target) > tol
 
-    hits = [(x, y) for x in a for y in b if part(x) and part(y) and abs(x + y - target) <= tol]
+    # Each x has its y within `tol` of target - x, found by bisection; and as
+    # in `sum_year`, hits more than twice `tol` apart already mean no answer.
+    # Matches keep `b`'s own order, so the answer is the one first found.
+    order = {y: k for k, y in enumerate(b)}
+    ys = sorted(y for y in b if part(y))
+    hits = []
+    lo = [float("inf")] * 2
+    hi = [float("-inf")] * 2
+    for x in a:
+        if not part(x):
+            continue
+        i = bisect.bisect_left(ys, target - x - tol - 0.01)
+        near = []
+        while i < len(ys) and ys[i] <= target - x + tol + 0.01:
+            if abs(x + ys[i] - target) <= tol:
+                near.append(ys[i])
+            i += 1
+        for y in sorted(near, key=order.__getitem__):
+            hits.append((x, y))
+            for j, v in enumerate((x, y)):
+                lo[j], hi[j] = min(lo[j], v), max(hi[j], v)
+                if hi[j] - lo[j] > 2 * tol:
+                    return None
     hits = _distinct(hits, tol)
     return hits[0] if len(hits) == 1 else None
 
@@ -266,18 +293,34 @@ def sum_year(cands: dict[date, set[float]], annual: float, rel_tol: float = 0.00
         return None
     q1, q2, q3, q4 = sorted(cands)
     tol = max(rel_tol * abs(annual), 1e-6)
-    first = {}
+    first: dict[float, set] = {}
     for a in cands[q1]:
         for b in cands[q2]:
             first.setdefault(round(a + b, 2), set()).add((a, b))
+    # Only the half-year keys within `tol` of what (Q3, Q4) leaves, found by
+    # bisection: every key against every pair held the scheduler for ten hours
+    # on 6 November 2026, a release with hundreds of figures per quarter.
+    # One answer means every hit lies within `tol` of the first, so two hits
+    # more than twice that apart in any quarter already mean no answer.
+    keys = sorted(first)
     found = set()
+    lo = [float("inf")] * 4
+    hi = [float("-inf")] * 4
     for c in cands[q3]:
         for d in cands[q4]:
-            for key, pairs in first.items():
-                if abs(key + c + d - annual) <= tol:
-                    for a, b in pairs:
-                        if all(abs(v) >= MIN_PART * abs(annual) for v in (a, b, c, d)):
-                            found.add((a, b, c, d))
+            need = annual - c - d
+            i = bisect.bisect_left(keys, need - tol - 0.01)
+            while i < len(keys) and keys[i] <= need + tol + 0.01:
+                if abs(keys[i] + c + d - annual) <= tol:
+                    for a, b in first[keys[i]]:
+                        hit = (a, b, c, d)
+                        if all(abs(v) >= MIN_PART * abs(annual) for v in hit):
+                            found.add(hit)
+                            for j, v in enumerate(hit):
+                                lo[j], hi[j] = min(lo[j], v), max(hi[j], v)
+                                if hi[j] - lo[j] > 2 * tol:
+                                    return None
+                i += 1
     found = _distinct(sorted(found), tol)
     return dict(zip((q1, q2, q3, q4), found[0])) if len(found) == 1 else None
 

@@ -364,3 +364,87 @@ def test_a_run_takes_the_newest_6ks_first_and_stops_when_its_budget_is_spent(mon
     assert S.run(ch, None, "2026-10-30", "/tmp", budget_s=60) == 2
     assert seen == ["CCC", "DDD"]  # BBB's 6-K is older than the three-day window
     assert "1 left" in capsys.readouterr().out
+
+
+def _sum_year_reference(cands, annual, rel_tol=0.0015):
+    """sum_year as first written: every half-year key against every (Q3, Q4)."""
+    if len(cands) != 4 or any(not c for c in cands.values()):
+        return None
+    q1, q2, q3, q4 = sorted(cands)
+    tol = max(rel_tol * abs(annual), 1e-6)
+    first = {}
+    for a in cands[q1]:
+        for b in cands[q2]:
+            first.setdefault(round(a + b, 2), set()).add((a, b))
+    found = set()
+    for c in cands[q3]:
+        for d in cands[q4]:
+            for key, pairs in first.items():
+                if abs(key + c + d - annual) <= tol:
+                    for a, b in pairs:
+                        if all(abs(v) >= S.MIN_PART * abs(annual) for v in (a, b, c, d)):
+                            found.add((a, b, c, d))
+    found = S._distinct(sorted(found), tol)
+    return dict(zip((q1, q2, q3, q4), found[0], strict=True)) if len(found) == 1 else None
+
+
+def test_sum_year_answers_as_before():
+    import random
+
+    rng = random.Random(7)
+    qs = [date(2025, 3, 31), date(2025, 6, 30), date(2025, 9, 30), date(2025, 12, 31)]
+    for _ in range(300):
+        true = [rng.choice([1, 10, 100]) * rng.uniform(50, 150) for _ in qs]
+        noise = [{round(rng.uniform(-200, 400), 1) for _ in range(rng.randint(1, 12))} for _ in qs]
+        cands = {q: n | {round(v, 1)} for q, n, v in zip(qs, noise, true, strict=True)}
+        annual = round(sum(round(v, 1) for v in true), 1)
+        assert S.sum_year(cands, annual) == _sum_year_reference(cands, annual)
+
+
+def test_sum_year_on_a_release_with_many_figures_is_quick():
+    """On 6 November 2026 the 04:30 run held the scheduler for ten hours:
+    every half-year key was tried against every (Q3, Q4) pair."""
+    import random
+    import time
+
+    rng = random.Random(1)
+    qs = [date(2025, 3, 31), date(2025, 6, 30), date(2025, 9, 30), date(2025, 12, 31)]
+    cands = {q: {round(rng.uniform(0, 5_000), 1) for _ in range(250)} for q in qs}
+    t = time.monotonic()
+    S.sum_year(cands, 9_000.0)
+    assert time.monotonic() - t < 5
+
+
+def _pair_reference(a, b, target, rel_tol):
+    tol = max(rel_tol * abs(target), 1e-6)
+
+    def part(v):
+        return abs(v) >= S.MIN_PART * abs(target) and abs(v - target) > tol
+
+    hits = S._distinct([(x, y) for x in a for y in b
+                        if part(x) and part(y) and abs(x + y - target) <= tol], tol)
+    return hits[0] if len(hits) == 1 else None
+
+
+def test_pair_answers_as_before():
+    import random
+
+    rng = random.Random(3)
+    for _ in range(500):
+        x, y = rng.uniform(10, 500), rng.uniform(10, 500)
+        a = {round(rng.uniform(-50, 600), 1) for _ in range(rng.randint(1, 15))} | {round(x, 1)}
+        b = {round(rng.uniform(-50, 600), 1) for _ in range(rng.randint(1, 15))} | {round(y, 1)}
+        target = round(round(x, 1) + round(y, 1), 1)
+        assert S._pair(a, b, target, 0.0015) == _pair_reference(a, b, target, 0.0015)
+
+
+def test_pair_on_a_release_with_many_figures_is_quick():
+    import random
+    import time
+
+    rng = random.Random(2)
+    a = {round(rng.uniform(0, 5_000), 1) for _ in range(3_000)}
+    b = {round(rng.uniform(0, 5_000), 1) for _ in range(3_000)}
+    t = time.monotonic()
+    S._pair(a, b, 5_000.0, 0.0015)
+    assert time.monotonic() - t < 5
