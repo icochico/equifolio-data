@@ -1332,8 +1332,13 @@ def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
         # CIK, so UBS AG's ETRACS notes carry the bank's SIC code and market
         # value and ranked as JPMorgan peers (UCIB). The symbol master has no
         # security type, but the SEC fails file describes each security.
+        # Read for the candidates only (symbol leads the table's key): two
+        # years of every symbol's fails, a regex per row, for one company.
         f"    AND p.symbol NOT IN (SELECT DISTINCT symbol FROM fails_to_deliver "
-        f"      WHERE settlement_date >= today() - 730 "
+        f"      WHERE symbol IN (SELECT symbol FROM company_profiles "
+        f"                       WHERE sector = (SELECT sector FROM me) "
+        f"                          OR substring(sic, 1, 3) = substring((SELECT sic FROM me), 1, 3)) "
+        f"        AND settlement_date >= today() - 730 "
         f"        AND match(upper(description), '{_NOTE_PATTERN}')) "
         "    AND c.mcap > 0 "
         "    AND (p.cik = 0 OR p.cik != (SELECT cik FROM me)) "

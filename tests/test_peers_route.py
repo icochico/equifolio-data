@@ -166,3 +166,12 @@ def test_an_exchange_traded_note_is_not_a_peer():
     assert re.search(pattern, "BARCLAYS BK PLC IPATH ETN LKD")
     assert not re.search(pattern, "UIPATH INC CL A")
     assert not re.search(pattern, "JPMORGAN CHASE & CO COM STK")
+
+
+def test_the_note_check_reads_only_the_candidates_fails():
+    """It scanned two years of every symbol's fails file, a regex per row,
+    for one company's peers; symbol leads the table's key."""
+    sql, _ = queries.peers("JPM")
+    ftd = sql[sql.index("FROM fails_to_deliver"):]
+    ftd = ftd[:ftd.index("c.mcap > 0")]
+    assert "symbol IN (SELECT symbol FROM company_profiles" in ftd
