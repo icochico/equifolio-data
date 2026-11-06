@@ -254,7 +254,7 @@ STALE_DAYS = 120
 
 def screen(filters: list[tuple[str, str, float]], columns: list[str], order_by: str,
            desc: bool, min_cap: float, sector: str | None, limit: int,
-           offset: int) -> tuple[str, dict, list[str]]:
+           offset: int, no_daily: bool = False) -> tuple[str, dict, list[str]]:
     """Companies whose latest metric values pass every filter, one row per
     company under its primary listing.
 
@@ -291,7 +291,8 @@ def screen(filters: list[tuple[str, str, float]], columns: list[str], order_by: 
         ", fresh AS (SELECT symbol FROM snap_market_cap WHERE last_dt >= today() - {stale:UInt16}) "
         f"SELECT l.symbol, l.name, l.sector, count() OVER () AS total, {out_cols} "
         f"FROM (SELECT symbol, {', '.join(pivot)} FROM metric_values "
-        f"      WHERE metric IN ({in_list}) AND {queries._latest_grid()} "
+        f"      WHERE metric IN ({in_list}) AND {queries._latest_grid()}"
+        f"{queries.NO_DAILY if no_daily else ''} "
         "        AND symbol IN (SELECT symbol FROM listing) "
         "        AND symbol IN (SELECT symbol FROM fresh) "
         "      GROUP BY symbol) AS v "

@@ -355,19 +355,19 @@ def eod_withheld_count(symbol: str, frm: str, to: str, since: str | None = None,
                  "sources": sources or []}
 
 
-def latest_metric_value(symbol: str, metric: str) -> tuple[str, dict]:
+def latest_metric_value(symbol: str, metric: str, no_daily: bool = False) -> tuple[str, dict]:
     """The most recent value of a metric for a symbol (for /explain)."""
     sql = (
         "SELECT dt, value, period_type FROM metric_values "
         "WHERE symbol = {symbol:String} AND metric = {metric:String} "
-        f"AND {_latest_grid('symbol = {symbol:String}')} "
+        f"AND {_latest_grid('symbol = {symbol:String}')}{NO_DAILY if no_daily else ''} "
         "ORDER BY dt DESC, period_type = 'ttm' DESC LIMIT 1"
     )
     return sql, {"symbol": symbol.upper(), "metric": metric}
 
 
 def metric_value_at(symbol: str, metric: str, dt: str,
-                    period_type: str | None = None) -> tuple[str, dict]:
+                    period_type: str | None = None, no_daily: bool = False) -> tuple[str, dict]:
     """A metric's value on one date (for /explain on a chart point): the point
     a chart drew, not the latest one."""
     params = {"symbol": symbol.upper(), "metric": metric, "dt": dt}
@@ -375,6 +375,8 @@ def metric_value_at(symbol: str, metric: str, dt: str,
     if period_type:
         grid = " AND period_type = {pt:String}"
         params["pt"] = period_type
+    if no_daily:
+        grid += NO_DAILY
     return ("SELECT dt, argMax(value, ingested_at), period_type FROM metric_values "
             "WHERE symbol = {symbol:String} AND metric = {metric:String} AND dt = {dt:Date}"
             f"{grid} GROUP BY dt, period_type ORDER BY period_type LIMIT 1"), params

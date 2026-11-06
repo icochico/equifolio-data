@@ -491,10 +491,11 @@ def screen(filter: list[str] = Query(default=[]), order_by: str | None = None,
             raise HTTPException(400, f"unknown or non-screenable metric '{m}'")
     if len(cols) > 12:
         raise HTTPException(400, "at most 12 columns")
+    no_daily = licensing.daily_grid_withheld(plan)
 
     def producer():
         sql, params, metrics = dq.screen(filters, cols, order, desc, min_cap, sector or None,
-                                         limit, offset)
+                                         limit, offset, no_daily=no_daily)
         rows = _rows(client, sql, params)
         results = [{"symbol": r[0], "name": r[1], "sector": r[2],
                     "values": dict(zip(metrics, r[4:], strict=True))} for r in rows]
@@ -505,7 +506,7 @@ def screen(filter: list[str] = Query(default=[]), order_by: str | None = None,
                 "source": SOURCE + " 10-K / 10-Q", "results": results}
 
     return _cached(["discover-screen", tuple(filter), order, desc, tuple(cols), min_cap,
-                    sector or "", limit, offset], producer)
+                    sector or "", limit, offset, no_daily], producer)
 
 
 class ScreenOptions(BaseModel):
