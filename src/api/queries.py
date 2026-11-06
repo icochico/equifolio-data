@@ -34,10 +34,17 @@ def ttm_metrics() -> tuple[str, ...]:
     return tuple(sorted(m for m in reg.metrics if C.is_compilable(m, reg, cache) and _is_ttm(reg, m)))
 
 
-def _latest_grid() -> str:
+def _latest_grid(scope: str | None = None) -> str:
     """Rows a "latest value" reader may take: a TTM metric's trailing year (or
     its filed year), never its single quarter. CRDO's free cash flow read its
-    latest quarter, $82.9M, against a filed trailing year of $438.6M."""
+    latest quarter, $82.9M, against a filed trailing year of $438.6M.
+
+    `scope` is the reader's symbol condition (`symbol = {symbol:String}`),
+    repeated inside the subqueries: unscoped they read every company's newest
+    filing date and market cap for a one-symbol request. (snap_market_cap is
+    not a substitute: refreshed every 15 minutes, it trails a valuation
+    refresh, and the multiples would vanish until it caught up.)"""
+    also = f" AND {scope}" if scope else ""
     names = ", ".join(f"'{m}'" for m in ttm_metrics())
     # A filed year stands in for the trailing year only while it is recent:
     # without a TTM row CRDO's free cash flow read its 2023 fiscal year.
@@ -63,10 +70,12 @@ def _latest_grid() -> str:
             f"AND dt >= today() - {LATEST_MAX_AGE_DAYS} AND isFinite(value) "
             f"AND (metric NOT IN ({fund}) OR (symbol, period_type, dt) IN ("
             f"SELECT symbol, period_type, max(dt) FROM metric_values WHERE metric IN ({fund}) "
-            f"AND dt >= today() - {LATEST_MAX_AGE_DAYS} GROUP BY symbol, period_type)) "
+            f"AND dt >= today() - {LATEST_MAX_AGE_DAYS}{also} GROUP BY symbol, period_type)) "
             f"AND (metric NOT IN ({val}) OR (symbol, dt) IN ("
-            "SELECT symbol, max(dt) FROM metric_values WHERE metric = 'market_cap' GROUP BY symbol) "
-            "OR symbol NOT IN (SELECT symbol FROM metric_values WHERE metric = 'market_cap')))"
+            f"SELECT symbol, max(dt) FROM metric_values WHERE metric = 'market_cap'{also} "
+            "GROUP BY symbol) "
+            "OR symbol NOT IN (SELECT symbol FROM metric_values WHERE metric = 'market_cap'"
+            f"{also})))"
             f" AND {_due_13f()}")
 
 
@@ -351,7 +360,8 @@ def latest_metric_value(symbol: str, metric: str) -> tuple[str, dict]:
     sql = (
         "SELECT dt, value, period_type FROM metric_values "
         "WHERE symbol = {symbol:String} AND metric = {metric:String} "
-        f"AND {_latest_grid()} ORDER BY dt DESC, period_type = 'ttm' DESC LIMIT 1"
+        f"AND {_latest_grid('symbol = {symbol:String}')} "
+        "ORDER BY dt DESC, period_type = 'ttm' DESC LIMIT 1"
     )
     return sql, {"symbol": symbol.upper(), "metric": metric}
 
@@ -421,7 +431,8 @@ def compare(symbols: list[str], metrics: list[str], no_daily: bool = False) -> t
         f"SELECT symbol, metric, argMax(value, {LATEST}) AS v, "
         f"toString(argMax(dt, {LATEST})) AS d, argMax(period_type, {LATEST}) AS pt FROM metric_values "
         "WHERE symbol IN {syms:Array(String)} AND metric IN {mets:Array(String)} "
-        f"AND {_latest_grid()}{NO_DAILY if no_daily else ''} GROUP BY symbol, metric"
+        f"AND {_latest_grid('symbol IN {syms:Array(String)}')}{NO_DAILY if no_daily else ''} "
+        "GROUP BY symbol, metric"
     )
     return sql, {"syms": [s.upper() for s in symbols], "mets": metrics}
 

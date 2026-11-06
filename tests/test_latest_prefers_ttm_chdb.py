@@ -163,3 +163,12 @@ def test_a_13f_quarter_not_yet_due_is_neither_latest_nor_charted(s):
     assert rows[("MUX", "institutional_ownership_pct")] == 79.3
     series = [r["value"] for r in _run(s, *queries.metric_series("MUX", "institutional_ownership_pct"))]
     assert series == [79.3]
+
+
+def test_a_symbol_scoped_latest_read_scans_only_those_symbols():
+    """The grid's subqueries (each company's newest filing date and newest
+    market cap) read every symbol's rows for a one-symbol request."""
+    sql, _ = queries.compare(["CRDO"], ["free_cash_flow"])
+    assert sql.count("symbol IN {syms:Array(String)}") == 4, "outer read + three subqueries"
+    sql, _ = queries.latest_metric_value("CRDO", "free_cash_flow")
+    assert sql.count("symbol = {symbol:String}") == 4
