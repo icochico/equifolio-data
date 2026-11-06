@@ -3,8 +3,8 @@
 help:
 	@echo "up|down|logs        docker compose lifecycle"
 	@echo "test|lint|fmt       pytest / ruff check / ruff format"
-	@echo "ingest DATE=YYYY-MM-DD SRC=stooq_eod   run one ingest job"
-	@echo "backfill SRC=... FROM=... TO=...        backfill a date range"
+	@echo "ingest SRC=edgar CIK=... [DATE=...]     run one ingest (SRC=edgar|symbols)"
+	@echo "backfill FROM=... TO=... [DATASETS=...] backfill ownership over a date range"
 	@echo "load DATASET=eod DATE=...               silver -> ClickHouse"
 	@echo "rebuild             rebuild ClickHouse entirely from silver"
 
@@ -27,10 +27,10 @@ fmt:
 	ruff format .
 
 ingest:
-	python -m src.cli ingest $(SRC) --date $(DATE)
+	python -m src.cli ingest $(SRC) $(if $(CIK),--cik $(CIK)) $(if $(DATE),--date $(DATE))
 
 backfill:
-	python -m src.cli ingest $(SRC) --backfill $(FROM) $(TO)
+	python -m src.cli backfill-ownership --start $(FROM) --end $(TO) $(if $(DATASETS),--datasets $(DATASETS))
 
 load:
 	python -m src.cli load $(DATASET) --date $(DATE)
