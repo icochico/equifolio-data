@@ -613,8 +613,11 @@ def ingest(ch, fx, symbol: str, cik: int, data_dir: str, as_of: str) -> int:  # 
     part = f"{as_of}-sixk-{cik}"
     d = Path(data_dir) / "silver" / "financials_std" / f"dt={part}"
     d.mkdir(parents=True, exist_ok=True)
-    pl.DataFrame(out).write_parquet(d / "part-0.parquet")
-    clickhouse.load(ch, "financials_std", part)
+    # A part per run: a second run writes only the fields the first did not,
+    # and over part-0 it erased the first run's rows from silver.
+    path = d / f"part-{time.time_ns()}.parquet"
+    pl.DataFrame(out).write_parquet(path)
+    clickhouse.load(ch, "financials_std", part, files=[path])
     return len(out)
 
 

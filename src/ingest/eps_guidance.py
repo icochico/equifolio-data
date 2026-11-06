@@ -544,6 +544,7 @@ def ingest_filings(filings: list[dict], *, as_of: str | None = None,
     parser keeps, so a filing both parsers read is fetched once.
     """
     import os
+    import time
     from datetime import UTC, datetime
     from pathlib import Path
 
@@ -582,7 +583,10 @@ def ingest_filings(filings: list[dict], *, as_of: str | None = None,
     schema = {"symbol": pl.Utf8, "filed": pl.Utf8, "accession": pl.Utf8, "scope": pl.Utf8,
               "basis": pl.Utf8, "eps_low": pl.Float64, "eps_high": pl.Float64,
               "evidence": pl.Utf8, "ingested_at": pl.Utf8}
-    pl.DataFrame(rows, schema=schema).write_parquet(out / "data.parquet")
+    # A part per run, never one data.parquet: the daily reporters' run, the
+    # 8-K classifier and a rerun all write the day's partition, and each
+    # rewrote the others' rows out of silver (company_guidance does the same).
+    pl.DataFrame(rows, schema=schema).write_parquet(out / f"part-{time.time_ns()}.parquet")
     of = companies if companies is not None else len({f["symbol"] for f in filings})
     print(f"[{dataset.replace('_', '-')}] {len(rows)} figure(s) from {len(guided)} of {of} "
           f"companies; the rest guide revenue and margins, or nothing", flush=True)
@@ -593,7 +597,8 @@ def ingest_filings(filings: list[dict], *, as_of: str | None = None,
         schema_r = {"symbol": pl.Utf8, "filed": pl.Utf8, "accession": pl.Utf8,
                     "basis": pl.Utf8, "eps": pl.Float64, "evidence": pl.Utf8,
                     "ingested_at": pl.Utf8}
-        pl.DataFrame(reported_rows, schema=schema_r).write_parquet(out_r / "data.parquet")
+        pl.DataFrame(reported_rows, schema=schema_r).write_parquet(
+            out_r / f"part-{time.time_ns()}.parquet")
         print(f"[reported] {len(reported_rows)} figure(s) as the companies reported them",
               flush=True)
     return len(rows)

@@ -205,6 +205,28 @@ def missing_sessions(today: date, have: set[str], days: int = 7) -> list[str]:
     return out
 
 
+def load_unloaded(today: date, client=None, data_dir: str | None = None, days: int = 7) -> int:
+    """Load the recent sessions written to silver but never loaded. Returns rows.
+
+    A day counts as ingested once its silver is written (`ingested`), so a
+    load that failed after the write was never tried again by this job."""
+    from src.load import clickhouse
+
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+    since = (today - timedelta(days=days)).isoformat()
+    todo = []
+    for p in sorted((root / "silver" / DATASET).glob("dt=*/data.parquet")):
+        day = p.parent.name.removeprefix("dt=")
+        marker = Path(clickhouse.loaded_marker(str(p)))
+        if day >= since and not (marker.exists() and marker.stat().st_mtime >= p.stat().st_mtime):
+            todo.append(day)
+    if todo and client is None:
+        from src.cli import _ch_client
+        client = _ch_client()
+    return sum(clickhouse.load(client, DATASET, day, data_dir=str(root), skip_loaded=True)
+               for day in todo)
+
+
 def ingested(data_dir: str | None = None) -> set[str]:  # pragma: no cover - filesystem
     root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
     return {p.parent.name.removeprefix("dt=")

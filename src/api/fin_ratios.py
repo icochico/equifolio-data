@@ -37,6 +37,9 @@ INSTANTS = ("total_assets", "total_liabilities", "current_assets", "current_liab
 #: shares, FOX's 1), never the shares in issue. The engine's rule
 #: (metrics/engine/executors.MIN_LISTED_SHARES), which this module cannot import.
 MIN_LISTED_SHARES = 10_000
+#: A cover count under this share of the diluted count lists one class of
+#: several or a placeholder (metrics/engine/executors.PARTIAL_COVER).
+PARTIAL_COVER = 0.8
 #: The statutory US rate, for a period whose own tax rate cannot be read.
 DEFAULT_TAX = 0.21
 
@@ -282,21 +285,23 @@ def valuation(price: float | None, price_date: str | None, source: str | None,
     """Market value and multiples at the latest close, on the latest filed
     share count and trailing twelve months.
 
-    The share count is the engine's (executors._SH): the larger of the diluted
-    count and the cover, so a cover listing one class of several (Mastercard,
-    CME) or a placeholder does not shrink it, and a cover raised by issuance
-    is taken. It is then put in traded shares: a 20-F counts ordinary shares
+    The share count is the engine's (executors._value_shares): the cover
+    count, unless it is under PARTIAL_COVER of the diluted count, so a cover
+    listing one class of several (Mastercard, CME) or a placeholder does not
+    shrink it, and a convertible the diluted count adds is not priced in
+    (TMDX). It is then put in traded shares: a 20-F counts ordinary shares
     while an ADS price is per depositary share, five of them for TSMC, whose
     market value and multiples otherwise read five times over. `shares` is in
     traded shares, so price x shares is the market value."""
     if not price or not latest:
         return None
     cover = latest.get("shares_outstanding")
-    counts = [x for x in (latest.get("shares_diluted"),
-                          cover if cover and cover >= MIN_LISTED_SHARES else None) if x]
-    if not counts:
+    cover = cover if cover and cover >= MIN_LISTED_SHARES else None
+    diluted = latest.get("shares_diluted") or None
+    count = cover if cover and (diluted is None or cover >= PARTIAL_COVER * diluted) else diluted
+    if not count:
         return None
-    shares = max(counts) / (adr_ratio if adr_ratio and adr_ratio > 0 else 1)
+    shares = count / (adr_ratio if adr_ratio and adr_ratio > 0 else 1)
     mcap = price * shares
     cash = (latest.get("cash_and_equivalents") or 0) + (latest.get("short_term_investments") or 0)
     borrowings = debt(latest) or 0

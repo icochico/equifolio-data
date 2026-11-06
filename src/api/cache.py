@@ -7,10 +7,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 
 _CLIENT = None
 DEFAULT_TTL = 300  # seconds
+#: Whether a Redis failure has been logged: once per process, not per request.
+_WARNED = False
+log = logging.getLogger(__name__)
+
+
+def _unavailable(exc: Exception) -> None:
+    global _WARNED
+    if not _WARNED:
+        _WARNED = True
+        log.warning("response cache unavailable, serving uncached: %s", exc)
 
 
 def _redis():
@@ -34,7 +45,15 @@ def get(key: str):
     r = _redis()
     if r is None:
         return None
-    v = r.get(key)
+    import redis
+
+    # A cache is an optimisation: Redis down is a miss, not a 500 on every
+    # cached endpoint.
+    try:
+        v = r.get(key)
+    except redis.RedisError as exc:
+        _unavailable(exc)
+        return None
     return json.loads(v) if v else None
 
 
@@ -42,4 +61,9 @@ def set(key: str, value, ttl: int = DEFAULT_TTL) -> None:
     r = _redis()
     if r is None:
         return
-    r.setex(key, ttl, json.dumps(value, default=str))
+    import redis
+
+    try:
+        r.setex(key, ttl, json.dumps(value, default=str))
+    except redis.RedisError as exc:
+        _unavailable(exc)

@@ -23,6 +23,7 @@ from __future__ import annotations
 import glob
 import os
 from pathlib import Path
+from typing import NamedTuple
 
 #: Silver datasets whose rows carry a CUSIP that resolves to a ticker.
 REMAPPABLE = ("institutional_holdings", "activist_positions")
@@ -69,6 +70,16 @@ def distinct_issuers(data_dir: str, dataset: str) -> list[dict]:
     return df.to_dicts()
 
 
+class Change(NamedTuple):
+    """One rewritten silver part: its path, whether it had been loaded before
+    the rewrite, and the rows the rewrite changed."""
+    path: str
+    was_loaded: bool
+    rows: object  # polars.DataFrame
+
+
+_CHANGED = "_remap_changed"
+
 #: Columns identifying one position. Lines sharing these are one holding split
 #: by investment discretion / other managers, and must be summed.
 _POSITION_KEY = ("holder_cik", "cusip", "period_end", "filed")
@@ -105,12 +116,17 @@ def consolidate(df):
 
 
 def remap_file(path: str | os.PathLike[str], cusip_map: dict[str, str],
-               dry_run: bool = False) -> int:
+               dry_run: bool = False, changes: list | None = None) -> int:
     """Fill blank symbols in one Parquet part. Returns rows filled.
 
     The rewrite is tmp-file-plus-rename, matching how silver is written
     everywhere else: a crash mid-write must not leave a half-file where the
     lake's source of truth should be.
+
+    `changes`, when given, receives a `Change` for a rewritten part: the rows
+    the rewrite filled or summed, for the caller to load on their own. The
+    part's other rows are already in ClickHouse, and reloaded they would come
+    back with a fresh `ingested_at` and outrank repairs made there.
     """
     import polars as pl
 
@@ -128,16 +144,22 @@ def remap_file(path: str | os.PathLike[str], cusip_map: dict[str, str],
     if (not filled and not collapsed) or dry_run:
         return int(filled)
 
+    blank = pl.col("symbol").fill_null("").str.strip_chars() == ""
+    mapped = pl.col("cusip").str.strip_chars().replace_strict(cusip_map, default=None)
+    key = [c for c in _POSITION_KEY if c in df.columns]
+    summed = (pl.len().over(key) > 1) if len(key) == len(_POSITION_KEY) else pl.lit(False)
     out = df.with_columns(
-        pl.when(pl.col("symbol").fill_null("").str.strip_chars() == "")
-        .then(pl.col("cusip").str.strip_chars().replace_strict(cusip_map, default=None)
-              .fill_null(pl.col("symbol")))
-        .otherwise(pl.col("symbol"))
-        .alias("symbol")
+        pl.when(blank).then(mapped.fill_null(pl.col("symbol"))).otherwise(pl.col("symbol"))
+        .alias("symbol"),
+        ((blank & mapped.is_not_null()) | summed).alias(_CHANGED),
     )
     # Consolidate in the same rewrite: a partition reloaded with unsummed lines
     # would lose all but one of them at merge time regardless of its symbol.
     out = consolidate(out)
+    changed = out.filter(pl.col(_CHANGED)).drop(_CHANGED)
+    out = out.drop(_CHANGED)
+    marker = Path(f"{path}.loaded")
+    was_loaded = marker.exists() and marker.stat().st_mtime >= path.stat().st_mtime
     tmp = path.with_suffix(".parquet.tmp")
     # The part keeps its write time: a rebuild reloads parts in write order
     # (`rebuild.parts`), and stamped as now an old 13F would load after the
@@ -147,12 +169,14 @@ def remap_file(path: str | os.PathLike[str], cusip_map: dict[str, str],
     out.write_parquet(tmp)
     os.replace(tmp, path)
     os.utime(path, (written, written))
-    Path(f"{path}.loaded").unlink(missing_ok=True)
+    marker.unlink(missing_ok=True)
+    if changes is not None:
+        changes.append(Change(str(path), was_loaded, changed))
     return int(filled)
 
 
 def remap_dataset(data_dir: str, dataset: str, cusip_map: dict[str, str],
-                  dry_run: bool = False) -> dict[str, int]:
+                  dry_run: bool = False, changes: list | None = None) -> dict[str, int]:
     """Remap every silver partition of a dataset. Returns partition date → rows filled.
 
     Partitions with nothing to fill are omitted, so the result doubles as the
@@ -160,7 +184,7 @@ def remap_dataset(data_dir: str, dataset: str, cusip_map: dict[str, str],
     """
     touched: dict[str, int] = {}
     for path in _files(data_dir, dataset):
-        n = remap_file(path, cusip_map, dry_run=dry_run)
+        n = remap_file(path, cusip_map, dry_run=dry_run, changes=changes)
         if n:
             dt = Path(path).parent.name.split("=", 1)[-1]
             touched[dt] = touched.get(dt, 0) + n

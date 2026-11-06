@@ -209,3 +209,27 @@ def test_news_jobs_that_read_loaded_rows_fire_after_load_all_the_same_day():
             fires = _fires_on(job, day)
             assert len(fires) == 1 and fires[0] > load[0], job
     assert _fires_on("news:why", datetime(2026, 10, 19)) == []          # Monday: no session since Friday's
+
+
+def test_jobs_due_during_a_long_catch_up_are_not_skipped(monkeypatch):
+    """The startup catch-up can run for hours. The loop then has to know where
+    it started, or its first tick sees no gap and every job scheduled while the
+    catch-up ran is lost."""
+    from src import scheduler
+
+    start = datetime(2026, 7, 14, 5, 0, tzinfo=UTC)
+    jobs = {"daily": Schedule(hour=4, minute=0), "every5": Schedule(hour=0, every_minutes=5)}
+    ran: list[str] = []
+    seen = {}
+
+    def fake_loop(runners, record, jobs, last=None):
+        seen["last"] = last
+        # The catch-up took until 07:00; the loop's first tick is then.
+        now = datetime(2026, 7, 14, 7, 0, tzinfo=UTC)
+        assert "every5" in scheduler.missed_between(last, now, jobs)
+
+    monkeypatch.setattr(scheduler, "_loop", fake_loop)
+    runners = {"daily": lambda: ran.append("daily"), "every5": lambda: ran.append("every5")}
+    scheduler.run_forever(runners, lambda *a: None, {"daily": None, "every5": None}, jobs, now=start)
+    assert seen["last"] == start, "the loop starts from the catch-up's minute"
+    assert ran == ["daily", "every5"], "the catch-up and the start minute's own jobs, once each"

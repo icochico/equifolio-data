@@ -503,7 +503,7 @@ def nightly(ch, as_of: str, *, days: int = 10, data_dir: str | None = None,
         eps_guidance.ingest_filings(
             filings, as_of=as_of, data_dir=data_dir, dataset="eps_guidance_8k",
             reported=False, cache_dir=root / "bronze" / "release_text")
-        load(ch, "eps_guidance_8k", as_of)
+        load(ch, "eps_guidance_8k", as_of, skip_loaded=True)
     return len(ok)
 
 

@@ -85,9 +85,10 @@ def rank(metric: str, desc: bool = True, limit: int = Query(50, le=500),
          offset: int = Query(0, ge=0),
          plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     _require_metric(metric, plan)
+    no_daily = licensing.daily_grid_withheld(plan)
 
     def producer():
-        sql, params = queries.rank(metric, limit, offset, desc)
+        sql, params = queries.rank(metric, limit, offset, desc, no_daily=no_daily)
         rows = _rows(client, sql, params)
         return {"metric": metric, "order": "desc" if desc else "asc",
                 "limit": limit, "offset": offset,
@@ -95,7 +96,7 @@ def rank(metric: str, desc: bool = True, limit: int = Query(50, le=500),
                 "results": [{"rank": offset + i + 1, "symbol": s, "value": v}
                             for i, (s, v) in enumerate(rows)]}
 
-    return _cached(["rank", metric, desc, limit, offset], producer)
+    return _cached(["rank", metric, desc, limit, offset, no_daily], producer)
 
 
 @router.get("/screen", response_model=models.ScreenResponse)
@@ -109,16 +110,19 @@ def screen(filter: list[str] = Query(default=[]), order_by: str | None = None,
         _require_metric(m, plan)
     if order_by:
         _require_metric(order_by, plan)
+    no_daily = licensing.daily_grid_withheld(plan)
 
     def producer():
-        sql, params, metrics = queries.screen(filters, order_by, desc, limit, offset)
+        sql, params, metrics = queries.screen(filters, order_by, desc, limit, offset,
+                                              no_daily=no_daily)
         rows = _rows(client, sql, params)
         results = [dict(zip(["symbol", *metrics], row, strict=True)) for row in rows]
         return {"filters": filter, "limit": limit, "offset": offset,
                 "count": len(results), "results": results,
                 "attribution": licensing.valuation_attribution(metrics)}
 
-    return _cached(["screen", tuple(sorted(filter)), order_by, desc, limit, offset], producer)
+    return _cached(["screen", tuple(sorted(filter)), order_by, desc, limit, offset, no_daily],
+                   producer)
 
 
 @router.get("/compare", response_model=models.CompareResponse)
@@ -132,9 +136,10 @@ def compare(symbols: str, metrics: str, plan: auth.Plan = Depends(require_plan),
         raise HTTPException(400, "max 50 symbols and 50 metrics per request")
     for m in mets:
         _require_metric(m, plan)
+    no_daily = licensing.daily_grid_withheld(plan)
 
     def producer():
-        sql, params = queries.compare(syms, mets)
+        sql, params = queries.compare(syms, mets, no_daily=no_daily)
         rows = _rows(client, sql, params)
         matrix: dict[str, dict] = {s: {} for s in syms}
         as_of: dict[str, dict] = {}
@@ -146,7 +151,7 @@ def compare(symbols: str, metrics: str, plan: auth.Plan = Depends(require_plan),
         return {"symbols": syms, "metrics": mets, "data": data, "as_of": as_of,
                 "attribution": licensing.valuation_attribution(mets)}
 
-    return _cached(["compare", tuple(syms), tuple(mets)], producer)
+    return _cached(["compare", tuple(syms), tuple(mets), no_daily], producer)
 
 
 @router.get("/explain/{symbol}", response_model=models.ExplainResponse)
@@ -213,13 +218,14 @@ def metric_series(symbol: str, metric: str, period: str | None = None,
     # The daily grid is price-derived (P/E, market cap, EV/EBITDA). A derived
     # value does not launder its input's licence, so it is withheld from
     # customer keys while the configured price feed forbids redistribution.
-    if (period == "daily" and not plan.internal
-            and not licensing.price_data_is_redistributable()):
+    # Without a period every grid is served, so the daily one is left out.
+    no_daily = licensing.daily_grid_withheld(plan)
+    if period == "daily" and no_daily:
         raise HTTPException(
             403, "price-derived metrics are not available on this plan: the "
                  "current price feed is licensed for internal use only")
     sql, params = queries.metric_series(
-        symbol, metric, since=auth.history_floor(plan), period_type=period)
+        symbol, metric, since=auth.history_floor(plan), period_type=period, no_daily=no_daily)
     rows = _rows(client, sql, params)
     return {"symbol": symbol.upper(), "metric": metric,
             "points": [{"dt": str(dt), "value": v, "period_type": pt} for dt, v, pt in rows],
@@ -1655,7 +1661,7 @@ def research(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depend
 
         sql = (
             "SELECT firm, report_type, category, year, tier, region, is_leader "
-            "FROM analyst_placements WHERE symbol = %(symbol)s"
+            "FROM analyst_placements FINAL WHERE symbol = %(symbol)s"
         )
         rows = _rows(client, sql, {"symbol": sym})
         placements = [

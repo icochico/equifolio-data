@@ -59,22 +59,99 @@ def table_parts(data_dir: str) -> dict[str, list[tuple[str, str, str]]]:
             for table, found in by_table.items()}
 
 
-def reload(client, data_dir: str, dataset: str) -> int:  # pragma: no cover - needs CH
-    """Insert every silver part of a dataset, oldest written first. Returns rows."""
-    total = 0
-    for dt, path in parts(data_dir, dataset):
-        total += clickhouse.load(client, dataset, dt, data_dir, files=[path])
-    return total
+#: Datasets whose every run is the whole truth: its load deletes the table's
+#: older rows (`clickhouse.replace_older`), so a rebuild loads the newest run
+#: and not every week of them — reloaded week by week, a split re-dated from a
+#: period end to its effective day stood at both dates and was applied twice.
+#: The value is the share of the stored rows a run must find to replace them
+#: (`runtime._ingest_splits`: a failed archive read must not wipe the table).
+SNAPSHOT: dict[str, float] = {"listings": 0.0, "ticker_epochs": 0.0, "corporate_actions": 0.5}
+#: Datasets whose run replaces the older rows of the symbols it rebuilt only.
+SNAPSHOT_BY_SYMBOL = ("segment_financials", "segment_peers", "prospectus_financials")
+
+#: One load of a rebuild: (dataset, partition, path, symbols to keep or None for all).
+Load = tuple[str, str, str, "set[str] | None"]
+
+
+def _rows(path: str) -> int:
+    import pyarrow.parquet as pq
+
+    return pq.read_metadata(path).num_rows
+
+
+def _snapshot(found: list[tuple[str, str, str]], keep_share: float) -> list[Load]:
+    """The parts a whole-truth dataset holds after its runs, oldest first. A
+    run with rows replaces what came before when it found at least
+    `keep_share` of it; one with none deletes nothing."""
+    state: list[tuple[str, str, str, int]] = []
+    for dataset, dt, path in found:
+        n = _rows(path)
+        if n <= 0:
+            continue
+        if n >= keep_share * sum(x[3] for x in state):
+            state = []
+        state.append((dataset, dt, path, n))
+    return [(ds, dt, p, None) for ds, dt, p, _ in state]
+
+
+def _by_symbol(found: list[tuple[str, str, str]]) -> list[Load]:
+    """Each part with the symbols whose newest run it is."""
+    import pyarrow.parquet as pq
+
+    newest: dict[str, int] = {}
+    for i, (_, _, path) in enumerate(found):
+        for s in set(pq.read_table(path, columns=["symbol"]).column("symbol").to_pylist()):
+            newest[s] = i
+    out: list[Load] = []
+    for i, (dataset, dt, path) in enumerate(found):
+        keep = {s for s, j in newest.items() if j == i}
+        if keep:
+            out.append((dataset, dt, path, keep))
+    return out
+
+
+def table_plan(data_dir: str) -> dict[str, list[Load]]:
+    """What a rebuild loads into each table, in order: every part, except
+    for the snapshot datasets, which load what their runs left standing."""
+    plan: dict[str, list[Load]] = {}
+    for table, found in table_parts(data_dir).items():
+        datasets = {ds for ds, _, _ in found}
+        only = next(iter(datasets)) if len(datasets) == 1 else None
+        if only in SNAPSHOT:
+            plan[table] = _snapshot(found, SNAPSHOT[only])
+        elif only in SNAPSHOT_BY_SYMBOL:
+            plan[table] = _by_symbol(found)
+        else:
+            plan[table] = [(ds, dt, p, None) for ds, dt, p in found]
+    return plan
+
+
+def _load_kept(client, dataset: str, dt: str, path: str, keep: set[str] | None,
+               data_dir: str) -> int:  # pragma: no cover - needs CH
+    if keep is None:
+        return clickhouse.load(client, dataset, dt, data_dir, files=[path])
+    import tempfile
+
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    tbl = pq.read_table(path)
+    tbl = tbl.filter(pc.is_in(tbl.column("symbol"), value_set=pa.array(sorted(keep))))
+    with tempfile.TemporaryDirectory() as tmp:
+        sub = os.path.join(tmp, "kept.parquet")
+        pq.write_table(tbl, sub)
+        return clickhouse.load(client, dataset, dt, data_dir, files=[sub])
 
 
 def rebuild(client, data_dir: str | None = None) -> int:  # pragma: no cover - needs CH
-    """Drop ingested tables, re-apply DDL, reload all silver parts. Returns rows."""
+    """Drop ingested tables, re-apply DDL, reload silver (`table_plan`). Returns rows."""
     data_dir = data_dir or os.environ.get("DATA_DIR", "./data")
     for table in set(clickhouse.DATASET_TABLE.values()):
         client.command(f"DROP TABLE IF EXISTS {table}")
     migrate.apply(client)
     total = 0
-    for found in table_parts(data_dir).values():
-        for dataset, dt, path in found:
-            total += clickhouse.load(client, dataset, dt, data_dir, files=[path])
+    for plan in table_plan(data_dir).values():
+        for dataset, dt, path, keep in plan:
+            total += _load_kept(client, dataset, dt, path, keep, data_dir)
     return total

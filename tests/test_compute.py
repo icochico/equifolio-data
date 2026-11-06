@@ -50,9 +50,10 @@ _DDL = [
     "shares Float64, value Float64, filed Date) ENGINE=ReplacingMergeTree ORDER BY (symbol, period_end, holder_cik)",
     "CREATE TABLE insider_transactions (symbol String, insider_name String, insider_role String, "
     "txn_date Date, code String, shares Float64, price Float64, value Float64, filed Date) "
-    "ENGINE=MergeTree ORDER BY (symbol, txn_date)",
+    "ENGINE=ReplacingMergeTree ORDER BY (symbol, txn_date, insider_name, code, price, shares)",
     "CREATE TABLE activist_positions (symbol String, filer_name String, filing_type String, "
-    "pct_of_class Float64, shares Float64, filed Date) ENGINE=MergeTree ORDER BY (symbol, filed)",
+    "pct_of_class Float64, shares Float64, filed Date) "
+    "ENGINE=ReplacingMergeTree ORDER BY (symbol, filed, filer_name)",
     "CREATE TABLE corporate_actions (symbol String, dt Date, kind String, amount Float64, "
     "ingested_at DateTime DEFAULT now()) ENGINE=ReplacingMergeTree(ingested_at) ORDER BY (symbol, dt, kind)",
     "CREATE TABLE adr_ratios (symbol String, ratio Float64, ingested_at DateTime DEFAULT now()) "

@@ -203,3 +203,10 @@ def test_a_reused_tickers_fails_marks_start_with_its_security(tmp_path):
     build(data_dir=str(tmp_path), as_of="2026-10-20", min_filers=1)
     marks = pl.read_parquet(tmp_path / "silver" / "price_marks" / "dt=2026-10-20" / "data.parquet")
     assert sorted(marks["close"].to_list()) == [99.0, 140.0, 150.0]
+
+
+def test_the_marks_query_reads_each_mark_once():
+    """price_marks is a replacing merge tree: a rebuilt mark sits beside the
+    one it replaces until a merge, and unmerged both were served."""
+    sql, _ = queries.price_marks("aapl")
+    assert "FROM price_marks FINAL" in sql

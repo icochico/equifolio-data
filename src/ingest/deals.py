@@ -440,6 +440,7 @@ def ingest(ch, *, since: str, as_of: str | None = None, data_dir: str | None = N
            symbols: list[str] | None = None) -> int:  # pragma: no cover - network
     """Read every deal 8-K since `since` into silver `corporate_deals`."""
     import os
+    import time
     from datetime import UTC, datetime
     from pathlib import Path
 
@@ -465,7 +466,9 @@ def ingest(ch, *, since: str, as_of: str | None = None, data_dir: str | None = N
     schema = {c: pl.Utf8 for c in SILVER_COLUMNS}
     schema.update({"cik": pl.Int64, "consideration": pl.Float64, "cash": pl.Float64,
                    "contingent": pl.Float64, "shares_issued": pl.Float64, "per_share": pl.Float64})
-    pl.DataFrame(rows, schema=schema).write_parquet(out / "data.parquet")
+    # A part per run: a rerun on the same day must not rewrite the first
+    # run's deals out of silver.
+    pl.DataFrame(rows, schema=schema).write_parquet(out / f"part-{time.time_ns()}.parquet")
     print(f"[deals] {len(rows)} deal(s) from {len(parsed)} filing(s) since {since}", flush=True)
     return len(rows)
 

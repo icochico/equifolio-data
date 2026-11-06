@@ -334,8 +334,7 @@ def missed_between(prev: datetime, now: datetime,
 
 
 def _loop(runners: dict[str, Runner], record: Recorder,
-          jobs: dict[str, Schedule]) -> None:  # pragma: no cover
-    last: datetime | None = None
+          jobs: dict[str, Schedule], last: datetime | None = None) -> None:  # pragma: no cover
     while True:
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         if now != last:  # one tick per wall-clock minute
@@ -359,14 +358,19 @@ def start_fast_lane(runners: dict[str, Runner], record: Recorder) -> None:  # pr
 
 def run_forever(runners: dict[str, Runner], record: Recorder,
                 last_success: dict[str, datetime | None] | None = None,
-                jobs: dict[str, Schedule] = JOBS) -> None:  # pragma: no cover
-    now = datetime.now(UTC).replace(second=0, microsecond=0)
-    if last_success is not None:
-        missed = catch_up(now, last_success, jobs)
-        if missed:
-            print(f"[scheduler] catch-up for missed jobs: {sorted(missed)}")
-            run_jobs(missed, now, runners, record)
-    _loop(runners, record, jobs)
+                jobs: dict[str, Schedule] = JOBS, now: datetime | None = None) -> None:
+    """Catch up what the process missed while down, run the start minute's
+    jobs, then tick from that minute on.
+
+    The loop is told the minute it starts from. The catch-up can hold it for
+    hours; started blind, its first tick saw no gap, and every job scheduled
+    while the catch-up ran was skipped until the next day."""
+    now = now or datetime.now(UTC).replace(second=0, microsecond=0)
+    missed = catch_up(now, last_success, jobs) if last_success is not None else []
+    if missed:
+        print(f"[scheduler] catch-up for missed jobs: {sorted(missed)}")
+    run_jobs(missed + [n for n in due(now, jobs) if n not in missed], now, runners, record)
+    _loop(runners, record, jobs, last=now)
 
 
 if __name__ == "__main__":  # pragma: no cover

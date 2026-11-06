@@ -274,13 +274,32 @@ def _sixk_results(ch_client, as_of: str) -> int:
 def _ingest_iex_hist(as_of: str) -> int:
     """IEX bars for every recent session not yet in silver, oldest first:
     the previous one on a normal day, more after a day the job did not run
-    (ingest/iex_hist.py). A holiday has no file and stays missing, cheaply."""
+    (ingest/iex_hist.py). A holiday has no file and stays missing, cheaply.
+
+    A day that fails does not stop the days after it; the run then fails
+    naming it, and the next run fetches it again. A day written to silver
+    whose load failed is loaded again first: written, it is no longer missing."""
     from datetime import date
 
     from src.ingest import iex_hist
 
-    days = iex_hist.missing_sessions(date.fromisoformat(as_of), iex_hist.ingested())
-    return sum(iex_hist.ingest_and_load(d) for d in days)
+    today = date.fromisoformat(as_of)
+    total = 0
+    failed: list[str] = []
+    try:
+        total += iex_hist.load_unloaded(today)
+    except Exception as exc:  # noqa: BLE001 - the fetch still runs; load:all retries too
+        print(f"[iex-hist] retry of unloaded days: {str(exc)[:160]}", flush=True)
+        failed.append("unloaded days")
+    for d in iex_hist.missing_sessions(today, iex_hist.ingested()):
+        try:
+            total += iex_hist.ingest_and_load(d)
+        except Exception as exc:  # noqa: BLE001 - the other sessions still run
+            print(f"[iex-hist] {d}: {str(exc)[:160]}", flush=True)
+            failed.append(d)
+    if failed:
+        raise RuntimeError(f"{total} rows; sessions failed: {', '.join(failed)}")
+    return total
 
 
 def _ingest_eod(pg_conn, as_of: str) -> int:
@@ -523,17 +542,24 @@ THIRTEENF_LOOKBACK_DAYS = int(os.environ.get("THIRTEENF_LOOKBACK_DAYS", "5"))
 THIRTEENF_CHUNK = 200
 
 
-def ingest_13f_window(start, end, as_of: str, cusip_map: dict[str, str]) -> int:
+def ingest_13f_window(start, end, as_of: str, cusip_map: dict[str, str], ch=None) -> int:
     """Ingest the 13F-HRs filed in [start, end] not already ingested.
 
     The daily job's short lookback and a quarter's backfill are the same call,
     resumable by the same skip-what-we-have rule as Form 4.
+
+    With `ch`, the parts written are loaded and a restatement's quarter loses
+    the rows it replaced (`drop_superseded`), as the realtime poller does:
+    left to the next `load:all`, a restatement the window read never dropped
+    the earlier report, and its sold positions stayed held.
     """
     from src.db import pg
-    from src.ingest.thirteenf import ingest_institutional_filings
+    from src.ingest import thirteenf
 
+    started = time.time()
     filings = filings_between(start, end, {"13F-HR", "13F-HR/A"}, "13f")
     rows = 0
+    restated: list[tuple[int, str]] = []
     with pg.connect() as conn:
         seen = pg.seen_among(conn, [f["accession"] for f in filings])
         todo = [f for f in filings if f["accession"] not in seen]
@@ -541,13 +567,25 @@ def ingest_13f_window(start, end, as_of: str, cusip_map: dict[str, str]) -> int:
         for i in range(0, len(todo), THIRTEENF_CHUNK):
             chunk = todo[i:i + THIRTEENF_CHUNK]
             read: list[dict] = []
-            rows += ingest_institutional_filings(chunk, cusip_map=cusip_map, as_of=as_of, done=read)
+            rows += thirteenf.ingest_institutional_filings(chunk, cusip_map=cusip_map, as_of=as_of,
+                                                           done=read, restated=restated)
             pg.mark_seen(conn, read)
             print(f"[13f] {i + len(chunk)}/{len(todo)} filings, {rows:,} rows", flush=True)
+    if ch is not None and rows:
+        from src.load import clickhouse
+
+        # Read before the load: the restated rows land after it.
+        since = ch.query("SELECT toString(now())").result_rows[0][0] if restated else None
+        try:
+            clickhouse.load(ch, "institutional_holdings", as_of, newer_than=started)
+        except FileNotFoundError:
+            return rows
+        if since:
+            thirteenf.drop_superseded(ch, restated, since)
     return rows
 
 
-def _ingest_13f(pg_conn, as_of: str) -> int:
+def _ingest_13f(pg_conn, as_of: str, ch_client=None) -> int:
     from datetime import date, timedelta
 
     from src.db import pg
@@ -560,7 +598,8 @@ def _ingest_13f(pg_conn, as_of: str) -> int:
         end = date.fromisoformat(as_of)
     except ValueError:
         return ingest_institutional(_DEFAULT_13F_CIKS, cusip_map=cmap, as_of=as_of)
-    return ingest_13f_window(end - timedelta(days=THIRTEENF_LOOKBACK_DAYS), end, as_of, cmap)
+    return ingest_13f_window(end - timedelta(days=THIRTEENF_LOOKBACK_DAYS), end, as_of, cmap,
+                             ch=ch_client)
 
 
 #: Days of the EDGAR daily index each activist run reads. The run date's own
@@ -617,7 +656,34 @@ def _compute_price_analytics(ch_client) -> int:
     return len(out["produced"])
 
 
-def _compute_metrics(ch_client) -> int:
+#: How far before the last successful metrics run's finish the next one looks
+#: back: rows loaded while that run was computing were not in its read.
+METRICS_RUN_OVERLAP_HOURS = 6
+
+
+def _metrics_since(pg_conn) -> str:
+    """The ClickHouse expression the incremental metrics run reads changes
+    from: the last successful run (less METRICS_RUN_OVERLAP_HOURS), and never
+    less than 25 hours back. A fixed 25 hours lost every change older than
+    that whenever a night's run failed or did not run."""
+    window = "now() - INTERVAL 25 HOUR"
+    last = None
+    if pg_conn is not None:
+        from src.db import pg
+
+        try:
+            last = pg.last_success_map(pg_conn).get("compute:metrics")
+        except Exception as exc:  # noqa: BLE001 - the 25-hour window still stands
+            print(f"[compute] last success unread: {str(exc)[:160]}", flush=True)
+    if last is None:
+        return window
+    if last.tzinfo is not None:
+        last = last.astimezone(UTC)
+    return (f"least({window}, toDateTime('{last:%Y-%m-%d %H:%M:%S}', 'UTC') "
+            f"- INTERVAL {METRICS_RUN_OVERLAP_HOURS} HOUR)")
+
+
+def _compute_metrics(ch_client, pg_conn=None) -> int:
     from src.load import compute
 
     def _scalar(sql):
@@ -645,12 +711,16 @@ def _compute_metrics(ch_client) -> int:
         print(f"[compute] merge of financials_std skipped: {str(exc)[:160]}", flush=True)
 
     # first run (nothing materialized) -> full rebuild; otherwise recompute only
-    # the symbols loaded in the last ~day (nightly incremental).
+    # the symbols loaded since the last successful run (nightly incremental),
+    # and those whose splits moved: per-share history is restated by them.
     if not _scalar("SELECT count() FROM metric_values"):
         return compute.materialize(ch_client)
-    dirty = [r[0] for r in ch_client.query(
-        "SELECT DISTINCT symbol FROM financials_std "
-        "WHERE ingested_at >= now() - INTERVAL 25 HOUR AND symbol != ''").result_rows]
+    since = _metrics_since(pg_conn)
+    dirty = sorted({r[0] for r in ch_client.query(
+        f"SELECT DISTINCT symbol FROM financials_std WHERE ingested_at >= {since} AND symbol != '' "
+        "UNION DISTINCT "
+        f"SELECT DISTINCT symbol FROM corporate_actions WHERE ingested_at >= {since} "
+        "AND symbol != ''").result_rows})
     if not dirty:
         return 0
     return compute.materialize(ch_client, symbols=dirty)
@@ -868,7 +938,7 @@ def _company_guidance(ch_client, as_of: str, *, recent_days: int | None) -> int:
         eps_guidance.ingest_guidance(
             symbols, as_of=as_of, releases=2, dataset="eps_guidance_recent", reported=False,
             cache_dir=Path(os.environ.get("DATA_DIR", "./data")) / "bronze" / "release_text")
-        load(ch_client, "eps_guidance_recent", as_of)
+        load(ch_client, "eps_guidance_recent", as_of, skip_loaded=True)
     return n
 
 
@@ -1053,7 +1123,7 @@ def _deals(ch_client, as_of: str) -> int:
 
     since = (date.fromisoformat(as_of) - timedelta(days=10)).isoformat()
     n = deals.ingest(ch_client, since=since, as_of=as_of)
-    load(ch_client, "corporate_deals", as_of)
+    load(ch_client, "corporate_deals", as_of, skip_loaded=True)
     return n
 
 
@@ -1209,7 +1279,7 @@ def _remap_ownership_symbols(pg_conn, ch_client, data_dir: str | None = None) ->
     same pass. Returns the number of rows filled.
     """
     from src.db import pg
-    from src.load import clickhouse, rebuild
+    from src.load import clickhouse
     from src.transform import remap
 
     data_dir = data_dir or os.environ.get("DATA_DIR", "./data")
@@ -1220,23 +1290,79 @@ def _remap_ownership_symbols(pg_conn, ch_client, data_dir: str | None = None) ->
 
     filled = 0
     for dataset in remap.REMAPPABLE:
-        touched = remap.remap_dataset(data_dir, dataset, cmap)
+        changes: list[remap.Change] = []
+        touched = remap.remap_dataset(data_dir, dataset, cmap, changes=changes)
         filled += sum(touched.values())
-        if not touched or ch_client is None:
+        if not changes or ch_client is None:
             continue
-        table = clickhouse.DATASET_TABLE.get(dataset)
-        if table is None:
+        if clickhouse.DATASET_TABLE.get(dataset) is None:
             continue
-        # The blank-symbol rows are not replaced by the corrected ones — they
-        # sort to a different key — so they are deleted rather than left to
-        # double-count a holder's position.
-        ch_client.command(f"ALTER TABLE {table} DELETE WHERE symbol = ''")
-        # Reload every partition, not only the remapped ones. The delete above
-        # is table-wide, so reloading just `touched` would drop the still-blank
-        # rows of partitions this pass did not need to rewrite — silver keeps
-        # them, but the serving layer would quietly hold less than the lake.
-        rebuild.reload(ch_client, data_dir, dataset)
+        _reload_remapped(ch_client, dataset, changes)
     return filled
+
+
+#: Columns of each remapped table that, beside a blank symbol, identify the
+#: rows a remap replaced (the table's sort key without `symbol`, plus the
+#: CUSIP where the table keeps one).
+_REMAP_BLANK_KEY = {
+    "institutional_holdings": ("holder_cik", "period_end", "cusip"),
+    "activist_positions": ("filed", "filer_name"),
+}
+
+
+def _sql_literal(v) -> str:
+    if isinstance(v, bool):
+        return "1" if v else "0"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def _reload_remapped(ch_client, dataset: str, changes: list, chunk: int = 2000) -> int:
+    """Load what a remap changed, and only that. Returns rows inserted.
+
+    The blank-symbol rows are not replaced by the corrected ones — they sort to
+    a different key — so the ones the remap filled are deleted rather than left
+    to double-count a holder's position. Blank rows the map still cannot fill
+    stay. Only the filled (and summed) rows are inserted: the rest of each part
+    is already in ClickHouse, and reloaded with a fresh `ingested_at` it would
+    outrank the repairs made there since (`thirteenf_units.repair`,
+    `thirteenf_class.repair`, `thirteenf.drop_superseded`) — a weekly reload of
+    every partition did exactly that, ~25M rows at a time. A part that had
+    never been loaded loads whole, as any load would.
+    """
+    import tempfile
+    from pathlib import Path
+
+    from src.load import clickhouse
+
+    table = clickhouse.DATASET_TABLE[dataset]
+    key = _REMAP_BLANK_KEY[dataset]
+    gone = sorted({tuple(r[c] for c in key) for change in changes
+                   for r in change.rows.select(list(key)).iter_rows(named=True)})
+    for i in range(0, len(gone), chunk):
+        keys = ", ".join("(" + ", ".join(_sql_literal(v) for v in k) + ")"
+                         for k in gone[i:i + chunk])
+        ch_client.command(f"ALTER TABLE {table} DELETE WHERE symbol = '' "
+                          f"AND ({', '.join(key)}) IN ({keys})")
+    total = 0
+    for change in changes:
+        dt = Path(change.path).parent.name.split("=", 1)[-1]
+        if not change.was_loaded:
+            total += clickhouse.load(ch_client, dataset, dt, files=[change.path])
+            continue
+        if change.rows.height:
+            with tempfile.TemporaryDirectory() as tmp:
+                sub = os.path.join(tmp, "changed.parquet")
+                change.rows.write_parquet(sub)
+                total += clickhouse.load(ch_client, dataset, dt, files=[sub])
+        # The part is in ClickHouse again, whole: mark it so, at its own time.
+        written = os.path.getmtime(change.path)
+        marker = clickhouse.loaded_marker(change.path)
+        with open(marker, "w"):
+            pass
+        os.utime(marker, (written, written))
+    return total
 
 
 class LazyClickHouse:
@@ -1308,7 +1434,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         # recomputes the affected symbols, so metrics update minutes after a filing.
         runners["ingest:realtime"] = lambda: _ingest_realtime(pg_conn, as_of(), ch_client)
         runners["ops:health"] = lambda: _check_health(pg_conn)
-        runners["ingest:13f"] = lambda: _ingest_13f(pg_conn, as_of())
+        runners["ingest:13f"] = lambda: _ingest_13f(pg_conn, as_of(), ch_client)
         if ch_client is not None:
             # Earnings releases, minutes after they are filed; and a morning
             # sweep for any the poll missed. See ingest/earnings_flash.py.
@@ -1338,7 +1464,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:earnings-due"] = lambda: _ingest_earnings(ch_client, as_of(), bulk=False)
         runners["ingest:earnings-bulk"] = lambda: _ingest_earnings(ch_client, as_of(), bulk=True)
         runners["load:all"] = lambda: _load_all(ch_client, as_of())
-        runners["compute:metrics"] = lambda: _compute_metrics(ch_client)
+        runners["compute:metrics"] = lambda: _compute_metrics(ch_client, pg_conn)
         runners["compute:price-analytics"] = lambda: _compute_price_analytics(ch_client)
         runners["compute:ratings"] = lambda: _compute_ratings(ch_client)
         runners["audit:accuracy"] = lambda: _audit_accuracy(ch_client)

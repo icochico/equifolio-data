@@ -364,8 +364,10 @@ def rows_for(cik: int, symbols: list[str], filing_rows: list[dict], today: date,
 # ---------------------------------------------------------------------------
 # Sources (network)
 
-def read_bulk(zip_path: Path, ciks: set[int]) -> dict[int, list[dict]]:
-    """Filing rows per filer from the bulk submissions archive."""
+def read_bulk(zip_path: Path, ciks: set[int],
+              names: dict[int, str] | None = None) -> dict[int, list[dict]]:
+    """Filing rows per filer from the bulk submissions archive; with `names`,
+    each filer's company name too, from its main document."""
     out: dict[int, list[dict]] = {}
     with zipfile.ZipFile(zip_path) as zf:
         for name in zf.namelist():
@@ -374,6 +376,8 @@ def read_bulk(zip_path: Path, ciks: set[int]) -> dict[int, list[dict]]:
                 continue
             doc = json.loads(zf.read(name))
             cols = doc.get("filings", {}).get("recent", {}) if "filings" in doc else doc
+            if names is not None and "filings" in doc and doc.get("name"):
+                names[int(m.group(1))] = doc["name"]
             out.setdefault(int(m.group(1)), []).extend(filings(cols))
     return out
 
@@ -477,11 +481,13 @@ def ingest_bulk(as_of: str, data_dir: str | None = None,
     root = Path(data_dir) / "bronze" / "sec" / "submissions"
     zip_path = download_bulk(root / f"dt={as_of}" / "submissions.zip")
     cik_symbols = _cik_symbols()
-    by_cik = read_bulk(zip_path, set(cik_symbols))
+    names: dict[int, str] = {}
+    by_cik = read_bulk(zip_path, set(cik_symbols), names=names)
     # The week's new 6-Ks are classified here, so a foreign filer not yet due
     # (its first quarter on file, or one reporting early) is still picked up.
+    # With the filer's name: the classifier is told whose filing it reads.
     rel_rows, proj_rows = build(by_cik, cik_symbols, date.fromisoformat(as_of),
-                                classify_six_k(by_cik, {}, data_dir, date.fromisoformat(as_of)))
+                                classify_six_k(by_cik, names, data_dir, date.fromisoformat(as_of)))
     _write(rel_rows, proj_rows, as_of, data_dir)
     # Keep only the newest archive: each is the whole history again.
     for old in root.glob("dt=*"):
@@ -573,12 +579,12 @@ def ingest_foreign(as_of: str, data_dir: str | None = None,
     root = Path(data_dir) / "bronze" / "sec" / "submissions"
     zips = sorted(root.glob("dt=*/submissions.zip"))
     cik_symbols = _cik_symbols()
-    archived = read_bulk(zips[-1], set(cik_symbols))
+    names: dict[int, str] = {}  # the archive's, until a fresh document replaces it
+    archived = read_bulk(zips[-1], set(cik_symbols), names=names)
     foreign = [cik for cik, rows in archived.items()
                if sixk_releases.fye_month(rows) is not None
                and any(r["form"] == "6-K" for r in rows)]
     by_cik: dict[int, list[dict]] = {}
-    names: dict[int, str] = {}
     for cik in foreign:
         try:
             names[cik], by_cik[cik] = fetch_one(cik)
