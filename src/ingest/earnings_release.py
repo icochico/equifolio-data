@@ -30,7 +30,6 @@ CLI:  python -m src.ingest.earnings_release --symbols NOW,AVGO --years 3
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 from dataclasses import dataclass, field

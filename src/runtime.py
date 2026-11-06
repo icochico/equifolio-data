@@ -304,7 +304,6 @@ def _ingest_iex_hist(as_of: str) -> int:
 
 
 def _ingest_eod(pg_conn, as_of: str) -> int:
-    from src.db import pg
     from src.ingest.eod import EodScraper  # provider from EOD_PROVIDER env
 
     tickers = eod_universe(pg_conn)
