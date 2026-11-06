@@ -617,7 +617,34 @@ def _compute_price_analytics(ch_client) -> int:
     return len(out["produced"])
 
 
-def _compute_metrics(ch_client) -> int:
+#: How far before the last successful metrics run's finish the next one looks
+#: back: rows loaded while that run was computing were not in its read.
+METRICS_RUN_OVERLAP_HOURS = 6
+
+
+def _metrics_since(pg_conn) -> str:
+    """The ClickHouse expression the incremental metrics run reads changes
+    from: the last successful run (less METRICS_RUN_OVERLAP_HOURS), and never
+    less than 25 hours back. A fixed 25 hours lost every change older than
+    that whenever a night's run failed or did not run."""
+    window = "now() - INTERVAL 25 HOUR"
+    last = None
+    if pg_conn is not None:
+        from src.db import pg
+
+        try:
+            last = pg.last_success_map(pg_conn).get("compute:metrics")
+        except Exception as exc:  # noqa: BLE001 - the 25-hour window still stands
+            print(f"[compute] last success unread: {str(exc)[:160]}", flush=True)
+    if last is None:
+        return window
+    if last.tzinfo is not None:
+        last = last.astimezone(UTC)
+    return (f"least({window}, toDateTime('{last:%Y-%m-%d %H:%M:%S}', 'UTC') "
+            f"- INTERVAL {METRICS_RUN_OVERLAP_HOURS} HOUR)")
+
+
+def _compute_metrics(ch_client, pg_conn=None) -> int:
     from src.load import compute
 
     def _scalar(sql):
@@ -645,12 +672,16 @@ def _compute_metrics(ch_client) -> int:
         print(f"[compute] merge of financials_std skipped: {str(exc)[:160]}", flush=True)
 
     # first run (nothing materialized) -> full rebuild; otherwise recompute only
-    # the symbols loaded in the last ~day (nightly incremental).
+    # the symbols loaded since the last successful run (nightly incremental),
+    # and those whose splits moved: per-share history is restated by them.
     if not _scalar("SELECT count() FROM metric_values"):
         return compute.materialize(ch_client)
-    dirty = [r[0] for r in ch_client.query(
-        "SELECT DISTINCT symbol FROM financials_std "
-        "WHERE ingested_at >= now() - INTERVAL 25 HOUR AND symbol != ''").result_rows]
+    since = _metrics_since(pg_conn)
+    dirty = sorted({r[0] for r in ch_client.query(
+        f"SELECT DISTINCT symbol FROM financials_std WHERE ingested_at >= {since} AND symbol != '' "
+        "UNION DISTINCT "
+        f"SELECT DISTINCT symbol FROM corporate_actions WHERE ingested_at >= {since} "
+        "AND symbol != ''").result_rows})
     if not dirty:
         return 0
     return compute.materialize(ch_client, symbols=dirty)
@@ -1394,7 +1425,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:earnings-due"] = lambda: _ingest_earnings(ch_client, as_of(), bulk=False)
         runners["ingest:earnings-bulk"] = lambda: _ingest_earnings(ch_client, as_of(), bulk=True)
         runners["load:all"] = lambda: _load_all(ch_client, as_of())
-        runners["compute:metrics"] = lambda: _compute_metrics(ch_client)
+        runners["compute:metrics"] = lambda: _compute_metrics(ch_client, pg_conn)
         runners["compute:price-analytics"] = lambda: _compute_price_analytics(ch_client)
         runners["compute:ratings"] = lambda: _compute_ratings(ch_client)
         runners["audit:accuracy"] = lambda: _audit_accuracy(ch_client)
