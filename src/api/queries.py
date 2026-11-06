@@ -827,6 +827,19 @@ def fund_nav(symbol: str) -> tuple[str, dict]:
     return sql, {"symbol": symbol.upper()}
 
 
+def latest_fund_navs(symbols: list[str]) -> tuple[str, dict]:
+    """Each ticker's newest reported NAV per share as (ticker, as_of, nav), for
+    many funds in one read: the market snapshot's fallback for a fund with no
+    exchange price, which needs neither the net assets nor fund_filings."""
+    sql = (
+        "SELECT t.ticker, n.as_of, n.nav_per_share FROM fund_nav AS n FINAL "
+        "INNER JOIN (SELECT ticker, series_id FROM fund_tickers "
+        "            WHERE ticker IN {s:Array(String)}) AS t ON t.series_id = n.fund_series_id "
+        "ORDER BY t.ticker, n.as_of DESC, n.source = 'report' DESC LIMIT 1 BY t.ticker"
+    )
+    return sql, {"s": [x.upper() for x in symbols]}
+
+
 def fund_net_assets(symbol: str) -> tuple[str, dict]:
     """A fund's net assets at its newest N-PORT period."""
     sql = (

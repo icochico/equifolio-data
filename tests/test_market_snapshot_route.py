@@ -17,8 +17,8 @@ SNAP = [("IEXCO", date(2026, 10, 13), 50.0, date(2026, 10, 12), "iex", 5e9, 5.5e
          110.0, 0.15, "to_common", "bank", 1.6, 1.02),
         ("NOPX", date(2026, 10, 13), None, None, "", None, None, None, None, None,
          None, None, None, None, None, "", 1.0, None, None, "", "", None, None)]
-NAV = {"VFIAX": [(date.today().replace(day=1), 25.5, 1e8, "nport", 2.5e9)],
-       "OLDFUND": [(date(2024, 6, 30), 9.5, 1e8, "nport", 1e9)]}
+NAV = {"VFIAX": (date.today().replace(day=1), 25.5),
+       "OLDFUND": (date(2024, 6, 30), 9.5)}
 
 
 class _Res:
@@ -30,8 +30,8 @@ class _FakeCH:
     def query(self, sql, parameters=None):
         if "FROM market_snapshot" in sql:
             return _Res([r for r in SNAP if r[0] in parameters["s"]])
-        if "fund_nav" in sql:
-            return _Res(NAV.get(parameters["symbol"], []))
+        if "fund_nav" in sql:  # each ticker's newest NAV, in one read
+            return _Res([(t, *NAV[t]) for t in parameters["s"] if t in NAV])
         return _Res([])
 
 
