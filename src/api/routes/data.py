@@ -1655,7 +1655,7 @@ def research(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depend
 
         sql = (
             "SELECT firm, report_type, category, year, tier, region, is_leader "
-            "FROM analyst_placements WHERE symbol = %(symbol)s"
+            "FROM analyst_placements FINAL WHERE symbol = %(symbol)s"
         )
         rows = _rows(client, sql, {"symbol": sym})
         placements = [

@@ -691,7 +691,7 @@ def price_marks(symbol: str, since: str | None = None,
     if since:
         floor = " AND dt >= {since:Date}"
         params["since"] = since
-    sql = ("SELECT dt, close, filers, source FROM price_marks "
+    sql = ("SELECT dt, close, filers, source FROM price_marks FINAL "
            "WHERE symbol = {symbol:String}"
            f"{floor} ORDER BY dt DESC LIMIT {{lim:UInt32}}")
     return sql, params
