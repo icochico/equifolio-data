@@ -76,7 +76,7 @@ def _realtime_env(monkeypatch, *, feed, changed=("AAPL",), latest=None):
     rec = {"loaded": [], "materialize": []}
     monkeypatch.setenv("REALTIME_FORMS", "10-Q")
     monkeypatch.setattr("src.ingest.realtime.fetch_current", lambda form, count, start=0: feed if start == 0 else [])
-    monkeypatch.setattr("src.db.pg.seen_accessions", lambda conn, limit=5000: set())
+    monkeypatch.setattr("src.db.pg.seen_among", lambda conn, accs: set())
     monkeypatch.setattr("src.db.pg.mark_seen", lambda conn, filings: len(filings))
     monkeypatch.setattr("src.db.pg.cusip_map", lambda conn: {})
     monkeypatch.setattr("src.db.pg.all_symbols",
@@ -115,7 +115,7 @@ def test_realtime_ownership_refreshes_only_ownership_metrics(monkeypatch):
     rec = {"loaded": [], "kwargs": []}
     monkeypatch.setenv("REALTIME_FORMS", "4")
     monkeypatch.setattr("src.ingest.realtime.fetch_current", lambda form, count, start=0: feed if start == 0 else [])
-    monkeypatch.setattr("src.db.pg.seen_accessions", lambda conn, limit=5000: set())
+    monkeypatch.setattr("src.db.pg.seen_among", lambda conn, accs: set())
     monkeypatch.setattr("src.db.pg.mark_seen", lambda conn, filings: len(filings))
     monkeypatch.setattr("src.db.pg.cusip_map", lambda conn: {})
     monkeypatch.setattr("src.db.pg.all_symbols", lambda conn: [])
@@ -421,3 +421,12 @@ def test_a_valuation_refresh_that_fell_short_fails_the_job(monkeypatch):
     monkeypatch.setattr("src.load.compute.materialize", lambda ch, **kw: 1)
     with pytest.raises(RuntimeError, match="1 of 2"):
         runtime._compute_market_snapshot(object())
+
+
+def test_realtime_skips_a_filing_postgres_has_seen_however_long_ago(monkeypatch):
+    feed = [{"form": "10-Q", "company": "APPLE", "cik": "0000320193",
+             "accession": "a-1", "filed": "2026-07-31", "updated": ""}]
+    rec = _realtime_env(monkeypatch, feed=feed)
+    monkeypatch.setattr("src.db.pg.seen_among", lambda conn, accs: {"a-1"} & set(accs))
+    assert runtime._ingest_realtime(object(), "2026-07-31", ch_client=object()) == 0
+    assert rec["loaded"] == []

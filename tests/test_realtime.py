@@ -120,3 +120,23 @@ def test_schedule_13_forms_route_as_the_old_names_did():
     from src.ingest import realtime
     got = realtime.route([{"form": "SCHEDULE 13G/A"}, {"form": "SCHEDULE 13D"}, {"form": "SC 13G"}])
     assert len(got["activist_positions"]) == 3
+
+
+def test_paging_asks_postgres_about_each_pages_accessions():
+    """The poller compared the feed against the newest 5,000 seen_filings
+    rows. A daily 13F window marks more than that, and a filing read before
+    it then looked new: read again, and the paging ran on past it."""
+    def fetch(form, count, start):
+        return [{"accession": f"A{start + i}", "form": "4"} for i in range(count)]
+
+    asked: list[list[str]] = []
+
+    def lookup(accs):
+        asked.append(list(accs))
+        return {"A150"} & set(accs)
+
+    seen: set[str] = set()
+    got = realtime.fetch_since_seen("4", seen, count=100, fetch=fetch, lookup=lookup)
+    assert len(got) == 200 and len(asked) == 2
+    assert seen == {"A150"}, "what Postgres knew is kept for new_filings"
+    assert [f["accession"] for f in realtime.new_filings(got, seen)].count("A150") == 0

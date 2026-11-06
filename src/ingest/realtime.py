@@ -76,7 +76,7 @@ def fetch_current(form: str = "", count: int = 100, start: int = 0) -> list[dict
 
 
 def fetch_since_seen(form: str, seen: set[str], count: int = 100,
-                     max_pages: int = MAX_PAGES, fetch=None) -> list[dict]:
+                     max_pages: int = MAX_PAGES, fetch=None, lookup=None) -> list[dict]:
     """Every listed filing back to the first one already seen.
 
     One page was the whole poll, and after the close more than a page of Form
@@ -84,11 +84,18 @@ def fetch_since_seen(form: str, seen: set[str], count: int = 100,
     scrolled off before the next poll and waited a day for the daily index.
     Pages are read until one holds a seen accession (everything older was read
     by an earlier poll), a page comes back short, or `max_pages`.
+
+    `lookup(accessions)` returns which of a page's accessions are already
+    ingested (`pg.seen_among`); what it finds is added to `seen`, for
+    `new_filings`. It asks about exactly the accessions read, where a window
+    of the newest seen rows missed any filing a bulk run had pushed out of it.
     """
     fetch = fetch or fetch_current
     out: list[dict] = []
     for page in range(max_pages):
         rows = fetch(form, count, page * count)
+        if lookup is not None and rows:
+            seen |= lookup([r["accession"] for r in rows])
         out += rows
         if not rows or len(rows) < count or any(r["accession"] in seen for r in rows):
             break

@@ -89,14 +89,6 @@ def set_ingest_state(conn, rows: list[tuple[str, str]]) -> None:
     conn.commit()
 
 
-def seen_accessions(conn, limit: int = 5000) -> set[str]:
-    """Recently-ingested accessions, for the real-time poller's dedup watermark."""
-    with conn.cursor() as cur:
-        cur.execute("SELECT accession FROM seen_filings "
-                    "ORDER BY ingested_at DESC LIMIT %s", (limit,))
-        return {r[0] for r in cur.fetchall()}
-
-
 def seen_among(conn, accessions: list[str]) -> set[str]:
     """Which of `accessions` have already been ingested."""
     if not accessions:

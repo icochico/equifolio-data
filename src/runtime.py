@@ -145,10 +145,11 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
 
     # Parts this poll writes are newer than this; only they are loaded below.
     poll_started = time.time()
-    seen = pg.seen_accessions(pg_conn)
+    seen: set[str] = set()
     filings: list[dict] = []
     for form in forms:
-        filings += realtime.fetch_since_seen(form, seen, count)
+        filings += realtime.fetch_since_seen(form, seen, count,
+                                             lookup=lambda accs: pg.seen_among(pg_conn, accs))
     fresh = realtime.new_filings(filings, seen)
     if not fresh:
         return 0
