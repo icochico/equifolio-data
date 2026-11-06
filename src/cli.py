@@ -1,7 +1,7 @@
 """findata CLI (typer). Thin entrypoints; each command is idempotent.
 
-    findata ingest stooq_eod --date 2026-07-15
-    findata ingest stooq_eod --backfill 2026-01-01 2026-07-15
+    findata ingest edgar --cik 320193 --date 2026-07-15
+    findata backfill-ownership --start 2026-01-01 --end 2026-07-15
     findata load eod --date 2026-07-15
     findata create-api-key --plan pro --email you@example.com
 """

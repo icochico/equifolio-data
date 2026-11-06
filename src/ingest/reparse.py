@@ -120,7 +120,6 @@ def cik_ticker_map(pg_conn=None) -> dict[str, list[str]]:
 def main() -> int:
     as_of = sys.argv[1]
     from src.db import pg
-    from src.ingest.symbols import fetch_symbols
 
     # CIK -> ticker so metrics key on symbol (bronze filenames carry only the CIK)
     from src.cli import _ch_client as _ch

@@ -204,9 +204,18 @@ _SCHEMA = {"symbol": "Utf8", "filer_name": "Utf8", "filing_type": "Utf8",
            "filed": "Utf8"}
 
 
-def _write_silver(rows: list[dict], root: Path, as_of: str, part: str = "data") -> int:
+def _write_silver(rows: list[dict], root: Path, as_of: str, part: str | None = None) -> int:
+    """A part per call, as for Form 4 and 13F: the real-time poller and the
+    daily window both write the day's partition, and a fixed part-data let
+    each poll erase the one before from silver. Nothing read, nothing written:
+    an empty frame over a part is a loss, not a no-op."""
+    import time
+
     import polars as pl
 
+    if not rows:
+        return 0
+    part = part or str(time.time_ns())
     out = root / "silver" / "activist_positions" / f"dt={as_of}" / f"part-{part}.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)
     pl.DataFrame(rows, schema={k: getattr(pl, v) for k, v in _SCHEMA.items()}).write_parquet(out)
@@ -242,7 +251,7 @@ def ingest_activist(filer_ciks: list[str], cusip_map: dict[str, str] | None = No
 def ingest_activist_filings(filings: list[dict], cusip_map: dict[str, str] | None = None,
                             as_of: str | None = None, data_dir=None,
                             cik_tickers: dict[str, list[str]] | None = None,
-                            part: str = "data", workers: int | None = None) -> int:
+                            part: str | None = None, workers: int | None = None) -> int:
     """Accession-driven: fetch exactly the 13D/G filings from the daily index — one
     full-submission request each. The structured XML (2025-) is read when present,
     the cover-page HTML otherwise. `filings` = [{cik, company, form, accession,

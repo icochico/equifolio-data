@@ -431,11 +431,6 @@ def _meta_urls(seen: dict[str, datetime]) -> dict[str, str]:
     return {u: seen[u].isoformat() for u in (first + rest)[:META_URLS]}
 
 
-def _countries_text(c: GeoCluster) -> str:
-    a, b = c.countries
-    return " and ".join(dict.fromkeys(x for x in (a, b) if x))
-
-
 def geo_title(c: GeoCluster) -> str:
     """A one-line title from our counts and GDELT codes only, at most MAX_CHARS (places dropped first)."""
     tail = f": {c.articles} articles from {len(c.domains)} news sites"

@@ -170,14 +170,20 @@ def explain(symbol: str, metric: str, dt: str | None = None, period: str | None 
 
     if period is not None and period not in _PERIOD_TYPES:
         raise HTTPException(400, f"unknown period '{period}'")
+    # The same licence rule as /metrics: no daily row for a withheld key.
+    no_daily = licensing.daily_grid_withheld(plan)
+    if period == "daily" and no_daily:
+        raise HTTPException(
+            403, "price-derived metrics are not available on this plan: the "
+                 "current price feed is licensed for internal use only")
     if dt is not None:
         try:
             date.fromisoformat(dt)
         except ValueError:
             raise HTTPException(400, "dt must be YYYY-MM-DD") from None
-        sql, params = queries.metric_value_at(symbol, metric, dt, period)
+        sql, params = queries.metric_value_at(symbol, metric, dt, period, no_daily=no_daily)
     else:
-        sql, params = queries.latest_metric_value(symbol, metric)
+        sql, params = queries.latest_metric_value(symbol, metric, no_daily=no_daily)
     rows = _rows(client, sql, params)
     value_row = rows[0] if rows else None
 

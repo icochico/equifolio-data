@@ -37,7 +37,6 @@ jobs:
           DATA_DIR=/app/data
           SEC_USER_AGENT=findata-ci ci@example.com
           ADMIN_TOKEN=ci-admin-token
-          EOD_PROVIDER=tiingo
           CRYPTO_PROVIDER=coinbase
           API_HOST=0.0.0.0
           API_PORT=8000

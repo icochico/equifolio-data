@@ -1026,16 +1026,18 @@ def _exclusive(what: str):
 
 def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
                 *, symbols=None, metrics=None, batch_size: int = 400,
-                metrics_per_insert: int = 25) -> int:
-    """(Re)compute metrics + scores into metric_values. See `_materialize`."""
+                metrics_per_insert: int = 25, produced: set | None = None) -> int:
+    """(Re)compute metrics + scores into metric_values. See `_materialize`.
+    `produced`, when given, receives the ids that were written."""
     with _exclusive("metrics"):
         return _materialize(client, reg, as_of, symbols=symbols, metrics=metrics,
-                            batch_size=batch_size, metrics_per_insert=metrics_per_insert)
+                            batch_size=batch_size, metrics_per_insert=metrics_per_insert,
+                            produced_out=produced)
 
 
 def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
                  *, symbols=None, metrics=None, batch_size: int = 400,
-                 metrics_per_insert: int = 25) -> int:
+                 metrics_per_insert: int = 25, produced_out: set | None = None) -> int:
     """(Re)compute metrics + scores into metric_values.
 
     Scope, narrowest first:
@@ -1253,6 +1255,8 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
     if failures:
         print(f"[compute] {len(failures)} metric(s) failed: "
               + "; ".join(f"{m}: {e}" for m, e in failures))
+    if produced_out is not None:
+        produced_out.update(produced)
     return len(produced)
 
 

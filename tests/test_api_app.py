@@ -24,7 +24,7 @@ class _FakeClient:
             return _FakeResult([("AAA", "roe", 40.0, "2026-06-30", "ttm"),
                                 ("AAA", "pe_ratio", 12.0, "2026-06-30", "quarterly"),
                                 ("BBB", "roe", 31.0, "2025-12-31", "annual")])
-        if "argMax(value" in sql:                      # /rank (symbol, value)
+        if "GROUP BY symbol HAVING" in sql:            # /rank (symbol, value)
             return _FakeResult([("AAA", 40.0), ("BBB", 31.0)])
         return _FakeResult([("2024-12-31", 0.32, "quarterly")])  # /metrics
 

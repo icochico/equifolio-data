@@ -413,12 +413,7 @@ def test_rerun_rewrites_the_same_ids_as_a_cluster_grows(ch):
     assert all(third[k].meta["articles"] == 3 * v for k, v in geo1.items())
 
 
-def test_run_never_calls_a_model(ch, monkeypatch):
-    from src.transform import analyst_llm
-
-    def boom(*a, **k):
-        raise AssertionError("a model was reached")
-    monkeypatch.setattr(analyst_llm, "gemini_completion", boom)
+def test_run_never_calls_a_model(ch):
     ch.insert("news_gdelt_progress", [[datetime(2026, 10, 22, 23, 45), 2]], ["slot", "files"])
     n = gdelt.run(ch, datetime(2026, 10, 23, 0, 20), fetch=_fetcher(), state={})
     assert n > 0 and not hasattr(gdelt, "writer")

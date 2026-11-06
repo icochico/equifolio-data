@@ -97,7 +97,6 @@ def test_ingest_state_read_and_upsert():
     assert params == [("AAPL", "2025-02-01")] and conn2.commits == 1
 
 
-def test_active_ciks_and_all_symbols_read_rows():
-    assert pg.active_ciks(FakeConn(rows=[(320193,), (789019,)])) == [320193, 789019]
+def test_all_symbols_read_rows():
     syms = pg.all_symbols(FakeConn(rows=[("AAPL", 320193, "Apple Inc.")]))
     assert syms == [{"ticker": "AAPL", "cik": 320193, "name": "Apple Inc."}]

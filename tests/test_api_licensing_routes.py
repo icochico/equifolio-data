@@ -245,3 +245,28 @@ def test_an_internal_key_still_reads_the_daily_grid(ch, monkeypatch):
     TestClient(app, raise_server_exceptions=False).get(
         "/v1/rank", params={"metric": "pe_ratio"}, headers=_key("internal"))
     assert not any("period_type != 'daily'" in s for s in _metric_sql(ch))
+
+
+def test_explain_refuses_the_daily_grid_to_a_withheld_key(ch, monkeypatch):
+    _withheld(monkeypatch)
+    r = TestClient(app).get("/v1/explain/AAPL", params={"metric": "pe_ratio", "period": "daily",
+                                                       "dt": "2026-01-02"}, headers=_key("pro"))
+    assert r.status_code == 403
+
+
+@pytest.mark.parametrize("params", [{"metric": "pe_ratio"},
+                                    {"metric": "pe_ratio", "dt": "2026-01-02"}])
+def test_explain_reads_no_daily_row_for_a_withheld_key(ch, monkeypatch, params):
+    """Its latest value, or a value on a date with no period, could be the
+    vendor-priced daily one."""
+    _withheld(monkeypatch)
+    TestClient(app, raise_server_exceptions=False).get("/v1/explain/AAPL", params=params,
+                                                       headers=_key("pro"))
+    assert _metric_sql(ch) and all("period_type != 'daily'" in s for s in _metric_sql(ch))
+
+
+def test_the_discover_screen_skips_the_daily_grid_on_a_customer_key(ch, monkeypatch):
+    _withheld(monkeypatch)
+    TestClient(app, raise_server_exceptions=False).get(
+        "/v1/discover/screen", params={"filter": "pe_ratio:gte:1"}, headers=_key("pro"))
+    assert _metric_sql(ch) and all("period_type != 'daily'" in s for s in _metric_sql(ch))

@@ -6,7 +6,6 @@ companies that haven't filed since last time).
 """
 from __future__ import annotations
 
-import os
 import sys
 import time
 from datetime import UTC, datetime

@@ -304,7 +304,6 @@ def _ingest_iex_hist(as_of: str) -> int:
 
 
 def _ingest_eod(pg_conn, as_of: str) -> int:
-    from src.db import pg
     from src.ingest.eod import EodScraper  # provider from EOD_PROVIDER env
 
     tickers = eod_universe(pg_conn)
@@ -722,9 +721,25 @@ def _compute_metrics(ch_client, pg_conn=None) -> int:
         "UNION DISTINCT "
         f"SELECT DISTINCT symbol FROM corporate_actions WHERE ingested_at >= {since} "
         "AND symbol != ''").result_rows})
-    if not dirty:
-        return 0
-    return compute.materialize(ch_client, symbols=dirty)
+    n = compute.materialize(ch_client, symbols=dirty) if dirty else 0
+    # Then the valuation family for every symbol. A symbol-scoped run values
+    # only its own symbols, so one with no new filing would hold the market
+    # cap of the afternoon's market snapshot, and if that job failed, an older
+    # one each day. Metric-scoped, the refresh writes the new rows before it
+    # deletes the old: no point is ever absent or doubled.
+    #
+    # A short refresh fails the run, after the dirty symbols' work is kept:
+    # the failed metrics keep yesterday's rows, and only a recorded failure
+    # reaches job_runs and the accuracy audit.
+    ids = compute.valuation_metrics()
+    written: set[str] = set()
+    done = compute.materialize(ch_client, metrics=ids, produced=written)
+    missing = sorted(set(ids) - written)
+    if missing:
+        raise RuntimeError(f"{n} metrics for {len(dirty)} symbols, then the valuation "
+                           f"refresh produced {len(ids) - len(missing)} of {len(ids)}; "
+                           f"missing: {', '.join(missing)}")
+    return n + done
 
 
 #: How many days back `load:all` looks for silver partitions it has not loaded.
@@ -1291,14 +1306,14 @@ def _remap_ownership_symbols(pg_conn, ch_client, data_dir: str | None = None) ->
 
     filled = 0
     for dataset in remap.REMAPPABLE:
-        changes: list[remap.Change] = []
-        touched = remap.remap_dataset(data_dir, dataset, cmap, changes=changes)
-        filled += sum(touched.values())
-        if not changes or ch_client is None:
-            continue
-        if clickhouse.DATASET_TABLE.get(dataset) is None:
-            continue
-        _reload_remapped(ch_client, dataset, changes)
+        try:
+            filled += sum(remap.remap_dataset(data_dir, dataset, cmap).values())
+        finally:
+            # Whatever was rewritten is reloaded, this run's and any an earlier
+            # run left pending, even when the remap stopped partway.
+            changes = remap.pending(data_dir, dataset)
+            if changes and ch_client is not None and dataset in clickhouse.DATASET_TABLE:
+                _reload_remapped(ch_client, dataset, changes)
     return filled
 
 
@@ -1324,7 +1339,9 @@ def _reload_remapped(ch_client, dataset: str, changes: list, chunk: int = 2000) 
 
     The blank-symbol rows are not replaced by the corrected ones — they sort to
     a different key — so the ones the remap filled are deleted rather than left
-    to double-count a holder's position. Blank rows the map still cannot fill
+    to double-count a holder's position: after the corrected rows are in, so a
+    reload that fails leaves the blank row rather than nothing, and the change
+    stays pending (`remap.pending`) until every step has run. Blank rows the map still cannot fill
     stay. Only the filled (and summed) rows are inserted: the rest of each part
     is already in ClickHouse, and reloaded with a fresh `ingested_at` it would
     outrank the repairs made there since (`thirteenf_units.repair`,
@@ -1336,9 +1353,20 @@ def _reload_remapped(ch_client, dataset: str, changes: list, chunk: int = 2000) 
     from pathlib import Path
 
     from src.load import clickhouse
+    from src.transform import remap
 
     table = clickhouse.DATASET_TABLE[dataset]
     key = _REMAP_BLANK_KEY[dataset]
+    total = 0
+    for change in changes:
+        dt = Path(change.path).parent.name.split("=", 1)[-1]
+        if not change.was_loaded:
+            total += clickhouse.load(ch_client, dataset, dt, files=[change.path])
+        elif change.rows.height:
+            with tempfile.TemporaryDirectory() as tmp:
+                sub = os.path.join(tmp, "changed.parquet")
+                change.rows.write_parquet(sub)
+                total += clickhouse.load(ch_client, dataset, dt, files=[sub])
     gone = sorted({tuple(r[c] for c in key) for change in changes
                    for r in change.rows.select(list(key)).iter_rows(named=True)})
     for i in range(0, len(gone), chunk):
@@ -1346,23 +1374,14 @@ def _reload_remapped(ch_client, dataset: str, changes: list, chunk: int = 2000) 
                          for k in gone[i:i + chunk])
         ch_client.command(f"ALTER TABLE {table} DELETE WHERE symbol = '' "
                           f"AND ({', '.join(key)}) IN ({keys})")
-    total = 0
     for change in changes:
-        dt = Path(change.path).parent.name.split("=", 1)[-1]
-        if not change.was_loaded:
-            total += clickhouse.load(ch_client, dataset, dt, files=[change.path])
-            continue
-        if change.rows.height:
-            with tempfile.TemporaryDirectory() as tmp:
-                sub = os.path.join(tmp, "changed.parquet")
-                change.rows.write_parquet(sub)
-                total += clickhouse.load(ch_client, dataset, dt, files=[sub])
         # The part is in ClickHouse again, whole: mark it so, at its own time.
         written = os.path.getmtime(change.path)
         marker = clickhouse.loaded_marker(change.path)
         with open(marker, "w"):
             pass
         os.utime(marker, (written, written))
+        remap.clear_pending(change)
     return total
 
 

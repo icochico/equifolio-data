@@ -127,6 +127,11 @@ def remap_file(path: str | os.PathLike[str], cusip_map: dict[str, str],
     the rewrite filled or summed, for the caller to load on their own. The
     part's other rows are already in ClickHouse, and reloaded they would come
     back with a fresh `ingested_at` and outrank repairs made there.
+
+    The change is written beside the part (`pending`) before the part is
+    rewritten, and stays until the caller has reloaded it (`clear_pending`).
+    Once rewritten, the part has no blanks left to find: a reload that failed,
+    or a run that stopped before it, would otherwise never be tried again.
     """
     import polars as pl
 
@@ -160,6 +165,7 @@ def remap_file(path: str | os.PathLike[str], cusip_map: dict[str, str],
     out = out.drop(_CHANGED)
     marker = Path(f"{path}.loaded")
     was_loaded = marker.exists() and marker.stat().st_mtime >= path.stat().st_mtime
+    _write_pending(path, was_loaded, changed)
     tmp = path.with_suffix(".parquet.tmp")
     # The part keeps its write time: a rebuild reloads parts in write order
     # (`rebuild.parts`), and stamped as now an old 13F would load after the
@@ -173,6 +179,48 @@ def remap_file(path: str | os.PathLike[str], cusip_map: dict[str, str],
     if changes is not None:
         changes.append(Change(str(path), was_loaded, changed))
     return int(filled)
+
+
+def _pending_rows(path) -> str:
+    # Not *.parquet: every silver reader globs those as parts of the partition.
+    return f"{path}.remap-pending"
+
+
+def _pending_whole(path) -> str:
+    return f"{path}.remap-whole"
+
+
+def _write_pending(path: Path, was_loaded: bool, rows) -> None:
+    """Record a part's change before the part is rewritten. A change still
+    pending from an earlier run is kept alongside the new one."""
+    import polars as pl
+
+    rows_at = Path(_pending_rows(path))
+    if rows_at.exists():
+        rows = pl.concat([pl.read_parquet(rows_at), rows], how="vertical_relaxed")
+    tmp = Path(f"{rows_at}.tmp")
+    rows.write_parquet(tmp)
+    os.replace(tmp, rows_at)
+    if not was_loaded:
+        Path(_pending_whole(path)).touch()
+
+
+def pending(data_dir: str, dataset: str) -> list[Change]:
+    """Every rewritten part of a dataset whose reload has not finished."""
+    import polars as pl
+
+    out = []
+    for at in sorted(glob.glob(os.path.join(data_dir, "silver", dataset, "dt=*",
+                                            "*.parquet.remap-pending"))):
+        path = at.removesuffix(".remap-pending")
+        out.append(Change(path, not os.path.exists(_pending_whole(path)), pl.read_parquet(at)))
+    return out
+
+
+def clear_pending(change: Change) -> None:
+    """The change is in ClickHouse: forget it."""
+    Path(_pending_whole(change.path)).unlink(missing_ok=True)
+    Path(_pending_rows(change.path)).unlink(missing_ok=True)
 
 
 def remap_dataset(data_dir: str, dataset: str, cusip_map: dict[str, str],

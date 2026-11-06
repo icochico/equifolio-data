@@ -1,6 +1,6 @@
 # Deploying the schedule
 
-Two supported ways to run jobs on their UTC schedule. Times/cadence live in
+How the jobs run on their UTC schedule. Times/cadence live in
 `src/scheduler.py` (`JOBS`).
 
 ## A. One small VPS (recommended) — always-on, ~$4/mo
@@ -48,22 +48,12 @@ R2_BUCKET=findata-lake DATA_DIR=./data deploy/backup.sh restore
 findata rebuild-clickhouse        # drop -> re-apply DDL -> reload all silver
 ```
 
-## B. GitHub Actions cron ($0 compute) — for the self-contained jobs
+## B. One job at a time
 
-Each job is a scheduled workflow that runs on an ephemeral runner and pushes the
-new silver partition to R2 (additive). Entry point: `python -m src.run_job <job>`.
-
-- `cron-crypto.yml`, `cron-fx.yml` — **no database needed**, work as-is.
-- `cron-edgar.yml`, `cron-eod.yml` — need `DATABASE_URL` (a managed Postgres, e.g.
-  Neon) for the symbol universe; they batch the whole universe, so the VPS is the
-  better host at scale.
-
-Repo secrets: `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ENDPOINT`,
-`R2_BUCKET`, `SEC_USER_AGENT`, and `DATABASE_URL` + `TIINGO_API_KEY` for the
-db-backed jobs. Repo variables (optional): `EOD_PROVIDER`, `CRYPTO_PROVIDER`.
-
-Caveats: GH cron timing is best-effort (minutes of drift — fine for daily bars),
-and **scheduled workflows auto-disable after 60 days of repo inactivity**.
+`python -m src.run_job <job>` runs a single scheduled job and records it to
+`job_runs`, for a one-off run or an external scheduler. The GitHub Actions cron
+workflows that once ran the self-contained jobs this way (crypto, FX, EDGAR,
+EOD, pushing silver to R2) were disabled and have been removed.
 
 ## CI validation
 
@@ -76,6 +66,4 @@ against any live API with `BASE=http://host:8000 ADMIN_TOKEN=... bash scripts/sm
 
 ## Which to use
 
-Start with **A** — it's reliable, cheap, and zero re-architecture. Move
-individual self-contained jobs to **B** only to drive idle compute to zero; the
-`run_job` entrypoint makes that a drop-in.
+Use **A**. **B** is for running one job outside the scheduler.

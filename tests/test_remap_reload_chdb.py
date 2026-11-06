@@ -117,3 +117,37 @@ def test_the_remap_leaves_the_silver_part_marked_loaded(lake):
     part = tmp_path / "silver" / "institutional_holdings" / "dt=2026-08-10" / "part-1.parquet"
     marker = clickhouse.loaded_marker(str(part))
     assert os.path.exists(marker) and os.path.getmtime(marker) >= os.path.getmtime(part)
+
+
+class _FailingInsert(_Client):
+    """A client whose inserts fail: ClickHouse went away mid-reload."""
+
+    def insert(self, *a, **kw):
+        raise OSError("connection reset")
+
+
+def test_a_reload_that_fails_is_finished_by_the_next_run(lake):
+    """The silver was rewritten, so the next run found nothing to fill and the
+    corrected rows never reached ClickHouse; the blank row was already gone."""
+    tmp_path, ch, sess = lake
+    with pytest.raises(OSError):
+        runtime._remap_ownership_symbols(None, _FailingInsert(sess), str(tmp_path))
+    assert ("", "1", "100") in _final(sess), "the blank row stays until its fix is in"
+    runtime._remap_ownership_symbols(None, ch, str(tmp_path))
+    assert _final(sess) == [("AAPL", "1", "100"), ("MSFT", "2", "2"),
+                            ("", "3", "300"), ("NVDA", "4", "4")]
+
+
+def test_a_remap_that_fails_partway_is_reloaded_by_the_next_run(lake, monkeypatch):
+    """A part rewritten before a later part raised lost its loaded marker and
+    its blanks, and no later remap reloaded it."""
+    tmp_path, ch, sess = lake
+    bad = tmp_path / "silver" / "institutional_holdings" / "dt=2026-08-12" / "part-1.parquet"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("not parquet")
+    with pytest.raises(pl.exceptions.PolarsError):
+        runtime._remap_ownership_symbols(None, ch, str(tmp_path))
+    bad.unlink()
+    runtime._remap_ownership_symbols(None, ch, str(tmp_path))
+    assert ("AAPL", "1", "100") in _final(sess)
+    assert ("", "1", "100") not in _final(sess)

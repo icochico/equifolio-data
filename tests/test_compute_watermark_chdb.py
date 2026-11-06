@@ -51,8 +51,14 @@ def ch():
 
 def _dirty(monkeypatch, ch, last_ok):
     seen = {}
-    monkeypatch.setattr("src.load.compute.materialize",
-                        lambda client, symbols=None, **kw: seen.setdefault("s", symbols) and 1)
+    def fake(client, symbols=None, metrics=None, produced=None, **kw):
+        if metrics is None:
+            seen.setdefault("s", symbols)
+        elif produced is not None:
+            produced.update(metrics)  # the nightly valuation pass
+        return 1
+
+    monkeypatch.setattr("src.load.compute.materialize", fake)
     monkeypatch.setattr("src.ingest.flash_results.release_fourth_quarters", lambda ch: 0)
     monkeypatch.setattr("src.db.pg.last_success_map", lambda conn: last_ok)
     runtime._compute_metrics(ch, pg_conn=object())
