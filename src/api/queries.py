@@ -129,8 +129,13 @@ LATEST_MAX_AGE_DAYS = 550
 LATEST = "(dt, period_type = 'ttm')"
 
 
+#: The condition that keeps the price-derived daily grid out of a reader's rows
+#: (licensing.daily_grid_withheld).
+NO_DAILY = " AND period_type != 'daily'"
+
+
 def metric_series(symbol: str, metric: str, since: str | None = None,
-                  period_type: str | None = None) -> tuple[str, dict]:
+                  period_type: str | None = None, no_daily: bool = False) -> tuple[str, dict]:
     """One metric's history for a symbol.
 
     `metric_values` holds a metric on several grids at once — the same id can
@@ -150,6 +155,8 @@ def metric_series(symbol: str, metric: str, since: str | None = None,
     if period_type:
         grid = " AND period_type = {ptype:String}"
         params["ptype"] = period_type
+    if no_daily:
+        grid += NO_DAILY
     sql = ("SELECT dt, value, period_type FROM metric_values "
            "WHERE symbol = {symbol:String} AND metric = {metric:String}"
            f"{floor}{grid} AND {_due_13f()} ORDER BY dt")
@@ -393,18 +400,20 @@ def fact_provenance(symbol: str, fields: list[str], as_of: str | None = None,
     return sql, params
 
 
-def rank(metric: str, limit: int = 50, offset: int = 0, desc: bool = True) -> tuple[str, dict]:
+def rank(metric: str, limit: int = 50, offset: int = 0, desc: bool = True,
+         no_daily: bool = False) -> tuple[str, dict]:
     """Symbols ranked by a metric's latest value (argMax over dt)."""
     order = "DESC" if desc else "ASC"
     sql = (
         f"SELECT symbol, argMax(value, {LATEST}) AS v FROM metric_values "
-        f"WHERE metric = {{metric:String}} AND {_latest_grid()} GROUP BY symbol HAVING isFinite(v) "
+        f"WHERE metric = {{metric:String}} AND {_latest_grid()}{NO_DAILY if no_daily else ''} "
+        "GROUP BY symbol HAVING isFinite(v) "
         f"ORDER BY v {order} LIMIT {{lim:UInt32}} OFFSET {{off:UInt32}}"
     )
     return sql, {"metric": metric, "lim": limit, "off": offset}
 
 
-def compare(symbols: list[str], metrics: list[str]) -> tuple[str, dict]:
+def compare(symbols: list[str], metrics: list[str], no_daily: bool = False) -> tuple[str, dict]:
     """Latest value of each metric for each symbol (a symbol x metric matrix),
     with the date it describes (`d`) and its grid (`pt`): a latest value can be
     a trailing year, a filed year or a quarter, and up to six quarters old."""
@@ -412,7 +421,7 @@ def compare(symbols: list[str], metrics: list[str]) -> tuple[str, dict]:
         f"SELECT symbol, metric, argMax(value, {LATEST}) AS v, "
         f"toString(argMax(dt, {LATEST})) AS d, argMax(period_type, {LATEST}) AS pt FROM metric_values "
         "WHERE symbol IN {syms:Array(String)} AND metric IN {mets:Array(String)} "
-        f"AND {_latest_grid()} GROUP BY symbol, metric"
+        f"AND {_latest_grid()}{NO_DAILY if no_daily else ''} GROUP BY symbol, metric"
     )
     return sql, {"syms": [s.upper() for s in symbols], "mets": metrics}
 
@@ -422,7 +431,8 @@ SCREEN_OPS = {"gte": ">=", "lte": "<=", "gt": ">", "lt": "<", "eq": "="}
 
 
 def screen(filters: list[tuple[str, str, float]], order_by: str | None = None,
-           desc: bool = True, limit: int = 50, offset: int = 0) -> tuple[str, dict, list[str]]:
+           desc: bool = True, limit: int = 50, offset: int = 0,
+           no_daily: bool = False) -> tuple[str, dict, list[str]]:
     """Screen symbols by AND-ed latest-value filters. `filters` are
     (metric, op_token, value). Returns (sql, params, metric_column_order); result
     rows are (symbol, <value per metric in that order>).
@@ -453,7 +463,8 @@ def screen(filters: list[tuple[str, str, float]], order_by: str | None = None,
     sql = (
         f"SELECT symbol, {out_cols} FROM ("
         f"SELECT symbol, {', '.join(select_pivot)} FROM metric_values "
-        f"WHERE metric IN ({in_list}) AND {_latest_grid()} GROUP BY symbol) "
+        f"WHERE metric IN ({in_list}) AND {_latest_grid()}{NO_DAILY if no_daily else ''} "
+        "GROUP BY symbol) "
         f"WHERE {' AND '.join(conds)} "
         f"ORDER BY {order_col} {'DESC' if desc else 'ASC'} "
         f"LIMIT {{lim:UInt32}} OFFSET {{off:UInt32}}"

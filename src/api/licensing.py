@@ -222,6 +222,15 @@ def price_data_is_redistributable() -> bool:
     return bool(provider and provider.redistributable)
 
 
+def daily_grid_withheld(plan) -> bool:
+    """Whether `plan` must not see the price-derived daily grid: a customer
+    key while the configured price feed forbids redistribution. Asked of every
+    metric reader, not only of an explicit `period=daily`: a series with no
+    period, and the latest value rank, screen and compare take, include the
+    daily grid too."""
+    return not getattr(plan, "internal", False) and not price_data_is_redistributable()
+
+
 def valuation_attribution(metrics) -> str | None:
     """IEX's credit when `metrics` include the valuation family.
 

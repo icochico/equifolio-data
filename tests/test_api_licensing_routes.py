@@ -208,3 +208,40 @@ def test_per_stock_sentiment_is_refused_on_a_customer_key(ch, path, plan):
 def test_per_stock_sentiment_is_served_to_an_internal_key(ch, path):
     r = TestClient(app).get(path, headers=_key("internal"))
     assert r.status_code == 200
+
+
+def _withheld(monkeypatch):
+    monkeypatch.setenv("METRIC_PRICE_SOURCE", "eod_bars")
+    monkeypatch.setenv("EOD_PROVIDER", "yahoo")
+
+
+def _metric_sql(ch):
+    return [sql for sql, _ in ch.calls if "FROM metric_values" in sql]
+
+
+def test_omitting_the_period_does_not_serve_the_daily_grid(ch, monkeypatch):
+    """Only an explicit period=daily was refused: the same request without a
+    period returned every grid, the vendor-priced daily one with it."""
+    _withheld(monkeypatch)
+    r = TestClient(app).get("/v1/metrics/AAPL", params={"metric": "pe_ratio"},
+                            headers=_key("pro"))
+    assert r.status_code == 200
+    assert all("period_type != 'daily'" in s for s in _metric_sql(ch)), _metric_sql(ch)
+
+
+@pytest.mark.parametrize("path, params", [
+    ("/v1/rank", {"metric": "pe_ratio"}),
+    ("/v1/compare", {"symbols": "AAPL", "metrics": "pe_ratio"}),
+    ("/v1/screen", {"filter": "pe_ratio:gte:1"}),
+])
+def test_latest_value_readers_skip_the_daily_grid_on_a_customer_key(ch, monkeypatch, path, params):
+    _withheld(monkeypatch)
+    TestClient(app, raise_server_exceptions=False).get(path, params=params, headers=_key("pro"))
+    assert _metric_sql(ch) and all("period_type != 'daily'" in s for s in _metric_sql(ch))
+
+
+def test_an_internal_key_still_reads_the_daily_grid(ch, monkeypatch):
+    _withheld(monkeypatch)
+    TestClient(app, raise_server_exceptions=False).get(
+        "/v1/rank", params={"metric": "pe_ratio"}, headers=_key("internal"))
+    assert not any("period_type != 'daily'" in s for s in _metric_sql(ch))
