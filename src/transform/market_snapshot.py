@@ -167,8 +167,7 @@ def build(ch, as_of: date) -> int:  # pragma: no cover - db
         pl.col("shares_known").cast(pl.Date), pl.col("price_date").cast(pl.Date))
     jumps, _ = prices.load_jumps(ch, as_of - timedelta(days=200))
     val = flag_pending_splits(val, jumps)
-    store = features.load_store(ch, as_of - timedelta(days=400))
-    rets, mkt = store.returns()
+    rets, mkt = features.load_returns_store(ch, as_of - timedelta(days=400)).returns()
     vol = prices.price_features(rets, as_of, mkt).select(
         "symbol", pl.col("sigma_1y").alias("volatility_1y"))
     fwd = pl.DataFrame(revenue_forecast.load(ch, as_of),

@@ -92,13 +92,41 @@ def _frame(ch, sql: str, params: dict | None = None) -> pl.DataFrame:  # pragma:
     return pl.from_arrow(ch.query_arrow(sql, parameters=params or {}))
 
 
-def load_store(ch, since: date) -> Store:  # pragma: no cover - db
-    fs = _frame(ch,
+def _fs_facts(ch, since: date, fields: list[str]) -> pl.DataFrame:  # pragma: no cover - db
+    return _frame(ch,
         "SELECT symbol, 'fs' AS source, period_type, period_end AS dt, field AS metric, "
         "argMax(value, filed) AS val, min(first_filed) AS known FROM financials_std FINAL "
         "WHERE period_end >= {s:Date} AND field IN {f:Array(String)} "
         "GROUP BY symbol, period_type, period_end, field",
-        {"s": since, "f": FS_FIELDS})
+        {"s": since, "f": fields})
+
+
+def _facts(frames: list[pl.DataFrame]) -> pl.DataFrame:
+    return pl.concat(frames, how="vertical_relaxed").rename({"val": "value"}).with_columns(
+        *(pl.col(c).cast(pl.Utf8) for c in ("symbol", "source", "period_type", "metric")),
+        pl.col("dt").cast(pl.Date), pl.col("known").cast(pl.Date), pl.col("value").cast(pl.Float64))
+
+
+def _split_actions(ch) -> pl.DataFrame:  # pragma: no cover - db
+    return _frame(ch,
+        "SELECT symbol, dt, any(amount) AS ratio FROM corporate_actions FINAL "
+        "WHERE kind = 'split' AND amount > 0 GROUP BY symbol, dt").cast(ACTIONS_SCHEMA, strict=False)
+
+
+def load_returns_store(ch, since: date) -> Store:
+    """Only what `Store.returns` reads: the filed share counts, month-end
+    closes, splits and IEX jumps. The market snapshot wants volatility, and
+    `load_store` read every ratio, statement field, guidance range, profile
+    and ADR ratio besides."""
+    return Store(facts=_facts([_fs_facts(ch, since, SHARE_FIELDS)]), sic={},
+                 guidance=pl.DataFrame(schema=GUIDANCE_SCHEMA),
+                 monthly=P.load_monthly(ch, since - timedelta(days=400)),
+                 **dict(zip(("jumps", "iex_months"), P.load_jumps(ch, since - timedelta(days=400)))),
+                 actions=_split_actions(ch))
+
+
+def load_store(ch, since: date) -> Store:  # pragma: no cover - db
+    fs = _fs_facts(ch, since, FS_FIELDS)
     mv = _frame(ch,
         "SELECT symbol, 'mv' AS source, period_type, dt, metric, "
         "argMax(value, ingested_at) AS val, dt AS known FROM metric_values "
@@ -109,19 +137,13 @@ def load_store(ch, since: date) -> Store:  # pragma: no cover - db
     g = _frame(ch,
         "SELECT symbol, filed, metric, scope, period_end, unit, low, high FROM company_guidance FINAL "
         "WHERE metric IN ('revenue', 'revenue_growth') AND basis = '' AND scope = 'year'")
-    actions = _frame(ch,
-        "SELECT symbol, dt, any(amount) AS ratio FROM corporate_actions FINAL "
-        "WHERE kind = 'split' AND amount > 0 GROUP BY symbol, dt")
     adr = dict(ch.query("SELECT symbol, argMax(ratio, filed) FROM adr_ratios FINAL WHERE ratio > 0 "
                         "GROUP BY symbol").result_rows)
-    facts = pl.concat([fs, mv], how="vertical_relaxed").rename({"val": "value"}).with_columns(
-        *(pl.col(c).cast(pl.Utf8) for c in ("symbol", "source", "period_type", "metric")),
-        pl.col("dt").cast(pl.Date), pl.col("known").cast(pl.Date), pl.col("value").cast(pl.Float64))
-    return Store(facts=facts, sic={k: v or "" for k, v in sic.items()},
+    return Store(facts=_facts([fs, mv]), sic={k: v or "" for k, v in sic.items()},
                  guidance=g.cast(GUIDANCE_SCHEMA, strict=False),
                  monthly=P.load_monthly(ch, since - timedelta(days=400)),
                  **dict(zip(("jumps", "iex_months"), P.load_jumps(ch, since - timedelta(days=400)))),
-                 actions=actions.cast(ACTIONS_SCHEMA, strict=False),
+                 actions=_split_actions(ch),
                  adr={k: float(v) for k, v in adr.items()})
 
 
