@@ -523,17 +523,24 @@ THIRTEENF_LOOKBACK_DAYS = int(os.environ.get("THIRTEENF_LOOKBACK_DAYS", "5"))
 THIRTEENF_CHUNK = 200
 
 
-def ingest_13f_window(start, end, as_of: str, cusip_map: dict[str, str]) -> int:
+def ingest_13f_window(start, end, as_of: str, cusip_map: dict[str, str], ch=None) -> int:
     """Ingest the 13F-HRs filed in [start, end] not already ingested.
 
     The daily job's short lookback and a quarter's backfill are the same call,
     resumable by the same skip-what-we-have rule as Form 4.
+
+    With `ch`, the parts written are loaded and a restatement's quarter loses
+    the rows it replaced (`drop_superseded`), as the realtime poller does:
+    left to the next `load:all`, a restatement the window read never dropped
+    the earlier report, and its sold positions stayed held.
     """
     from src.db import pg
-    from src.ingest.thirteenf import ingest_institutional_filings
+    from src.ingest import thirteenf
 
+    started = time.time()
     filings = filings_between(start, end, {"13F-HR", "13F-HR/A"}, "13f")
     rows = 0
+    restated: list[tuple[int, str]] = []
     with pg.connect() as conn:
         seen = pg.seen_among(conn, [f["accession"] for f in filings])
         todo = [f for f in filings if f["accession"] not in seen]
@@ -541,13 +548,25 @@ def ingest_13f_window(start, end, as_of: str, cusip_map: dict[str, str]) -> int:
         for i in range(0, len(todo), THIRTEENF_CHUNK):
             chunk = todo[i:i + THIRTEENF_CHUNK]
             read: list[dict] = []
-            rows += ingest_institutional_filings(chunk, cusip_map=cusip_map, as_of=as_of, done=read)
+            rows += thirteenf.ingest_institutional_filings(chunk, cusip_map=cusip_map, as_of=as_of,
+                                                           done=read, restated=restated)
             pg.mark_seen(conn, read)
             print(f"[13f] {i + len(chunk)}/{len(todo)} filings, {rows:,} rows", flush=True)
+    if ch is not None and rows:
+        from src.load import clickhouse
+
+        # Read before the load: the restated rows land after it.
+        since = ch.query("SELECT toString(now())").result_rows[0][0] if restated else None
+        try:
+            clickhouse.load(ch, "institutional_holdings", as_of, newer_than=started)
+        except FileNotFoundError:
+            return rows
+        if since:
+            thirteenf.drop_superseded(ch, restated, since)
     return rows
 
 
-def _ingest_13f(pg_conn, as_of: str) -> int:
+def _ingest_13f(pg_conn, as_of: str, ch_client=None) -> int:
     from datetime import date, timedelta
 
     from src.db import pg
@@ -560,7 +579,8 @@ def _ingest_13f(pg_conn, as_of: str) -> int:
         end = date.fromisoformat(as_of)
     except ValueError:
         return ingest_institutional(_DEFAULT_13F_CIKS, cusip_map=cmap, as_of=as_of)
-    return ingest_13f_window(end - timedelta(days=THIRTEENF_LOOKBACK_DAYS), end, as_of, cmap)
+    return ingest_13f_window(end - timedelta(days=THIRTEENF_LOOKBACK_DAYS), end, as_of, cmap,
+                             ch=ch_client)
 
 
 #: Days of the EDGAR daily index each activist run reads. The run date's own
@@ -1395,7 +1415,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         # recomputes the affected symbols, so metrics update minutes after a filing.
         runners["ingest:realtime"] = lambda: _ingest_realtime(pg_conn, as_of(), ch_client)
         runners["ops:health"] = lambda: _check_health(pg_conn)
-        runners["ingest:13f"] = lambda: _ingest_13f(pg_conn, as_of())
+        runners["ingest:13f"] = lambda: _ingest_13f(pg_conn, as_of(), ch_client)
         if ch_client is not None:
             # Earnings releases, minutes after they are filed; and a morning
             # sweep for any the poll missed. See ingest/earnings_flash.py.
