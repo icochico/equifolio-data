@@ -727,10 +727,18 @@ def _compute_metrics(ch_client, pg_conn=None) -> int:
     # cap of the afternoon's market snapshot, and if that job failed, an older
     # one each day. Metric-scoped, the refresh writes the new rows before it
     # deletes the old: no point is ever absent or doubled.
+    #
+    # A short refresh fails the run, after the dirty symbols' work is kept:
+    # the failed metrics keep yesterday's rows, and only a recorded failure
+    # reaches job_runs and the accuracy audit.
     ids = compute.valuation_metrics()
-    done = compute.materialize(ch_client, metrics=ids)
-    if done < len(ids):  # the failed ones keep their rows; compute names them
-        print(f"[compute] valuation refresh produced {done} of {len(ids)} metrics", flush=True)
+    written: set[str] = set()
+    done = compute.materialize(ch_client, metrics=ids, produced=written)
+    missing = sorted(set(ids) - written)
+    if missing:
+        raise RuntimeError(f"{n} metrics for {len(dirty)} symbols, then the valuation "
+                           f"refresh produced {len(ids) - len(missing)} of {len(ids)}; "
+                           f"missing: {', '.join(missing)}")
     return n + done
 
 
