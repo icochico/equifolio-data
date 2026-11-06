@@ -111,5 +111,33 @@ def test_parallel_ingest_dedupes_and_keeps_every_filing(tmp_path, monkeypatch):
     n = activist.ingest_activist_filings(filings, cusip_map={"037833100": "AAPL"},
                                          as_of="t", data_dir=tmp_path, workers=8)
     assert n == 40 and sorted(fetched) == sorted({f["accession"] for f in filings})
-    df = pl.read_parquet(tmp_path / "silver" / "activist_positions" / "dt=t" / "part-data.parquet")
+    df = pl.read_parquet(tmp_path / "silver" / "activist_positions" / "dt=t" / "*.parquet")
     assert df["symbol"].to_list() == ["AAPL"] * 40
+
+
+def test_two_polls_on_one_day_both_keep_their_rows(tmp_path, monkeypatch):
+    """The real-time poller writes the day's partition every five minutes; a
+    fixed part-data.parquet let each poll erase the one before from silver,
+    and a poll whose fetches all failed wrote an empty file over it."""
+    import polars as pl
+
+    from src.ingest import activist
+
+    xml = _xml("SCHEDULE_13G")
+    monkeypatch.setattr(activist.sec, "full_submission",
+                        lambda cik, acc: f"<XML>\n{xml.replace('758075402', '037833100')}\n</XML>")
+    for i in range(2):
+        activist.ingest_activist_filings(
+            [{"cik": "1", "accession": f"0000000000-26-00000{i}", "form": "SCHEDULE 13G",
+              "filed": "2026-09-16"}], cusip_map={"037833100": "AAPL"}, as_of="t",
+            data_dir=tmp_path, workers=1)
+
+    def failing(cik, acc):
+        raise OSError("down")
+    monkeypatch.setattr(activist.sec, "full_submission", failing)
+    activist.ingest_activist_filings(
+        [{"cik": "1", "accession": "0000000000-26-000009", "form": "SCHEDULE 13G",
+          "filed": "2026-09-16"}], as_of="t", data_dir=tmp_path, workers=1)
+    parts = sorted((tmp_path / "silver" / "activist_positions" / "dt=t").glob("*.parquet"))
+    assert len(parts) == 2, "one part per poll that read something"
+    assert pl.concat([pl.read_parquet(p) for p in parts]).height == 2
