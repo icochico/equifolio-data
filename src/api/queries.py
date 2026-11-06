@@ -34,10 +34,17 @@ def ttm_metrics() -> tuple[str, ...]:
     return tuple(sorted(m for m in reg.metrics if C.is_compilable(m, reg, cache) and _is_ttm(reg, m)))
 
 
-def _latest_grid() -> str:
+def _latest_grid(scope: str | None = None) -> str:
     """Rows a "latest value" reader may take: a TTM metric's trailing year (or
     its filed year), never its single quarter. CRDO's free cash flow read its
-    latest quarter, $82.9M, against a filed trailing year of $438.6M."""
+    latest quarter, $82.9M, against a filed trailing year of $438.6M.
+
+    `scope` is the reader's symbol condition (`symbol = {symbol:String}`),
+    repeated inside the subqueries: unscoped they read every company's newest
+    filing date and market cap for a one-symbol request. (snap_market_cap is
+    not a substitute: refreshed every 15 minutes, it trails a valuation
+    refresh, and the multiples would vanish until it caught up.)"""
+    also = f" AND {scope}" if scope else ""
     names = ", ".join(f"'{m}'" for m in ttm_metrics())
     # A filed year stands in for the trailing year only while it is recent:
     # without a TTM row CRDO's free cash flow read its 2023 fiscal year.
@@ -63,10 +70,12 @@ def _latest_grid() -> str:
             f"AND dt >= today() - {LATEST_MAX_AGE_DAYS} AND isFinite(value) "
             f"AND (metric NOT IN ({fund}) OR (symbol, period_type, dt) IN ("
             f"SELECT symbol, period_type, max(dt) FROM metric_values WHERE metric IN ({fund}) "
-            f"AND dt >= today() - {LATEST_MAX_AGE_DAYS} GROUP BY symbol, period_type)) "
+            f"AND dt >= today() - {LATEST_MAX_AGE_DAYS}{also} GROUP BY symbol, period_type)) "
             f"AND (metric NOT IN ({val}) OR (symbol, dt) IN ("
-            "SELECT symbol, max(dt) FROM metric_values WHERE metric = 'market_cap' GROUP BY symbol) "
-            "OR symbol NOT IN (SELECT symbol FROM metric_values WHERE metric = 'market_cap')))"
+            f"SELECT symbol, max(dt) FROM metric_values WHERE metric = 'market_cap'{also} "
+            "GROUP BY symbol) "
+            "OR symbol NOT IN (SELECT symbol FROM metric_values WHERE metric = 'market_cap'"
+            f"{also})))"
             f" AND {_due_13f()}")
 
 
@@ -351,7 +360,8 @@ def latest_metric_value(symbol: str, metric: str) -> tuple[str, dict]:
     sql = (
         "SELECT dt, value, period_type FROM metric_values "
         "WHERE symbol = {symbol:String} AND metric = {metric:String} "
-        f"AND {_latest_grid()} ORDER BY dt DESC, period_type = 'ttm' DESC LIMIT 1"
+        f"AND {_latest_grid('symbol = {symbol:String}')} "
+        "ORDER BY dt DESC, period_type = 'ttm' DESC LIMIT 1"
     )
     return sql, {"symbol": symbol.upper(), "metric": metric}
 
@@ -421,7 +431,8 @@ def compare(symbols: list[str], metrics: list[str], no_daily: bool = False) -> t
         f"SELECT symbol, metric, argMax(value, {LATEST}) AS v, "
         f"toString(argMax(dt, {LATEST})) AS d, argMax(period_type, {LATEST}) AS pt FROM metric_values "
         "WHERE symbol IN {syms:Array(String)} AND metric IN {mets:Array(String)} "
-        f"AND {_latest_grid()}{NO_DAILY if no_daily else ''} GROUP BY symbol, metric"
+        f"AND {_latest_grid('symbol IN {syms:Array(String)}')}{NO_DAILY if no_daily else ''} "
+        "GROUP BY symbol, metric"
     )
     return sql, {"syms": [s.upper() for s in symbols], "mets": metrics}
 
@@ -816,6 +827,19 @@ def fund_nav(symbol: str) -> tuple[str, dict]:
     return sql, {"symbol": symbol.upper()}
 
 
+def latest_fund_navs(symbols: list[str]) -> tuple[str, dict]:
+    """Each ticker's newest reported NAV per share as (ticker, as_of, nav), for
+    many funds in one read: the market snapshot's fallback for a fund with no
+    exchange price, which needs neither the net assets nor fund_filings."""
+    sql = (
+        "SELECT t.ticker, n.as_of, n.nav_per_share FROM fund_nav AS n FINAL "
+        "INNER JOIN (SELECT ticker, series_id FROM fund_tickers "
+        "            WHERE ticker IN {s:Array(String)}) AS t ON t.series_id = n.fund_series_id "
+        "ORDER BY t.ticker, n.as_of DESC, n.source = 'report' DESC LIMIT 1 BY t.ticker"
+    )
+    return sql, {"s": [x.upper() for x in symbols]}
+
+
 def fund_net_assets(symbol: str) -> tuple[str, dict]:
     """A fund's net assets at its newest N-PORT period."""
     sql = (
@@ -968,7 +992,7 @@ def symbols(exchange: str | None = None, asset_types: list[str] | None = None,
         "    FROM company_profiles WHERE symbol != '' "
         "    UNION ALL "
         "    SELECT f.ticker AS symbol, "
-        "           coalesce(any(h.fund_name), '') AS name, "
+        "           coalesce(any(h.series_name), '') AS name, "
         "           '' AS exchange, "
         # A US mutual-fund class ticker is FIVE characters ending in X. The
         # test used to be "four or fewer and not ending in X", which buried 331
@@ -980,7 +1004,12 @@ def symbols(exchange: str | None = None, asset_types: list[str] | None = None,
         "           if(match(f.ticker, '^[A-Z]{4,5}X$'), 'Fund', 'ETF') AS asset_type, "
         "           0 AS has_operating_sic "
         "    FROM fund_tickers AS f "
-        "    LEFT JOIN etf_holdings AS h ON h.fund_series_id = f.series_id "
+        # One name per series, not every holding row: joined whole, the
+        # millions of N-PORT lines were matched to each share class to take one.
+        # (Aliased away from the column, or ClickHouse reads the WHERE as the
+        # aggregate.)
+        "    LEFT JOIN (SELECT fund_series_id, any(fund_name) AS series_name FROM etf_holdings "
+        "WHERE fund_name != '' GROUP BY fund_series_id) AS h ON h.fund_series_id = f.series_id "
         "    WHERE f.ticker != '' "
         "    GROUP BY f.ticker "
         ") "
@@ -1308,8 +1337,13 @@ def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
         # CIK, so UBS AG's ETRACS notes carry the bank's SIC code and market
         # value and ranked as JPMorgan peers (UCIB). The symbol master has no
         # security type, but the SEC fails file describes each security.
+        # Read for the candidates only (symbol leads the table's key): two
+        # years of every symbol's fails, a regex per row, for one company.
         f"    AND p.symbol NOT IN (SELECT DISTINCT symbol FROM fails_to_deliver "
-        f"      WHERE settlement_date >= today() - 730 "
+        f"      WHERE symbol IN (SELECT symbol FROM company_profiles "
+        f"                       WHERE sector = (SELECT sector FROM me) "
+        f"                          OR substring(sic, 1, 3) = substring((SELECT sic FROM me), 1, 3)) "
+        f"        AND settlement_date >= today() - 730 "
         f"        AND match(upper(description), '{_NOTE_PATTERN}')) "
         "    AND c.mcap > 0 "
         "    AND (p.cik = 0 OR p.cik != (SELECT cik FROM me)) "

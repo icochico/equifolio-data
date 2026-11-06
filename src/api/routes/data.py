@@ -704,14 +704,13 @@ def market_snapshot(symbols: str = Query(..., description="Comma-separated, at m
                                   else num(v)) for k, v in r.items()}
         if items[r["symbol"]].get("split_factor") is None:
             items[r["symbol"]]["split_factor"] = 1.0
-    for sym in syms:
-        if sym in items and items[sym]["price"] is not None:
-            continue
-        nav = _rows(client, *queries.fund_nav(sym))
+    unpriced = [s for s in syms if not (s in items and items[s]["price"] is not None)]
+    navs = _rows(client, *queries.latest_fund_navs(unpriced)) if unpriced else []
+    for sym, as_of, nav in navs:
         # The same bound as a 13F mark: an N-PORT NAV older than that is no
         # current price for the fund.
-        if nav and nav[0][1] and (date.today() - nav[0][0]).days <= market_snapshot_tx.MARK_DAYS:
-            items[sym] = {"symbol": sym, "price": float(nav[0][1]), "price_date": str(nav[0][0]),
+        if nav and (date.today() - as_of).days <= market_snapshot_tx.MARK_DAYS:
+            items[sym] = {"symbol": sym, "price": float(nav), "price_date": str(as_of),
                           "price_source": "nport_nav"}
     out = [items[s] for s in syms if s in items]
     iex = any(i.get("price_source") == "iex" for i in out)
@@ -1407,11 +1406,17 @@ def symbols(exchange: str | None = None, asset_type: str | None = None,
     types = [t.strip() for t in asset_type.split(",") if t.strip()] if asset_type else None
     if types and not set(types) <= {"Stock", "ETF", "Fund"}:
         raise HTTPException(400, "asset_type must be a subset of Stock,ETF,Fund")
-    sql, params = queries.symbols(exchange=exchange, asset_types=types, limit=limit)
-    rows = _rows(client, sql, params)
-    return {"count": len(rows),
-            "symbols": [{"symbol": s, "name": n, "exchange": e, "asset_type": a}
-                        for s, n, e, a in rows]}
+
+    def producer():
+        sql, params = queries.symbols(exchange=exchange, asset_types=types, limit=limit)
+        rows = _rows(client, sql, params)
+        return {"count": len(rows),
+                "symbols": [{"symbol": s, "name": n, "exchange": e, "asset_type": a}
+                            for s, n, e, a in rows]}
+
+    # The same public listing for every key, and it changes with the symbol
+    # master, not by the minute.
+    return _cached(["symbols", exchange, tuple(types or ()), limit], producer)
 
 
 def fund_nav_view(navs: list[tuple], latest: tuple | None) -> dict | None:

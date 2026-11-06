@@ -88,3 +88,68 @@ def test_a_four_letter_ticker_ending_in_x_is_an_etf_not_a_mutual_fund():
     sql, _ = queries.symbols()
     assert "match(f.ticker, '^[A-Z]{4,5}X$'), 'Fund', 'ETF'" in sql
     assert "NOT endsWith(f.ticker, 'X')" not in sql
+
+
+def test_a_fund_is_named_from_one_row_per_series_not_every_holding():
+    """The fund lineage joined every etf_holdings row, millions of them, to
+    each share class only to take one name."""
+    sql, _ = queries.symbols()
+    assert ("LEFT JOIN (SELECT fund_series_id, any(fund_name) AS series_name FROM etf_holdings "
+            "WHERE fund_name != '' GROUP BY fund_series_id) AS h") in sql
+
+
+def test_the_symbol_master_is_cached(monkeypatch):
+    import pytest
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from src.api import auth, cache, deps, keys
+    from src.api.main import app
+
+    store: dict = {}
+    monkeypatch.setattr(cache, "get", lambda k: store.get(k))
+    monkeypatch.setattr(cache, "set", lambda k, v, ttl=300: store.__setitem__(k, v))
+    calls = []
+
+    class Ch:
+        def query(self, sql, parameters=None):
+            calls.append(sql)
+            return type("R", (), {"result_rows": [("AAPL", "Apple Inc.", "Nasdaq", "Stock")]})()
+
+    app.dependency_overrides[deps.get_client] = lambda: Ch()
+    try:
+        key, h = auth.mint_key()
+        keys.store(h, "pro", "pro@example.com")
+        for _ in range(2):
+            r = TestClient(app).get("/v1/symbols", headers={"X-API-Key": key})
+            assert r.json()["symbols"][0]["symbol"] == "AAPL"
+    finally:
+        app.dependency_overrides.pop(deps.get_client, None)
+    assert len(calls) == 1
+
+
+def test_the_symbol_master_runs_and_names_a_fund_from_its_holdings():
+    import glob
+    import re
+
+    import pytest
+    chdb = pytest.importorskip("chdb")
+    s = chdb.session.Session()
+    s.query("DROP DATABASE IF EXISTS symmaster")
+    s.query("CREATE DATABASE symmaster ENGINE = Atomic")
+    s.query("USE symmaster")
+    try:
+        for f in sorted(glob.glob("src/db/clickhouse/ddl/*.sql")):
+            txt = "\n".join(line.split("--")[0] for line in open(f).read().splitlines())
+            for st in txt.split(";"):
+                if re.search(r"CREATE TABLE IF NOT EXISTS "
+                             r"(etf_holdings|fund_tickers|company_profiles)\b", st):
+                    s.query(st)
+        s.query("INSERT INTO fund_tickers (ticker, series_id) VALUES ('VOO', 'S1')")
+        s.query("INSERT INTO etf_holdings (fund_series_id, fund_name) "
+                "VALUES ('S1', ''), ('S1', 'Vanguard 500')")
+        sql, _ = queries.symbols()
+        out = str(s.query(sql.replace("{lim:UInt32}", "10"), "TSV")).strip()
+        assert out.split("\t") == ["VOO", "Vanguard 500", "", "ETF"]
+    finally:
+        s.query("DROP DATABASE IF EXISTS symmaster")
