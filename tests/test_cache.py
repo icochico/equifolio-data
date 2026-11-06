@@ -32,3 +32,26 @@ def test_roundtrip_with_redis(monkeypatch):
     cache.set("q:k", {"hello": "world", "n": 3})
     assert cache.get("q:k") == {"hello": "world", "n": 3}
     assert cache.get("q:missing") is None
+
+
+class _DownRedis:
+    def get(self, k):
+        import redis
+        raise redis.ConnectionError("down")
+
+    def setex(self, k, ttl, v):
+        import redis
+        raise redis.ConnectionError("down")
+
+
+def test_a_redis_outage_is_a_miss_not_a_500(monkeypatch, caplog):
+    """The cache is an optimisation: with Redis down, rank/screen/compare
+    must still answer from ClickHouse."""
+    import pytest
+    pytest.importorskip("redis")
+    monkeypatch.setattr(cache, "_redis", lambda: _DownRedis())
+    monkeypatch.setattr(cache, "_WARNED", False, raising=False)
+    assert cache.get("q:k") is None
+    cache.set("q:k", {"a": 1})
+    cache.get("q:k")
+    assert caplog.text.count("response cache unavailable") == 1, "logged once"
