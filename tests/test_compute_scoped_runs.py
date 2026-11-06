@@ -1,0 +1,56 @@
+"""A scoped metrics run does the work of its scope: no whole-table merges or
+cache drops for the five-minute ownership refresh, and no universe-wide
+valuation pass for a handful of symbols."""
+from __future__ import annotations
+
+import re
+
+
+class _Recorder:
+    def __init__(self):
+        self.commands: list[str] = []
+
+    def command(self, sql, *a, **kw):
+        self.commands.append(sql)
+
+    def query(self, sql, *a, **kw):
+        class _R:
+            result_rows: list = []
+        return _R()
+
+
+def _inserts(client, metric):
+    return [c for c in client.commands if f"'{metric}' AS metric" in c]
+
+
+def test_the_ownership_refresh_merges_nothing_and_keeps_the_caches():
+    from src.load import compute
+
+    client = _Recorder()
+    compute.materialize(client, metrics=compute.ownership_metric_ids())
+    assert not any(c.startswith("OPTIMIZE TABLE metric_values") for c in client.commands)
+    assert not any(c.startswith("SYSTEM DROP") for c in client.commands)
+
+
+def test_a_symbol_scoped_run_merges_nothing_and_values_only_its_symbols():
+    from src.load import compute
+
+    client = _Recorder()
+    compute.materialize(client, symbols=["AAA", "BBB"])
+    assert not any(c.startswith("OPTIMIZE TABLE metric_values") for c in client.commands)
+    assert not any(c.startswith("SYSTEM DROP") for c in client.commands)
+    (mc,) = _inserts(client, "market_cap")
+    assert re.search(r"WHERE symbol IN \('AAA', 'BBB'\)", mc), "valuation for the targets only"
+    # Insider windows move with the day: the ownership family stays universe-wide,
+    # and so do the percentile scores, which rank every symbol.
+    assert "WHERE symbol IN" not in _inserts(client, "insider_confidence_score")[0]
+    assert "symbol IN ('AAA'" not in _inserts(client, "growth_score")[0]
+
+
+def test_a_full_run_still_merges_and_drops_caches():
+    from src.load import compute
+
+    client = _Recorder()
+    compute.materialize(client)
+    assert any(c.startswith("OPTIMIZE TABLE metric_values__build") for c in client.commands)
+    assert any(c.startswith("SYSTEM DROP") for c in client.commands)

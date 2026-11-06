@@ -730,7 +730,8 @@ def _metric_select(mid: str, reg: R.Registry, producer: str, as_of: str,
     return body.replace(_INSERT_SETTINGS, "")        # settings belong on the insert
 
 
-def _combined_insert(selects: list[str], dest: str = "metric_values") -> str:
+def _combined_insert(selects: list[str], dest: str = "metric_values",
+                     symbols: list[str] | None = None) -> str:
     """One INSERT feeding many metric SELECTs via UNION ALL — far fewer parts.
 
     `dest` exists so the daily price family can be written to `price_analytics`
@@ -738,9 +739,15 @@ def _combined_insert(selects: list[str], dest: str = "metric_values") -> str:
     computed from public-domain 13F price marks and is redistributable, while
     anything derived from scraped daily bars is not, and the two must never
     share a table where nobody can tell them apart afterwards.
+
+    `symbols` keeps only those symbols' rows, filtered after each SELECT has
+    computed over the whole universe.
     """
+    only = ""
+    if symbols is not None:
+        only = " WHERE symbol IN (" + ", ".join(f"'{s}'" for s in symbols) + ")"
     return (f"INSERT INTO {dest} (symbol, metric, dt, period_type, value)\n"
-            + "\nUNION ALL\n".join(f"SELECT * FROM (\n{s}\n)" for s in selects)
+            + "\nUNION ALL\n".join(f"SELECT * FROM (\n{s}\n){only}" for s in selects)
             + _INSERT_SETTINGS)
 
 
@@ -1127,22 +1134,21 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
         except Exception as exc:  # noqa: BLE001 - isolate one metric's failure
             failures.append((mid, str(exc).splitlines()[0][:120]))
 
-    def _run_group(mids: list[str]) -> None:
-        """Insert a group of metrics in ONE statement. On failure, retry them
-        individually so a single bad metric doesn't cost the whole group."""
+    def _run_group(mids: list[str], only: list[str] | None = None) -> None:
+        """Insert a group of metrics in ONE statement (just `only`'s rows, when
+        given). On failure, retry them individually so a single bad metric
+        doesn't cost the whole group."""
         pairs = [(m, _metric_select(m, reg, plan[m]["producer"], as_of, non_common=non_common))
                  for m in mids]
         pairs = [(m, s) for m, s in pairs if s is not None]
         if not pairs:
             return
         try:
-            client.command(_combined_insert([s for _, s in pairs], dest))
+            client.command(_combined_insert([s for _, s in pairs], dest, only))
             produced.update(m for m, _ in pairs)
         except Exception:  # noqa: BLE001 - fall back to per-metric isolation
-            for m, _ in pairs:
-                ins = _insert_metric(m, reg, plan[m]["producer"], as_of, non_common=non_common)
-                if ins is not None:
-                    _run(m, _to_dest(ins))
+            for m, s in pairs:
+                _run(m, _combined_insert([s], dest, only))
 
     # Metrics that read a shared table directly (not the symbol-scoped views) run
     # once, over the whole universe: ownership gold tables, and Tier-2 valuation
@@ -1170,9 +1176,13 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
 
     # Settle before the full-universe phase: merge what the per-symbol batches
     # wrote, then drop caches. See `_release_memory` — these metrics are small
-    # but they run at the point in the job where memory is tightest.
-    _merge_destination(client, dest)
-    _release_memory(client)
+    # but they run at the point in the job where memory is tightest. Only a
+    # staged run is that big: merging the whole served table and emptying the
+    # server's caches for the five-minute ownership refresh, or a handful of
+    # symbols, cost far more than the run itself.
+    if staged:
+        _merge_destination(client, dest)
+        _release_memory(client)
 
     # once-metrics read shared tables directly -> full-universe views, run once
     #
@@ -1190,12 +1200,22 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
     # nor shrinking --batch-size would have helped, the latter because the
     # valuation family is explicitly excluded from symbol batching above.
     build_valuation_grid(client)
+    # A symbol-scoped run values only its symbols: each once-metric is computed
+    # over the universe and filtered to them, where every symbol's valuation
+    # was rewritten each run. Not the ownership family: its insider and
+    # activist windows move with the day, and nothing else refreshes the
+    # symbols the day's filings did not touch.
+    ownership = set(ownership_metric_ids(reg))
     for group in _chunks(once, 1):
-        _run_group(group)
+        scoped = symbols is not None and not (set(group) & ownership)
+        _run_group(group, targets if scoped else None)
 
     # Scores scan the entire table, so merge before they start: this is the
-    # point where fragmentation actually bites.
-    _merge_destination(client, dest)
+    # point where fragmentation actually bites. In place, a metric-scoped run
+    # holds its metrics' old rows beside the new until the delete below, and a
+    # score must not rank both; a symbol-scoped one deleted its symbols first.
+    if staged or (metric_filter and (pctile or avg)):
+        _merge_destination(client, dest)
 
     # cross-sectional scores over the full metric_values
     for sid in pctile:
