@@ -721,9 +721,17 @@ def _compute_metrics(ch_client, pg_conn=None) -> int:
         "UNION DISTINCT "
         f"SELECT DISTINCT symbol FROM corporate_actions WHERE ingested_at >= {since} "
         "AND symbol != ''").result_rows})
-    if not dirty:
-        return 0
-    return compute.materialize(ch_client, symbols=dirty)
+    n = compute.materialize(ch_client, symbols=dirty) if dirty else 0
+    # Then the valuation family for every symbol. A symbol-scoped run values
+    # only its own symbols, so one with no new filing would hold the market
+    # cap of the afternoon's market snapshot, and if that job failed, an older
+    # one each day. Metric-scoped, the refresh writes the new rows before it
+    # deletes the old: no point is ever absent or doubled.
+    ids = compute.valuation_metrics()
+    done = compute.materialize(ch_client, metrics=ids)
+    if done < len(ids):  # the failed ones keep their rows; compute names them
+        print(f"[compute] valuation refresh produced {done} of {len(ids)} metrics", flush=True)
+    return n + done
 
 
 #: How many days back `load:all` looks for silver partitions it has not loaded.

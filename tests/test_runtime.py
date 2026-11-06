@@ -238,8 +238,9 @@ def test_compute_metrics_full_first_then_incremental(monkeypatch):
     import types
     seen = {}
 
-    def fake_materialize(client, symbols=None, **kw):
-        seen["symbols"] = symbols
+    def fake_materialize(client, symbols=None, metrics=None, **kw):
+        if metrics is None:  # the nightly valuation pass follows; see below
+            seen["symbols"] = symbols
         return 1
 
     monkeypatch.setattr("src.load.compute.materialize", fake_materialize)
@@ -430,3 +431,36 @@ def test_realtime_skips_a_filing_postgres_has_seen_however_long_ago(monkeypatch)
     monkeypatch.setattr("src.db.pg.seen_among", lambda conn, accs: {"a-1"} & set(accs))
     assert runtime._ingest_realtime(object(), "2026-07-31", ch_client=object()) == 0
     assert rec["loaded"] == []
+
+
+def test_the_nightly_run_revalues_every_symbol(monkeypatch):
+    """A symbol-scoped run values only its symbols (a21b408), so a symbol with
+    no new filing kept the market cap of the last market snapshot: stale for
+    days if that job failed. The nightly run refreshes the valuation family
+    for the whole universe after the dirty symbols, with or without any."""
+    import types
+
+    from src.load import compute
+
+    calls = []
+    monkeypatch.setattr("src.load.compute.materialize",
+                        lambda client, symbols=None, metrics=None, **kw:
+                        calls.append((symbols, metrics)) or 1)
+    monkeypatch.setattr("src.ingest.flash_results.release_fourth_quarters", lambda ch: 0)
+
+    class _CH:
+        def __init__(self, dirty):
+            self.dirty = dirty
+
+        def query(self, sql):
+            rows = [(5000,)] if "count()" in sql else [(s,) for s in self.dirty]
+            return types.SimpleNamespace(result_rows=rows)
+
+        def command(self, sql):
+            pass
+
+    runtime._compute_metrics(_CH(["AAPL"]))
+    assert calls == [(["AAPL"], None), (None, compute.valuation_metrics())]
+    calls.clear()
+    runtime._compute_metrics(_CH([]))
+    assert calls == [(None, compute.valuation_metrics())], "a quiet night revalues too"
