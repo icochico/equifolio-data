@@ -712,13 +712,26 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                           for p, ccy in _points_any_currency(source, tag, unit_key, fx)]
 
         # A field's `fallback_tags` fill only periods its own tags leave empty
-        # (debt_issued's generic tag; see facts.yaml).
+        # (debt_issued's generic tag; see facts.yaml). A balance is covered by
+        # any date of its own tags within the same period: a later 10-Q's
+        # comparative carries another fp, and read by (end, fp) an unqualified
+        # $1.0M receivable replaced a $55.3M current one; Rockwell Medical
+        # dates its year-end 01-01 under the fallback tag and 12-31 under its
+        # own, which moved the whole balance sheet onto the new date.
         if field.get("fallback_tags"):
+            balance = field.get("statement") == "balance"
             covered = {_span_key(p) for _t, _r, p, _c in collected}
+            own_ends = {p.get("end", "") for _t, _r, p, _c in collected}
+
+            def _empty(p: dict, balance=balance, covered=covered, own_ends=own_ends) -> bool:
+                if not balance:
+                    return _span_key(p) not in covered
+                return all(abs(_days_between(e, p.get("end", ""))) > _SAME_PERIOD_DAYS
+                           for e in own_ends)
             for offset, tag in enumerate(field["fallback_tags"]):
                 collected += [(tag, len(field["tags"]) + offset, p, ccy)
                               for p, ccy in _points_any_currency(source, tag, unit_key, fx)
-                              if _span_key(p) not in covered]
+                              if _empty(p)]
 
         # Foreign private issuers file under `ifrs-full`, not `us-gaap`, and
         # reading only the latter left 423 companies with no financials at all —

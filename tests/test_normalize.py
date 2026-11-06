@@ -2097,3 +2097,73 @@ def test_one_quarter_dated_two_ways_is_one_quarter():
     assert got == [("net_income", "2023-08-31"), ("revenue", "2023-08-30"), ("revenue", "2023-11-30")]
     rev = next(r for r in rows if r["field"] == "revenue" and r["period_end"] == "2023-08-30")
     assert rev["first_filed"] == "2023-10-12"
+
+
+def _aehr_receivables(extra: dict | None = None) -> dict:
+    def inst(end, val, filed):
+        k = end == "2026-05-29"
+        return {"end": end, "val": val, "fp": "FY" if k else "Q1", "fy": 2026,
+                "form": "10-K" if k else "10-Q", "filed": filed, "accn": filed}
+    tags = {"AccountsReceivableNetCurrent": {"units": {"USD": [
+                inst("2022-08-31", 5_116_000, "2022-10-14")]}},
+            "AccountsReceivableNet": {"units": {"USD": [
+                inst("2025-08-29", 13_055_000, "2025-10-08"),
+                inst("2026-05-29", 17_473_000, "2026-07-27")]}},
+            "Assets": {"units": {"USD": [inst(e, 1e8, "2026-07-27")
+                                         for e in ("2022-08-31", "2025-08-29", "2026-05-29")]}}}
+    tags.update(extra or {})
+    return {"cik": 1040470, "facts": {"us-gaap": tags}}
+
+
+def test_receivables_filed_without_the_current_qualifier_are_read():
+    """Aehr Test Systems tagged its receivables AccountsReceivableNetCurrent
+    until August 2022 and AccountsReceivableNet since ($17.5M at May 2026), so
+    its DSO was served from 2022."""
+    got = {r["period_end"]: r["value"] for r in norm.standardize_company(_aehr_receivables())
+           if r["field"] == "receivables"}
+    assert got == {"2022-08-31": 5_116_000, "2025-08-29": 13_055_000, "2026-05-29": 17_473_000}
+
+
+def test_the_current_receivables_line_outranks_the_unqualified_one():
+    current = {"AccountsReceivableNetCurrent": {"units": {"USD": [
+        {"end": "2026-05-29", "val": 15_000_000, "fp": "FY", "fy": 2026, "form": "10-K",
+         "filed": "2026-07-27", "accn": "k"}]}}}
+    got = {r["period_end"]: r["value"] for r in norm.standardize_company(_aehr_receivables(current))
+           if r["field"] == "receivables"}
+    assert got["2026-05-29"] == 15_000_000
+
+
+def test_an_unqualified_receivable_never_replaces_a_dated_current_one():
+    """A later filing's AccountsReceivableNet for a date the current line
+    already has is another figure (a footnote part, $1.0M), not the balance
+    ($55.3M): the fallback fills only dates with no current receivable."""
+    def inst(tag_val, fp, filed):
+        return {"end": "2022-03-31", "val": tag_val, "fp": fp, "fy": 2022, "form": "10-Q",
+                "filed": filed, "accn": filed}
+    cf = {"cik": 1083446, "facts": {"us-gaap": {
+        "AccountsReceivableNetCurrent": {"units": {"USD": [inst(55_280_000, "Q1", "2022-05-10")]}},
+        "AccountsReceivableNet": {"units": {"USD": [inst(1_007_000, "Q2", "2022-08-09")]}},
+        "Assets": {"units": {"USD": [inst(1e9, "Q1", "2022-05-10")]}}}}}
+    got = [r["value"] for r in norm.standardize_company(cf) if r["field"] == "receivables"]
+    assert got and set(got) == {55_280_000}
+
+
+def test_an_unqualified_receivable_dated_a_day_off_does_not_move_the_period():
+    """Rockwell Medical's later 10-Ks file AccountsReceivableNet at 2022-01-01
+    beside AccountsReceivableNetCurrent at 2021-12-31: the same year-end, and
+    the fallback must not pull the balance (or its shares) onto the new date."""
+    def inst(tag_val, end, filed, fp="FY", form="10-K"):
+        return {"end": end, "val": tag_val, "fp": fp, "fy": 2021, "form": form,
+                "filed": filed, "accn": filed}
+    cf = {"cik": 1041024, "facts": {
+        "us-gaap": {
+            "AccountsReceivableNetCurrent": {"units": {"USD": [
+                inst(5_913_000, "2021-12-31", "2022-04-08")]}},
+            "AccountsReceivableNet": {"units": {"USD": [
+                inst(5_913_000, "2022-01-01", "2024-03-21")]}},
+            "Assets": {"units": {"USD": [inst(1e8, "2021-12-31", "2022-04-08")]}}},
+        "dei": {"EntityCommonStockSharesOutstanding": {"units": {"shares": [
+            inst(93_986_470, "2021-12-31", "2022-04-08")]}}}}}
+    got = {(r["field"], r["period_end"]) for r in norm.standardize_company(cf)
+           if r["field"] in ("receivables", "total_assets")}
+    assert got == {("receivables", "2021-12-31"), ("total_assets", "2021-12-31")}

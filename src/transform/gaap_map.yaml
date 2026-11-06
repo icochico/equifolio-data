@@ -574,6 +574,8 @@
   tags:
   - AccountsReceivableNetCurrent
   - ReceivablesNetCurrent
+  fallback_tags:
+  - AccountsReceivableNet
   ifrs_tags:
   - CurrentTradeReceivables
   - TradeAndOtherCurrentReceivables
