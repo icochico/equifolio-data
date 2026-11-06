@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 
 from src.ingest.organic_growth import extract, parse, release_period_end
 
@@ -197,8 +198,7 @@ def test_a_decline_in_organic_sales_is_negative():
 
 
 def _release(name):
-    return open("/Users/enrico/claude-projects/equifolio/equifolio-data/data/bronze/release_text/" + name + ".txt",
-                errors="ignore").read()
+    return (Path(__file__).parent / "fixtures" / "release_text" / (name + ".txt")).read_text(errors="ignore")
 
 
 def test_a_parenthetical_reference_may_sit_in_the_gap():
