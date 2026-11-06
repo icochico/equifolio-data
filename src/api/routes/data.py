@@ -1406,11 +1406,17 @@ def symbols(exchange: str | None = None, asset_type: str | None = None,
     types = [t.strip() for t in asset_type.split(",") if t.strip()] if asset_type else None
     if types and not set(types) <= {"Stock", "ETF", "Fund"}:
         raise HTTPException(400, "asset_type must be a subset of Stock,ETF,Fund")
-    sql, params = queries.symbols(exchange=exchange, asset_types=types, limit=limit)
-    rows = _rows(client, sql, params)
-    return {"count": len(rows),
-            "symbols": [{"symbol": s, "name": n, "exchange": e, "asset_type": a}
-                        for s, n, e, a in rows]}
+
+    def producer():
+        sql, params = queries.symbols(exchange=exchange, asset_types=types, limit=limit)
+        rows = _rows(client, sql, params)
+        return {"count": len(rows),
+                "symbols": [{"symbol": s, "name": n, "exchange": e, "asset_type": a}
+                            for s, n, e, a in rows]}
+
+    # The same public listing for every key, and it changes with the symbol
+    # master, not by the minute.
+    return _cached(["symbols", exchange, tuple(types or ()), limit], producer)
 
 
 def fund_nav_view(navs: list[tuple], latest: tuple | None) -> dict | None:

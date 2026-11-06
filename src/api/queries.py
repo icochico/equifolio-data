@@ -992,7 +992,7 @@ def symbols(exchange: str | None = None, asset_types: list[str] | None = None,
         "    FROM company_profiles WHERE symbol != '' "
         "    UNION ALL "
         "    SELECT f.ticker AS symbol, "
-        "           coalesce(any(h.fund_name), '') AS name, "
+        "           coalesce(any(h.series_name), '') AS name, "
         "           '' AS exchange, "
         # A US mutual-fund class ticker is FIVE characters ending in X. The
         # test used to be "four or fewer and not ending in X", which buried 331
@@ -1004,7 +1004,12 @@ def symbols(exchange: str | None = None, asset_types: list[str] | None = None,
         "           if(match(f.ticker, '^[A-Z]{4,5}X$'), 'Fund', 'ETF') AS asset_type, "
         "           0 AS has_operating_sic "
         "    FROM fund_tickers AS f "
-        "    LEFT JOIN etf_holdings AS h ON h.fund_series_id = f.series_id "
+        # One name per series, not every holding row: joined whole, the
+        # millions of N-PORT lines were matched to each share class to take one.
+        # (Aliased away from the column, or ClickHouse reads the WHERE as the
+        # aggregate.)
+        "    LEFT JOIN (SELECT fund_series_id, any(fund_name) AS series_name FROM etf_holdings "
+        "WHERE fund_name != '' GROUP BY fund_series_id) AS h ON h.fund_series_id = f.series_id "
         "    WHERE f.ticker != '' "
         "    GROUP BY f.ticker "
         ") "
