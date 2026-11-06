@@ -529,10 +529,24 @@ def classify_six_k(by_cik: dict[int, list[dict]], names: dict[int, str], data_di
 
 
 def due_ciks(ch, today: date) -> list[int]:  # pragma: no cover - needs ClickHouse
-    """Filers expected to have reported by now and not yet seen to."""
+    """Filers expected to have reported by now and not yet seen to.
+
+    Read as the calendar reads projections (`api.queries`): each symbol's
+    newest run only, and no period already released. Every older run's
+    projection, and the projection of a quarter since reported, stays on
+    file, and each sent the evening refresh to fetch a filer with nothing due.
+    """
     rows = ch.query(
-        "SELECT DISTINCT cik FROM earnings_projections FINAL "
-        "WHERE expected_date BETWEEN {lo:Date} AND {hi:Date}",
+        "SELECT DISTINCT p.cik FROM earnings_projections AS p FINAL "
+        "INNER JOIN (SELECT symbol, max(computed_at) AS run "
+        "            FROM earnings_projections GROUP BY symbol) AS n "
+        "    ON n.symbol = p.symbol AND n.run = p.computed_at "
+        "LEFT JOIN (SELECT symbol, max(period_end) AS last_p "
+        "           FROM earnings_releases FINAL GROUP BY symbol) AS r "
+        "    ON r.symbol = p.symbol "
+        "WHERE p.expected_date BETWEEN {lo:Date} AND {hi:Date} "
+        "  AND p.period_end > r.last_p + 20 "
+        "ORDER BY p.cik",
         parameters={"lo": today - timedelta(days=30), "hi": today + timedelta(days=1)},
     ).result_rows
     return [int(r[0]) for r in rows]
