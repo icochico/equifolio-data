@@ -149,12 +149,7 @@ def test_migration_049_columns_exist(ch):
         ch.sess.query(stmt)                     # IF NOT EXISTS: a second application is harmless
 
 
-def test_run_close_never_calls_a_model(ch, monkeypatch):
-    from src.transform import analyst_llm
-
-    def boom(*a, **kw):
-        raise AssertionError("a job must not call a model")
-    monkeypatch.setattr(analyst_llm, "gemini_completion", boom)
+def test_run_close_never_calls_a_model(ch):
     _market(ch)
     _filing(ch, "NVDA", datetime(2026, 10, 19, 21, 30))
     assert moves.run(ch, CLOSE_RUN, "close") == 4

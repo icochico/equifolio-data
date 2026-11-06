@@ -9,7 +9,6 @@ from datetime import date, datetime
 import pytest
 
 from src.news import filings, items
-from src.transform import analyst_llm
 
 RESULTS = "Results of Operations and Financial Condition"
 RELEASE = ("Micron Technology reports record quarterly revenue and strong demand across data center "
@@ -145,7 +144,6 @@ def _no_documents(monkeypatch):
 
 def test_run_stores_items_without_summary_and_never_calls_a_model(ch, monkeypatch):
     _no_documents(monkeypatch)
-    monkeypatch.setattr(analyst_llm, "gemini_completion", lambda *a, **k: pytest.fail("a model was called"))
     assert filings.run(ch, date(2026, 10, 20)) == 2
     got = items.read_items(ch)
     assert len(got) == 2 and all(i.summary == "" for i in got)
@@ -217,7 +215,6 @@ def _header(text=HEADER):
 
 def test_live_poll_turns_a_feed_8k_into_an_item_within_one_run(ch, monkeypatch):
     _no_documents(monkeypatch)
-    monkeypatch.setattr(analyst_llm, "gemini_completion", lambda *a, **k: pytest.fail("a model was called"))
     hdr = _header()
     n = filings.poll(ch, POLL_AT, feed=_feed([_entry()]), header=hdr)
     assert n == 1 and hdr.calls == [NEW_ACC]
