@@ -274,13 +274,32 @@ def _sixk_results(ch_client, as_of: str) -> int:
 def _ingest_iex_hist(as_of: str) -> int:
     """IEX bars for every recent session not yet in silver, oldest first:
     the previous one on a normal day, more after a day the job did not run
-    (ingest/iex_hist.py). A holiday has no file and stays missing, cheaply."""
+    (ingest/iex_hist.py). A holiday has no file and stays missing, cheaply.
+
+    A day that fails does not stop the days after it; the run then fails
+    naming it, and the next run fetches it again. A day written to silver
+    whose load failed is loaded again first: written, it is no longer missing."""
     from datetime import date
 
     from src.ingest import iex_hist
 
-    days = iex_hist.missing_sessions(date.fromisoformat(as_of), iex_hist.ingested())
-    return sum(iex_hist.ingest_and_load(d) for d in days)
+    today = date.fromisoformat(as_of)
+    total = 0
+    failed: list[str] = []
+    try:
+        total += iex_hist.load_unloaded(today)
+    except Exception as exc:  # noqa: BLE001 - the fetch still runs; load:all retries too
+        print(f"[iex-hist] retry of unloaded days: {str(exc)[:160]}", flush=True)
+        failed.append("unloaded days")
+    for d in iex_hist.missing_sessions(today, iex_hist.ingested()):
+        try:
+            total += iex_hist.ingest_and_load(d)
+        except Exception as exc:  # noqa: BLE001 - the other sessions still run
+            print(f"[iex-hist] {d}: {str(exc)[:160]}", flush=True)
+            failed.append(d)
+    if failed:
+        raise RuntimeError(f"{total} rows; sessions failed: {', '.join(failed)}")
+    return total
 
 
 def _ingest_eod(pg_conn, as_of: str) -> int:
