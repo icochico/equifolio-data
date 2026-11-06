@@ -180,3 +180,11 @@ def test_free_cash_flow_subtracts_capitalised_software_and_needs_one_spend_line(
     d = fr._with_derived({"operating_cash_flow": 100.0, "capex": 1.0, "capitalized_software": 9.0})
     assert d["free_cash_flow"] == 90.0
     assert fr._with_derived({"operating_cash_flow": 100.0})["free_cash_flow"] is None
+
+
+def test_a_convertible_in_the_diluted_count_is_not_priced_into_market_value():
+    # TMDX: 34.7M shares outstanding, 40.7M diluted. The engine values the
+    # cover count unless it is under PARTIAL_COVER of the diluted count.
+    latest = dict(shares_outstanding=34.7e6, shares_diluted=40.7e6)
+    assert fr.valuation(100.0, "2026-10-30", "iex", latest, {})["shares"] == 34.7e6
+    assert fr.PARTIAL_COVER == __import__("executors").PARTIAL_COVER
