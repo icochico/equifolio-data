@@ -868,7 +868,7 @@ def _company_guidance(ch_client, as_of: str, *, recent_days: int | None) -> int:
         eps_guidance.ingest_guidance(
             symbols, as_of=as_of, releases=2, dataset="eps_guidance_recent", reported=False,
             cache_dir=Path(os.environ.get("DATA_DIR", "./data")) / "bronze" / "release_text")
-        load(ch_client, "eps_guidance_recent", as_of)
+        load(ch_client, "eps_guidance_recent", as_of, skip_loaded=True)
     return n
 
 
@@ -1053,7 +1053,7 @@ def _deals(ch_client, as_of: str) -> int:
 
     since = (date.fromisoformat(as_of) - timedelta(days=10)).isoformat()
     n = deals.ingest(ch_client, since=since, as_of=as_of)
-    load(ch_client, "corporate_deals", as_of)
+    load(ch_client, "corporate_deals", as_of, skip_loaded=True)
     return n
 
 
