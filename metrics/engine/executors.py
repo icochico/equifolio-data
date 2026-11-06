@@ -835,8 +835,10 @@ EXECUTORS.update({
 
 # --- Insider (Form 4) family, trailing 180d as-of {as_of} (a bind param) ------
 # Open-market only: buys code 'P', sells code 'S'. filed <= as_of (PIT).
+# FINAL: a reloaded partition holds each filing twice until the table merges,
+# and a sum over both doubles it.
 _INS_FROM = (
-    "FROM insider_transactions\n"
+    "FROM insider_transactions FINAL\n"
     "WHERE filed <= {as_of} AND txn_date > {as_of} - INTERVAL 180 DAY\n"
     "  AND txn_date <= {as_of}"
 )
@@ -882,7 +884,7 @@ def _activist_latest() -> str:
     return (
         "SELECT symbol, filer_name, argMax(pct_of_class, filed) AS latest_pct, "
         "argMax(filing_type, filed) AS ft\n"
-        "    FROM activist_positions WHERE filed <= {as_of}\n"
+        "    FROM activist_positions FINAL WHERE filed <= {as_of}\n"
         "    GROUP BY symbol, filer_name"
     )
 
@@ -1112,7 +1114,7 @@ def insider_confidence_score() -> str:
         "    SELECT symbol,\n"
         "        sumIf(value, code = 'P') - sumIf(value, code = 'S') AS net_val,\n"
         "        uniqExactIf(insider_name, code = 'P') AS buyers\n"
-        "    FROM insider_transactions\n"
+        "    FROM insider_transactions FINAL\n"
         "    WHERE filed <= {as_of} AND txn_date > {as_of} - INTERVAL 180 DAY\n"
         "    GROUP BY symbol\n"
         ")\n"
