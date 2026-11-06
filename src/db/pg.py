@@ -56,12 +56,6 @@ def upsert_cusip_map(conn, rows: list[dict]) -> int:
     return len(rows)
 
 
-def active_ciks(conn) -> list[int]:
-    with conn.cursor() as cur:
-        cur.execute("SELECT DISTINCT cik FROM symbols ORDER BY cik")
-        return [r[0] for r in cur.fetchall()]
-
-
 def all_symbols(conn) -> list[dict]:
     with conn.cursor() as cur:
         cur.execute("SELECT ticker, cik, name FROM symbols")
