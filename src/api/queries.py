@@ -166,9 +166,12 @@ def metric_series(symbol: str, metric: str, since: str | None = None,
         params["ptype"] = period_type
     if no_daily:
         grid += NO_DAILY
-    sql = ("SELECT dt, value, period_type FROM metric_values "
+    # One point per date and grid, the newest written: a symbol-scoped
+    # metrics run rewrites the ownership family for every symbol without
+    # merging the table, and until a merge the old row stands beside the new.
+    sql = ("SELECT dt, argMax(value, ingested_at) AS value, period_type FROM metric_values "
            "WHERE symbol = {symbol:String} AND metric = {metric:String}"
-           f"{floor}{grid} AND {_due_13f()} ORDER BY dt")
+           f"{floor}{grid} AND {_due_13f()} GROUP BY dt, period_type ORDER BY dt, period_type")
     return sql, params
 
 

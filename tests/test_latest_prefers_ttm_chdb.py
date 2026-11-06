@@ -172,3 +172,17 @@ def test_a_symbol_scoped_latest_read_scans_only_those_symbols():
     assert sql.count("symbol IN {syms:Array(String)}") == 4, "outer read + three subqueries"
     sql, _ = queries.latest_metric_value("CRDO", "free_cash_flow")
     assert sql.count("symbol = {symbol:String}") == 4
+
+
+def test_a_series_point_rewritten_before_a_merge_is_served_once(s):
+    """A symbol-scoped metrics run rewrites the ownership family for every
+    symbol and no longer merges the table; until a background merge, each
+    point stood twice, the old value beside the new."""
+    s.query("INSERT INTO metric_values (symbol, metric, dt, period_type, value, ingested_at) VALUES "
+            "('DUPX','roe','2026-03-31','quarterly',10.0,'2026-11-01 00:00:00'),"
+            "('DUPX','roe','2026-06-30','quarterly',11.0,'2026-11-01 00:00:00')")
+    s.query("INSERT INTO metric_values (symbol, metric, dt, period_type, value, ingested_at) VALUES "
+            "('DUPX','roe','2026-06-30','quarterly',12.0,'2026-11-02 00:00:00')")
+    got = [(r["dt"], r["value"], r["period_type"])
+           for r in _run(s, *queries.metric_series("DUPX", "roe"))]
+    assert got == [("2026-03-31", 10.0, "quarterly"), ("2026-06-30", 12.0, "quarterly")]

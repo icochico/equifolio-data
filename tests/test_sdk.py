@@ -34,7 +34,7 @@ class _FakeCH:
         if "GROUP BY symbol, metric" in sql:
             return _Res([("AAA", "roe", 40.0, "2025-12-31", "quarterly"),
                          ("AAA", "net_margin", 25.0, "2025-12-31", "ttm")])
-        if "argMax(value" in sql:
+        if "GROUP BY symbol HAVING" in sql:  # /rank
             return _Res([("AAA", 40.0), ("BBB", 31.0)])
         return _Res([("2025-12-31", 26.6, "quarterly")])
 

@@ -96,7 +96,7 @@ def test_metric_series_can_pin_one_grid():
 
     sql, params = queries.metric_series("AAPL", "net_margin")
     assert "period_type = {ptype" not in sql, "unfiltered stays the default"
-    assert "SELECT dt, value, period_type" in sql, "the grid is always reported"
+    assert "AS value, period_type FROM" in sql, "the grid is always reported"
 
 
 def test_repeated_position_lines_are_summed_in_the_same_pass(tmp_path):
