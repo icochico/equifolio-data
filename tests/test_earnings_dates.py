@@ -210,3 +210,24 @@ def test_a_foreign_filers_next_quarter_is_projected():
     # The September quarter a year earlier came 51 days on, on a Thursday.
     assert nxt["expected"] == date(2026, 11, 19)
     assert not nxt["annual"]
+
+
+def test_the_bulk_archive_yields_each_filers_name(tmp_path):
+    """The weekly bulk run classified 6-Ks with no company names: the 6-K
+    classifier was asked about each filing with the issuer's name blank."""
+    import json
+    import zipfile
+
+    from src.ingest import earnings_dates as ed
+
+    zp = tmp_path / "submissions.zip"
+    recent = {"form": ["6-K"], "filingDate": ["2026-10-30"], "reportDate": [""],
+              "acceptanceDateTime": [""], "items": [""], "accessionNumber": ["a-1"]}
+    with zipfile.ZipFile(zp, "w") as zf:
+        zf.writestr("CIK0000001000.json", json.dumps({"name": "Acme NV",
+                                                      "filings": {"recent": recent}}))
+        zf.writestr("CIK0000001000-submissions-001.json", json.dumps(recent))
+    names: dict[int, str] = {}
+    by_cik = ed.read_bulk(zp, {1000}, names=names)
+    assert len(by_cik[1000]) == 2
+    assert names == {1000: "Acme NV"}
