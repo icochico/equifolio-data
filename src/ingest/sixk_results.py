@@ -664,6 +664,13 @@ def ingest(ch, fx, symbol: str, cik: int, data_dir: str, as_of: str) -> int:  # 
     return len(out)
 
 
+def _statements(ch, fx, symbol: str, cik: int, data_dir: str, as_of: str) -> int:  # pragma: no cover - network
+    """The rest of the company's statements from the same 6-Ks (sixk_statements)."""
+    from src.ingest import sixk_statements
+
+    return sixk_statements.ingest(ch, fx, symbol, cik, data_dir, as_of)
+
+
 def filed_6k_since(subs: dict, since: date) -> bool:
     """Whether a submissions listing holds a 6-K filed on or after `since`."""
     return newest_6k(subs) >= since
@@ -722,6 +729,8 @@ def run(ch, fx, as_of: str, data_dir: str, *, days: int | None = 3,
             break
         try:
             n = ingest(ch, fx, sym, cik, data_dir, as_of)
+            # After the year proof, whose quarters anchor the statements' columns.
+            n += _statements(ch, fx, sym, cik, data_dir, as_of)
         except Exception as exc:  # noqa: BLE001 - one company is not the run
             print(f"[sixk] {sym}: {str(exc)[:120]}", flush=True)
             continue
