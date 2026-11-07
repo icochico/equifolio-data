@@ -603,7 +603,7 @@ def _rate(fx, ccy: str, q: date, fld: str, year: bool = False) -> float | None: 
     return conv[1] if conv and conv[1] else None
 
 
-def _filed(ch, symbol: str):  # pragma: no cover - db
+def _filed(ch, symbol: str):
     """(annual {field: {end: usd}}, annual sources {(end, field): (tag, filed)},
     quarterly {(end, field): usd})."""
     annual: dict[str, dict[date, float]] = {}
@@ -616,6 +616,8 @@ def _filed(ch, symbol: str):  # pragma: no cover - db
         parameters={"s": symbol, "f": list(kinds())}).result_rows
     for ptype, fld, pe, v, tag, filed in rows:
         if ptype == "annual":
+            if filed < pe:
+                continue  # a year cannot be reported before it ends: a mis-dated fact
             annual.setdefault(fld, {})[pe] = v
             source[(pe, fld)] = (tag, filed)
         else:
