@@ -359,11 +359,26 @@ def test_a_run_takes_the_newest_6ks_first_and_stops_when_its_budget_is_spent(mon
         "form": ["6-K"], "filingDate": [filed[int(url.split("CIK")[1][:10])]]}}})
     seen = []
     monkeypatch.setattr(S, "ingest", lambda ch, fx, sym, cik, d, a: seen.append(sym) or 1)
+    monkeypatch.setattr(S, "_statements", lambda ch, fx, sym, cik, d, a: 0)
     rows = [("AAA",), ("BBB",), ("CCC",), ("DDD",)]
     ch = types.SimpleNamespace(query=lambda sql: types.SimpleNamespace(result_rows=rows))
     assert S.run(ch, None, "2026-10-30", "/tmp", budget_s=60) == 2
     assert seen == ["CCC", "DDD"]  # BBB's 6-K is older than the three-day window
     assert "1 left" in capsys.readouterr().out
+
+
+def test_a_run_reads_each_companys_statements_even_where_no_year_proved(monkeypatch):
+    """Nebius's 20-F restated 2025, so its year proof writes nothing; its 6-Ks
+    still carry its statements (sixk_statements)."""
+    import types
+
+    monkeypatch.setattr(S, "_ciks", lambda: {"NBIS": 1})
+    monkeypatch.setattr(S, "ingest", lambda ch, fx, sym, cik, d, a: 0)
+    read = []
+    monkeypatch.setattr(S, "_statements", lambda ch, fx, sym, cik, d, a: read.append(sym) or 40)
+    ch = types.SimpleNamespace(query=lambda sql: types.SimpleNamespace(result_rows=[("NBIS",)]))
+    assert S.run(ch, None, "2026-10-30", "/tmp", days=None) == 40
+    assert read == ["NBIS"]
 
 
 def _sum_year_reference(cands, annual, rel_tol=0.0015):
