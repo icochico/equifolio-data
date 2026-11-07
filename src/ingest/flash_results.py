@@ -758,6 +758,52 @@ def release_fourth_quarters(ch) -> int:  # pragma: no cover - needs ClickHouse
     return ch.query("SELECT count() FROM financials_std").result_rows[0][0] - before
 
 
+#: A release's quarter is dated by the projected period end (`target_period`),
+#: and a projection can miss by a week: Motorola Solutions' 53-week third
+#: quarter of 2026 closed on 3 October, projected 26 September. The 10-Q then
+#: files the quarter under its own date and the release's row is never
+#: replaced, so two copies of one quarter sit a week apart. The trailing year
+#: is no longer four consecutive quarters and rolls forward with the quarter
+#: counted twice: MSI's trailing revenue read $12.97B against $12.60B.
+#: A release quarter whose company later filed a quarter within 20 days of it,
+#: and nothing under the release's own date, is that quarter misdated.
+MISDATED_RELEASE_SQL = """
+SELECT DISTINCT f.symbol, f.statement, f.period_end
+FROM (SELECT symbol, statement, period_end, max(filed) AS ff FROM financials_std FINAL
+      WHERE period_type = 'quarterly' AND startsWith(tag, '8-K:')
+      GROUP BY symbol, statement, period_end) AS f
+INNER JOIN (SELECT symbol, statement, period_end, max(filed) AS xf FROM financials_std FINAL
+            WHERE period_type = 'quarterly' AND NOT startsWith(tag, '8-K:')
+            GROUP BY symbol, statement, period_end) AS x
+  ON x.symbol = f.symbol AND x.statement = f.statement
+WHERE x.period_end != f.period_end AND abs(dateDiff('day', f.period_end, x.period_end)) <= 20
+  AND x.xf >= f.ff
+  AND (f.symbol, f.statement, f.period_end) NOT IN (
+      SELECT symbol, statement, period_end FROM financials_std
+      WHERE period_type = 'quarterly' AND NOT startsWith(tag, '8-K:'))
+"""
+
+
+def delete_release_rows_sql(keys: list[tuple[str, str, date]]) -> str:
+    """The mutation dropping the release rows of these (symbol, statement, period_end)."""
+    def q(s: str) -> str:
+        return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'"
+    tuples = ", ".join(f"({q(s)}, {q(st)}, toDate('{pe.isoformat()}'))" for s, st, pe in keys)
+    return ("ALTER TABLE financials_std DELETE WHERE period_type = 'quarterly' "
+            "AND startsWith(tag, '8-K:') "
+            f"AND (symbol, statement, period_end) IN ({tuples}) SETTINGS mutations_sync = 2")
+
+
+def retire_misdated(ch) -> list[str]:  # pragma: no cover - needs ClickHouse
+    """Drop release quarters the company has since filed under another date;
+    returns the symbols whose metrics need recomputing."""
+    keys = [(s, st, pe) for s, st, pe in ch.query(MISDATED_RELEASE_SQL).result_rows]
+    if not keys:
+        return []
+    ch.command(delete_release_rows_sql(keys))
+    return sorted({k[0] for k in keys})
+
+
 def main() -> int:  # pragma: no cover - operator entry point
     import os
     import sys

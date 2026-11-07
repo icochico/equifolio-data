@@ -51,11 +51,11 @@
   valid_range: [0, 1000]
   period_types: [daily]
   ttm_default: false
-  definition: "Price over trailing-twelve-month diluted EPS."
-  formula: "price / (eps_diluted_ttm * adr_ratio)"
-  inputs: [{price: close}, {fact: eps_diluted}]
-  pit: "eps_diluted_ttm = last 4 quarters with filed <= D."
-  edge_cases: "Null when TTM EPS <= 0 (loss-making); do not show negative P/E."
+  definition: "Price over trailing-twelve-month net income per current diluted share."
+  formula: "price / (net_income_ttm / shares_diluted * adr_ratio)"
+  inputs: [{price: close}, {fact: net_income}, {fact: shares_diluted}]
+  pit: "net_income_ttm = last 4 consecutive quarters with filed <= D; shares_diluted = the latest filed."
+  edge_cases: "Null when TTM EPS <= 0 (loss-making); do not show negative P/E. Not the sum of four reported diluted EPS figures, which are not on one share basis across a split. A convertible's interest add-back is not in the numerator, so a company with convertibles reads slightly higher than its reported EPS implies."
   difficulty: med
 
 - id: ev_ebitda

@@ -100,6 +100,14 @@ def test_fifty_three_week_years_move_the_period_end_a_week():
     assert ed.next_year_period(date(2024, 2, 29), [date(2024, 2, 29)]) == date(2025, 2, 28)
 
 
+def test_a_company_that_left_a_52_53_week_year_stays_on_the_month_end():
+    # TransMedics closed its 2019 quarters on Saturdays, then moved to calendar
+    # quarters in 2020: the old Saturdays do not make 31 December 2025 a
+    # 52/53-week year end.
+    history = [date(2019, 12, 28)] + [date(y, 12, 31) for y in range(2020, 2026)]
+    assert ed.next_year_period(date(2025, 12, 31), history) == date(2026, 12, 31)
+
+
 def test_the_next_release_keeps_last_years_lag_weekday_and_session():
     rels = ed.releases(MU)
     nxt = ed.project(rels, date(2026, 9, 25))

@@ -41,6 +41,27 @@ def test_a_revised_range_keeps_the_range_it_replaces():
     assert (r["prior_low"], r["prior_high"]) == (3.2e9, 3.6e9)
 
 
+@pytest.mark.parametrize("text, filed, low, high, year", [
+    ("2025 Financial Outlook TransMedics is raising the midpoint and narrowing the range of its "
+     "full year 2025 revenue guidance to $595 million to $605 million, which represents 36% "
+     "growth at the midpoint compared to the company's prior year revenue.", "2025-10-29",
+     595e6, 605e6, 2025),
+    ("2026 Financial Outlook TransMedics is raising the low end of its full-year 2026 revenue "
+     "guidance to a range of $737 million to $757 million. This guidance excludes any revenue "
+     "attributable to the recent strategic investment in PAD Aviation.", "2026-08-04",
+     737e6, 757e6, 2026),
+])
+def test_guidance_raised_to_a_range(text, filed, low, high, year):
+    r = one(text, filed)
+    assert (r["metric"], r["scope"], r["fiscal_year"]) == ("revenue", "year", year)
+    assert (r["low"], r["high"]) == (low, high)
+
+
+def test_a_revenue_rise_to_a_figure_is_a_result():
+    assert rows("Total revenue for the third quarter of 2026 was $203.0 million, up 41% "
+                "and raised to $203.0 million from $143.8 million.", "2026-11-05") == []
+
+
 def test_a_tolerance_is_a_range_around_the_midpoint():
     r = one("Outlook NVIDIA's outlook for the third quarter of fiscal 2027 is as follows: "
             "• Revenue is expected to be $108.0 billion, plus or minus 2%.", "2026-08-26",
@@ -432,3 +453,22 @@ def test_a_product_name_is_not_a_half_year(text, year):
         rev = [r for r in got if r["metric"] == "revenue"]
         assert len(rev) == 1, got
         assert (rev[0]["scope"], rev[0]["fiscal_year"]) == ("year", year)
+
+
+def test_guidance_to_be_in_a_range_still_reads():
+    r = one("Reiterates full year 2026 revenue guidance to be in the range of $727 million to "
+            "$757 million", "2026-05-05")
+    assert (r["low"], r["high"], r["fiscal_year"]) == (727e6, 757e6, 2026)
+
+
+def test_figures_listed_respectively_are_not_paired_by_guess():
+    assert rows("In August, the Company raised its revenue and Adjusted EBITDA guidance to "
+                "$4.630 billion - $4.690 billion and $1.540 billion - $1.560 billion, "
+                "respectively.", "2025-11-05") == []
+
+
+def test_respectively_on_a_rate_after_the_range_keeps_the_range():
+    r = one("Second Quarter 2026 Outlook: Net sales in the range of approximately $154 million "
+            "to $160 million, translating to an estimated comparable net sales increase of 6% "
+            "to 10%, respectively, relative to last year's second quarter", "2026-05-06")
+    assert (r["low"], r["high"]) == (154e6, 160e6)
