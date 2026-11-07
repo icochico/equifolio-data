@@ -563,6 +563,8 @@ def _prove(ch, fx, symbol, docs, parsed, ccy):  # pragma: no cover - db
     def origins(q: date, fld: str) -> dict[float, tuple[str, date]]:
         out: dict[float, tuple[str, date]] = {}
         for i, d in enumerate(docs):
+            if d["filed"] < q:
+                continue  # a quarter that had not ended: a mis-read column
             for v in quarter_candidates(parsed[i], q, fld, fye):
                 if v not in out or d["filed"] < out[v][1]:
                     out[v] = (d["accession"], d["filed"])
@@ -593,9 +595,10 @@ def _prove(ch, fx, symbol, docs, parsed, ccy):  # pragma: no cover - db
             ago = next((v[fld] for d, v in proven.items() if fld in v and abs((q - d).days - 365) <= 20), None)
             ytd = sum(proven[p][fld] for p in after[:i] if fld in proven.get(p, {}))
             gapped = k > 1 and any(fld not in proven.get(p, {}) for p in after[:i])
-            v = current_quarter(parsed, q, fld, ago, ytd, k) if ago is not None and not gapped else None
+            since = [parsed[j] for j, d in enumerate(docs) if d["filed"] >= q]
+            v = current_quarter(since, q, fld, ago, ytd, k) if ago is not None and not gapped else None
             if v is None:
-                v = aligned_quarter(parsed, q, fld, fye, {d: x[fld] for d, x in proven.items() if fld in x})
+                v = aligned_quarter(since, q, fld, fye, {d: x[fld] for d, x in proven.items() if fld in x})
             if v is not None:
                 keep(q, fld, v, origins(q, fld))
     return proven, source

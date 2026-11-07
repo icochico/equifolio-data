@@ -463,3 +463,26 @@ def test_pair_on_a_release_with_many_figures_is_quick():
     t = time.monotonic()
     S._pair(a, b, 5_000.0, 0.0015)
     assert time.monotonic() - t < 5
+
+
+def _quarter_doc(acc: str, filed: date, heading: str, revenue: float | None) -> dict:
+    rev = f"<tr><td>Revenue</td><td>{revenue:,.1f}</td><td>1.0</td></tr>" if revenue is not None else ""
+    html = ("<html><body><p>(In millions of U.S. dollars)</p><table>"
+            f"<tr><td></td><td>Three months ended {heading}</td></tr><tr><td></td><td>2025</td><td>2024</td></tr>"
+            f"{rev}<tr><td>Net income</td><td>2.0</td><td>2.0</td></tr></table></body></html>")
+    return {"accession": acc, "filed": filed, "html": html}
+
+
+def test_a_document_filed_before_a_quarter_ends_does_not_report_it(monkeypatch):
+    # Endeavour Silver's Q4 2025 revenue was read from its May 2025 release
+    # and Ericsson's quarters a year after the release that printed them.
+    monkeypatch.setattr(S, "_local_annual", lambda ch, symbol, fx, ccy: {"revenue": {Q4: 400 * M}})
+    docs = [
+        _quarter_doc("q1", date(2025, 5, 10), "March 31,", 100.0),
+        _quarter_doc("early", date(2025, 5, 12), "December 31,", 100.0),
+        _quarter_doc("q2", date(2025, 8, 10), "June 30,", 100.0),
+        _quarter_doc("q3", date(2025, 11, 10), "September 30,", 100.0),
+        _quarter_doc("q4", date(2026, 2, 20), "December 31,", None),
+    ]
+    proven, _ = S._prove(None, None, "X", docs, [S.tables_of(d["html"]) for d in docs], "USD")
+    assert "revenue" not in proven.get(Q4, {})
