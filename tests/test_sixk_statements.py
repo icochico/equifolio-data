@@ -114,13 +114,37 @@ def test_a_column_matching_fewer_than_three_fields_teaches_nothing():
 
 
 def test_a_per_share_line_keeps_its_own_unit():
+    annual = {**ANNUAL, "eps_basic": {Y23: 1.25, Y24: -2.28}, "eps_diluted": {Y23: 1.25, Y24: -2.28}}
     t = _table("2023|2024", {
-        "Revenues": ["9.8", "91.5"], "Cost of revenues": ["19.6", "43.7"], "Total assets": ["8,755.1", "3,548.6"],
-        "Net loss per share:": [], "Basic": ["0.65", "(2.28)"], "Diluted": ["0.65", "(2.28)"],
+        "Cost of revenues": ["19.6", "43.7"], "Total assets": ["8,755.1", "3,548.6"],
+        "Total liabilities": ["5,461.2", "294.9"],
+        "Net loss per share:": [], "Basic": ["1.25", "(2.28)"], "Diluted": ["1.25", "(2.28)"],
+    })
+    learned = S.learn([[t]], annual)
+    assert learned["net loss per share|diluted"] == S.Learned("eps_diluted", 1, 1.0)
+    assert learned["net loss per share|basic"].field == "eps_basic"
+
+
+def test_a_per_share_figure_is_not_scaled_by_the_documents_money():
+    """Labels learned beside $ millions, read from statements in $ thousands:
+    EPS is printed in dollars in both."""
+    labels = {"revenues": S.Learned("revenue", 1, None),
+              "net loss per share|diluted": S.Learned("eps_diluted", 1, 1.0)}
+    t = [["", "Three months ended June 30, 2026"], ["Revenues", "582,300"],
+         ["Net loss per share:"], ["Diluted", "(0.68)"]]
+    r = S.read([t], date(2026, 6, 30), {"revenue": 582.3e6}, {}, labels)
+    assert r.flows["eps_diluted"] == pytest.approx(-0.68)
+
+
+def test_a_balance_line_seen_in_one_year_only_teaches_nothing():
+    """"Accrued expenses" printing 24.5 where the 20-F's current debt is 24.5:
+    a true line matches its field in each year end it is printed for."""
+    t = _table("2024|2025", {
+        "Total assets": ["3,548.6", "12,430.6"], "Total liabilities": ["294.9", "7,836.6"],
+        "Total current assets": ["2,533.3", "4,711.4"], "Accrued expenses": ["9.0", "24.5"],
     })
     learned = S.learn([[t]], ANNUAL)
-    assert learned["net loss per share|diluted"] == S.Learned("eps_diluted", 1, pytest.approx(1e-6))
-    assert learned["net loss per share|basic"].field == "eps_basic"
+    assert "accrued expenses" not in learned and learned["total assets"].field == "total_assets"
 
 
 def test_only_a_cash_flow_line_is_learned_with_its_sign_flipped():
@@ -140,6 +164,7 @@ def test_only_a_cash_flow_line_is_learned_with_its_sign_flipped():
     ("Net cash provided by / (used in) investing activities", "Net cash used in investing activities"),
     ("Income tax expense / (benefit)", "Income tax expense"),
     ("Net income / (loss)", "Net income"),
+    ("Property and equipment, net", "Property and equipment"),
 ])
 def test_a_label_reworded_between_releases_is_the_same_line(a, b):
     assert S.rows_of([[a, "1.0", "2.0"]])[0].key == S.rows_of([[b, "1.0", "2.0"]])[0].key
@@ -180,14 +205,10 @@ def test_a_row_of_percentages_is_not_a_line():
 
 
 def test_a_label_that_matches_two_fields_is_not_learned():
-    t = _table("2024|2025", {
-        "Revenues": ["1.0", "91.5"], "Cost of revenues": ["1.0", "43.7"],
-        "Total assets": ["1.0", "3,548.6"], "Odd line": ["1.0", "114.8"],
-    })
-    t2 = _table("2024|2025", {
-        "Revenues": ["1.0", "91.5"], "Cost of revenues": ["1.0", "43.7"],
-        "Total assets": ["1.0", "3,548.6"], "Odd line": ["1.0", "255.5"],
-    })
+    rows = {"Cost of revenues": ["19.6", "43.7"], "Total assets": ["8,755.1", "3,548.6"],
+            "Total liabilities": ["5,461.2", "294.9"]}
+    t = _table("2023|2024", {**rows, "Odd line": ["87.1", "114.8"]})
+    t2 = _table("2023|2024", {**rows, "Odd line": ["159.5", "255.5"]})
     learned = S.learn([[t], [t2]], ANNUAL)
     assert "odd line" not in learned
     assert learned["cost of revenues"].field == "cost_of_revenue"
@@ -230,34 +251,109 @@ def test_a_balance_whose_prior_column_does_not_match_the_20f_is_not_read(labels)
     assert r.balance == {}
 
 
+def test_a_balance_sheet_is_read_only_for_the_quarter_its_header_names(labels):
+    """A half-year report filed in October is placed at September by its date;
+    its June balances are not September's."""
+    t = _table("December 31, 2025|June 30, 2026", {
+        "Total assets": ["12,430.6", "27,961.5"], "Total current assets": ["4,711.4", "9,615.6"],
+        "Total liabilities": ["7,836.6", "17,621.0"],
+    })
+    assert S.read([t], date(2026, 6, 30), {}, _prior(Y25), labels).balance
+    assert S.read([t], date(2026, 9, 30), {}, _prior(Y25), labels).balance == {}
+
+
+def _cash_doc(labels, header: str):
+    """A balance sheet (which proves the document's scale) and a cash-flow
+    statement under `header`."""
+    key = {lb.field: k for k, lb in labels.items()}
+    bs = _table("December 31, 2025|June 30, 2026", {
+        "Total assets": ["12,430.6", "27,961.5"], "Total current assets": ["4,711.4", "9,615.6"],
+        "Total liabilities": ["7,836.6", "17,621.0"]})
+    cf = [["", *header.split("|")], [key["operating_cash_flow"], "(369.1)", "4,504.1"],
+          [key["investing_cash_flow"], "(1,146.3)", "(8,288.8)"], [key["financing_cash_flow"], "818.5", "9,160.4"]]
+    return [bs, cf]
+
+
+def test_a_quarters_own_cash_flow_column_is_not_its_year_to_date(labels):
+    """A release printing the second quarter alone: read as the half year, the
+    quarter would become itself less the first."""
+    doc = _cash_doc(labels, "Three months ended June 30, 2025|Three months ended June 30, 2026")
+    assert S.read(doc, date(2026, 6, 30), {}, _prior(Y25), labels).ytd == {}
+    doc = _cash_doc(labels, "Six months ended June 30, 2025|Six months ended June 30, 2026")
+    assert S.read(doc, date(2026, 6, 30), {}, _prior(Y25), labels).ytd["operating_cash_flow"] == pytest.approx(4504.1e6)
+
+
+def test_a_first_quarters_three_months_are_its_year_to_date(labels):
+    doc = _cash_doc(labels, "Three months ended March 31, 2025|Three months ended March 31, 2026")
+    doc[0] = _table("December 31, 2025|March 31, 2026", {
+        "Total assets": ["12,430.6", "22,303.3"], "Total current assets": ["4,711.4", "11,238.3"],
+        "Total liabilities": ["7,836.6", "15,061.4"]})
+    r = S.read(doc, date(2026, 3, 31), {}, _prior(Y25), labels, first_quarter=True)
+    assert r.ytd["operating_cash_flow"] == pytest.approx(4504.1e6)
+
+
 # ---------------------------------------------------------------- assembling
+
+
+def _f(v: float, filed: date = date(2026, 1, 1), tag: str = "6-K:a") -> S.Fact:
+    return S.Fact(v, tag, filed)
 
 
 def test_cash_flows_are_turned_from_year_to_date_into_quarters():
     fye = date(2025, 12, 31)
-    ytd = {date(2026, 3, 31): {"capex": 10.0}, date(2026, 6, 30): {"capex": 25.0}}
+    ytd = {date(2026, 3, 31): {"capex": _f(10.0, date(2026, 5, 13))},
+           date(2026, 6, 30): {"capex": _f(25.0, date(2026, 8, 12), "6-K:b")}}
     out = S.assemble({}, ytd, {}, {}, {}, fye)
-    assert out[(date(2026, 3, 31), "capex")] == 10.0
-    assert out[(date(2026, 6, 30), "capex")] == 15.0
+    assert out[(date(2026, 3, 31), "capex")].value == 10.0
+    assert out[(date(2026, 6, 30), "capex")] == S.Fact(15.0, "6-K:b", date(2026, 8, 12))
 
 
 def test_a_fourth_quarter_is_the_20f_year_less_its_first_nine_months():
     fye = date(2025, 12, 31)
-    flows = {date(2025, 3, 31): {"net_income": -113.6}, date(2025, 6, 30): {"net_income": 584.4},
-             date(2025, 9, 30): {"net_income": -119.6}, date(2025, 12, 31): {"net_income": -249.6}}
-    ytd = {date(2025, 9, 30): {"capex": 2000.0}}
+    flows = {date(2025, 3, 31): {"net_income": _f(-113.6)}, date(2025, 6, 30): {"net_income": _f(584.4)},
+             date(2025, 9, 30): {"net_income": _f(-119.6)}, date(2025, 12, 31): {"net_income": _f(-249.6)}}
+    ytd = {date(2025, 9, 30): {"capex": _f(2000.0)}}
     annual = {"net_income": {fye: 82.5}, "capex": {fye: 4066.0}, "total_assets": {fye: 12430.6}}
-    out = S.assemble(flows, ytd, {}, annual, {}, fye)
-    assert out[(fye, "net_income")] == pytest.approx(82.5 - 351.2)
-    assert out[(fye, "capex")] == pytest.approx(2066.0)
-    assert out[(fye, "total_assets")] == 12430.6
+    src = {(fye, f): (tag, date(2026, 4, 30)) for f, tag in
+           (("net_income", "NetIncomeLoss"), ("capex", "PaymentsToAcquirePropertyPlantAndEquipment"),
+            ("total_assets", "Assets"))}
+    out = S.assemble(flows, ytd, {}, annual, {}, fye, src)
+    assert out[(fye, "net_income")] == S.Fact(pytest.approx(82.5 - 351.2), "6-K:NetIncomeLoss-Q1..Q3",
+                                              date(2026, 4, 30))
+    assert out[(fye, "capex")].value == pytest.approx(2066.0)
+    assert out[(fye, "total_assets")] == S.Fact(12430.6, "6-K:Assets", date(2026, 4, 30))
+
+
+def test_every_row_is_tagged_as_a_6k_figure():
+    """A derived fourth quarter tagged with the 20-F's XBRL tag passes for a
+    filing's own quarter: the 6-K job and the metric engine both key on it."""
+    fye = date(2025, 12, 31)
+    existing = {(date(2025, 3, 31), "revenue"): 50.9, (date(2025, 6, 30), "revenue"): 105.1,
+                (date(2025, 9, 30), "revenue"): 146.1}
+    out = S.assemble({}, {}, {}, {"revenue": {fye: 529.8}}, existing, fye,
+                     {(fye, "revenue"): ("Revenues", date(2026, 4, 30))})
+    assert all(f.tag.startswith("6-K:") for f in out.values())
+
+
+def test_a_derived_fourth_quarter_keeps_normalizes_guards():
+    fye = date(2025, 12, 31)
+    existing = {(date(2025, 3, 31), "revenue"): 50.9, (date(2025, 6, 30), "revenue"): 105.1,
+                (date(2025, 9, 30), "revenue"): 146.1,
+                (date(2025, 3, 31), "sbc"): 30.0, (date(2025, 6, 30), "sbc"): 30.0, (date(2025, 9, 30), "sbc"): 30.0}
+    ytd = {date(2025, 9, 30): {"capex": _f(5000.0)}}
+    annual = {"revenue": {fye: 1529.8}, "sbc": {fye: 80.0}, "capex": {fye: 4066.0}}
+    out = S.assemble({}, ytd, {}, annual, existing, fye)
+    assert (fye, "revenue") not in out  # 1,227.7 against quarters of ~100
+    assert (fye, "sbc") not in out  # -10
+    assert (fye, "capex") not in out  # -934
 
 
 def test_a_fourth_quarter_without_its_first_nine_months_keeps_the_release_figure():
     fye = date(2025, 12, 31)
     flows = {date(2025, 12, 31): {"net_income": -249.6}}
+    flows = {date(2025, 12, 31): {"net_income": _f(-249.6, date(2026, 2, 12), "6-K:q4")}}
     out = S.assemble(flows, {}, {}, {"net_income": {fye: 82.5}}, {}, fye)
-    assert out[(fye, "net_income")] == -249.6
+    assert out[(fye, "net_income")] == S.Fact(-249.6, "6-K:q4", date(2026, 2, 12))
 
 
 def test_quarters_already_on_file_count_toward_the_year_but_are_not_rewritten():
@@ -266,7 +362,23 @@ def test_quarters_already_on_file_count_toward_the_year_but_are_not_rewritten():
                 (date(2025, 9, 30), "revenue"): 146.1}
     out = S.assemble({}, {}, {}, {"revenue": {fye: 529.8}}, existing, fye)
     assert (date(2025, 3, 31), "revenue") not in out
-    assert out[(fye, "revenue")] == pytest.approx(227.7)
+    assert out[(fye, "revenue")].value == pytest.approx(227.7)
+
+
+def test_a_restatement_comes_from_the_latest_day_and_must_agree():
+    """Two documents filed the same day are one statement of the company's
+    figures; if they disagree neither is taken, and an older restatement
+    gives way to a newer one."""
+    old, a, b = (S.Doc("0-old", date(2025, 5, 1), []), S.Doc("0-a", date(2026, 5, 13), []),
+                 S.Doc("0-b", date(2026, 5, 13), []))
+    readings = [(old, S.Reading(flows={"net_income": 1.0, "sbc": 7.0})),
+                (a, S.Reading(flows={"net_income": 2.0})), (b, S.Reading(flows={"net_income": 3.0}))]
+    got = S._agreed(S._latest_day(readings, "flows"), "flows", first=False)
+    assert "net_income" not in got
+    assert got["sbc"] == S.Fact(7.0, "6-K:0-old", date(2025, 5, 1))
+    readings[2] = (b, S.Reading(flows={"net_income": 2.0}))
+    got = S._agreed(S._latest_day(readings, "flows"), "flows", first=False)
+    assert got["net_income"].value == 2.0 and got["net_income"].filed == date(2026, 5, 13)
 
 
 # ---------------------------------------------------------------- end to end
@@ -291,12 +403,33 @@ def test_a_quarter_its_own_release_cannot_anchor_is_read_from_a_later_year_ago_c
     # columns can give the quarter.
     assert not any(S.sk.reported_period(d.filed, Y25) == date(2025, 3, 31) for d in docs)
     out = S.prove(docs, ANNUAL, known, Y25)
-    assert out[(date(2025, 3, 31), "net_income")] == pytest.approx(-113.5e6)
+    fact = out[(date(2025, 3, 31), "net_income")]
+    assert fact.value == pytest.approx(-113.5e6)
+    # Dated by the release that printed the restatement, not the quarter's own.
+    assert fact.filed >= date(2026, 5, 13) and fact.tag.startswith("6-K:0001104659-26-")
 
 
 def test_nebius_gets_its_quarters(docs):
     out = S.prove(docs, ANNUAL, {(q, "revenue"): v for q, v in REVENUE_Q.items()}, Y25)
-    assert out[(date(2026, 6, 30), "net_income")] == pytest.approx(-190.4e6)
-    assert out[(date(2026, 3, 31), "total_assets")] > 12430.6e6
-    assert out[(date(2025, 6, 30), "net_income")] == pytest.approx(584.4e6)
+    assert out[(date(2026, 6, 30), "net_income")] == S.Fact(pytest.approx(-190.4e6), "6-K:0001104659-26-094568",
+                                                            date(2026, 8, 12))
+    assert out[(date(2026, 3, 31), "total_assets")].value > 12430.6e6
+    assert out[(date(2025, 6, 30), "net_income")].value == pytest.approx(584.4e6)
     assert (date(2026, 6, 30), "operating_cash_flow") in out
+    assert all(f.tag.startswith("6-K:") for f in out.values())
+
+
+def test_a_20f_flow_is_converted_back_at_the_years_average_rate():
+    """`normalize` translated the 20-F's flows at the year's average rate; the
+    fourth quarter's would misstate every annual flow by the two rates' gap."""
+    seen = []
+
+    class Fx:
+        def to_usd(self, v, ccy, end, start=None):
+            seen.append(start)
+            return v * 1.1, 1.1
+
+    S._rate(Fx(), "EUR", date(2025, 12, 31), "net_income", year=True)
+    S._rate(Fx(), "EUR", date(2025, 12, 31), "net_income")
+    S._rate(Fx(), "EUR", date(2025, 12, 31), "total_assets", year=True)
+    assert seen == ["2025-01-01", "2025-10-01", None]
