@@ -154,7 +154,10 @@ def next_year_period(p: date, history: list[date]) -> date:
     2026, not 27 August.
     """
     same = [d for d in history if same_quarter(d, p)] or [p]
-    if all(_month_end(d) for d in same):
+    # The latest two decide: a 52/53-week year end moves a weekday each year, so
+    # it never falls on the month end twice running. Older years may predate a
+    # change of calendar (TransMedics' 2019 Saturdays).
+    if all(_month_end(d) for d in sorted(same)[-2:]):
         return _add_months_end(p, 12)
     offsets = [(d - _replace_year(p, d.year)).days for d in same]
     centre = _replace_year(p, p.year + 1) + timedelta(days=(min(offsets) + max(offsets)) / 2)

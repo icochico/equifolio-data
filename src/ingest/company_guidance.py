@@ -499,7 +499,12 @@ def _pct_at(text: str, pos: int):
 
 _LEAD = re.compile(r"\s*(?:\(\d\)|\d(?=\s))?\s*"
                    r"(?:is|are|was|were|will\s+be|to\s+be|of|at|in\s+the\s+range\s+of|"
-                   r"expected\s+to\s+be|expected\s+to\s+range\s+from|guidance|outlook|range|"
+                   r"expected\s+to\s+be|expected\s+to\s+range\s+from|"
+                   # "raising ... its full-year 2026 revenue guidance to a range of $737
+                   # million": "to" only after guidance, or "revenue grew to $X" would read,
+                   # and only before the figure, or "guidance to be in the range of" stops.
+                   r"(?:guidance|outlook)(?:\s+to(?=\s+(?:a\s+range\s+of\b|\$|\d)))?|"
+                   r"a\s+range\s+of|range|"
                    r"approximately|about|roughly|around|between|of\s+between|:|,|–|—|\s)*", re.I)
 _GROWTH_LEAD = re.compile(
     # "Net sales for FY27 are expected to grow": the period may sit between.
@@ -622,6 +627,14 @@ def parse_release(text: str) -> list[dict]:
             if _REPORTED_AFTER.match(text[end:hi]):
                 continue
             if _REPRESENTING.match(text[end:hi]) and not _FORWARD.search(text[lo:start]):
+                continue
+            # "raised its revenue and Adjusted EBITDA guidance to $4.630 billion -
+            # $4.690 billion and $1.540 billion - $1.560 billion, respectively": the
+            # first figure is the first label's, not necessarily this one's. Only
+            # a second figure straight after says so: "$146 million to $151 million,
+            # translating to ... 4% to 8%, respectively" is the net sales range.
+            if re.match(r"\s*,?\s*and\s+(?:between\s+|approximately\s+|about\s+)?[$\d(]"
+                        r"[^.;]{0,120}\brespectively\b", text[end:], re.I):
                 continue
             # The guidance this figure replaces, when the release restates it.
             tail = text[end:end + 260]

@@ -170,5 +170,12 @@ def sweep(ch, pg_conn, as_of: str, days: int = 5) -> int:  # pragma: no cover - 
     if todo:
         done, dirty = process(ch, todo, as_of)
         n = _finish(pg_conn, done, dirty)
+    from src.ingest import flash_results
+    from src.load import compute
+
+    retired = flash_results.retire_misdated(ch)
+    if retired:
+        print(f"[flash] {len(retired)} misdated release quarter(s) dropped: {retired[:10]}")
+        compute.materialize(ch, as_of=as_of, symbols=retired)
     _recompute_recent(ch, as_of, days=2)
     return n

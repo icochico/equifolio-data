@@ -225,3 +225,11 @@ def test_a_count_printed_under_a_shares_heading_proves_the_eps():
         ["Diluted", "258,133", "246,933", "250,576", "244,750"],
     ]
     assert fr.extract(tables, end, h).quarter["eps_diluted"] == 0.15
+
+
+def test_a_misdated_release_quarter_is_deleted_by_its_own_key_only():
+    sql = fr.delete_release_rows_sql([("MSI", "income", date(2026, 9, 26)),
+                                      ("O'X", "balance", date(2026, 9, 29))])
+    assert "startsWith(tag, '8-K:')" in sql and "period_type = 'quarterly'" in sql
+    assert "('MSI', 'income', toDate('2026-09-26'))" in sql
+    assert "('O\\'X', 'balance', toDate('2026-09-29'))" in sql
