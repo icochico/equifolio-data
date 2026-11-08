@@ -433,3 +433,20 @@ def test_a_20f_flow_is_converted_back_at_the_years_average_rate():
     S._rate(Fx(), "EUR", date(2025, 12, 31), "net_income")
     S._rate(Fx(), "EUR", date(2025, 12, 31), "total_assets", year=True)
     assert seen == ["2025-01-01", "2025-10-01", None]
+
+
+def test_an_annual_figure_filed_before_its_year_ends_is_not_used():
+    # Bonus Biogroup's findata held deferred revenue of 9.8M "for" the year to
+    # September 2026, filed in January 2026; it became a Q4 balance.
+    class _Ch:
+        def query(self, sql, parameters=None):
+            class R:
+                result_rows = [
+                    ("annual", "deferred_revenue", date(2025, 9, 30), 0.22e6, "DeferredRevenueCurrent", date(2026, 1, 23)),
+                    ("annual", "deferred_revenue", date(2026, 9, 30), 9.8e6, "ContractWithCustomerLiabilityCurrent", date(2026, 1, 23)),
+                ]
+            return R()
+
+    annual, source, _ = S._filed(_Ch(), "BON")
+    assert annual == {"deferred_revenue": {date(2025, 9, 30): 0.22e6}}
+    assert list(source) == [(date(2025, 9, 30), "deferred_revenue")]

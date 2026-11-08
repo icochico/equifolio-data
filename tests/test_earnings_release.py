@@ -33,6 +33,16 @@ def test_numbers_parse_with_signs_and_dashes():
     assert parse_number("21 %") is None
 
 
+def test_a_leading_minus_sign_is_negative():
+    # Ericsson prints its Q2 2024 loss as "−10,859" and many 6-K filers use a
+    # hyphen or an en dash; each was read as a profit or not read at all.
+    for cell in ("-10,859", "−10,859", "–10,859", "- 10,859", "-$10,859", "$-10,859"):
+        assert parse_number(cell) == -10859, cell
+    assert parse_number("−0.5") == -0.5
+    assert parse_number("–") is None
+    assert parse_number("−") is None
+
+
 def test_a_cell_of_bare_commas_is_not_a_number():
     # Barclays' 6-K tables carry separator cells holding only ","; one
     # aborted the whole company.

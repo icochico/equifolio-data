@@ -105,6 +105,14 @@ def tables_of(html: str) -> list[list[list[str]]]:
     return p.tables
 
 
+def currencies(named: list[str]) -> list[str]:
+    """The currencies to try a company's figures in: every one its releases
+    name, most named first (ties by name, never by the process's string
+    hashing), then US dollars. A wrong currency fails the proof."""
+    order = sorted(set(named), key=lambda c: (-named.count(c), c))
+    return list(dict.fromkeys([*order, "USD"]))
+
+
 def is_results_document(html: str) -> bool:
     """Tables carrying an income statement: a revenue and a net income row."""
     tables = tables_of(html)
@@ -535,13 +543,13 @@ def company(ch, fx, symbol: str, cik: int, today: date | None = None, data_dir: 
     if not docs:
         return {}, None, {}
     ccys = [c for c in (currency_of(re.sub(r"<[^>]+>", " ", d["html"])) for d in docs) if c]
-    detected = max(set(ccys), key=ccys.count) if ccys else "USD"
+    detected = currencies(ccys)[0]
     parsed = [tables_of(d["html"]) for d in docs]
-    # The detected currency first, then US dollars: a USD reporter whose
+    # Each named currency, most named first, then US dollars: a USD reporter whose
     # releases mention a sterling dividend reads as GBP, and a currency the
     # rates do not cover (no New Taiwan dollar at the ECB) cannot be proven
     # in. A wrong currency fails the proof; it never passes it.
-    for ccy in dict.fromkeys([detected, "USD"]):
+    for ccy in currencies(ccys):
         proven, source = _prove(ch, fx, symbol, docs, parsed, ccy)
         if proven:
             return proven, ccy, source
@@ -563,6 +571,8 @@ def _prove(ch, fx, symbol, docs, parsed, ccy):  # pragma: no cover - db
     def origins(q: date, fld: str) -> dict[float, tuple[str, date]]:
         out: dict[float, tuple[str, date]] = {}
         for i, d in enumerate(docs):
+            if d["filed"] < q:
+                continue  # a quarter that had not ended: a mis-read column
             for v in quarter_candidates(parsed[i], q, fld, fye):
                 if v not in out or d["filed"] < out[v][1]:
                     out[v] = (d["accession"], d["filed"])
@@ -593,9 +603,10 @@ def _prove(ch, fx, symbol, docs, parsed, ccy):  # pragma: no cover - db
             ago = next((v[fld] for d, v in proven.items() if fld in v and abs((q - d).days - 365) <= 20), None)
             ytd = sum(proven[p][fld] for p in after[:i] if fld in proven.get(p, {}))
             gapped = k > 1 and any(fld not in proven.get(p, {}) for p in after[:i])
-            v = current_quarter(parsed, q, fld, ago, ytd, k) if ago is not None and not gapped else None
+            since = [parsed[j] for j, d in enumerate(docs) if d["filed"] >= q]
+            v = current_quarter(since, q, fld, ago, ytd, k) if ago is not None and not gapped else None
             if v is None:
-                v = aligned_quarter(parsed, q, fld, fye, {d: x[fld] for d, x in proven.items() if fld in x})
+                v = aligned_quarter(since, q, fld, fye, {d: x[fld] for d, x in proven.items() if fld in x})
             if v is not None:
                 keep(q, fld, v, origins(q, fld))
     return proven, source

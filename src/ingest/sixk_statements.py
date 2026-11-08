@@ -603,7 +603,7 @@ def _rate(fx, ccy: str, q: date, fld: str, year: bool = False) -> float | None: 
     return conv[1] if conv and conv[1] else None
 
 
-def _filed(ch, symbol: str):  # pragma: no cover - db
+def _filed(ch, symbol: str):
     """(annual {field: {end: usd}}, annual sources {(end, field): (tag, filed)},
     quarterly {(end, field): usd})."""
     annual: dict[str, dict[date, float]] = {}
@@ -616,6 +616,8 @@ def _filed(ch, symbol: str):  # pragma: no cover - db
         parameters={"s": symbol, "f": list(kinds())}).result_rows
     for ptype, fld, pe, v, tag, filed in rows:
         if ptype == "annual":
+            if filed < pe:
+                continue  # a year cannot be reported before it ends: a mis-dated fact
             annual.setdefault(fld, {})[pe] = v
             source[(pe, fld)] = (tag, filed)
         else:
@@ -636,8 +638,7 @@ def company(ch, fx, symbol: str, cik: int, data_dir: str | None = None,
     fye = fyes[-1]
     docs = [Doc(d["accession"], d["filed"], sk.tables_of(d["html"])) for d in raw]
     ccys = [c for c in (sk.currency_of(re.sub(r"<[^>]+>", " ", d["html"])) for d in raw) if c]
-    detected = max(set(ccys), key=ccys.count) if ccys else "USD"
-    for ccy in dict.fromkeys([detected, "USD"]):
+    for ccy in sk.currencies(ccys):
         def local(v: float, q: date, f: str, year: bool, ccy: str = ccy) -> float | None:
             r = _rate(fx, ccy, q, f, year)
             return v / r if r else None

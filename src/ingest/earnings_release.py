@@ -130,18 +130,20 @@ def parse_tables(html_text: str) -> list[list[list[str]]]:
 
 
 _NUM = re.compile(r"^\(?-?\$?\s*\(?(\d[\d,]*(?:\.\d+)?)\)?%?$")
+_MINUS = re.compile("[−–—]")
 
 
 def parse_number(cell: str) -> float | None:
-    """A printed financial figure, or None. Parentheses mean negative."""
-    s = cell.replace("—", "").replace("–", "").replace("$", "").strip()
-    if not s or s in {"-", "—"} or s.endswith("%"):
+    """A printed financial figure, or None. Parentheses or a leading minus
+    (hyphen, en dash or "−") mean negative; a dash alone is no figure."""
+    s = _MINUS.sub("-", cell).replace("$", "").replace(" ", "").strip()
+    if not s.strip("-") or s.endswith("%"):
         return None
-    m = _NUM.match(s.replace(" ", ""))
+    m = _NUM.match(s)
     if not m:
         return None
     v = float(m.group(1).replace(",", ""))
-    return -v if "(" in s else v
+    return -v if "(" in s or s.startswith("-") else v
 
 
 def _label(row: list[str]) -> str:
