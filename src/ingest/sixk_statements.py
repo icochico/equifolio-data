@@ -638,8 +638,7 @@ def company(ch, fx, symbol: str, cik: int, data_dir: str | None = None,
     fye = fyes[-1]
     docs = [Doc(d["accession"], d["filed"], sk.tables_of(d["html"])) for d in raw]
     ccys = [c for c in (sk.currency_of(re.sub(r"<[^>]+>", " ", d["html"])) for d in raw) if c]
-    detected = max(set(ccys), key=ccys.count) if ccys else "USD"
-    for ccy in dict.fromkeys([detected, "USD"]):
+    for ccy in sk.currencies(ccys):
         def local(v: float, q: date, f: str, year: bool, ccy: str = ccy) -> float | None:
             r = _rate(fx, ccy, q, f, year)
             return v / r if r else None

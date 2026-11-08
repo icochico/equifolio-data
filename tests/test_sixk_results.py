@@ -486,3 +486,11 @@ def test_a_document_filed_before_a_quarter_ends_does_not_report_it(monkeypatch):
     ]
     proven, _ = S._prove(None, None, "X", docs, [S.tables_of(d["html"]) for d in docs], "USD")
     assert "revenue" not in proven.get(Q4, {})
+
+
+def test_every_currency_the_releases_name_is_tried_most_named_first():
+    # POSCO's releases name KRW and USD eight times each; which was tried
+    # depended on the process's string hashing, and USD proves nothing.
+    assert S.currencies(["USD", "KRW"] * 8) == ["KRW", "USD"]
+    assert S.currencies(["EUR", "USD", "EUR", "GBP"]) == ["EUR", "GBP", "USD"]
+    assert S.currencies([]) == ["USD"]

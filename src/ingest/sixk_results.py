@@ -105,6 +105,14 @@ def tables_of(html: str) -> list[list[list[str]]]:
     return p.tables
 
 
+def currencies(named: list[str]) -> list[str]:
+    """The currencies to try a company's figures in: every one its releases
+    name, most named first (ties by name, never by the process's string
+    hashing), then US dollars. A wrong currency fails the proof."""
+    order = sorted(set(named), key=lambda c: (-named.count(c), c))
+    return list(dict.fromkeys([*order, "USD"]))
+
+
 def is_results_document(html: str) -> bool:
     """Tables carrying an income statement: a revenue and a net income row."""
     tables = tables_of(html)
@@ -535,13 +543,13 @@ def company(ch, fx, symbol: str, cik: int, today: date | None = None, data_dir: 
     if not docs:
         return {}, None, {}
     ccys = [c for c in (currency_of(re.sub(r"<[^>]+>", " ", d["html"])) for d in docs) if c]
-    detected = max(set(ccys), key=ccys.count) if ccys else "USD"
+    detected = currencies(ccys)[0]
     parsed = [tables_of(d["html"]) for d in docs]
-    # The detected currency first, then US dollars: a USD reporter whose
+    # Each named currency, most named first, then US dollars: a USD reporter whose
     # releases mention a sterling dividend reads as GBP, and a currency the
     # rates do not cover (no New Taiwan dollar at the ECB) cannot be proven
     # in. A wrong currency fails the proof; it never passes it.
-    for ccy in dict.fromkeys([detected, "USD"]):
+    for ccy in currencies(ccys):
         proven, source = _prove(ch, fx, symbol, docs, parsed, ccy)
         if proven:
             return proven, ccy, source
