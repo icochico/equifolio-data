@@ -455,6 +455,8 @@ class ScreenRow(BaseModel):
     symbol: str
     name: str
     sector: str = ""
+    #: The issuer, so a caller can tell a company's other share classes apart.
+    cik: int | None = None
     #: Latest value per metric id; null where the company reports none.
     values: dict[str, float | None]
 
@@ -497,12 +499,12 @@ def screen(filter: list[str] = Query(default=[]), order_by: str | None = None,
         sql, params, metrics = dq.screen(filters, cols, order, desc, min_cap, sector or None,
                                          limit, offset, no_daily=no_daily)
         rows = _rows(client, sql, params)
-        results = [{"symbol": r[0], "name": r[1], "sector": r[2],
-                    "values": dict(zip(metrics, r[4:], strict=True))} for r in rows]
+        results = [{"symbol": r[0], "name": r[1], "sector": r[2], "cik": r[3],
+                    "values": dict(zip(metrics, r[5:], strict=True))} for r in rows]
         meta = [{"id": m, "name": known[m]["name"], "unit": known[m]["unit"],
                  "category": known[m]["category"]} for m in metrics]
         return {"filters": filter, "order_by": order, "desc": desc,
-                "total": rows[0][3] if rows else 0, "metrics": meta,
+                "total": rows[0][4] if rows else 0, "metrics": meta,
                 "source": SOURCE + " 10-K / 10-Q", "results": results}
 
     return _cached(["discover-screen", tuple(filter), order, desc, tuple(cols), min_cap,
