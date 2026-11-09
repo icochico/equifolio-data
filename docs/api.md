@@ -165,6 +165,12 @@ curl -G "https://api.findata.example/v1/screen" -H "X-API-Key: $KEY" \
 
 Each result row carries `symbol` plus one field per filtered/ordered metric.
 
+The discover screen (`GET /v1/discover/screen`) rows also carry the issuer `cik`.
+
+### `GET /risk-profile` — returns, volatility, beta, drawdown
+
+`symbols` (comma-separated, ≤ 60), `benchmark` (default `SPY`), optional `against` (adds `corr_6m` to that symbol). IEX closes only, so every plan may receive it; show the `attribution` with it.
+
 ### `GET /compare` — symbol × metric matrix
 
 | Param     | Type | Notes |
