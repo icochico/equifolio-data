@@ -105,6 +105,46 @@ def test_screen_keeps_one_current_listing_and_binds_every_value():
     assert "ORDER BY v.c0 DESC NULLS LAST" in sql
 
 
+def test_screen_rows_carry_the_issuer_cik():
+    """A caller dropping a company's other share classes and listings (tax-loss
+    harvesting's replacement candidates) needs the issuer, not only the ticker."""
+    sql, _, _ = dq.screen([("market_cap", "gt", 0.0)], [], "market_cap", True, 0, "Energy", 500, 0)
+    assert "SELECT l.symbol, l.name, l.sector, l.cik, count() OVER () AS total" in sql
+
+
+def test_the_screen_route_serves_the_cik(monkeypatch):
+    import pytest
+
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from src.api import auth, deps, keys
+    from src.api.main import app
+    from src.api.routes import discover as route
+
+    class _Res:
+        def __init__(self, rows):
+            self.result_rows = rows
+
+    class _CH:
+        def query(self, sql, parameters=None):
+            return _Res([("XOM", "Exxon Mobil Corp", "Energy", 34088, 1, 4.6e11)])
+
+    monkeypatch.setattr(route, "_cached", lambda key, producer, **kw: producer())
+    app.dependency_overrides[deps.get_client] = lambda: _CH()
+    try:
+        key, h = auth.mint_key()
+        keys.store(h, "internal", "internal@example.com")
+        r = TestClient(app).get("/v1/discover/screen",
+                                params={"filter": "market_cap:gt:0", "sector": "Energy"},
+                                headers={"X-API-Key": key})
+    finally:
+        app.dependency_overrides.pop(deps.get_client, None)
+    assert r.status_code == 200, r.text
+    row = r.json()["results"][0]
+    assert row["cik"] == 34088 and row["values"]["market_cap"] == 4.6e11
+
+
 def test_screens_never_use_metrics_computed_from_vendor_prices():
     """Every metric the price executors compute (from vendor EOD bars) is in a
     category the screener refuses, and nothing else is."""

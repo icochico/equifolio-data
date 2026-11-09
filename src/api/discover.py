@@ -265,7 +265,7 @@ def screen(filters: list[tuple[str, str, float]], columns: list[str], order_by: 
     pivoted to positional columns, so no caller string becomes SQL; the
     comparison operators come from `queries.SCREEN_OPS`.
 
-    Returns (sql, params, metric order); rows are (symbol, name, sector,
+    Returns (sql, params, metric order); rows are (symbol, name, sector, cik,
     total, <one value per metric in that order>).
     """
     from src.api.queries import SCREEN_OPS
@@ -289,7 +289,7 @@ def screen(filters: list[tuple[str, str, float]], columns: list[str], order_by: 
     out_cols = ", ".join(f"v.{col[m]}" for m in metrics)
     sql = _WITH + (
         ", fresh AS (SELECT symbol FROM snap_market_cap WHERE last_dt >= today() - {stale:UInt16}) "
-        f"SELECT l.symbol, l.name, l.sector, count() OVER () AS total, {out_cols} "
+        f"SELECT l.symbol, l.name, l.sector, l.cik, count() OVER () AS total, {out_cols} "
         f"FROM (SELECT symbol, {', '.join(pivot)} FROM metric_values "
         f"      WHERE metric IN ({in_list}) AND {queries._latest_grid()}"
         f"{queries.NO_DAILY if no_daily else ''} "
