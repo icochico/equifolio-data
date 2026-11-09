@@ -38,14 +38,14 @@ def _table_missing(exc: Exception) -> bool:
     return getattr(exc, "code", None) == 60 or "(UNKNOWN_TABLE)" in str(exc)
 
 
-def _cached(parts: list, producer):
+def _cached(parts: list, producer, ttl: int = cache.DEFAULT_TTL):
     """Return a cached JSON response for `parts`, or run `producer` and cache it."""
     key = cache.make_key(*parts)
     hit = cache.get(key)
     if hit is not None:
         return hit
     result = producer()
-    cache.set(key, result)
+    cache.set(key, result, ttl=ttl)
     return result
 
 
@@ -920,6 +920,54 @@ def earnings_reactions(symbol: str, limit: int = Query(4, ge=1, le=8),
         "next": {"expected_date": iso(nxt[0][2]), "session": nxt[0][3]} if nxt else None,
         "attribution": iex_hist.ATTRIBUTION, "attribution_url": iex_hist.ATTRIBUTION_URL,
     }
+
+
+_RISK_PROFILE_MAX_SYMBOLS = 60
+_RISK_PROFILE_LOOKBACK_DAYS = 200
+_RISK_PROFILE_TTL = 600
+
+
+@router.get("/risk-profile", response_model=models.RiskProfileResponse,
+            response_model_exclude_unset=True)
+def risk_profile(symbols: str = Query(..., description="Comma-separated tickers, at most 60"),
+                 benchmark: str = Query("SPY"), against: str | None = Query(None),
+                 plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Returns, volatility, beta against `benchmark`, and drawdown for each
+    symbol, from split-adjusted IEX closes (`transform/risk_profile.py`); with
+    `against`, also each symbol's correlation to that one. A symbol with no
+    closes is a row of nulls. Every input is an IEX close, so every plan may
+    receive it, with IEX's credit."""
+    from src.transform import risk_profile as rp
+
+    syms = list(dict.fromkeys(s.strip().upper() for s in symbols.split(",") if s.strip()))
+    if not syms:
+        raise HTTPException(422, "symbols must name at least one ticker")
+    if len(syms) > _RISK_PROFILE_MAX_SYMBOLS:
+        raise HTTPException(422, f"at most {_RISK_PROFILE_MAX_SYMBOLS} symbols")
+    bench = benchmark.strip().upper() or "SPY"
+    other = against.strip().upper() if against and against.strip() else None
+    today = date.today()
+
+    def produce() -> dict:
+        wanted = list(dict.fromkeys([*syms, bench, *([other] if other else [])]))
+        closes: dict[str, list] = {s: [] for s in wanted}
+        frm = today - timedelta(days=_RISK_PROFILE_LOOKBACK_DAYS)
+        for s, dt, close in _rows(client, *queries.iex_closes(wanted, frm, today)):
+            closes.setdefault(s, []).append((dt, close))
+        adjusted = {s: rp.split_adjust(closes[s], [(dt, amt) for dt, amt in
+                                                   _rows(client, *queries.splits(s))])
+                    if closes[s] else [] for s in wanted}
+        rows = []
+        for s in syms:
+            row = rp.profile(adjusted[s], adjusted[bench],
+                             adjusted[other] if other else None)
+            row["as_of"] = row["as_of"].isoformat() if row["as_of"] else None
+            rows.append({"symbol": s, **row})
+        return {"rows": rows, "benchmark": bench, "attribution": iex_hist.ATTRIBUTION,
+                "attribution_url": iex_hist.ATTRIBUTION_URL}
+
+    return _cached(["risk-profile", today.isoformat(), tuple(sorted(syms)), bench, other],
+                   produce, ttl=_RISK_PROFILE_TTL)
 
 
 _GUIDANCE_SOURCE = ("SEC EDGAR: the earnings release furnished under Form 8-K Item 2.02 "

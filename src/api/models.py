@@ -679,6 +679,27 @@ class EarningsReactionsResponse(BaseModel):
     attribution_url: str
 
 
+class RiskProfileRow(BaseModel):
+    symbol: str
+    return_1m: float | None
+    return_3m: float | None
+    return_6m: float | None
+    volatility_6m: float | None
+    beta_6m: float | None
+    max_drawdown_6m: float | None
+    #: only when the request named `against`
+    corr_6m: float | None = None
+    as_of: str | None
+    bars: int
+
+
+class RiskProfileResponse(BaseModel):
+    rows: list[RiskProfileRow]
+    benchmark: str
+    attribution: str
+    attribution_url: str
+
+
 class GuidanceFigure(BaseModel):
     """One guided figure as a company filed it in an earnings release."""
 
