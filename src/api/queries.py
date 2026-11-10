@@ -66,8 +66,17 @@ def _latest_grid(scope: str | None = None) -> str:
     # no borrowings), is no value at all.
     fund = ", ".join(f"'{m}'" for m in filing_metrics())
     val = ", ".join(f"'{m}'" for m in price_multiples())
+    #
+    # And a filed year stands in for no trailing year that is stored as not
+    # meaningful (NaN) and newer: CleanSpark's net debt / EBITDA read 1.17 for
+    # fiscal 2025 while every trailing year since had negative EBITDA, and
+    # Cipher's FCF margin -311% for 2025 against an out-of-range -2,100% now.
     return (f"((metric NOT IN ({names}) OR period_type = 'ttm' "
-            f"OR (period_type = 'annual' AND dt >= today() - {ANNUAL_MAX_AGE_DAYS})) "
+            f"OR (period_type = 'annual' AND dt >= today() - {ANNUAL_MAX_AGE_DAYS} "
+            f"AND (symbol, metric) NOT IN (SELECT symbol, metric FROM metric_values "
+            f"WHERE metric IN ({names}) AND period_type IN ('ttm', 'annual') "
+            f"AND dt >= today() - {ANNUAL_MAX_AGE_DAYS}{also} GROUP BY symbol, metric "
+            "HAVING NOT isFinite(argMax(value, (dt, period_type = 'ttm')))))) "
             f"AND dt >= today() - {LATEST_MAX_AGE_DAYS} AND isFinite(value) "
             f"AND (metric NOT IN ({fund}) OR (symbol, period_type, dt) IN ("
             f"SELECT symbol, period_type, max(dt) FROM metric_values WHERE metric IN ({fund}) "
