@@ -19,7 +19,7 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from src.ingest import sec
+from src.ingest import sec, sic_overrides
 from src.ingest.base import BaseScraper
 
 if TYPE_CHECKING:
@@ -133,14 +133,18 @@ def parse_submission(doc: dict, symbol: str = "") -> Profile | None:
     def field(key: str) -> str:
         return str(business.get(key) or "").strip()
 
+    cik = int(doc.get("cik") or 0)
+    # The SEC's own wording, not a taxonomy of our invention -- except for the
+    # listed filers whose SIC says lender and whose business is not lending
+    # (sic_overrides.yaml); their SIC is still served as filed.
+    override = sic_overrides.override_for(cik)
     return Profile(
         symbol=ticker,
-        cik=int(doc.get("cik") or 0),
+        cik=cik,
         name=(doc.get("name") or "").strip(),
         sic=sic,
-        # The SEC's own wording, not a taxonomy of our invention.
-        industry=(doc.get("sicDescription") or "").strip(),
-        sector=sector_for_sic(sic),
+        industry=override.industry if override else (doc.get("sicDescription") or "").strip(),
+        sector=override.sector if override else sector_for_sic(sic),
         exchange=(exchanges[0] if exchanges else ""),
         fiscal_year_end=(doc.get("fiscalYearEnd") or "").strip(),
         hq_city=field("city"),

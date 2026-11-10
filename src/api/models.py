@@ -969,7 +969,12 @@ class ProfileResponse(BaseModel):
     symbol: str
     cik: int | None = None
     name: str = ""
+    #: The SIC as the company files it with the SEC.
     sic: str = ""
+    #: The SIC to classify by: `sic`, except for a filer on the non-lender list
+    #: (a bitcoin miner or crypto exchange filing under 6199 "Finance Services"),
+    #: which reads a non-financial code. Sector and industry follow it.
+    effective_sic: str = ""
     industry: str = ""
     sector: str = "Unknown"
     exchange: str = ""

@@ -40,7 +40,8 @@ def lens():
     s.query("USE booklens")
     s.query("CREATE TABLE financials_std (symbol String, statement String, period_end Date, period_type String, "
             "field String, value Float64, filed Date) ENGINE=MergeTree ORDER BY (symbol, period_end)")
-    s.query("CREATE TABLE company_profiles (symbol String, sic String, fetched_at DateTime DEFAULT now()) "
+    s.query("CREATE TABLE company_profiles (symbol String, sic String, cik UInt32 DEFAULT 0, "
+            "fetched_at DateTime DEFAULT now()) "
             "ENGINE=MergeTree ORDER BY symbol")
     rows, profiles = [], []
     for i in range(31):
@@ -49,14 +50,17 @@ def lens():
     rows += _rows("PREF", 0.3e9, to_common=0.25e9)
     rows += _rows("LIFE", 0.3e9, aoci=-2e9)
     rows += _rows("NONFIN", 0.3e9)
+    # TeraWulf files under 6199 (Finance Services) and mines bitcoin.
+    rows += _rows("WULF", 0.3e9)
     profiles += ["('PREF','6022')", "('LIFE','6311')", "('NONFIN','3674')"]
     s.query("INSERT INTO financials_std VALUES " + ",".join(rows))
     s.query("INSERT INTO company_profiles (symbol, sic) VALUES " + ",".join(profiles))
+    s.query("INSERT INTO company_profiles (symbol, sic, cik) VALUES ('WULF','6199',1083301)")
     got = [json.loads(l) for l in str(s.query(B.panel_sql(AS_OF.isoformat()), "JSONEachRow")).splitlines() if l]
-    sic = {r["symbol"]: r["sic"] for r in
-           (json.loads(l) for l in str(s.query(B.sic_sql(), "JSONEachRow")).splitlines() if l)}
+    sic = B.sic_by_symbol([tuple(json.loads(line).values())
+                           for line in str(s.query(B.sic_sql(), "JSONEachRow")).splitlines() if line])
     # 1e9 shares on the traded basis for every bank; ADSB-like basis via market_cap/price.
-    syms = [f"B{i:02d}" for i in range(31)] + ["PREF", "LIFE", "NONFIN"]
+    syms = [f"B{i:02d}" for i in range(31)] + ["PREF", "LIFE", "NONFIN", "WULF"]
     val = pl.DataFrame({"symbol": syms, "price": [15.0 + i * 0.5 for i in range(len(syms))],
                         "market_cap": [(15.0 + i * 0.5) * 1e9 for i in range(len(syms))]})
     out = B.assemble(got, sic, val, AS_OF)
@@ -72,6 +76,11 @@ def test_rote_is_on_trailing_income_and_says_its_basis(lens):
     assert lens["B00"]["rote_basis"] == "net_income"
     assert lens["PREF"]["rote_basis"] == "to_common"
     assert lens["PREF"]["rote"] == pytest.approx(1.0e9 / 10e9)
+
+
+def test_a_listed_non_lender_in_a_bank_sic_gets_no_lens(lens):
+    """sic_overrides.yaml: TeraWulf is valued like any other company, not on book."""
+    assert "WULF" not in lens
 
 
 def test_a_fitted_bank_carries_its_justified_multiple(lens):
