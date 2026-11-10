@@ -126,6 +126,60 @@ def _points_any_currency(source: dict, tag: str, unit_key: str, fx) -> list[tupl
     return usd
 
 
+#: Per-share figures and the weighted counts behind them.
+_PER_SHARE_FIELDS = frozenset({"eps_basic", "eps_diluted", "shares_basic", "shares_diluted"})
+
+
+def _report_ends(facts: dict) -> tuple[dict[str, str], set[tuple[str, str, str]]]:
+    """Each filing's (accession's) latest period end, the period it reports,
+    and the (accession, tag, end) of every three-month figure in it.
+    Durations only, and none ending after the filing: a cover date or a
+    maturity schedule is not the period reported."""
+    ends: dict[str, str] = {}
+    quarters: set[tuple[str, str, str]] = set()
+    for name, ns in facts.items():
+        if name == "dei":
+            continue
+        for tag, d in ns.items():
+            for pts in d.get("units", {}).values():
+                for p in pts:
+                    a, e = p.get("accn"), p.get("end", "")
+                    if not a or not p.get("start") or _after_filing(p):
+                        continue
+                    if e > ends.get(a, ""):
+                        ends[a] = e
+                    if 80 <= _days_between(p["start"], e) <= 100:
+                        quarters.add((a, tag, e))
+    return ends, quarters
+
+
+def _an_earlier_quarter(p: dict, tag: str, report: tuple) -> bool:
+    """A 10-Q's three-month figure for neither its own quarter nor the one a
+    year before, where the 10-Q files none for its own quarter under that tag:
+    the quarter's own figure under a mis-dated context. CleanSpark's June 2026
+    10-Q dated its quarter's EPS share counts (268.4M) January-March and filed
+    none for April-June, and as the newer filing they replaced the 267.8M
+    that quarter's own 10-Q filed. A 10-Q that also files its own quarter is
+    restating the earlier one, and stands. A mis-dated figure gives way to
+    any other filing's for that period, and stands only where it is alone."""
+    if not str(p.get("form", "")).startswith("10-Q") or not p.get("start"):
+        return False
+    ends, quarters = report
+    a = p.get("accn") or ""
+    rep = ends.get(a)
+    if not rep or (a, tag, rep) in quarters:
+        return False
+    span = _days_between(p["start"], p["end"])
+    gap = _days_between(p["end"], rep)
+    return 80 <= span <= 100 and 60 <= gap <= 300
+
+
+def _after_filing(p: dict) -> bool:
+    """The point's period ends after the filing that reports it was filed."""
+    filed = p.get("filed") or ""
+    return bool(filed) and p.get("end", "") > filed
+
+
 def _duration_ok(p: dict, period_type: str) -> bool:
     """Keep only the right-length duration for flow facts: ~1 quarter for
     quarterly, ~1 year for annual. companyfacts reports a 3-month AND a
@@ -695,6 +749,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
 
     raw: list[dict] = []
     derived_rows: list[dict] = []
+    report_ends = _report_ends(facts)
     #: Fields whose `components` are an accounting identity rather than a
     #: decomposition, and so must be checked against the filer's own reported
     #: values before being trusted. Declared in the registry, not inferred.
@@ -743,6 +798,15 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         for offset, tag in enumerate(field.get("ifrs_tags") or []):
             collected += [(tag, len(field["tags"]) + offset, p, ccy)
                           for p, ccy in _points_any_currency(ifrs, tag, unit_key, fx)]
+
+        # A period that ends after the filing that reports it is a schedule,
+        # not a result: CleanSpark tagged its future amortization of
+        # intangibles as AmortizationOfIntangibleAssets for fiscal 2026-2028,
+        # and a -$1.8M "quarter" ending September 2026 put its trailing D&A at
+        # $331M against the $442M its four filed quarters sum to. The cover
+        # count (dei) is exempt: some filers date it a few days ahead.
+        if field.get("taxonomy") != "dei":
+            collected = [c for c in collected if not _after_filing(c[2])]
 
         # Components fill GAPS, not just total absence.
         #
@@ -799,6 +863,11 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 ytd += [(tag, rank, d) for d in _first_quarter_from_half(pts)]
 
         label = "+".join(field.get("components") or [])
+        # Only where the field's own points carry durations: then an instant
+        # is a note's figure, not the filer's way of tagging the flow.
+        flow_money = (field.get("statement") in ("income", "cashflow")
+                      and field.get("unit", "currency") == "currency"
+                      and any(c[2].get("start") for c in collected))
         for tag, rank, p, ccy, is_derived in (
             [(t, r, pt_, c, False) for t, r, pt_, c in collected]
             + [(label, len(field["tags"]), d, "USD", True) for d in derived]
@@ -806,6 +875,15 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         ):
             pt = _period_type(p.get("fp"), p)
             if pt is None or "end" not in p:
+                continue
+            if field.get("taxonomy") != "dei" and _after_filing(p):
+                continue
+            misdated = (field["field"] in _PER_SHARE_FIELDS
+                        and _an_earlier_quarter(p, tag, report_ends))
+            # A flow has a start. IREN's fiscal 2025 10-K tagged two purchase
+            # amounts in its notes as instants (capex of $411.4M "at" 2 January
+            # 2025), which became years of their own.
+            if is_derived is False and flow_money and not p.get("start"):
                 continue
             if not _duration_ok(p, pt):  # drop YTD/partial durations for flows
                 continue
@@ -845,12 +923,19 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 # Position in the field's fallback list. Carried through so the
                 # dedupe can prefer the tag the map ranks first.
                 "tag_rank": rank,
+                **({"misdated": True} if misdated else {}),
                 # Differenced from the filer's own cumulative figures: arithmetic
                 # on reported numbers, not an accounting identity to verify.
                 **({"arithmetic": True} if is_derived == "ytd" else {}),
                 **({"parts": p["parts"]} if is_derived is True and p.get("parts") else {}),
             })
 
+    # A mis-dated figure (`_an_earlier_quarter`) never replaces one another
+    # filing gives that period; alone, it is all there is.
+    filed_elsewhere = {(r["field"], r["period_end"], r["period_type"])
+                       for r in raw if not r.get("misdated")}
+    raw = [r for r in raw if not (
+        r.get("misdated") and (r["field"], r["period_end"], r["period_type"]) in filed_elsewhere)]
     raw = _from_balance_sheets(raw)
     raw = _onto_the_split_basis(raw, cf, gmap)
     raw = [r for r in raw if not (r["tag"] in _BANK_DEBT_TAGS and r["value"] <= 0)]
@@ -1000,7 +1085,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
             elif r["period_type"] == "annual":
                 fp = "FY"
             r = {**r, "fy": fy, "fp": fp}
-        best[key] = {**{k: v for k, v in r.items() if k not in ("known", "parts")},
+        best[key] = {**{k: v for k, v in r.items() if k not in ("known", "parts", "misdated")},
                      "first_filed": first.get(key) or r["filed"]}
 
     dei_fields = {f["field"] for f in gmap if f.get("taxonomy") == "dei"}
@@ -1191,6 +1276,117 @@ def _fourth_quarter_shares(best: dict, shares_fld: str, end: str,
     return q4, 3.5 * _rounding_unit(vals)
 
 
+def _own_count(best: dict, shares_fld: str, end: str,
+               quarter_ends: list[str]) -> tuple[float, float] | None:
+    """The fourth quarter's weighted count, four times the year's less the
+    three quarters', with no limit on how far it lies from the third's; and how
+    far rounding can move it."""
+    year = best.get((shares_fld, end, "annual"))
+    qs = [best.get((shares_fld, q, "quarterly")) for q in quarter_ends]
+    if not year or not all(qs) or year["value"] <= 0:
+        return None
+    q4 = 4 * year["value"] - sum(q["value"] for q in qs)
+    if q4 <= 0:
+        return None
+    return q4, 3.5 * _rounding_unit([year["value"]] + [q["value"] for q in qs])
+
+
+def _between_neighbours(best: dict, shares_fld: str, count: float, end: str,
+                        last_quarter: str) -> bool:
+    """Whether a derived fourth-quarter count lies between the third quarter's
+    and the next year's first (5% either side), or within a tenth of the third
+    quarter's where no later quarter is filed. A year and quarters on different
+    bases fail it: CF Industries' 2013 year restated for a later split beside
+    its quarters as filed (a $0.34 quarter for $5.71), or a stock dividend
+    restating one and not the others."""
+    q3 = best.get((shares_fld, last_quarter, "quarterly"))
+    if not q3 or q3["value"] <= 0:
+        return False
+    nxt = [r for (f, pe, pt), r in best.items()
+           if f == shares_fld and pt == "quarterly" and 60 <= _days_between(end, pe) <= 120]
+    if nxt:
+        lo = min(q3["value"], nxt[0]["value"]) * 0.95
+        hi = max(q3["value"], nxt[0]["value"]) * 1.05
+    else:
+        lo, hi = q3["value"] * 0.9, q3["value"] * 1.1
+    return lo <= count <= hi
+
+
+def _counts_prove_eps(best: dict, eps_fld: str, shares_fld: str, end: str,
+                      last_quarter: str) -> bool:
+    """Whether the year's and the third quarter's filed EPS are their net
+    income over these counts: the counts are on the per-share figures' scale
+    (not in thousands, as Nutanix files them) and describe the same shares."""
+    for pe, pt in ((end, "annual"), (last_quarter, "quarterly")):
+        eps, ni, sh = (best.get((f, pe, pt)) for f in (eps_fld, "net_income", shares_fld))
+        if not eps or not ni or not sh or sh["value"] <= 0:
+            return False
+        if abs(ni["value"] / sh["value"] - eps["value"]) > max(0.02, 0.05 * abs(eps["value"])):
+            return False
+    return True
+
+
+def _struck_over_own_count(best: dict, fld: str, end: str, quarter_ends: list[str],
+                           ni: float) -> tuple[float, float, str] | None:
+    """The fourth quarter's EPS as its net income over its own weighted count,
+    where the filed figures prove the counts: (EPS, count, count field).
+
+    Exact however far the count moved within the year, where the year less
+    three quarters is not: EPS struck over different counts does not add up.
+    IREN's count grew from 271M to 362M through fiscal 2026, and the year less
+    three quarters put its June quarter at -$2.04 diluted for -$1.89.
+
+    A loss quarter's diluted EPS is its basic one (dilution would reduce the
+    loss), so it is struck over the basic count. A profitable quarter's diluted
+    count lies between its basic count and half as much again; IREN's fiscal
+    2025 year was diluted and its three loss quarters were not, so the year
+    less three quarters put the fourth at $0.83 diluted above $0.74 basic.
+    """
+    basic_fld = "shares_basic"
+    basic_eps = "eps_basic" if (fld == "eps_basic" or best.get(("eps_basic", end, "annual"))) \
+        else fld
+    basic = _own_count(best, basic_fld, end, quarter_ends)
+    if basic and not _counts_prove_eps(best, basic_eps, basic_fld, end, quarter_ends[-1]):
+        basic = None
+    if basic and not _between_neighbours(best, basic_fld, basic[0], end, quarter_ends[-1]):
+        basic = None
+    if fld == "eps_basic" or (fld == "eps_diluted" and ni < 0):
+        if not basic:
+            return None
+        count, slack = basic
+        shares_fld = basic_fld
+    else:
+        dil = _own_count(best, "shares_diluted", end, quarter_ends)
+        if not dil or not basic or not _counts_prove_eps(best, fld, "shares_diluted", end,
+                                                         quarter_ends[-1]):
+            return None
+        count, slack = dil
+        if not basic[0] - basic[1] - slack <= count <= 1.5 * basic[0]:
+            return None
+        if not _between_neighbours(best, "shares_diluted", count, end, quarter_ends[-1]):
+            return None
+        shares_fld = "shares_diluted"
+    eps = ni / count
+    if abs(eps) * slack / count >= 0.02:
+        return None         # rounding in the counts moves the cents
+    # Net income is the numerator only where nothing comes between it and the
+    # common holders. The filed figures give the quarter's own: the year's EPS
+    # times its count less each quarter's. A quarter that differs (preferred
+    # dividends, minority interests, a two-class split) is left to the
+    # arithmetic below.
+    eps_fld = fld if shares_fld != basic_fld else basic_eps
+    parts = [(best.get((eps_fld, end, "annual")), best.get((shares_fld, end, "annual")))]
+    parts += [(best.get((eps_fld, q, "quarterly")), best.get((shares_fld, q, "quarterly")))
+              for q in quarter_ends]
+    if not all(e and c for e, c in parts):
+        return None
+    common = parts[0][0]["value"] * parts[0][1]["value"] - sum(
+        e["value"] * c["value"] for e, c in parts[1:])
+    if abs(common / count - eps) > max(0.03, 0.05 * abs(eps)):
+        return None
+    return eps, count, shares_fld
+
+
 def _count_moved(best: dict, shares_fld: str, end: str, quarter_ends: list[str]) -> bool:
     """Whether the year's weighted count puts the fourth quarter's more than a
     tenth from the third's: the share count moved within the year."""
@@ -1253,13 +1449,29 @@ def _fourth_quarter_eps(best: dict) -> list[tuple]:
             shares = best.get((shares_fld, inside[-1][1]["period_end"], "quarterly"))
             if not ni or not shares or shares["value"] <= 0:
                 continue
+            q_ends = [r["period_end"] for _, r in inside]
+            own = _struck_over_own_count(best, fld, y["period_end"], q_ends, ni["value"])
+            if own:
+                eps, count, count_fld = own
+                out.append(((fld, y["period_end"], "quarterly"),
+                            {**y, "period_type": "quarterly", "fp": "Q4",
+                             "value": float(round(eps, 2)),
+                             "tag": f"net_income/{count_fld}-Q4", "arithmetic": True},
+                            (fld, y["period_end"], "annual")))
+                sh_key = (shares_fld, y["period_end"], "quarterly")
+                year_sh = best.get((count_fld, y["period_end"], "annual"))
+                if sh_key not in best and year_sh:
+                    out.append((sh_key, {**year_sh, "field": shares_fld,
+                                         "period_type": "quarterly", "fp": "Q4",
+                                         "value": float(round(count)),
+                                         "tag": f"{year_sh['tag']}-Q1..Q3", "arithmetic": True},
+                                (shares_fld, y["period_end"], "annual")))
+                continue
             q4 = round(y["value"] - sum(r["value"] for _, r in inside), 2)
-            q4_shares = _fourth_quarter_shares(best, shares_fld, y["period_end"],
-                                               [r["period_end"] for _, r in inside])
+            q4_shares = _fourth_quarter_shares(best, shares_fld, y["period_end"], q_ends)
             # Judged on the basic count: a loss year holds its diluted count
             # at basic, which only looks like a move.
-            if q4_shares is None and _count_moved(best, "shares_basic", y["period_end"],
-                                                  [r["period_end"] for _, r in inside]):
+            if q4_shares is None and _count_moved(best, "shares_basic", y["period_end"], q_ends):
                 # EPS struck over counts that far apart does not add up to the
                 # year's: Lumentum's fourth quarter came to -$96.11 that way
                 # against a released -$84.65, converts having taken its count

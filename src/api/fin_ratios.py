@@ -52,6 +52,29 @@ def _ratio(a, b, digits: int = 2):
     return None if a is None or not b else round(a / b, digits)
 
 
+def _share_growth(v: dict, prior: dict, minority_class: bool = False):
+    """Diluted on diluted, unless the dilution swung between a profit and a
+    loss and the cover counts confirm basic (executors.share_count_growth):
+    one end a loss quarter whose diluted count is its basic one, the other a
+    profit quarter diluted above it, the ratio moved by more than five points
+    (IREN's convertible shares), and basic growth within ten points of the
+    cover count's. Never for an Up-C (`minority_class`)."""
+    b, pb = v.get("shares_basic"), prior.get("shares_basic")
+    d, pd = v.get("shares_diluted"), prior.get("shares_diluted")
+    ni, pni = v.get("net_income"), prior.get("net_income")
+    # `_cover`: the cover count dated within 75 days after the period (the
+    # route attaches it); else the period's own.
+    c = v.get("_cover") or v.get("shares_outstanding")
+    pc = prior.get("_cover") or prior.get("shares_outstanding")
+    if not minority_class and b and pb and d and pd and c and pc \
+            and ni is not None and pni is not None \
+            and abs(d / b - pd / pb) > 0.05 and abs((b / pb - c / pc) * 100) <= 10 and (
+                (ni < 0 and d <= b * 1.005 and pni > 0 and pd > pb * 1.005)
+                or (pni < 0 and pd <= pb * 1.005 and ni > 0 and d > b * 1.005)):
+        return _growth(b, pb)
+    return _growth(d, pd)
+
+
 def _growth(now, then):
     if now is None or then is None or then <= 0:
         return None
@@ -129,7 +152,8 @@ def trailing(quarters: dict[str, dict], end: str) -> dict | None:
     return out
 
 
-def period_ratios(v: dict, flows: dict, prior: dict | None, prior_flows: dict | None) -> dict:
+def period_ratios(v: dict, flows: dict, prior: dict | None, prior_flows: dict | None,
+                  minority_class: bool = False) -> dict:
     """One period's ratios. `v` is the period as filed; `flows` the twelve
     months that returns are measured over (the period itself for a year, the
     trailing four quarters for a quarter); `prior` the same period a year
@@ -168,7 +192,6 @@ def period_ratios(v: dict, flows: dict, prior: dict | None, prior_flows: dict | 
     ca, cl = v.get("current_assets"), v.get("current_liabilities")
     quick = (ca - (v.get("inventory") or 0)) if ca is not None else None
 
-    shares = v.get("shares_diluted")
     eps = v.get("eps_diluted")
     return {
         "revenue": rev, "gross_profit": gp, "operating_expenses": opex, "ebitda": ebitda,
@@ -188,7 +211,7 @@ def period_ratios(v: dict, flows: dict, prior: dict | None, prior_flows: dict | 
         "net_income_growth_yoy": _growth(ni, (prior or {}).get("net_income")),
         "eps_growth_yoy": _growth(eps, (prior or {}).get("eps_diluted")),
         "fcf_growth_yoy": _growth(fcf, (prior_flows or {}).get("free_cash_flow")),
-        "share_count_growth_yoy": _growth(shares, (prior or {}).get("shares_diluted")),
+        "share_count_growth_yoy": _share_growth(v, prior or {}, minority_class),
         "roe": _pct(f_ni, equity) if equity and equity > 0 else None,
         "roa": _pct(f_ni, assets),
         "roic": (_pct(f_oi * (1 - rate), invested)
@@ -231,9 +254,10 @@ def _with_derived(flows: dict) -> dict:
             "free_cash_flow": fcf}
 
 
-def compute(periods: dict[str, dict], quarterly: bool) -> list[dict]:
+def compute(periods: dict[str, dict], quarterly: bool, minority_class: bool = False) -> list[dict]:
     """Every period's ratios, newest first. `periods` maps period end to the
-    period's filed fields (income, balance and cash flow merged)."""
+    period's filed fields (income, balance and cash flow merged).
+    `minority_class`: the listed class is a minority of the shares (an Up-C)."""
     out = []
     for end in sorted(periods, reverse=True):
         v = periods[end]
@@ -251,7 +275,7 @@ def compute(periods: dict[str, dict], quarterly: bool) -> list[dict]:
         # revenue-to-profit flow, a capital-allocation split) needs nothing else.
         row = {"period_end": end, **{f: v.get(f) for f in FLOWS},
                "shares_diluted": v.get("shares_diluted"), "eps_diluted": v.get("eps_diluted"),
-               **period_ratios(v, flows, prior, prior_flows)}
+               **period_ratios(v, flows, prior, prior_flows, minority_class)}
         if quarterly:
             row["ttm_quarters"] = flows.get("ttm_quarters")
         out.append(row)

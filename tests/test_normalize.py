@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import os
+from datetime import date, timedelta
 
 import pytest
 
@@ -286,6 +287,7 @@ def test_reparse_emits_a_row_set_for_every_ticker_on_a_cik(tmp_path):
     reads, while the stale figure sat untouched under REXR.
     """
     import json as _json
+
     from src.ingest import reparse
 
     bronze = tmp_path / "bronze" / "edgar" / "financials_std" / "dt=2026-01-01"
@@ -1569,7 +1571,9 @@ def _periods_cf(periods: dict[tuple[str, str, str], dict[str, float]]) -> dict:
         for t, v in tags.items():
             facts.setdefault(t, {"units": {"USD": []}})["units"]["USD"].append(
                 {"end": end, "val": v, "fy": int(end[:4]), "fp": fp, "form": form,
-                 "filed": end[:8] + "28" if fp != "FY" else f"{int(end[:4]) + 1}-02-20"})
+                 # Forty days after a quarter: a filing never precedes its period.
+                 "filed": (date.fromisoformat(end) + timedelta(days=40)).isoformat()
+                 if fp != "FY" else f"{int(end[:4]) + 1}-02-20"})
     return {"cik": 1, "facts": {"us-gaap": facts}}
 
 
@@ -2180,3 +2184,175 @@ def test_redeemable_noncontrolling_interest_is_mapped():
     rows = [r for r in norm.standardize_company(cf)
             if r["field"] == "redeemable_noncontrolling_interest"]
     assert [r["value"] for r in rows] == [2_010_900_000]
+
+
+def _iren(fy: int) -> dict:
+    """IREN's fiscal 2025 or 2026 as its 10-Qs and 10-K filed them: three
+    quarters and the year of EPS, net income and weighted counts."""
+    def pt(start, end, val, fp, filed):
+        return {"start": start, "end": end, "val": val, "fp": fp, "fy": fy, "filed": filed}
+    y0 = fy - 1
+    spans = [(f"{y0}-07-01", f"{y0}-09-30", "Q1", f"{y0}-11-06"),
+             (f"{y0}-10-01", f"{y0}-12-31", "Q2", f"{fy}-02-05"),
+             (f"{fy}-01-01", f"{fy}-03-31", "Q3", f"{fy}-05-08"),
+             (f"{y0}-07-01", f"{fy}-06-30", "FY", f"{fy}-08-27")]
+    if fy == 2026:
+        series = {"EarningsPerShareBasic": (1.42, -0.52, -0.74, -2.22),
+                  "EarningsPerShareDiluted": (1.08, -0.52, -0.74, -2.22),
+                  "NetIncomeLoss": (384_611e3, -155_407e3, -247_827e3, -702_621e3),
+                  "WeightedAverageNumberOfSharesOutstandingBasic":
+                      (270_696_733, 298_027_356, 333_734_176, 316_123_145),
+                  "WeightedAverageNumberOfDilutedSharesOutstanding":
+                      (361_680_593, 298_027_356, 333_734_176, 316_123_145)}
+    else:
+        series = {"EarningsPerShareBasic": (-0.27, -0.10, -0.07, 0.41),
+                  "EarningsPerShareDiluted": (-0.27, -0.10, -0.07, 0.39),
+                  "NetIncomeLoss": (-51_703e3, -21_888e3, -16_144e3, 86_941e3),
+                  "WeightedAverageNumberOfSharesOutstandingBasic":
+                      (189_262_447, 210_470_186, 218_659_835, 214_586_767),
+                  "WeightedAverageNumberOfDilutedSharesOutstanding":
+                      (189_262_447, 210_470_186, 218_659_835, 223_245_651)}
+    # The next year's first quarter, whose count the fourth's must lead to.
+    nxt = {2026: (398_557_846, 398_557_846), 2025: (270_696_733, 361_680_593)}[fy]
+    unit = {"NetIncomeLoss": "USD"}
+    cf = {"cik": 1878848, "facts": {"us-gaap": {
+        tag: {"units": {unit.get(tag, "shares" if tag.startswith("Weighted") else "USD/shares"):
+                        [pt(*s[:2], v, *s[2:]) for s, v in zip(spans, vals, strict=True)]}}
+        for tag, vals in series.items()}}}
+    for tag, v in zip(("WeightedAverageNumberOfSharesOutstandingBasic",
+                       "WeightedAverageNumberOfDilutedSharesOutstanding"), nxt, strict=True):
+        cf["facts"]["us-gaap"][tag]["units"]["shares"].append(
+            {"start": f"{fy}-07-01", "end": f"{fy}-09-30", "val": v, "fp": "Q1", "fy": fy + 1,
+             "filed": f"{fy}-11-06"})
+    return cf
+
+
+def _q4(cf: dict, end: str) -> dict:
+    return {r["field"]: r["value"] for r in norm.standardize_company(cf)
+            if r["period_end"] == end and r["period_type"] == "quarterly"}
+
+
+def test_a_fourth_quarter_eps_is_struck_over_its_own_count_when_the_count_grew():
+    """IREN fiscal 2026: the year's -$2.22 less 1.42 - 0.52 - 0.74 put the June
+    quarter at -$2.38 basic and -$2.04 diluted, but EPS struck over a count
+    that grew from 271M to 362M does not add up to the year's. The quarter's
+    -$684.0M over its own weighted count (4 x 316.1M less the three quarters'
+    = 362.0M) is -$1.89, and a loss quarter's diluted EPS is its basic one."""
+    q4 = _q4(_iren(2026), "2026-06-30")
+    assert q4["net_income"] == pytest.approx(-684.0e6, rel=1e-5)
+    assert q4["eps_basic"] == -1.89
+    assert q4["eps_diluted"] == -1.89
+    assert q4["shares_basic"] == pytest.approx(362_034_315, abs=1)
+    assert q4["shares_diluted"] == pytest.approx(362_034_315, abs=1)
+
+
+def test_a_profitable_fourth_quarter_after_loss_quarters_is_diluted_below_basic():
+    """IREN fiscal 2025: three loss quarters and a profitable year. The year
+    less three quarters gave $0.83 diluted, above the quarter's basic $0.74
+    ($176.7M over 240.0M shares). Over its own diluted count (4 x 223.2M less
+    the three loss quarters' basic counts = 274.6M) it is $0.64."""
+    q4 = _q4(_iren(2025), "2025-06-30")
+    assert q4["eps_basic"] == 0.74
+    assert q4["eps_diluted"] == 0.64
+    assert q4["eps_diluted"] <= q4["eps_basic"]
+
+
+def test_a_period_ending_after_its_filing_is_a_schedule_not_a_result():
+    """CleanSpark's fiscal 2023 10-K tagged its future amortization of
+    intangibles as AmortizationOfIntangibleAssets for the years to September
+    2028. Summed into D&A it made a -$1.8M "quarter" ending September 2026,
+    three years before it, and a trailing D&A of $331M for $442M filed."""
+    def pt(start, end, val, filed, fp="FY"):
+        return {"start": start, "end": end, "val": val, "fp": fp, "fy": 2023, "filed": filed}
+    cf = {"cik": 827876, "facts": {"us-gaap": {
+        "AmortizationOfIntangibleAssets": {"units": {"USD": [
+            pt("2022-10-01", "2023-09-30", 2_017e3, "2023-12-01"),
+            pt("2025-10-01", "2026-09-30", 415e3, "2023-12-01"),
+            pt("2026-10-01", "2027-09-30", 78e3, "2023-12-01")]}},
+        "DepreciationAndAmortization": {"units": {"USD": [
+            pt("2025-10-01", "2026-06-30", 333_229e3, "2026-08-06", "Q3")]}}}}}
+    got = {(r["period_end"], r["period_type"]) for r in norm.standardize_company(cf)
+           if r["field"] == "depreciation_amortization"}
+    assert ("2023-09-30", "annual") in got
+    assert not any(pe > "2026-08-06" for pe, _ in got)
+
+
+def test_a_ten_q_never_restates_the_quarter_before_its_own_share_count():
+    """CleanSpark's June 2026 10-Q dated its quarter's weighted counts
+    (268,426,611) January-March. As the newer filing they replaced the
+    267,827,913 the March 10-Q filed for that quarter."""
+    def pt(start, end, val, fp, filed, accn):
+        return {"start": start, "end": end, "val": val, "fp": fp, "fy": 2026, "form": "10-Q",
+                "filed": filed, "accn": accn}
+    may, aug = "0001193125-26-200000", "0001193125-26-338382"
+    cf = {"cik": 827876, "facts": {"us-gaap": {
+        "WeightedAverageNumberOfSharesOutstandingBasic": {"units": {"shares": [
+            pt("2026-01-01", "2026-03-31", 267_827_913, "Q2", "2026-05-11", may),
+            pt("2026-01-01", "2026-03-31", 268_426_611, "Q3", "2026-08-06", aug)]}},
+        "NetIncomeLoss": {"units": {"USD": [
+            pt("2026-01-01", "2026-03-31", -378_343e3, "Q2", "2026-05-11", may),
+            pt("2026-04-01", "2026-06-30", -239_842e3, "Q3", "2026-08-06", aug)]}}}}}
+    got = {(r["field"], r["period_end"]): r["value"] for r in norm.standardize_company(cf)
+           if r["period_type"] == "quarterly"}
+    assert got[("shares_basic", "2026-03-31")] == 267_827_913
+
+
+def test_a_flow_tagged_at_an_instant_is_no_period():
+    """IREN's fiscal 2025 10-K tagged $411.4M of equipment purchases at the
+    instant 2 January 2025, which became an "annual" capex row of its own."""
+    cf = {"cik": 1878848, "facts": {"us-gaap": {
+        "PaymentsToAcquirePropertyPlantAndEquipment": {"units": {"USD": [
+            {"start": "2024-07-01", "end": "2025-06-30", "val": 1_000e6, "fp": "FY", "fy": 2025,
+             "form": "10-K", "filed": "2025-08-28"},
+            {"end": "2025-01-02", "val": 411.35e6, "fp": "FY", "fy": 2025, "form": "10-K",
+             "filed": "2025-08-28"}]}}}}}
+    got = {r["period_end"] for r in norm.standardize_company(cf) if r["field"] == "capex"}
+    assert got == {"2025-06-30"}
+
+
+def test_no_fourth_quarter_over_a_count_the_year_restated_and_the_quarters_did_not():
+    """Hawthorn Bancshares pays stock dividends and restates its counts each
+    year: its 2020 year as last filed (7.00M shares, $2.04) sits beside
+    quarters one restatement older (6.51M-6.74M). Four times the one less the
+    others is 8.03M, beyond both the third quarter's 6.74M and the next first
+    quarter's 6.62M, so the quarter is not struck over it."""
+    def pt(start, end, val, fp, filed):
+        return {"start": start, "end": end, "val": val, "fp": fp, "fy": 2020, "filed": filed}
+    spans = [("2020-01-01", "2020-03-31", "Q1", "2021-05-10"),
+             ("2020-04-01", "2020-06-30", "Q2", "2021-08-06"),
+             ("2020-07-01", "2020-09-30", "Q3", "2021-11-04"),
+             ("2020-01-01", "2020-12-31", "FY", "2023-03-29")]
+    series = {"EarningsPerShareBasic": (0.13, 0.49, 0.74, 2.04),
+              "NetIncomeLoss": (868e3, 3_282e3, 4_960e3, 14_293e3),
+              "WeightedAverageNumberOfSharesOutstandingBasic":
+                  (6_510_189, 6_740_147, 6_737_928, 7_004_629)}
+    cf = {"cik": 893847, "facts": {"us-gaap": {
+        tag: {"units": {"USD" if tag == "NetIncomeLoss" else
+                        ("shares" if tag.startswith("Weighted") else "USD/shares"):
+                        [pt(*s[:2], v, *s[2:]) for s, v in zip(spans, vals, strict=True)]}}
+        for tag, vals in series.items()}}}
+    cf["facts"]["us-gaap"]["WeightedAverageNumberOfSharesOutstandingBasic"]["units"]["shares"].append(
+        pt("2021-01-01", "2021-03-31", 6_617_368, "Q1", "2022-05-10"))
+    q4 = {r["field"]: r for r in norm.standardize_company(cf)
+          if r["period_end"] == "2020-12-31" and r["period_type"] == "quarterly"}
+    assert "shares_basic" not in q4
+    assert not (q4.get("eps_basic") or {}).get("tag", "").startswith("net_income/")
+
+
+def test_a_ten_q_that_files_its_own_quarter_may_restate_the_one_before():
+    """inTest's September 2026 10-Q files its quarter's EPS ($0.15) and a
+    January-March figure ($0.01) beside it that differs from its March 10-Q's
+    $0.06. With its own quarter there, the earlier one is a restatement, and
+    the newer filing's figure stands, as everywhere else."""
+    def pt(start, end, val, filed, accn):
+        return {"start": start, "end": end, "val": val, "fp": "Q3", "fy": 2026, "form": "10-Q",
+                "filed": filed, "accn": accn}
+    may, nov = "0001036262-26-000032", "0001036262-26-000067"
+    cf = {"cik": 1036262, "facts": {"us-gaap": {
+        "EarningsPerShareDiluted": {"units": {"USD/shares": [
+            pt("2026-01-01", "2026-03-31", 0.06, "2026-05-11", may),
+            pt("2026-01-01", "2026-03-31", 0.01, "2026-11-06", nov),
+            pt("2026-07-01", "2026-09-30", 0.15, "2026-11-06", nov)]}}}}}
+    got = {r["period_end"]: r["value"] for r in norm.standardize_company(cf)
+           if r["field"] == "eps_diluted" and r["period_type"] == "quarterly"}
+    assert got["2026-03-31"] == 0.01
