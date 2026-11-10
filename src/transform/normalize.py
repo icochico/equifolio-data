@@ -786,7 +786,7 @@ _DEBT_NOTE_INTEREST = "InterestExpenseDebt"
 #: How far above the debt note's figure the net one may be and still be read
 #: as interest. CoreWeave's runs to 1.26x; beyond 1.5x the net line carries
 #: something else (a zero or mis-scaled note figure, other financing items):
-#: unbounded, the rule moved 70 filers, up to 31,000x; bounded, 46, within 1.5x.
+#: unbounded, the rule moved 70 filers, up to 31,000x; bounded, 51 (219 periods), within 1.5x.
 _NET_INTEREST_MAX_RATIO = 1.5
 
 
