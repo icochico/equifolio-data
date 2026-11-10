@@ -70,3 +70,20 @@ def test_a_failed_prospectus_fill_leaves_the_batch_unfilled_not_failed():
     the batch for it would lose every company's filed figures."""
     out = data.fundamentals(symbols="NEWCO,KO", plan=None, client=_Client(TIMEOUT, "FROM listings"))
     assert "items" in out
+
+
+def test_ratios_answer_before_the_cover_table_exists():
+    """/ratios read `class_shares` for an Up-C's minority class unguarded, two
+    lines above the guarded multi-class read: it failed before the cover
+    parser's first run."""
+    plan = SimpleNamespace(history_years=None)
+    out = data.ratios(symbol="NEWCO", period="quarterly", plan=plan,
+                      client=_Client(UNKNOWN_TABLE, "class_shares"))
+    assert out["symbol"] == "NEWCO"
+
+
+def test_a_failed_minority_class_read_fails_the_ratios():
+    plan = SimpleNamespace(history_years=None)
+    with pytest.raises(DatabaseError):
+        data.ratios(symbol="NEWCO", period="quarterly", plan=plan,
+                    client=_Client(TIMEOUT, "class_shares"))

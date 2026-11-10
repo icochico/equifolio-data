@@ -312,7 +312,12 @@ def ratios(symbol: str, period: str = "quarterly",
                                                 - date.fromisoformat(pe[:10])).days <= 75]
         if after:
             v["_cover"] = after[0]
-    minority = _rows(client, *queries.minority_class(sym))
+    try:
+        minority = _rows(client, *queries.minority_class(sym))
+    except Exception as exc:  # noqa: BLE001 - before the cover parser's first run
+        if not _table_missing(exc):
+            raise
+        minority = []
     rows = fin_ratios.compute(stmt_periods, quarterly=period == "quarterly",
                               minority_class=bool(minority and minority[0][0]))
     t = fin_ratios.ttm(stmt_periods) if period == "quarterly" else None

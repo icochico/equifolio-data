@@ -32,7 +32,7 @@ sys.path.insert(0, _ENGINE)
 import compile_sql as C  # noqa: E402
 import registry as R  # noqa: E402
 import scores as SC  # noqa: E402
-from executors import EXECUTORS, FCF, MIN_LISTED_SHARES  # noqa: E402
+from executors import _NCI_EV, EXECUTORS, FCF, MIN_LISTED_SHARES  # noqa: E402
 from plan import classify  # noqa: E402
 from price_executors import PRICE_EXECUTORS  # noqa: E402
 
@@ -869,6 +869,14 @@ NON_COMMON_SQL = security_lines.NON_COMMON_SQL
 _LINE_TABLES = ("class_shares", "snap_13f_holder_counts", "eod_bars")
 
 
+def without_class_shares(sql: str) -> str:
+    """`sql` for a database the cover parser has not yet built `class_shares`
+    in (a fresh environment): enterprise value adds every redeemable NCI
+    claim, as it did before the Up-C test (executors._NCI_EV) read that table
+    unconditionally and every EV and EV multiple failed."""
+    return sql.replace(_NCI_EV, "coalesce(f.nci_claims, 0)")
+
+
 def _non_common_sql(client) -> str | None:
     """The non-common tickers this database can name: every one, or before
     the cover and 13F snapshots exist, only warrants, rights and units."""
@@ -1215,6 +1223,7 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
     failures: list[tuple[str, str]] = []
     # Profiles are loaded by their own job; before the first run there are none.
     non_common = _non_common_sql(client) or False
+    cover_classes = _has_table(client, "class_shares")
 
     def _run(mid: str, sql: str) -> None:
         try:
@@ -1229,7 +1238,8 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
         doesn't cost the whole group."""
         pairs = [(m, _metric_select(m, reg, plan[m]["producer"], as_of, non_common=non_common))
                  for m in mids]
-        pairs = [(m, s) for m, s in pairs if s is not None]
+        pairs = [(m, s if cover_classes else without_class_shares(s))
+                 for m, s in pairs if s is not None]
         if not pairs:
             return
         try:

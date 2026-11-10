@@ -169,6 +169,8 @@ def build(ch, as_of: date) -> int:  # pragma: no cover - db
     from src.transform.ratings import features, prices
 
     sql = valuation_sql(as_of.isoformat(), C._non_common_sql(ch))
+    if not C._has_table(ch, "class_shares"):
+        sql = C.without_class_shares(sql)
     val = pl.from_arrow(ch.query_arrow(sql)).with_columns(
         pl.col("shares_known").cast(pl.Date), pl.col("price_date").cast(pl.Date))
     jumps, _ = prices.load_jumps(ch, as_of - timedelta(days=200))
