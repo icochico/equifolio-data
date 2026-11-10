@@ -124,6 +124,54 @@ def _ingest_edgar(pg_conn, as_of: str) -> int:
 #: Silver datasets the real-time poller writes for a company's own filings.
 FUNDAMENTALS_DATASETS = frozenset({"financials_std", "proforma_revenue"})
 
+#: The ownership datasets the poller loads; each refreshes only the metrics
+#: that read it (`compute.ownership_metric_ids`).
+OWNERSHIP_DATASETS = ("insider_transactions", "institutional_holdings", "activist_positions")
+
+#: The poller recomputes the 13F family at most this often, in seconds.
+#:
+#: Its flows join 18M holdings rows to themselves, 50-60 s and up to 4 GiB a
+#: metric, and a weekday brings a 13F nearly every poll: on 9 November 2026
+#: the family ran ~240 times in a week and the five-minute lane fell 10-20
+#: minutes behind itself. A quarter's holdings move little within half an
+#: hour; the nightly compute:metrics recomputes everything regardless.
+INSTITUTIONAL_REFRESH_S = int(os.environ.get("REALTIME_13F_REFRESH_S", "1800"))
+
+#: When this process last refreshed the 13F family (monotonic), and whether a
+#: 13F loaded since still waits for it. In memory: a restart forgets a waiting
+#: refresh, and the nightly run is what then covers it.
+_institutional = {"at": None, "pending": False}
+
+
+def _refresh_ownership(ch_client, as_of: str, datasets) -> None:
+    """Recompute the ownership metrics a poll's datasets feed: Form 4 the
+    insider family, 13D/G the activist one, 13F the institutional one, which
+    waits out INSTITUTIONAL_REFRESH_S and then runs, on whichever poll comes
+    next, for every 13F loaded meanwhile."""
+    from src.load import compute
+
+    touched = {d for d in datasets if d in OWNERSHIP_DATASETS}
+    if "institutional_holdings" in touched:
+        _institutional["pending"] = True
+    touched.discard("institutional_holdings")
+    last = _institutional["at"]
+    due = last is None or time.monotonic() - last >= INSTITUTIONAL_REFRESH_S
+    if _institutional["pending"] and due:
+        touched.add("institutional_holdings")
+    if not touched:
+        return
+    ids = compute.ownership_metric_ids(datasets=touched)
+    written: set[str] = set()
+    try:
+        compute.materialize(ch_client, as_of=as_of, metrics=ids, produced=written)
+    finally:
+        if "institutional_holdings" in touched:
+            # Waits a full interval either way; a metric that failed keeps
+            # the refresh pending for the next one.
+            institutional = set(compute.ownership_metric_ids(datasets=["institutional_holdings"]))
+            _institutional["at"] = time.monotonic()
+            _institutional["pending"] = not institutional <= written
+
 
 def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
     """Poll EDGAR's live feed and ingest anything new since the last poll, then —
@@ -152,6 +200,8 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
                                              lookup=lambda accs: pg.seen_among(pg_conn, accs))
     fresh = realtime.new_filings(filings, seen)
     if not fresh:
+        if ch_client is not None and _institutional["pending"]:
+            _refresh_ownership(ch_client, as_of, [])  # a 13F refresh that came due
         return 0
 
     buckets = realtime.route(fresh)
@@ -206,7 +256,7 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
 
     pg.mark_seen(pg_conn, ingested)
 
-    if ch_client is not None and datasets:
+    if ch_client is not None and (datasets or _institutional["pending"]):
         # Read before the load: the restated rows land after it.
         since = (ch_client.query("SELECT toString(now())").result_rows[0][0]
                  if restated else None)
@@ -224,13 +274,10 @@ def _ingest_realtime(pg_conn, as_of: str, ch_client=None) -> int:
         # this runs every 5 minutes, and the full path truncates metric_values,
         # leaving the serving table empty for the length of each rebuild. Refresh
         # just the ownership metric ids instead; fundamentals stay per-symbol.
-        # Fundamentals and their pro forma pairs are per-company; anything else
-        # this poll wrote is ownership data, whose metrics are universe-wide.
-        ownership_touched = any(d not in FUNDAMENTALS_DATASETS for d in datasets)
+        # Only the family a dataset feeds: any Form 4 used to recompute every
+        # 13F flow for every symbol and quarter (`_refresh_ownership`).
         try:
-            if ownership_touched:
-                compute.materialize(ch_client, as_of=as_of,
-                                    metrics=compute.ownership_metric_ids())
+            _refresh_ownership(ch_client, as_of, datasets)
             if dirty:
                 compute.materialize(ch_client, as_of=as_of, symbols=sorted(dirty))
         except Exception as exc:

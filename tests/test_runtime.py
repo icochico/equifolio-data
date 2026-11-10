@@ -130,7 +130,7 @@ def test_realtime_ownership_refreshes_only_ownership_metrics(monkeypatch):
 
     monkeypatch.setattr("src.load.compute.materialize", fake_mat)
     monkeypatch.setattr("src.load.compute.ownership_metric_ids",
-                        lambda reg=None: ["insider_buy_sell_ratio"])
+                        lambda reg=None, datasets=None: ["insider_buy_sell_ratio"])
 
     runtime._ingest_realtime(object(), "2026-07-31", ch_client=object())
 

@@ -894,10 +894,14 @@ def _chunks(seq: list, n: int):
         yield seq[i:i + n]
 
 
-def ownership_metric_ids(reg: R.Registry | None = None) -> list[str]:
-    """Metrics derived from the ownership gold tables (13F / Form 4 / 13D-G)."""
+def ownership_metric_ids(reg: R.Registry | None = None, datasets=None) -> list[str]:
+    """Metrics derived from the ownership gold tables (13F / Form 4 / 13D-G),
+    or, given `datasets`, those that read any of them: a Form 4 moves the
+    insider family (`insider_transactions`) and nothing else."""
     reg = reg or R.load()
-    return sorted(m for m, meta in reg.metrics.items() if meta.source_inputs())
+    wanted = set(datasets) if datasets is not None else None
+    return sorted(m for m, meta in reg.metrics.items() if meta.source_inputs()
+                  and (wanted is None or wanted & set(meta.source_inputs())))
 
 
 
