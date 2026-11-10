@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from datetime import date, timedelta
 
 import pytest
 
@@ -29,7 +30,9 @@ SW = [2, 2, 2, 2, 3, 3, 3, 3]
 
 def _pts(vals):
     return [{"start": s, "end": e, "fp": fp, "fy": fy, "form": "10-Q",
-             "filed": e[:8] + "28", "val": v} for (s, e, fp, fy), v in zip(_Q, vals, strict=True)]
+             # Forty days on: a filing never precedes the period it reports.
+             "filed": (date.fromisoformat(e) + timedelta(days=40)).isoformat(), "val": v}
+            for (s, e, fp, fy), v in zip(_Q, vals, strict=True)]
 
 
 CF = {"cik": 1516513, "facts": {"us-gaap": {
