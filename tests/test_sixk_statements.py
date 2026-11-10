@@ -450,3 +450,143 @@ def test_an_annual_figure_filed_before_its_year_ends_is_not_used():
     annual, source, _ = S._filed(_Ch(), "BON")
     assert annual == {"deferred_revenue": {date(2025, 9, 30): 0.22e6}}
     assert list(source) == [(date(2025, 9, 30), "deferred_revenue")]
+
+
+# ------------------------------------------- lines a 6-K reader used to miss
+# Audit 2026-11-10: Nebius's 2026 6-Ks gave income, cash flow and most of the
+# balance sheet, but no debt, no equity and no per-share figures, so its debt
+# stayed at December 2025 ($4.84B against $8.55B at June 2026), its equity at
+# $4.59B against $10.34B, and its P/E ran on FY2025 diluted shares.
+
+
+def test_a_curly_and_a_straight_apostrophe_are_one_label():
+    """Nebius printed "Total shareholders’ equity" in 2025 and "Total
+    shareholders' equity" in 2026."""
+    assert S._key("total shareholders’ equity") == S._key("total shareholders' equity")
+
+
+def test_a_balance_line_new_this_year_teaches_with_four_significant_digits():
+    """Convertible notes first issued in 2025 have one year end to match; a
+    figure that long, in a column proven on three other fields, is the line."""
+    t = _table("2024|2025", {
+        "Total assets": ["3,548.6", "12,430.6"], "Total liabilities": ["294.9", "7,836.6"],
+        "Total current assets": ["2,533.3", "4,711.4"], "Debt, non-current": ["—", "4,103.2"],
+    })
+    learned = S.learn([[t]], {**ANNUAL, "debt_noncurrent": {Y25: 4103.2e6}})
+    assert learned["debt, non-current"].field == "debt_noncurrent"
+
+
+def test_a_balance_line_the_year_before_also_had_needs_two_year_ends():
+    """Canadian Solar: "Green bonds and convertible notes" printed the 20-F's
+    long-term debt in one year end only; read as the field, every quarter's
+    long-term debt fell from $4.6B to $0.4B."""
+    t = _table("2024|2025", {
+        "Total assets": ["3,548.6", "12,430.6"], "Total liabilities": ["294.9", "7,836.6"],
+        "Total current assets": ["2,533.3", "4,711.4"], "Green bonds": ["1,234.5", "4,103.2"],
+    })
+    annual = {**ANNUAL, "debt_noncurrent": {Y24: 9876.5e6, Y25: 4103.2e6}}
+    assert "green bonds" not in S.learn([[t]], annual)
+
+
+def test_a_first_year_on_file_does_not_make_every_line_new():
+    t = _table("2025", {
+        "Total assets": ["12,430.6"], "Total liabilities": ["7,836.6"],
+        "Total current assets": ["4,711.4"], "Debt, non-current": ["4,103.2"],
+    })
+    first = {f: {Y25: by[Y25]} for f, by in ANNUAL.items() if Y25 in by}
+    assert "debt, non-current" not in S.learn([[t]], {**first, "debt_noncurrent": {Y25: 4103.2e6}})
+
+
+def test_nebius_june_2026_debt_and_equity_are_read(docs):
+    out = S.prove(docs, ANNUAL, {(q, "revenue"): v for q, v in REVENUE_Q.items()}, Y25)
+    q2 = date(2026, 6, 30)
+    assert out[(q2, "debt_noncurrent")].value == pytest.approx(8499.0e6)
+    assert out[(q2, "stockholders_equity")].value == pytest.approx(10340.5e6)
+    assert out[(date(2026, 3, 31), "debt_noncurrent")].value > 4103.2e6
+
+
+_NI_LABELS = {"revenues": S.Learned("revenue", 1, None),
+              "net income": S.Learned("net_income", 1, None)}
+_SHARES_Q2 = [["Weighted average number of shares"],
+              ["Basic", "280,381,615"], ["Diluted", "280,381,615"]]
+
+
+def test_per_share_lines_are_proven_by_net_income_over_shares():
+    """No 6-K prints an annual per-share column a 20-F year can match, so the
+    quarter's EPS and weighted shares are proven by arithmetic: basic EPS
+    times basic shares is the quarter's net income."""
+    labels = _NI_LABELS
+    t = [["", "Three months ended June 30, 2026"], ["Revenues", "582.3"],
+         ["Net income / (loss)", "(190.4)"],
+         ["Net income per share"], ["Basic", "(0.68)"], ["Diluted", "(0.68)"], *_SHARES_Q2]
+    r = S.read([t], date(2026, 6, 30), {"revenue": 582.3e6}, {}, labels)
+    assert r.flows["eps_basic"] == pytest.approx(-0.68)
+    assert r.flows["eps_diluted"] == pytest.approx(-0.68)
+    assert r.flows["shares_basic"] == pytest.approx(280381615)
+    assert r.flows["shares_diluted"] == pytest.approx(280381615)
+
+
+def test_per_share_lines_that_do_not_multiply_to_net_income_are_not_read():
+    labels = _NI_LABELS
+    t = [["", "Three months ended June 30, 2026"], ["Revenues", "582.3"],
+         ["Net income / (loss)", "(190.4)"],
+         ["Net income per share"], ["Basic", "(8.12)"], ["Diluted", "(8.12)"], *_SHARES_Q2]
+    r = S.read([t], date(2026, 6, 30), {"revenue": 582.3e6}, {}, labels)
+    assert not {"eps_basic", "eps_diluted", "shares_basic", "shares_diluted"} & set(r.flows)
+
+
+def test_a_per_ads_figure_is_not_read_as_per_share():
+    labels = _NI_LABELS
+    t = [["", "Three months ended June 30, 2026"], ["Revenues", "582.3"], ["Net income", "190.4"],
+         ["Net income per ADS"], ["Basic", "0.68"],
+         ["Weighted average number of ADSs"], ["Basic", "280,381,615"]]
+    r = S.read([t], date(2026, 6, 30), {"revenue": 582.3e6}, {}, labels)
+    assert "eps_basic" not in r.flows
+
+
+def test_diluted_shares_carry_a_convertibles_add_back():
+    """Nebius's six months to June 2026: diluted EPS 1.53 on 302.6M shares is
+    $463.7M, net income $430.8M plus $33.4M of convertible-note interest added
+    back. Basic proves the pair; diluted is its counterpart line."""
+    labels = _NI_LABELS
+    t = [["", "Three months ended March 31, 2026"], ["Revenues", "399.0"], ["Net income", "621.2"],
+         ["Net income per share"], ["Basic", "2.38"], ["Diluted", "2.03"],
+         ["Weighted average number of shares"],
+         ["Basic", "261,000,000"], ["Diluted", "306,000,000"]]
+    r = S.read([t], date(2026, 3, 31), {"revenue": 399.0e6}, {}, labels)
+    assert r.flows["eps_diluted"] == pytest.approx(2.03)
+    assert r.flows["shares_diluted"] == pytest.approx(306e6)
+
+
+def test_nebius_gets_its_2026_per_share_figures(docs):
+    out = S.prove(docs, ANNUAL, {(q, "revenue"): v for q, v in REVENUE_Q.items()}, Y25)
+    q2 = date(2026, 6, 30)
+    assert out[(q2, "eps_diluted")].value == pytest.approx(-0.68)
+    assert out[(q2, "shares_diluted")].value == pytest.approx(280381615)
+    assert out[(q2, "shares_basic")].value == pytest.approx(280381615)
+
+
+_BS_LABELS = {"total assets": S.Learned("total_assets", 1, None),
+              "total liabilities": S.Learned("total_liabilities", 1, None),
+              "total current assets": S.Learned("current_assets", 1, None)}
+
+
+def _bs(equity_rows: dict[str, list[str]]) -> list[list[str]]:
+    return _table("December 31, 2025|June 30, 2026", {
+        "Total assets": ["12,430.6", "27,961.5"], "Total current assets": ["4,711.4", "9,615.6"],
+        "Total liabilities": ["7,836.6", "17,621.0"], **equity_rows})
+
+
+def test_equity_is_the_line_that_is_assets_less_liabilities_and_the_20f_equity():
+    t = _bs({"Total equity attributable to Nebius Group N.V.": ["4,594.0", "10,339.5"],
+             "Total shareholders' equity": ["4,594.0", "10,340.5"]})
+    r = S.read([t], date(2026, 6, 30), {}, _prior(Y25), _BS_LABELS)
+    assert r.balance["stockholders_equity"] == pytest.approx(10340.5e6)
+
+
+def test_equity_with_a_minority_the_20f_leaves_out_is_not_read():
+    """Total equity with a material minority is not the parent's equity the
+    20-F files: its year-end figure does not match."""
+    t = _bs({"Total equity": ["4,894.0", "10,340.5"]})
+    r = S.read([t], date(2026, 6, 30), {}, _prior(Y25), _BS_LABELS)
+    assert "stockholders_equity" not in r.balance
