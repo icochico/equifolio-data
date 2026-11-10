@@ -54,3 +54,24 @@ def test_a_full_run_still_merges_and_drops_caches():
     compute.materialize(client)
     assert any(c.startswith("OPTIMIZE TABLE metric_values__build") for c in client.commands)
     assert any(c.startswith("SYSTEM DROP") for c in client.commands)
+
+
+def test_a_symbol_scoped_run_builds_the_valuation_views_for_its_symbols_then_restores_them():
+    """Scoped after the fact, each of the eleven valuation inserts rebuilt the
+    snapshot from all of financials_std for a five-symbol refresh."""
+    from src.load import compute
+
+    client = _Recorder()
+    compute.materialize(client, symbols=["AAA", "BBB"])
+    views = [c for c in client.commands
+             if c.startswith(("CREATE OR REPLACE VIEW fundamentals_snapshot",
+                              "CREATE OR REPLACE VIEW cover_shares"))]
+    scoped, restored = views[:2], views[2:]
+    for v in scoped:
+        # Every read of financials_std carries the scope, and only those do.
+        assert v.count("FROM financials_std") == v.count("symbol IN ('AAA', 'BBB')") > 0
+    assert len(restored) == 2 and not any("'AAA'" in v for v in restored)
+    first_mc = next(i for i, c in enumerate(client.commands) if "'market_cap' AS metric" in c)
+    last_snap = max(i for i, c in enumerate(client.commands)
+                    if c.startswith("CREATE OR REPLACE VIEW fundamentals_snapshot"))
+    assert first_mc < last_snap, "valued before the universe views came back"

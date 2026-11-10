@@ -413,15 +413,16 @@ _SNAP_INSTANTS = ("debt_current", "debt_noncurrent", "debt_total", "cash_and_equ
                   "retained_earnings", "current_assets", "current_liabilities")
 
 
-def _annual_instants_sql() -> str:
+def _annual_instants_sql(symbols=None) -> str:
     """Annual balance-sheet rows, offered to the quarterly snapshot as a
     fallback: a field takes them only where its quarterly row is absent.
     Flows never come from here, so no trailing sum changes."""
     fields = ", ".join(f"'{f}'" for f in _SNAP_INSTANTS)
+    only = _and_in(symbols)
     return ("SELECT symbol, period_end, field, value, filed, first_filed, 1 AS fallback "
-            f"FROM financials_std WHERE period_type = 'annual' AND field IN ({fields}) "
+            f"FROM financials_std WHERE period_type = 'annual' AND field IN ({fields}){only} "
             "AND (symbol, period_end) IN "
-            "(SELECT symbol, period_end FROM financials_std WHERE period_type = 'quarterly')")
+            f"(SELECT symbol, period_end FROM financials_std WHERE period_type = 'quarterly'{only})")
 
 
 #: The share count valuation divides by: diluted, unless the filing's own cover
@@ -444,7 +445,11 @@ _COVER_COL = ("    anyIfOrNull(v, field = 'shares_outstanding' "
               f"AND v >= {MIN_LISTED_SHARES}) AS cover_shares")
 
 
-def _quarterly_snapshot_sql() -> str:
+def _quarterly_snapshot_sql(symbols=None) -> str:
+    """Snapshot rows from each filer's four-quarter window. `symbols` scopes
+    every read to those filers: each row depends on its own symbol's facts
+    alone (every window and group is by symbol), so a scoped snapshot holds
+    exactly the universe's rows for them."""
     q_cols = ",\n".join(f"    anyIfOrNull(v, field = '{f}') AS {f}" for f in _SNAP_Q_FIELDS)
     # A trailing-twelve-month figure requires FOUR quarters. `ROWS BETWEEN 3
     # PRECEDING` does not enforce that — at the start of a company's history the
@@ -531,10 +536,10 @@ def _quarterly_snapshot_sql() -> str:
         "            argMin(first_filed, (fallback, first_filed)) AS field_filed,\n"
         "            min(fallback) AS fell_back, max(filed) AS last_filed\n"
         "        FROM (SELECT symbol, period_end, field, value, filed, first_filed, 0 AS fallback\n"
-        "              FROM financials_std WHERE period_type = 'quarterly'\n"
+        f"              FROM financials_std WHERE period_type = 'quarterly'{_and_in(symbols)}\n"
         "              UNION ALL SELECT symbol, period_end, field, value, filed, first_filed, 0 AS fallback\n"
-        f"              FROM ({_carried_debt_sql(period_type='quarterly')})\n"
-        f"              UNION ALL {_annual_instants_sql()})\n"
+        f"              FROM ({_carried_debt_sql(symbols, period_type='quarterly')})\n"
+        f"              UNION ALL {_annual_instants_sql(symbols)})\n"
         "        GROUP BY symbol, period_end, field\n"
         "    )\n"
         "    GROUP BY symbol, period_end\n"
@@ -552,7 +557,7 @@ def _quarterly_snapshot_sql() -> str:
 
 
 
-def _annual_snapshot_sql(capable_sql: str) -> str:
+def _annual_snapshot_sql(capable_sql: str, symbols=None) -> str:
     """Snapshot rows from ANNUAL periods, for filers that have no quarterly series.
 
     Foreign private issuers file a 20-F once a year and no 10-Q. With the
@@ -576,12 +581,12 @@ def _annual_snapshot_sql(capable_sql: str) -> str:
     20-F's balance sheet and share count. Only revenue: the releases carry no
     cash flow or interest, and the other figures stay the filed year's.
     """
-    a = _annual_year_sql(capable_sql)
-    q = _released_ttm_revenue_sql()
+    a = _annual_year_sql(capable_sql, symbols)
+    q = _released_ttm_revenue_sql(symbols)
     # The release rows' years, for filers with no XBRL quarter at all: on the
     # annual path by construction, and cheap to name, where `capable_sql` runs
     # the whole quarterly window again (80s to 107s for the view).
-    a_released = _annual_year_sql(_XBRL_QUARTERS_SQL)
+    a_released = _annual_year_sql(_xbrl_quarters_sql(symbols), symbols)
     better = "q.ttm_revenue > 0 AND q.period_end >= a.period_end"
     return (
         f"SELECT a.* REPLACE (if({better}, q.ttm_revenue, a.ttm_revenue) AS ttm_revenue)\n"
@@ -593,31 +598,33 @@ def _annual_snapshot_sql(capable_sql: str) -> str:
     )
 
 
-#: Filers with a quarter of revenue from a filing's own XBRL, not a 6-K release.
-_XBRL_QUARTERS_SQL = ("SELECT DISTINCT symbol FROM financials_std WHERE period_type = 'quarterly' "
-                      "AND field = 'revenue' AND NOT startsWith(tag, '6-K:')")
+def _xbrl_quarters_sql(symbols=None) -> str:
+    """Filers with a quarter of revenue from a filing's own XBRL, not a 6-K release."""
+    return ("SELECT DISTINCT symbol FROM financials_std WHERE period_type = 'quarterly' "
+            f"AND field = 'revenue' AND NOT startsWith(tag, '6-K:'){_and_in(symbols)}")
 
 
-def _released_ttm_revenue_sql() -> str:
+def _released_ttm_revenue_sql(symbols=None) -> str:
     """(symbol, period_end, filed, ttm_revenue): trailing revenue over four
     consecutive quarters, for filers with any quarter from a 6-K release,
     visible from the first filing of its latest quarter."""
     contiguous = "dateDiff('day', min(period_end) OVER w4, period_end) <= 300"
+    only = _and_in(symbols)
     return (
         "SELECT symbol, period_end, filed, ttm_revenue FROM (\n"
         "    SELECT symbol, period_end, max(qfiled) OVER w4 AS filed,\n"
         f"        if(count(rev) OVER w4 = 4 AND {contiguous}, sum(rev) OVER w4, NULL) AS ttm_revenue\n"
         "    FROM (SELECT symbol, period_end, argMax(value, filed) AS rev, min(first_filed) AS qfiled\n"
-        "          FROM financials_std WHERE period_type = 'quarterly' AND field = 'revenue'\n"
+        f"          FROM financials_std WHERE period_type = 'quarterly' AND field = 'revenue'{only}\n"
         "            AND symbol IN (SELECT DISTINCT symbol FROM financials_std WHERE period_type = 'quarterly'\n"
-        "                           AND field = 'revenue' AND startsWith(tag, '6-K:'))\n"
+        f"                           AND field = 'revenue' AND startsWith(tag, '6-K:'){only})\n"
         "          GROUP BY symbol, period_end)\n"
         "    WINDOW w4 AS (PARTITION BY symbol ORDER BY period_end ROWS BETWEEN 3 PRECEDING AND CURRENT ROW)\n"
         ") WHERE ttm_revenue IS NOT NULL"
     )
 
 
-def _annual_year_sql(capable_sql: str) -> str:
+def _annual_year_sql(capable_sql: str, symbols=None) -> str:
     """One snapshot row per filed year (`_annual_snapshot_sql`)."""
     a_cols = ",\n".join(f"    anyIfOrNull(v, field = '{f}') AS {f}" for f in _SNAP_Q_FIELDS)
     ttm = ",\n".join(f"    ({expr}) AS {name}" for name, expr in _SNAP_TTM.items())
@@ -640,7 +647,7 @@ def _annual_year_sql(capable_sql: str) -> str:
         "    FROM (\n"
         "        SELECT symbol, period_end, field, argMax(value, filed) AS v, "
         "min(first_filed) AS field_filed, max(filed) AS last_filed\n"
-        "        FROM financials_std WHERE period_type = 'annual'\n"
+        f"        FROM financials_std WHERE period_type = 'annual'{_and_in(symbols)}\n"
         f"          AND symbol NOT IN ({capable_sql})\n"
         "        GROUP BY symbol, period_end, field\n"
         "    )\n"
@@ -651,19 +658,21 @@ def _annual_year_sql(capable_sql: str) -> str:
     )
 
 
-def _fundamentals_snapshot_sql() -> str:
+def _fundamentals_snapshot_sql(symbols=None) -> str:
     """Quarterly filers from their four-quarter window; everyone whose quarters
-    never yield a TTM, from their filed years. Disjoint by construction."""
-    quarterly = _quarterly_snapshot_sql()
+    never yield a TTM, from their filed years. Disjoint by construction.
+    `symbols` scopes it to those filers (`_quarterly_snapshot_sql`)."""
+    quarterly = _quarterly_snapshot_sql(symbols)
     # A filer whose quarters come only from 6-K releases (ingest/sixk_results)
     # has quarterly revenue but its balance sheet and share count only in the
     # 20-F: on the quarterly path its market value, P/E and net debt were all
     # NULL. Quarters count here only when some come from a filing's XBRL.
     capable = (f"SELECT DISTINCT symbol FROM ({quarterly}) "
                "WHERE (ttm_revenue IS NOT NULL OR ttm_eps IS NOT NULL) "
-               f"AND symbol IN ({_XBRL_QUARTERS_SQL})")
+               f"AND symbol IN ({_xbrl_quarters_sql(symbols)})")
     has_annual = ("SELECT DISTINCT symbol FROM financials_std WHERE period_type = 'annual' "
-                  "AND field IN ('revenue', 'operating_income', 'pretax_income')")
+                  "AND field IN ('revenue', 'operating_income', 'pretax_income')"
+                  f"{_and_in(symbols)}")
     # A filer leaves the quarterly path ONLY if the annual path takes it — its
     # quarters yield no TTM and it has filed years to use instead. Everyone else
     # stays, TTM or not: a recent listing with two quarters still needs its
@@ -671,7 +680,7 @@ def _fundamentals_snapshot_sql() -> str:
     # TTM-capable filers dropped 643 symbols, SpaceX among them.
     return (f"SELECT * FROM ({quarterly})\n"
             f"WHERE symbol IN ({capable}) OR symbol NOT IN ({has_annual})\n"
-            f"UNION ALL\n{_annual_snapshot_sql(capable)}")
+            f"UNION ALL\n{_annual_snapshot_sql(capable, symbols)}")
 
 
 def _price_period_type() -> str:
@@ -683,8 +692,9 @@ def _price_period_type() -> str:
     return "quarterly" if METRIC_PRICE_SOURCE == "price_marks" else "daily"
 
 
-def build_valuation_grid(client) -> None:
-    """Full-universe views for the metrics that run once over shared tables.
+def build_valuation_grid(client, symbols=None) -> None:
+    """Full-universe views for the metrics that run once over shared tables,
+    or, given `symbols`, views of just those symbols.
 
     Both views, not just the snapshot. The batch loop above leaves `prices`
     scoped to whichever symbols it saw last, and the valuation family runs after
@@ -692,12 +702,20 @@ def build_valuation_grid(client) -> None:
     A full rebuild covering 8,600 symbols produced market_cap for 124 of them,
     and nothing said so, because a metric with no rows looks the same as a metric
     whose inputs are missing.
+
+    Scoped, a run values only its symbols. Built over the universe and
+    filtered afterwards, every valuation insert of a five-symbol refresh
+    rebuilt the snapshot from all of financials_std: 45 s and up to 4.4 GiB
+    each, eleven times a run, and the cause of the poller's memory failures
+    on 9 November 2026. Every input is per-symbol, so the rows are the same.
+    A caller that scopes the views puts the universe ones back
+    (`audit.accuracy` reads `fundamentals_snapshot`).
     """
     client.command("CREATE OR REPLACE VIEW prices AS "
-                   + _prices_sql(None, latest_iex=_has_table(client, "market_snapshot")))
+                   + _prices_sql(symbols, latest_iex=_has_table(client, "market_snapshot")))
     client.command("CREATE OR REPLACE VIEW fundamentals_snapshot AS "
-                   + _fundamentals_snapshot_sql())
-    client.command("CREATE OR REPLACE VIEW cover_shares AS " + _COVER_SHARES_SQL)
+                   + _fundamentals_snapshot_sql(symbols))
+    client.command("CREATE OR REPLACE VIEW cover_shares AS " + _cover_shares_sql(symbols))
 
 
 #: Every cover-page share count, visible from the day it was first filed.
@@ -707,13 +725,16 @@ def build_valuation_grid(client) -> None:
 #: market value kept dividing by the Q3 average, and a weighted average trails
 #: any issuance. Karyopharm went from 8.7 to 18.3 million shares; its market
 #: cap read $48m against $102m on its own February cover.
-_COVER_SHARES_SQL = (
+def _cover_shares_sql(symbols=None) -> str:
     # `known`, not `filed`: aliasing to a column the other aggregate reads
     # makes ClickHouse see an aggregate inside an aggregate.
-    "SELECT symbol, min(first_filed) AS known, argMax(value, filed) AS shares, max(filed) AS last_filed\n"
-    f"FROM financials_std WHERE field = 'shares_outstanding' AND value >= {MIN_LISTED_SHARES}\n"
-    "GROUP BY symbol, period_end"
-)
+    return ("SELECT symbol, min(first_filed) AS known, argMax(value, filed) AS shares, "
+            "max(filed) AS last_filed\n"
+            f"FROM financials_std WHERE field = 'shares_outstanding' AND value >= {MIN_LISTED_SHARES}"
+            f"{_and_in(symbols)}\nGROUP BY symbol, period_end")
+
+
+_COVER_SHARES_SQL = _cover_shares_sql()
 
 
 def _metric_select(mid: str, reg: R.Registry, producer: str, as_of: str,
@@ -740,8 +761,8 @@ def _combined_insert(selects: list[str], dest: str = "metric_values",
     anything derived from scraped daily bars is not, and the two must never
     share a table where nobody can tell them apart afterwards.
 
-    `symbols` keeps only those symbols' rows, filtered after each SELECT has
-    computed over the whole universe.
+    `symbols` keeps only those symbols' rows. A scoped run's views already
+    hold only them (`build_valuation_grid`); the filter is the guarantee.
     """
     only = ""
     if symbols is not None:
@@ -1201,16 +1222,24 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
     # relations behind them hold 41k and 213k rows. Neither raising the limit
     # nor shrinking --batch-size would have helped, the latter because the
     # valuation family is explicitly excluded from symbol batching above.
-    build_valuation_grid(client)
-    # A symbol-scoped run values only its symbols: each once-metric is computed
-    # over the universe and filtered to them, where every symbol's valuation
-    # was rewritten each run. Not the ownership family: its insider and
-    # activist windows move with the day, and nothing else refreshes the
-    # symbols the day's filings did not touch.
+    #
+    # A symbol-scoped run values only its symbols, from views scoped to them
+    # (`build_valuation_grid`); the filter on the insert stays as a guard. Not
+    # the ownership family: its insider and activist windows move with the
+    # day, and nothing else refreshes the symbols the day's filings did not
+    # touch. It reads its own tables, not these views.
+    scoped_grid = symbols is not None
+    build_valuation_grid(client, targets if scoped_grid else None)
     ownership = set(ownership_metric_ids(reg))
-    for group in _chunks(once, 1):
-        scoped = symbols is not None and not (set(group) & ownership)
-        _run_group(group, targets if scoped else None)
+    try:
+        for group in _chunks(once, 1):
+            scoped = scoped_grid and not (set(group) & ownership)
+            if scoped and not targets:
+                continue  # an empty scope: unscoped views would value everyone
+            _run_group(group, targets if scoped else None)
+    finally:
+        if scoped_grid:
+            build_valuation_grid(client)
 
     # Scores scan the entire table, so merge before they start: this is the
     # point where fragmentation actually bites. In place, a metric-scoped run
