@@ -20,7 +20,9 @@ here or there.
 from __future__ import annotations
 
 import json
+import os
 import xml.etree.ElementTree as ET
+from typing import NamedTuple
 
 from src.ingest import sec
 
@@ -215,7 +217,8 @@ def debt_by_type(xml: bytes | str, *, accession: str, filed: str) -> dict:
     meta = {"accn": accession, "filed": filed, "fy": int(fy) if fy and fy.isdigit() else None,
             "fp": dei.get("DocumentFiscalPeriodFocus"), "form": dei.get("DocumentType")}
 
-    sheets: set[str] = set()
+    sheets: dict[str, float] = {}                   # balance-sheet date -> assets
+    owed: dict[str, float] = {}                     # balance-sheet date -> liabilities
     stated: set[tuple[str, str]] = set()
     parts: dict[tuple[str, str, str], dict[str, float]] = {}   # (tag, end, unit) -> member -> val
     for el in root:
@@ -223,8 +226,11 @@ def debt_by_type(xml: bytes | str, *, accession: str, filed: str) -> dict:
         if _taxonomy(ns) != "us-gaap" or el.get(_XSI_NIL) == "true":
             continue
         ref = el.get("contextRef")
-        if local == "Assets" and ref in plain:
-            sheets.add(plain[ref])
+        if local in ("Assets", "Liabilities") and ref in plain:
+            try:
+                (sheets if local == "Assets" else owed)[plain[ref]] = float((el.text or "").strip())
+            except ValueError:
+                pass
         if local not in _BY_TYPE_TAGS:
             continue
         if ref in plain:
@@ -239,11 +245,21 @@ def debt_by_type(xml: bytes | str, *, accession: str, filed: str) -> dict:
         end, member = typed[ref]
         parts.setdefault((local, end, units[el.get("unitRef")]), {})[member] = val
 
+    sums: dict[tuple[str, str, str], float] = {}
+    for (tag, end, unit), by_member in parts.items():
+        if end in sheets and (tag, end) not in stated and len(by_member) >= 2:
+            sums[(tag, end, unit)] = sum(by_member.values())
+    # A subtotal member beside its parts (all notes, and each note) counts the
+    # debt twice, and nothing else reconciles the sum: at a date where the
+    # kinds sum to more than the company owes in all (its liabilities, else
+    # its assets), none of them is taken.
+    debt_at: dict[str, float] = {}
+    for (_, end, _), total in sums.items():
+        debt_at[end] = debt_at.get(end, 0.0) + total
     facts: dict[str, dict] = {}
-    for (tag, end, unit), by_member in sorted(parts.items()):
-        if end not in sheets or (tag, end) in stated or len(by_member) < 2:
+    for (tag, end, unit), total in sorted(sums.items()):
+        if debt_at[end] > owed.get(end, sheets[end]):
             continue
-        total = sum(by_member.values())
         total = int(total) if float(total).is_integer() else total
         (facts.setdefault("us-gaap", {}).setdefault(tag, {"units": {}})["units"]
          .setdefault(unit, []).append({"end": end, "val": total, **meta, "by_type": True}))
@@ -293,39 +309,86 @@ def filings_stating_debt_by_type(cf: dict,
                    if ts & _INSTRUMENT_LINES and not ts & _DEBT_LINES), key=lambda x: x[1])
 
 
+#: The version of what `debt_by_type` derives from a filing, kept in each
+#: cache file. A cache file of another version is read again, and a filing
+#: read afresh is a change to its filer (edgar.ingest_fundamentals): bump it
+#: when the extraction changes, and the next ingest re-reads and reloads
+#: every filer it touches, without a forced ingest.
+DEBT_BY_TYPE_VERSION = 1
+
+
+class DebtByType(NamedTuple):
+    #: Points merged into companyfacts.
+    points: int
+    #: Of those, points from filings read afresh (not from the cache): new to
+    #: the filer's normalized rows even when nothing new was filed.
+    fresh: int
+
+
 def add_debt_by_type(cf: dict, cik: int | str, cache_dir, fetch=None,
-                     since: str = DEBT_BY_TYPE_SINCE) -> int:
+                     since: str = DEBT_BY_TYPE_SINCE) -> DebtByType:
     """Merge into `cf` the per-kind debt (`debt_by_type`) of the filings that
     may state it (`filings_stating_debt_by_type`). Each filing's instance is
     read once: the result, empty or not, is kept under `cache_dir` by
     accession, so a later ingest (companyfacts is fetched afresh every time)
-    merges it again without a request. Returns the facts merged."""
+    merges it again without a request. A cache file is written whole or not
+    at all, and one that does not read (truncated, or of another
+    DEBT_BY_TYPE_VERSION) is read from the filing again."""
     from pathlib import Path
 
     cache = Path(cache_dir)
-    added = 0
+    points = fresh = 0
     for accn, filed in filings_stating_debt_by_type(cf, since):
         path = cache / f"{accn}.json"
-        if path.exists():
-            doc = json.loads(path.read_text())
-        else:
+        doc = _cached(path)
+        new = doc is None
+        if new:
             doc = (fetch or _fetch_debt_by_type)(cik, accn, filed)
             if doc is None:
                 continue                  # unreadable now: tried again next run
+            doc = {**doc, "v": DEBT_BY_TYPE_VERSION}
             cache.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(doc))
+            tmp = path.with_name(f".{path.name}.tmp")
+            try:
+                tmp.write_text(json.dumps(doc))
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
         if doc.get("facts"):
             merge_into(cf, doc)
-            added += sum(len(pts) for body in doc["facts"].get("us-gaap", {}).values()
-                         for pts in body["units"].values())
-    return added
+            n = sum(len(pts) for body in doc["facts"].get("us-gaap", {}).values()
+                    for pts in body["units"].values())
+            points += n
+            fresh += n if new else 0
+    return DebtByType(points, fresh)
+
+
+def _cached(path) -> dict | None:
+    """A cache file's document, or None where there is none to trust."""
+    try:
+        doc = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        print(f"[filing_xbrl] unreadable cache {path.name} ({e}): reading the filing again",
+              flush=True)
+        return None
+    if not isinstance(doc, dict) or doc.get("v") != DEBT_BY_TYPE_VERSION:
+        return None
+    return doc
 
 
 def _fetch_debt_by_type(cik: int | str, accession: str,
                         filed: str) -> dict | None:  # pragma: no cover - network
-    url = instance_url(cik, accession)
-    if not url:
+    """The filing's per-kind debt; empty where the filing has no single
+    instance to read (kept, so it is not asked again); None where it could
+    not be read now (tried again next run)."""
+    try:
+        url = _find_instance(cik, accession)
+    except Exception:  # noqa: BLE001 - SEC unreachable: try again next run
         return None
+    if not url:
+        return {"facts": {}, "no_instance": True}
     try:
         return debt_by_type(sec._get(url), accession=accession, filed=filed)
     except Exception:  # noqa: BLE001 - an unreadable instance is a skipped filing
@@ -416,11 +479,16 @@ def merge_into(cf: dict, extra: dict) -> dict:
 def instance_url(cik: int | str, accession: str) -> str | None:
     """The filing's XBRL instance: the extracted inline instance (`*_htm.xml`),
     else the one .xml that is not a linkbase or the filing summary."""
-    folder = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}"
     try:
-        items = json.loads(sec.get_text(f"{folder}/index.json"))["directory"]["item"]
+        return _find_instance(cik, accession)
     except Exception:  # noqa: BLE001 - no folder, no instance
         return None
+
+
+def _find_instance(cik: int | str, accession: str) -> str | None:
+    """`instance_url`, raising where the filing's index could not be read."""
+    folder = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}"
+    items = json.loads(sec.get_text(f"{folder}/index.json"))["directory"]["item"]
     names = [i["name"] for i in items]
     for n in names:
         if n.endswith("_htm.xml"):

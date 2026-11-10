@@ -170,7 +170,8 @@ def test_a_per_type_breakdown_beside_a_stated_total_is_not_added():
       <xbrli:unit id="usd"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
       <us-gaap:Assets contextRef="q" unitRef="usd">900</us-gaap:Assets>
       <us-gaap:LongTermDebtNoncurrent contextRef="q" unitRef="usd">500</us-gaap:LongTermDebtNoncurrent>
-      <us-gaap:LongTermDebtNoncurrent contextRef="qs" unitRef="usd">300</us-gaap:LongTermDebtNoncurrent>
+      <us-gaap:LongTermDebtNoncurrent contextRef="qs" unitRef="usd">300
+      </us-gaap:LongTermDebtNoncurrent>
       <us-gaap:LongTermDebtNoncurrent contextRef="qc" unitRef="usd">200</us-gaap:LongTermDebtNoncurrent>
       <us-gaap:LongTermDebtCurrent contextRef="qs" unitRef="usd">40</us-gaap:LongTermDebtCurrent>
       <us-gaap:LongTermDebtCurrent contextRef="ms" unitRef="usd">40</us-gaap:LongTermDebtCurrent>
@@ -208,9 +209,10 @@ def test_per_kind_debt_is_read_once_and_kept(tmp_path):
         calls.append(accn)
         return {"facts": {"us-gaap": {"LongTermDebtNoncurrent": {"units": {"USD": [
             {"end": "2026-06-30", "val": 4020400000, "accn": accn, "filed": filed, "by_type": True}]}}}}}
-    for _ in range(2):
+    for fresh in (1, 0):
         cf = _wulf_cf_q2()
-        assert add_debt_by_type(cf, 1083301, tmp_path, fetch=fetch, since="2024-01-01") == 1
+        got = add_debt_by_type(cf, 1083301, tmp_path, fetch=fetch, since="2024-01-01")
+        assert (got.points, got.fresh) == (1, fresh)
         pts = cf["facts"]["us-gaap"]["LongTermDebtNoncurrent"]["units"]["USD"]
         assert [p["val"] for p in pts] == [3052240000, 4020400000]
     assert calls == ["0001083301-26-000166"]          # the second run reads the cache
@@ -224,5 +226,36 @@ def test_a_filing_without_per_kind_debt_is_remembered_too(tmp_path):
         calls.append(accn)
         return {"facts": {}}
     for _ in range(2):
-        assert add_debt_by_type(_wulf_cf_q2(), 1083301, tmp_path, fetch=fetch, since="2024-01-01") == 0
+        got = add_debt_by_type(_wulf_cf_q2(), 1083301, tmp_path, fetch=fetch, since="2024-01-01")
+        assert got.points == 0
     assert len(calls) == 1
+
+
+def test_a_per_kind_sum_beyond_the_liabilities_is_not_debt():
+    """A subtotal member beside its parts (all notes, and each note) sums to
+    twice the debt; nothing reconciled the sum. It cannot exceed what the
+    company owes in all (its total liabilities, else its assets)."""
+    from src.ingest.filing_xbrl import debt_by_type
+    notes = (_TYPE, "us-gaap:NotesPayableOtherPayablesMember")
+    xml = f"""<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+      xmlns:us-gaap="http://fasb.org/us-gaap/2026" xmlns:xbrldi="http://xbrl.org/2006/xbrldi">
+      {_ctx("q", "2026-09-30")}{_ctx("qs", "2026-09-30", _SENIOR)}{_ctx("qc", "2026-09-30", _CONV)}
+      {_ctx("qn", "2026-09-30", notes)}
+      <xbrli:unit id="usd"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+      <us-gaap:Assets contextRef="q" unitRef="usd">900</us-gaap:Assets>
+      <us-gaap:Liabilities contextRef="q" unitRef="usd">600</us-gaap:Liabilities>
+      <us-gaap:LongTermDebtNoncurrent contextRef="qs" unitRef="usd">300
+      </us-gaap:LongTermDebtNoncurrent>
+      <us-gaap:LongTermDebtNoncurrent contextRef="qc" unitRef="usd">100
+      </us-gaap:LongTermDebtNoncurrent>
+      <us-gaap:LongTermDebtNoncurrent contextRef="qn" unitRef="usd">400
+      </us-gaap:LongTermDebtNoncurrent>
+      <us-gaap:LongTermDebtCurrent contextRef="qs" unitRef="usd">20</us-gaap:LongTermDebtCurrent>
+      <us-gaap:LongTermDebtCurrent contextRef="qc" unitRef="usd">20</us-gaap:LongTermDebtCurrent>
+    </xbrli:xbrl>"""
+    assert debt_by_type(xml, accession="a", filed="2026-11-06")["facts"] == {}
+    # Within what it owes, it stands.
+    within = xml.replace(">600</us-gaap:Liabilities>", ">850</us-gaap:Liabilities>")
+    got = debt_by_type(within, accession="a", filed="2026-11-06")["facts"]["us-gaap"]
+    assert {t: b["units"]["USD"][0]["val"] for t, b in got.items()} == {
+        "LongTermDebtNoncurrent": 800, "LongTermDebtCurrent": 40}
