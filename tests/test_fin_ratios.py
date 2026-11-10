@@ -188,3 +188,30 @@ def test_a_convertible_in_the_diluted_count_is_not_priced_into_market_value():
     latest = dict(shares_outstanding=34.7e6, shares_diluted=40.7e6)
     assert fr.valuation(100.0, "2026-10-30", "iex", latest, {})["shares"] == 34.7e6
     assert fr.PARTIAL_COVER == __import__("executors").PARTIAL_COVER
+
+
+def test_a_convertible_issuers_cover_is_tested_against_its_basic_count():
+    # CORZ Q3 2026: cover 322.2M, basic 327.7M, diluted 469.0M (if-converted notes).
+    latest = dict(shares_outstanding=322.2362e6, shares_basic=327.7e6, shares_diluted=469.006e6)
+    assert fr.valuation(12.72, "2026-11-09", "iex", latest, {})["shares"] == 322.2362e6
+    # A one-class cover stays partial against basic: the diluted count.
+    latest = dict(shares_outstanding=50e6, shares_basic=99e6, shares_diluted=100e6)
+    assert fr.valuation(10.0, "2026-11-09", "iex", latest, {})["shares"] == 100e6
+
+
+def test_enterprise_value_adds_redeemable_noncontrolling_interest():
+    # APLD 31 Aug 2026: 302.39M shares at $16.705, debt 6,376.6M, cash 2,949.9M,
+    # redeemable NCI (subsidiary preferred) 2,010.9M.
+    latest = dict(shares_outstanding=302.38714e6, debt_current=112.645e6,
+                  debt_noncurrent=6263.947e6, cash_and_equivalents=2949.909e6,
+                  redeemable_noncontrolling_interest=2010.9e6, stockholders_equity=1602.472e6)
+    v = fr.valuation(16.705, "2026-11-09", "iex", latest, {})
+    base = 16.705 * 302.38714e6 + 6376.592e6 - 2949.909e6
+    assert v["enterprise_value"] == pytest.approx(base + 2010.9e6)
+    # An Up-C's redeemable units are its Class B shares, already on the cover.
+    assert fr.valuation(16.705, "2026-11-09", "iex", latest, {},
+                        multi_class=True)["enterprise_value"] == pytest.approx(base)
+    # A currency trust's redeemable shares are its equity, not a claim beside it.
+    del latest["stockholders_equity"]
+    v = fr.valuation(16.705, "2026-11-09", "iex", latest, {})
+    assert v["enterprise_value"] == pytest.approx(base)

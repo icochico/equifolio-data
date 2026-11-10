@@ -7,9 +7,10 @@ handlers pass these to the client.
 from __future__ import annotations
 
 import functools
+import re
 from datetime import date
 
-import re
+from src.transform import security_lines
 
 
 @functools.lru_cache(maxsize=1)
@@ -65,8 +66,17 @@ def _latest_grid(scope: str | None = None) -> str:
     # no borrowings), is no value at all.
     fund = ", ".join(f"'{m}'" for m in filing_metrics())
     val = ", ".join(f"'{m}'" for m in price_multiples())
+    #
+    # And a filed year stands in for no trailing year that is stored as not
+    # meaningful (NaN) and newer: CleanSpark's net debt / EBITDA read 1.17 for
+    # fiscal 2025 while every trailing year since had negative EBITDA, and
+    # Cipher's FCF margin -311% for 2025 against an out-of-range -2,100% now.
     return (f"((metric NOT IN ({names}) OR period_type = 'ttm' "
-            f"OR (period_type = 'annual' AND dt >= today() - {ANNUAL_MAX_AGE_DAYS})) "
+            f"OR (period_type = 'annual' AND dt >= today() - {ANNUAL_MAX_AGE_DAYS} "
+            f"AND (symbol, metric) NOT IN (SELECT symbol, metric FROM metric_values "
+            f"WHERE metric IN ({names}) AND period_type IN ('ttm', 'annual') "
+            f"AND dt >= today() - {ANNUAL_MAX_AGE_DAYS}{also} GROUP BY metric, symbol "
+            "HAVING NOT isFinite(argMax(value, (dt, period_type = 'ttm')))))) "
             f"AND dt >= today() - {LATEST_MAX_AGE_DAYS} AND isFinite(value) "
             f"AND (metric NOT IN ({fund}) OR (symbol, period_type, dt) IN ("
             f"SELECT symbol, period_type, max(dt) FROM metric_values WHERE metric IN ({fund}) "
@@ -422,6 +432,9 @@ def rank(metric: str, limit: int = 50, offset: int = 0, desc: bool = True,
     sql = (
         f"SELECT symbol, argMax(value, {LATEST}) AS v FROM metric_values "
         f"WHERE metric = {{metric:String}} AND {_latest_grid()}{NO_DAILY if no_daily else ''} "
+        # Common stock only, as in the screen: a bank's preferreds share its
+        # filings and took places of their own in every ranking.
+        f"AND symbol NOT IN ({security_lines.NON_COMMON_SQL}) "
         "GROUP BY symbol HAVING isFinite(v) "
         f"ORDER BY v {order} LIMIT {{lim:UInt32}} OFFSET {{off:UInt32}}"
     )
@@ -480,6 +493,9 @@ def screen(filters: list[tuple[str, str, float]], order_by: str | None = None,
         f"SELECT symbol, {out_cols} FROM ("
         f"SELECT symbol, {', '.join(select_pivot)} FROM metric_values "
         f"WHERE metric IN ({in_list}) AND {_latest_grid()}{NO_DAILY if no_daily else ''} "
+        # Common stock only: an issuer's preferreds and notes share its
+        # filings, so they passed every fundamental filter beside it.
+        f"  AND symbol NOT IN ({security_lines.NON_COMMON_SQL}) "
         "GROUP BY symbol) "
         f"WHERE {' AND '.join(conds)} "
         f"ORDER BY {order_col} {'DESC' if desc else 'ASC'} "
@@ -1195,7 +1211,12 @@ def fails_to_deliver(symbol: str, limit: int = 500,
 
 #: Every symbol's latest market cap, from a snapshot (DDL 053) rather than an
 #: aggregate over every market cap ever computed, on each call (DATA-P-05).
-_CAPS = "caps AS (SELECT symbol, mcap FROM snap_market_cap)"
+#: Common stock only (`security_lines`). A preferred's stored cap was its
+#: issuer's common share count at the preferred's price, and the per-issuer
+#: dedupe keeps the largest: Soluna's preferred SLNHP ($2.69bn) stood in for
+#: its common SLNH ($134M) in WULF's, IREN's and CoreWeave's peer lists.
+_CAPS = ("caps AS (SELECT symbol, mcap FROM snap_market_cap "
+         f"WHERE symbol NOT IN ({security_lines.NON_COMMON_SQL}))")
 
 
 def peer_identity(symbol: str) -> tuple[str, dict]:
@@ -1609,6 +1630,12 @@ def eps_reported(symbol: str, limit: int = 80) -> tuple[str, dict]:
         "SELECT filed, basis, eps, accession FROM eps_reported FINAL "
         "WHERE symbol = {symbol:String} ORDER BY filed DESC LIMIT {lim:UInt32}"
     ), {"symbol": symbol.upper(), "lim": limit}
+
+
+def listed_classes(symbol: str) -> tuple[str, dict]:
+    """Whether the issuer's cover lists several classes of common (class_shares)."""
+    return ("SELECT count() FROM class_shares WHERE symbol = {symbol:String}",
+            {"symbol": symbol.upper()})
 
 
 def adr_ratio(symbol: str) -> tuple[str, dict]:

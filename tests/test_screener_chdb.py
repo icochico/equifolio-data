@@ -17,8 +17,19 @@ def _session():
     s = chs.Session()
     s.query("CREATE TABLE metric_values (symbol String, metric String, dt Date, "
             "period_type String, value Float64) ENGINE=MergeTree ORDER BY (metric,symbol,dt)")
+    # What the screen's common-stock filter reads (security_lines): CCCP is
+    # CCC's preferred, and shares its filings.
+    for ddl in ("company_profiles (symbol String, cik UInt32)",
+                "class_shares (symbol String, cik UInt64)",
+                "snap_13f_holder_counts (symbol String, period_end Date, n UInt64)",
+                "snap_market_cap (symbol String, mcap Float64, last_dt Date)"):
+        s.query(f"CREATE TABLE {ddl} ENGINE=MergeTree ORDER BY symbol")
+    s.query("INSERT INTO company_profiles VALUES ('CCC', 3), ('CCCP', 3)")
+    s.query("INSERT INTO snap_13f_holder_counts VALUES ('CCC', '2025-12-31', 50), "
+            "('CCCP', '2025-12-31', 2)")
     s.query(
         "INSERT INTO metric_values VALUES "
+        "('CCCP','roe','2025-12-31','q',40),('CCCP','pe_ratio','2025-12-31','d',8),"
         "('AAA','roe','2025-09-30','q',10),('AAA','roe','2025-12-31','q',25),"
         "('AAA','pe_ratio','2025-12-31','d',12),"
         "('BBB','roe','2025-12-31','q',18),('BBB','pe_ratio','2025-12-31','d',25),"
@@ -47,3 +58,12 @@ def test_screen_ands_filters_and_returns_metric_values():
     assert cols == ["roe", "pe_ratio"]
     # BBB excluded (roe 18 < 20, pe 25 > 15); CCC then AAA by roe desc
     assert _run(_session(), sql, p) == ['"CCC",40,8', '"AAA",25,12']
+
+
+def test_a_preferred_line_is_neither_screened_nor_ranked():
+    # CCCP (CCC's preferred) carries CCC's ROE and passes every filter CCC does.
+    s = _session()
+    sql, p, _ = queries.screen([("roe", "gte", 20.0)], order_by="roe")
+    assert not any(r.startswith('"CCCP"') for r in _run(s, sql, p))
+    sql, p = queries.rank("roe", limit=10)
+    assert not any(r.startswith('"CCCP"') for r in _run(s, sql, p))

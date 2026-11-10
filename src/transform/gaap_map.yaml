@@ -629,6 +629,16 @@
   - MinorityInterest
   ifrs_tags:
   - NoncontrollingInterests
+- field: redeemable_noncontrolling_interest
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - RedeemableNoncontrollingInterestEquityCarryingAmount
+  - RedeemableNoncontrollingInterestEquityPreferredCarryingAmount
+  - RedeemableNoncontrollingInterestEquityCommonCarryingAmount
+  - RedeemableNoncontrollingInterestEquityOtherCarryingAmount
 - field: preferred_stock
   statement: balance
   unit: currency

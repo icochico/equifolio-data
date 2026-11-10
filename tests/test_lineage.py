@@ -112,10 +112,14 @@ def test_market_cap_names_the_share_count_it_uses():
     # explanation named only the 876.9M on the cover: it explained a figure it
     # did not produce. Market value takes the cover count, or the diluted one
     # where the cover is partial: the explanation names both and the rule.
-    assert set(lineage.fact_inputs("market_cap")) == {"shares_diluted", "shares_outstanding"}
+    # The partial-cover test is against the basic count: a convertible
+    # issuer's diluted count (CORZ 469.0M against 322.2M) is not partial cover.
+    assert set(lineage.fact_inputs("market_cap")) == {"shares_basic", "shares_diluted",
+                                                       "shares_outstanding"}
     entry = lineage._registry()["market_cap"]
-    assert "diluted" in entry["definition"] and "80%" in entry["definition"]
-    assert "if(shares_outstanding >= 0.8 * shares_diluted, shares_outstanding, shares_diluted)" in entry["formula"]
+    assert "basic" in entry["definition"] and "80%" in entry["definition"]
+    assert ("if(shares_outstanding >= 0.8 * coalesce(shares_basic, shares_diluted), "
+            "shares_outstanding, shares_diluted)") in entry["formula"]
 
 
 def test_a_source_links_to_the_filer_by_cik():

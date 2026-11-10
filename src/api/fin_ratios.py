@@ -32,7 +32,7 @@ INSTANTS = ("total_assets", "total_liabilities", "current_assets", "current_liab
             "stockholders_equity", "cash_and_equivalents", "short_term_investments",
             "receivables", "inventory", "debt_current", "debt_noncurrent", "debt_total",
             "goodwill", "intangibles", "ppe_net", "deferred_revenue", "payables",
-            "shares_outstanding")
+            "shares_outstanding", "redeemable_noncontrolling_interest")
 #: Fewer shares than this is a placeholder (a new holding company's nominal
 #: shares, FOX's 1), never the shares in issue. The engine's rule
 #: (metrics/engine/executors.MIN_LISTED_SHARES), which this module cannot import.
@@ -281,15 +281,18 @@ def ttm(periods: dict[str, dict]) -> dict | None:
 
 
 def valuation(price: float | None, price_date: str | None, source: str | None,
-              latest: dict | None, t: dict | None, adr_ratio: float | None = None) -> dict | None:
+              latest: dict | None, t: dict | None, adr_ratio: float | None = None,
+              multi_class: bool = False) -> dict | None:
     """Market value and multiples at the latest close, on the latest filed
     share count and trailing twelve months.
 
     The share count is the engine's (executors._value_shares): the cover
-    count, unless it is under PARTIAL_COVER of the diluted count, so a cover
-    listing one class of several (Mastercard, CME) or a placeholder does not
-    shrink it, and a convertible the diluted count adds is not priced in
-    (TMDX). It is then put in traded shares: a 20-F counts ordinary shares
+    count, unless it is under PARTIAL_COVER of the weighted basic count (the
+    diluted where no basic is filed), so a cover listing one class of several
+    (Mastercard, CME) or a placeholder does not shrink it, and a convertible
+    the diluted count adds is not priced in (TMDX), nor taken for a partial
+    cover (Core Scientific: 322.2M on the cover, 327.7M basic, 469.0M
+    diluted). It is then put in traded shares: a 20-F counts ordinary shares
     while an ADS price is per depositary share, five of them for TSMC, whose
     market value and multiples otherwise read five times over. `shares` is in
     traded shares, so price x shares is the market value."""
@@ -298,14 +301,23 @@ def valuation(price: float | None, price_date: str | None, source: str | None,
     cover = latest.get("shares_outstanding")
     cover = cover if cover and cover >= MIN_LISTED_SHARES else None
     diluted = latest.get("shares_diluted") or None
-    count = cover if cover and (diluted is None or cover >= PARTIAL_COVER * diluted) else diluted
+    basic = latest.get("shares_basic") or None
+    ref = basic or diluted
+    count = cover if cover and (ref is None or cover >= PARTIAL_COVER * ref) else (diluted or basic)
     if not count:
         return None
     shares = count / (adr_ratio if adr_ratio and adr_ratio > 0 else 1)
     mcap = price * shares
     cash = (latest.get("cash_and_equivalents") or 0) + (latest.get("short_term_investments") or 0)
     borrowings = debt(latest) or 0
-    ev = mcap + borrowings - cash
+    # Redeemable noncontrolling interest (temporary equity) is a claim ahead
+    # of the common, as in the engine's EV (executors._EV, compute._NCI):
+    # Applied Digital's $2.01bn. Not for a multi-class cover (an Up-C's units
+    # are its Class B shares, already priced) or a filer with no equity line.
+    nci = latest.get("redeemable_noncontrolling_interest") or 0
+    if multi_class or latest.get("stockholders_equity") is None:
+        nci = 0
+    ev = mcap + borrowings - cash + nci
     t = t or {}
     ni, rev, fcf = t.get("net_income"), t.get("revenue"), t.get("free_cash_flow")
     oi, da = t.get("operating_income"), t.get("depreciation_amortization")

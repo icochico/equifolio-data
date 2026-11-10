@@ -322,8 +322,15 @@ def ratios(symbol: str, period: str = "quarterly",
         price = _rows(client, *queries.latest_mark(sym))
     px_date, px, px_source = price[0] if price else (None, None, None)
     adr = _rows(client, *queries.adr_ratio(sym)) if px else []
+    try:
+        multi = bool(px) and _rows(client, *queries.listed_classes(sym))[0][0] > 0
+    except Exception as exc:  # noqa: BLE001 - before the cover parser's first run
+        if not _table_missing(exc):
+            raise
+        multi = False
     valuation = fin_ratios.valuation(px, str(px_date) if px_date else None, px_source,
-                                     latest, t, adr_ratio=adr[0][0] if adr else None)
+                                     latest, t, adr_ratio=adr[0][0] if adr else None,
+                                     multi_class=multi)
     return {"symbol": sym, "period": period,
             "latest_period": max(stmt_periods) if stmt_periods else None,
             "periods": rows, "ttm": t, "valuation": valuation}

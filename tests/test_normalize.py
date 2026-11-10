@@ -2167,3 +2167,16 @@ def test_an_unqualified_receivable_dated_a_day_off_does_not_move_the_period():
     got = {(r["field"], r["period_end"]) for r in norm.standardize_company(cf)
            if r["field"] in ("receivables", "total_assets")}
     assert got == {("receivables", "2021-12-31"), ("total_assets", "2021-12-31")}
+
+
+def test_redeemable_noncontrolling_interest_is_mapped():
+    """Applied Digital's 10-Q for 31 August 2026 (0001144879-26-000059) carries
+    $2,010.9M of subsidiary preferred as redeemable noncontrolling interest,
+    in temporary equity; enterprise value needs it."""
+    cf = {"cik": 1144879, "facts": {"us-gaap": {
+        "RedeemableNoncontrollingInterestEquityCarryingAmount": {"units": {"USD": [
+            _sec_point(None, "2026-08-31", 2_010_900_000, "10-Q", "2026-10-07", "Q1")]}},
+    }}}
+    rows = [r for r in norm.standardize_company(cf)
+            if r["field"] == "redeemable_noncontrolling_interest"]
+    assert [r["value"] for r in rows] == [2_010_900_000]
