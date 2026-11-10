@@ -124,5 +124,26 @@ def trailing(rows: list[tuple], today: date | None = None) -> dict:
                      + by.get((f, "instant"), []), reverse=True)
         if pts and (today - pts[0][0]).days <= _MAX_ANNUAL_AGE:
             (out["shares"] if f in SHARES else out["balance"])[f] = {"value": pts[0][1], "period_end": pts[0][0]}
+    _one_debt_balance_sheet(out["balance"])
     out["latest_filed"] = max(filed.values()) if filed else None
     return out
+
+
+DEBT = ("debt_current", "debt_noncurrent", "debt_total")
+
+
+def _one_debt_balance_sheet(balance: dict) -> None:
+    """Keep only the debt figures of the newest balance sheet that files any.
+
+    Each instant is its own latest, so a debt line a filing stopped carrying
+    survived beside a newer total: Core Scientific's September 2026 10-Q has
+    no current debt, and its profile showed March's $993.9M beside
+    September's $4,385M total; CoreWeave's March lines summed to $24.9bn
+    beside a $35.6bn June total. A total older than the lines (a repaid term
+    loan's footnote) goes the same way."""
+    ends = [balance[f]["period_end"] for f in DEBT if f in balance]
+    if not ends:
+        return
+    for f in DEBT:
+        if f in balance and balance[f]["period_end"] < max(ends):
+            del balance[f]
