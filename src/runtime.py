@@ -1559,3 +1559,92 @@ def unwired_jobs(runners: dict[str, Runner], jobs: dict = JOBS) -> list[str]:
     """Scheduled jobs with no runner (sources not yet built) — logged at startup
     so the gap is visible rather than a silent no-op."""
     return sorted(set(jobs) - set(runners))
+
+
+#: Jobs the scheduler runs in a process of their own, which exits with them.
+#:
+#: The scheduler is one long-lived process, and CPython rarely hands memory
+#: back to the OS: the Polars frames of the ratings and the market snapshot,
+#: and the TF-IDF matrices of the peer builds, left it at their high-water
+#: mark. On 9 November 2026 it sat at 5.7 GiB resident (6.6 GiB peak) in an
+#: 11.7 GiB Docker VM, and ClickHouse, left ~4.5 GiB, failed 831 queries for
+#: memory. A child's memory goes back to the OS when it exits.
+#:
+#: Not compute:price-analytics or compute:metrics: they are INSERT ... SELECTs
+#: that hold their data in ClickHouse, not here. `SCHEDULER_ISOLATED_JOBS`
+#: (comma-separated, empty for none) replaces the list.
+ISOLATED_JOBS = ("compute:ratings", "compute:market-snapshot",
+                 "derive:business-peers", "derive:named-competitors")
+
+
+def isolated_jobs() -> list[str]:
+    raw = os.environ.get("SCHEDULER_ISOLATED_JOBS")
+    if raw is None:
+        return list(ISOLATED_JOBS)
+    return [j.strip() for j in raw.split(",") if j.strip()]
+
+
+def isolate(runners: dict[str, Runner], names=None) -> dict[str, Runner]:
+    """The runner map with each named job run in a child (`run_isolated`)."""
+    import functools
+
+    names = isolated_jobs() if names is None else names
+    return {name: functools.partial(run_isolated, name) if name in names else run
+            for name, run in runners.items()}
+
+
+def run_isolated(name: str, target: Callable | None = None) -> int:
+    """Run one job in a fresh process and return its row count, or raise
+    with its error's text, as the job would have in this one: `run_jobs`
+    records the outcome to job_runs unchanged.
+
+    Spawned, not forked: a fork would share the very heap this exists to
+    give back, and the fast lane's threads and connections with it. The
+    child builds its own clients, and prints to the same stdout."""
+    import multiprocessing
+
+    ctx = multiprocessing.get_context("spawn")
+    recv, send = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=target or _isolated_job, args=(name, send), name=f"job {name}")
+    proc.start()
+    send.close()  # the child's end: EOF here once it exits
+    try:
+        outcome = recv.recv()
+    except EOFError:
+        outcome = None
+    finally:
+        recv.close()
+        proc.join()
+    if outcome is None:
+        # SIGKILL is the container's memory limit (or the kernel's) at work.
+        why = ", killed: out of memory?" if proc.exitcode == -9 else ""
+        raise RuntimeError(f"{name}: its process exited with code {proc.exitcode} "
+                           f"and no result{why}")
+    status, value = outcome
+    if status == "error":
+        raise RuntimeError(value)
+    return value
+
+
+def _isolated_job(name: str, send) -> None:  # pragma: no cover - runs in a child process
+    """The child's side of `run_isolated`: one job, own connections."""
+    from src.observability import configure_logging, init_sentry
+
+    configure_logging()
+    init_sentry("scheduler")
+    conn = None
+    try:
+        if os.environ.get("DATABASE_URL"):
+            from src.db import pg
+
+            conn = pg.connect()
+        run = default_runners(pg_conn=conn, ch_client=lazy_ch_client()).get(name)
+        if run is None:
+            raise RuntimeError(f"{name}: not runnable in a child process")
+        send.send(("ok", run()))
+    except Exception as exc:  # noqa: BLE001 - reported to the parent, which records it
+        send.send(("error", str(exc)))
+    finally:
+        send.close()
+        if conn is not None:
+            conn.close()

@@ -85,7 +85,7 @@ accessories:
       - findata_clickhouse:/var/lib/clickhouse
     options:
       ulimit: nofile=262144:262144
-      memory: 14g          # above max_server_memory_usage in memory.xml; see docs/deploy.md
+      memory: 14g          # above the 12 GiB max_server_memory_usage memory.xml defaults to; docs/deploy.md
   postgres:
     image: postgres:16.15
     host: DEPLOY_HOST

@@ -20,9 +20,17 @@
          they failed with "Memory limit (total) exceeded", which reads like the
          query is too big and means the server is too full. The give-away was the
          run-to-run variance: 92, 96 and 105 metrics from three identical runs.
-         For a small host, see docs/deploy.md. -->
-    <max_server_memory_usage>12884901888</max_server_memory_usage>  <!-- 12 GiB -->
-    <mark_cache_size>1073741824</mark_cache_size>                   <!-- 1 GiB -->
+         For a small host, see docs/deploy.md.
+
+         Each value is the default when its environment variable is unset
+         (`from_env` with `replace`: the variable wins when set). The defaults
+         here are the >=16 GiB host's; docker-compose.yml passes values sized
+         for the Docker VM it runs on (6 GiB server on an 11.7 GiB VM). A
+         ceiling above what the box can give is not a ceiling: on that VM the
+         12 GiB default left ClickHouse sizing itself from what memory was
+         free, which fell to ~4.5 GiB as the scheduler grew to 5.7 GiB. -->
+    <max_server_memory_usage from_env="CLICKHOUSE_MAX_SERVER_MEMORY" replace="1">12884901888</max_server_memory_usage>  <!-- 12 GiB -->
+    <mark_cache_size from_env="CLICKHOUSE_MARK_CACHE_SIZE" replace="1">1073741824</mark_cache_size>  <!-- 1 GiB -->
 
     <!-- NB: don't shrink background_pool_size here. It must satisfy
          background_pool_size * background_merges_mutations_concurrency_ratio >=
