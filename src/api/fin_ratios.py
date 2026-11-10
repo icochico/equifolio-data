@@ -32,7 +32,7 @@ INSTANTS = ("total_assets", "total_liabilities", "current_assets", "current_liab
             "stockholders_equity", "cash_and_equivalents", "short_term_investments",
             "receivables", "inventory", "debt_current", "debt_noncurrent", "debt_total",
             "goodwill", "intangibles", "ppe_net", "deferred_revenue", "payables",
-            "shares_outstanding")
+            "shares_outstanding", "redeemable_noncontrolling_interest")
 #: Fewer shares than this is a placeholder (a new holding company's nominal
 #: shares, FOX's 1), never the shares in issue. The engine's rule
 #: (metrics/engine/executors.MIN_LISTED_SHARES), which this module cannot import.
@@ -281,7 +281,8 @@ def ttm(periods: dict[str, dict]) -> dict | None:
 
 
 def valuation(price: float | None, price_date: str | None, source: str | None,
-              latest: dict | None, t: dict | None, adr_ratio: float | None = None) -> dict | None:
+              latest: dict | None, t: dict | None, adr_ratio: float | None = None,
+              multi_class: bool = False) -> dict | None:
     """Market value and multiples at the latest close, on the latest filed
     share count and trailing twelve months.
 
@@ -309,7 +310,14 @@ def valuation(price: float | None, price_date: str | None, source: str | None,
     mcap = price * shares
     cash = (latest.get("cash_and_equivalents") or 0) + (latest.get("short_term_investments") or 0)
     borrowings = debt(latest) or 0
-    ev = mcap + borrowings - cash
+    # Redeemable noncontrolling interest (temporary equity) is a claim ahead
+    # of the common, as in the engine's EV (executors._EV, compute._NCI):
+    # Applied Digital's $2.01bn. Not for a multi-class cover (an Up-C's units
+    # are its Class B shares, already priced) or a filer with no equity line.
+    nci = latest.get("redeemable_noncontrolling_interest") or 0
+    if multi_class or latest.get("stockholders_equity") is None:
+        nci = 0
+    ev = mcap + borrowings - cash + nci
     t = t or {}
     ni, rev, fcf = t.get("net_income"), t.get("revenue"), t.get("free_cash_flow")
     oi, da = t.get("operating_income"), t.get("depreciation_amortization")

@@ -704,8 +704,16 @@ _MC = f"(p.close * {_SH} / {_R})"  # market cap
 # A filer with no debt line is debt-free, not of unknown value: the bare
 # `f.net_debt` is NULL there, which blanked EV, EV/EBITDA and EV/revenue for
 # every debt-free company. The rule the market snapshot already applies.
+# Redeemable noncontrolling interest is a claim ahead of the common too
+# (`compute._NCI`, the snapshot's `nci_claims`): Applied Digital's subsidiary
+# preferred, $2.01bn in temporary equity, was missing from its EV.
+# Not for an issuer whose cover lists several classes (`class_shares`): in an
+# Up-C the redeemable units belong to the holders of the paired Class B or C
+# shares the cover count already prices (Intuitive Machines $1.19bn, EVgo,
+# ProKidney); added, the claim counted twice.
+_NCI_EV = "if(p.symbol IN (SELECT symbol FROM class_shares), 0, coalesce(f.nci_claims, 0))"
 _EV = (f"({_MC} + coalesce(f.net_debt, 0 - coalesce(f.cash_and_equivalents, 0)"
-       " - coalesce(f.short_term_investments, 0)))")  # enterprise value
+       f" - coalesce(f.short_term_investments, 0)) + {_NCI_EV})")  # enterprise value
 
 
 #: A snapshot filed longer ago than this describes a company that has stopped

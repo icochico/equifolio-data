@@ -36,9 +36,10 @@
   valid_range: [-5e12, 3e13]
   period_types: [daily]
   ttm_default: false
-  definition: "Market cap plus net debt."
-  formula: "market_cap + net_debt"
-  inputs: [{metric: market_cap}, {metric: net_debt}]
+  definition: "Market cap plus net debt plus redeemable noncontrolling interest (claims
+    held in temporary equity, such as a subsidiary's preferred)."
+  formula: "market_cap + net_debt + redeemable_noncontrolling_interest"
+  inputs: [{metric: market_cap}, {metric: net_debt}, {fact: redeemable_noncontrolling_interest}]
   pit: "net_debt from latest balance sheet filed <= D."
   edge_cases: "Can be below market cap when net cash — valid."
   difficulty: low

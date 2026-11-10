@@ -1629,6 +1629,12 @@ def eps_reported(symbol: str, limit: int = 80) -> tuple[str, dict]:
     ), {"symbol": symbol.upper(), "lim": limit}
 
 
+def listed_classes(symbol: str) -> tuple[str, dict]:
+    """Whether the issuer's cover lists several classes of common (class_shares)."""
+    return ("SELECT count() FROM class_shares WHERE symbol = {symbol:String}",
+            {"symbol": symbol.upper()})
+
+
 def adr_ratio(symbol: str) -> tuple[str, dict]:
     """Ordinary shares per traded share, read from the latest 20-F / 40-F."""
     return ("SELECT ratio, basis, accession FROM adr_ratios FINAL "

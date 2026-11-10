@@ -402,7 +402,7 @@ _SNAP_Q_FIELDS = ["shares_diluted", "shares_basic", "debt_current", "debt_noncur
                   "eps_diluted", "revenue", "operating_income", "depreciation_amortization",
                   "pretax_income", "interest_expense", "operating_cash_flow", "capex",
                   "capitalized_software",
-                  "dividends_paid", "net_income"]
+                  "dividends_paid", "net_income", "redeemable_noncontrolling_interest"]
 
 
 #: Balance-sheet instants. A fiscal Q4's are filed only in the 10-K, as annual
@@ -410,7 +410,7 @@ _SNAP_Q_FIELDS = ["shares_diluted", "shares_basic", "debt_current", "debt_noncur
 #: snapshots carried no cash, so net debt counted as zero and EV as market cap
 #: (Aehr among them, $116M of cash unseen).
 _SNAP_INSTANTS = ("debt_current", "debt_noncurrent", "debt_total", "cash_and_equivalents",
-                  "short_term_investments",
+                  "short_term_investments", "redeemable_noncontrolling_interest",
                   "stockholders_equity", "total_assets", "total_liabilities",
                   "retained_earnings", "current_assets", "current_liabilities")
 
@@ -443,6 +443,18 @@ _SHARES = ("if(cover_shares > 0 AND (shares_diluted IS NULL OR shares_diluted <=
 #: `_SHARES`: a count a hundredth of the cover's is in thousands.
 _BASIC = ("if(shares_basic > 0 AND NOT (cover_shares > 0 AND shares_basic * 100 < cover_shares), "
           "shares_basic, NULL)")
+#: Claims on the business outside stockholders' equity and outside debt that
+#: enterprise value adds (executors._EV): redeemable noncontrolling interest,
+#: in temporary equity. Applied Digital's $2.01bn of subsidiary preferred left
+#: its EV at $8.48bn against ~$10.5bn. Equity NCI is not here, and an issuer
+#: whose cover lists classes gets none (executors._EV): in an Up-C the units'
+#: holders hold the paired Class B or C shares the cover count already prices
+#: (Intuitive Machines, EVgo, ProKidney).
+#: A filer with no stockholders' equity line is not here either: a currency
+#: trust (CurrencyShares FXE, FXY) files its own redeemable shares so, and they
+#: are its market value, not a claim beside it.
+_NCI = ("if(stockholders_equity IS NOT NULL, "
+        "coalesce(redeemable_noncontrolling_interest, 0), 0)")
 #: When the share count was last filed. A split after it is not in the count;
 #: a split before it is, even for a period that ended earlier, because a later
 #: filing restates its comparatives onto the new basis. The valuation executors
@@ -509,6 +521,7 @@ def _quarterly_snapshot_sql(symbols=None) -> str:
         "    cash_and_equivalents, short_term_investments,\n"
         "    stockholders_equity, total_assets, total_liabilities, retained_earnings,\n"
         "    (current_assets - current_liabilities) AS working_capital,\n"
+        f"    {_NCI} AS nci_claims,\n"
         f"{ttm}\n"
         "FROM (\n"
         # Visible when every figure it shows was: a period that borrows its
@@ -650,6 +663,7 @@ def _annual_year_sql(capable_sql: str, symbols=None) -> str:
         "    cash_and_equivalents, short_term_investments,\n"
         "    stockholders_equity, total_assets, total_liabilities, retained_earnings,\n"
         "    (current_assets - current_liabilities) AS working_capital,\n"
+        f"    {_NCI} AS nci_claims,\n"
         f"{ttm}\n"
         "FROM (\n"
         "    SELECT symbol, period_end, min(field_filed) AS filed,\n"

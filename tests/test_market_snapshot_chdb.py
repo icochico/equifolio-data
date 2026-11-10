@@ -99,8 +99,17 @@ def db():
     # its filings (244.59M common shares).
     for sym in ("SLNH", "SLNHP"):
         fin += _company(sym, 244.590575e6, 1e7, cover=244.590575e6)
+    # Applied Digital: subsidiary preferred in temporary equity, as redeemable NCI.
+    # UPC: an Up-C whose redeemable units pair with Class B shares on its cover.
+    for sym in ("MEZZ", "UPC"):
+        fin += _company(sym, 1e8, 1e8)
+        for pe in _QUARTERS:
+            filed = (date.fromisoformat(pe) + timedelta(days=40)).isoformat()
+            fin.append(f"('{sym}',1,'balance','{pe}','quarterly',2026,'Q',"
+                       f"'redeemable_noncontrolling_interest',2.0109e9,'{filed}',1,now(),'','{filed}')")
     s.query("INSERT INTO financials_std VALUES " + ",".join(fin))
     s.query("INSERT INTO company_profiles VALUES ('SLNH', 64463), ('SLNHP', 64463), ('IEXCO', 1)")
+    s.query("INSERT INTO class_shares VALUES ('UPC', 9)")
     s.query("INSERT INTO snap_13f_holder_counts VALUES ('SLNH', '2026-06-30', 101), "
             "('SLNHP', '2026-06-30', 3)")
     s.query("INSERT INTO adr_ratios (symbol, ratio) VALUES ('ADR', 5)")
@@ -112,6 +121,8 @@ def db():
              f"('ONECLASS','{D(1)}',30,30,30,30,100,30,'iex',now())",
              f"('NODEBT','{D(1)}',40,40,40,40,100,40,'iex',now())",
              f"('CONVERT','{D(1)}',12.72,12.72,12.72,12.72,100,12.72,'iex',now())",
+             f"('MEZZ','{D(1)}',50,50,50,50,100,50,'iex',now())",
+             f"('UPC','{D(1)}',50,50,50,50,100,50,'iex',now())",
              f"('SLNH','{D(1)}',0.5465,0.5465,0.5465,0.5465,100,0.5465,'iex',now())",
              f"('SLNHP','{D(1)}',11,11,11,11,100,11,'iex',now())",
              # 20 days old: beyond 10 sessions
@@ -180,6 +191,8 @@ def test_a_company_with_no_debt_line_has_its_cash_taken_off(snap):
 
 def test_debt_is_added_where_it_is_filed(snap):
     assert snap["IEXCO"]["enterprise_value"] == pytest.approx(5e9 + 2e9 - 1e9)
+    # An Up-C's units are its Class B shares, already in the cover count.
+    assert snap["UPC"]["enterprise_value"] == pytest.approx(5e9 + 2e9 - 1e9)
 
 
 def test_an_iex_session_window_is_anchored_to_the_day(db):
@@ -250,3 +263,11 @@ def test_a_preferred_line_gets_no_market_value_and_the_common_keeps_its_own(snap
     assert snap["SLNHP"]["price"] == 11 and snap["SLNHP"]["market_cap"] is None
     assert snap["SLNHP"]["pe"] is None and snap["SLNHP"]["enterprise_value"] is None
     assert snap["SLNH"]["market_cap"] == pytest.approx(0.5465 * 244.590575e6)
+
+
+def test_enterprise_value_adds_redeemable_noncontrolling_interest(snap):
+    # $5bn market cap + $2bn debt - $1bn cash + $2.01bn redeemable NCI.
+    assert snap["MEZZ"]["enterprise_value"] == pytest.approx(5e9 + 2e9 - 1e9 + 2.0109e9)
+    assert snap["IEXCO"]["enterprise_value"] == pytest.approx(5e9 + 2e9 - 1e9)
+    # An Up-C's units are its Class B shares, already in the cover count.
+    assert snap["UPC"]["enterprise_value"] == pytest.approx(5e9 + 2e9 - 1e9)

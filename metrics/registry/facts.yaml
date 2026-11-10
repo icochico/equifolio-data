@@ -635,6 +635,8 @@
   statement: balance
   unit: currency
   xbrl: [AccountsReceivableNetCurrent, ReceivablesNetCurrent]
+  # In gaap_map.yaml by hand before this file carried it; kept on regeneration.
+  fallback: [AccountsReceivableNet]
   ifrs: [CurrentTradeReceivables, TradeAndOtherCurrentReceivables]
   sign: as_reported
 
@@ -681,6 +683,20 @@
   unit: currency
   xbrl: [MinorityInterest]
   ifrs: [NoncontrollingInterests]
+  sign: as_reported
+
+- id: redeemable_noncontrolling_interest
+  name: Redeemable Noncontrolling Interest
+  statement: balance
+  unit: currency
+  # Temporary (mezzanine) equity: outside stockholders' equity and outside
+  # liabilities, a claim on the business ahead of the common all the same.
+  # Applied Digital's $2.01bn of subsidiary preferred (10-Q, 31 August 2026)
+  # sits here, and its enterprise value left it out.
+  xbrl: [RedeemableNoncontrollingInterestEquityCarryingAmount,
+         RedeemableNoncontrollingInterestEquityPreferredCarryingAmount,
+         RedeemableNoncontrollingInterestEquityCommonCarryingAmount,
+         RedeemableNoncontrollingInterestEquityOtherCarryingAmount]
   sign: as_reported
 
 - id: preferred_stock
