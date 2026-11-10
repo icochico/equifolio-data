@@ -8,9 +8,10 @@ Spec: equifolio-api docs/superpowers/specs/2026-10-16-book-value-lens-design.md.
 """
 from __future__ import annotations
 
+import math
 from datetime import date
 
-import math
+from src.ingest import sic_overrides
 
 #: A cohort with fewer investable members on the day is not fitted.
 MIN_COHORT = 30
@@ -132,9 +133,18 @@ MAX_ANNUAL_AGE_DAYS = 550
 
 
 def sic_sql() -> str:
-    """(symbol, sic) for every financial filer (SIC 6000-6411)."""
-    return ("SELECT symbol, argMax(sic, fetched_at) AS sic FROM company_profiles WHERE symbol != '' "
+    """(symbol, sic, cik) for every financial filer (filed SIC 6000-6411)."""
+    return ("SELECT symbol, argMax(sic, fetched_at) AS sic, argMax(cik, fetched_at) AS cik "
+            "FROM company_profiles WHERE symbol != '' "
             "GROUP BY symbol HAVING toUInt32OrZero(sic) BETWEEN 6000 AND 6411")
+
+
+def sic_by_symbol(rows) -> dict[str, str]:
+    """{symbol: SIC to take the cohort from} from `sic_sql` rows. A filer on
+    the non-lender list (ingest/sic_overrides.yaml: bitcoin miners, crypto
+    exchanges, digital-asset treasuries filing under 6199) reads its listed
+    code, so it falls in no cohort and is valued like any other company."""
+    return sic_overrides.effective_sics(rows)
 
 
 def panel_sql(as_of: str) -> str:
@@ -233,5 +243,5 @@ def load(ch, as_of: date, val):  # pragma: no cover - db
     """`assemble` over the live tables; `val` is the snapshot's valuation frame."""
     cols = ("symbol", "field", "pe", "period_type", "value")
     rows = [dict(zip(cols, r)) for r in ch.query(panel_sql(as_of.isoformat())).result_rows]
-    sic = dict(ch.query(sic_sql()).result_rows)
+    sic = sic_by_symbol(ch.query(sic_sql()).result_rows)
     return assemble(rows, sic, val, as_of)

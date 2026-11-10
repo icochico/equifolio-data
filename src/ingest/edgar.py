@@ -261,13 +261,34 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
             # out (it drops the per-class counts of a multi-class filer).
             if filing_xbrl.add_cover_shares(cf, cik):
                 print(f"[edgar] {tkr}: cover share count read from the filing", flush=True)
+        # Balance-sheet debt stated only per kind of debt (TeraWulf from June
+        # 2026), which companyfacts drops. Every run, not only for new filings:
+        # companyfacts is fetched afresh, and the per-filing result is kept.
+        # A filing read afresh (first run, a read that failed before, a new
+        # extraction version) is a change even with nothing newly filed:
+        # TeraWulf's June and September 10-Qs were in the watermark, and the
+        # lines read from them were dropped as "unchanged". A per-kind failure
+        # only costs the per-kind lines: a truncated cache file had raised out
+        # of the loop and stopped every later company, on every run.
+        from src.ingest import filing_xbrl
+
+        fresh_debt = 0
+        try:
+            by_type = filing_xbrl.add_debt_by_type(
+                cf, cik, root / "bronze" / "edgar" / "debt_by_type")
+            fresh_debt = by_type.fresh
+            if by_type.points:
+                print(f"[edgar] {tkr}: debt stated per kind read from the filing "
+                      f"({by_type.fresh} of {by_type.points} points new)", flush=True)
+        except Exception as e:  # noqa: BLE001 - never blocks normalization
+            print(f"[edgar] {tkr}: per-kind debt skipped ({type(e).__name__}: {e})", flush=True)
         std = normalize.standardize_company(cf, fx=fx)
         if not std:
             del cf
             continue
         # Change detection reads the current filer's own filings only.
         max_filed = max((r["filed"] for r in std if r.get("filed")), default="")
-        unchanged = bool(max_filed) and max_filed <= state.get(tkr, "")
+        unchanged = bool(max_filed) and max_filed <= state.get(tkr, "") and not fresh_debt
         if not unchanged and cik in PREDECESSORS:
             def fetch_former(old: str) -> dict:
                 former = (fetch or normalize._fetch)(old)

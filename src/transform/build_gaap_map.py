@@ -46,6 +46,9 @@ def build() -> list[dict]:
                 # The fallback tags are a different concept: see
                 # `_prefer_primary_concept` in normalize.py.
                 **({"primary_concept": list(f["primary_concept"])} if f.get("primary_concept") else {}),
+                # A net figure read only as a floor under a footnote tag
+                # (`_net_interest_over_the_debt_note` in normalize.py).
+                **({"net_floor": f["net_floor"]} if f.get("net_floor") else {}),
                 # The tag that wins a near-tie under `select: max`.
                 **({"near_max": f["near_max"]} if f.get("near_max") else {}),
                 # IFRS equivalents, read from the `ifrs-full` taxonomy for

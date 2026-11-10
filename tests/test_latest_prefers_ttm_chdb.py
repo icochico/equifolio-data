@@ -19,6 +19,12 @@ def s():
     s.query("CREATE TABLE metric_values (symbol String, metric String, dt Date, period_type String, "
             "value Float64, map_version String DEFAULT '', ingested_at DateTime DEFAULT now()) "
             "ENGINE=ReplacingMergeTree(ingested_at) ORDER BY (metric, symbol, period_type, dt)")
+    # What the screen's common-stock filter reads (security_lines); empty here.
+    for ddl in ("company_profiles (symbol String, cik UInt32)",
+                "class_shares (symbol String, cik UInt64)",
+                "snap_13f_holder_counts (symbol String, period_end Date, n UInt64)",
+                "eod_bars (symbol String, dt Date, close Float64)"):
+        s.query(f"CREATE TABLE {ddl} ENGINE=MergeTree ORDER BY symbol")
     s.query("INSERT INTO metric_values (symbol, metric, dt, period_type, value) VALUES "
             # CRDO: its latest quarter's FCF and the trailing year, same date.
             "('CRDO','free_cash_flow','2026-08-01','quarterly',82.9),"
@@ -146,6 +152,31 @@ def test_a_value_that_is_not_a_number_is_no_latest_value(s):
     assert rows == {("ARMX", "current_ratio")}, "neither the NaN nor the quarter before it"
 
 
+def test_a_filed_year_is_no_latest_value_once_a_newer_trailing_year_is_not_meaningful(s):
+    """CleanSpark's net debt / EBITDA: 1.17 for fiscal 2025 (30 September),
+    then NaN for each trailing year since, its EBITDA negative. compare served
+    the fiscal year as current. Cipher's FCF margin likewise read -311% for
+    2025 against about -2,100% (out of range, NaN) on its September 2026
+    trailing year. A filed year stands only where no trailing year is newer."""
+    s.query("INSERT INTO metric_values (symbol, metric, dt, period_type, value) VALUES "
+            "('CLSKX','debt_to_ebitda','2025-09-30','annual',1.1662),"
+            "('CLSKX','debt_to_ebitda','2025-09-30','ttm',1.1662),"
+            "('CLSKX','debt_to_ebitda','2025-12-31','ttm',7.5451),"
+            "('CLSKX','debt_to_ebitda','2026-06-30','ttm',nan),"
+            "('CLSKX','debt_to_ebitda','2026-06-30','quarterly',nan),"
+            "('CIFRX','fcf_margin','2025-12-31','annual',-311.3757),"
+            "('CIFRX','fcf_margin','2025-12-31','ttm',-311.3757),"
+            "('CIFRX','fcf_margin','2026-06-30','ttm',-780.3185),"
+            "('CIFRX','fcf_margin','2026-09-30','ttm',nan),"
+            "('CIFRX','gross_margin','2026-09-30','ttm',40.0)")
+    sql, params = queries.compare(["CLSKX", "CIFRX"],
+                                  ["debt_to_ebitda", "fcf_margin", "gross_margin"])
+    rows = {(r["symbol"], r["metric"]) for r in _run(s, sql, params)}
+    assert rows == {("CIFRX", "gross_margin")}
+    sql, params, _ = queries.screen([("debt_to_ebitda", "lte", 3.0)])
+    assert "CLSKX" not in [r["symbol"] for r in _run(s, sql, params)]
+
+
 def test_a_13f_quarter_not_yet_due_is_neither_latest_nor_charted(s):
     """Ownership computed on 30 September 2026's early filers (MU 5.4%,
     against ~79% in June) was stored before the 45-day deadline; no reader
@@ -169,9 +200,9 @@ def test_a_symbol_scoped_latest_read_scans_only_those_symbols():
     """The grid's subqueries (each company's newest filing date and newest
     market cap) read every symbol's rows for a one-symbol request."""
     sql, _ = queries.compare(["CRDO"], ["free_cash_flow"])
-    assert sql.count("symbol IN {syms:Array(String)}") == 4, "outer read + three subqueries"
+    assert sql.count("symbol IN {syms:Array(String)}") == 5, "outer read + four subqueries"
     sql, _ = queries.latest_metric_value("CRDO", "free_cash_flow")
-    assert sql.count("symbol = {symbol:String}") == 4
+    assert sql.count("symbol = {symbol:String}") == 5
 
 
 def test_a_series_point_rewritten_before_a_merge_is_served_once(s):

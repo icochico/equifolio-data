@@ -90,3 +90,33 @@ def test_every_compute_insert_is_memory_bounded():
         settings = sql.rsplit("\nSETTINGS ", 1)[1]
         assert "join_algorithm = 'grace_hash,full_sorting_merge,hash'" in settings
         assert "max_bytes_before_external_group_by" in settings and "max_threads = 4" in settings
+
+
+class _WithTables(_Recorder):
+    def __init__(self, tables):
+        super().__init__()
+        self.tables = tables
+
+    def query(self, sql, *a, **kw):
+        if sql.startswith("EXISTS TABLE "):
+            hit = sql.split()[-1] in self.tables
+
+            class _E:
+                result_rows = [[1 if hit else 0]]
+            return _E()
+        return super().query(sql, *a, **kw)
+
+
+def test_enterprise_value_needs_no_cover_table_before_its_first_build():
+    """Every EV and EV multiple failed on a database without `class_shares`
+    (a fresh environment): the Up-C test read it unconditionally."""
+    from src.load import compute
+
+    bare = _WithTables(set())
+    compute.materialize(bare, symbols=["AAA", "BBB"])
+    (ev,) = _inserts(bare, "enterprise_value")
+    assert "class_shares" not in ev and "coalesce(f.nci_claims, 0)" in ev
+    built = _WithTables({"class_shares"})
+    compute.materialize(built, symbols=["AAA", "BBB"])
+    (ev,) = _inserts(built, "enterprise_value")
+    assert "SELECT symbol FROM class_shares" in ev
