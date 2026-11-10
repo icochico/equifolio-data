@@ -286,10 +286,11 @@ def valuation(price: float | None, price_date: str | None, source: str | None,
     share count and trailing twelve months.
 
     The share count is the engine's (executors._value_shares): the cover
-    count, unless it is under PARTIAL_COVER of the diluted count, so a cover
-    listing one class of several (Mastercard, CME) or a placeholder does not
-    shrink it, and a convertible the diluted count adds is not priced in
-    (TMDX). It is then put in traded shares: a 20-F counts ordinary shares
+    count, unless it is under PARTIAL_COVER of the weighted basic count (the
+    diluted where no basic is filed), so a cover listing one class of several
+    (Mastercard, CME) or a placeholder does not shrink it, and a convertible
+    the diluted count adds is not priced in (TMDX), nor taken for a partial
+    cover (Core Scientific: 322.2M on the cover, 327.7M basic, 469.0M diluted). It is then put in traded shares: a 20-F counts ordinary shares
     while an ADS price is per depositary share, five of them for TSMC, whose
     market value and multiples otherwise read five times over. `shares` is in
     traded shares, so price x shares is the market value."""
@@ -298,7 +299,9 @@ def valuation(price: float | None, price_date: str | None, source: str | None,
     cover = latest.get("shares_outstanding")
     cover = cover if cover and cover >= MIN_LISTED_SHARES else None
     diluted = latest.get("shares_diluted") or None
-    count = cover if cover and (diluted is None or cover >= PARTIAL_COVER * diluted) else diluted
+    basic = latest.get("shares_basic") or None
+    ref = basic or diluted
+    count = cover if cover and (ref is None or cover >= PARTIAL_COVER * ref) else (diluted or basic)
     if not count:
         return None
     shares = count / (adr_ratio if adr_ratio and adr_ratio > 0 else 1)

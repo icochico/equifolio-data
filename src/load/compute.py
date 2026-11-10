@@ -393,7 +393,7 @@ _SNAP_TTM = {
     "ttm_ebit": "coalesce(operating_income, pretax_income + coalesce(interest_expense, 0))",
     "ttm_fcf": FCF, "ttm_dividends": "dividends_paid",
 }
-_SNAP_Q_FIELDS = ["shares_diluted", "debt_current", "debt_noncurrent", "debt_total", "cash_and_equivalents",
+_SNAP_Q_FIELDS = ["shares_diluted", "shares_basic", "debt_current", "debt_noncurrent", "debt_total", "cash_and_equivalents",
                   "short_term_investments",
                   "stockholders_equity", "total_assets", "total_liabilities",
                   "retained_earnings", "current_assets", "current_liabilities",
@@ -433,6 +433,14 @@ def _annual_instants_sql(symbols=None) -> str:
 #: the cover figure, also filed, is the one that can be true.
 _SHARES = ("if(cover_shares > 0 AND (shares_diluted IS NULL OR shares_diluted <= 0 "
            "OR shares_diluted * 100 < cover_shares), cover_shares, shares_diluted)")
+#: The weighted basic count, which the cover count is checked against
+#: (executors._value_shares). Not the diluted one: in a profitable quarter a
+#: convertible issuer's diluted count adds the if-converted shares, and Core
+#: Scientific's Q3 2026 469.0M diluted against 327.7M basic and 322.2M on the
+#: cover read as a cover listing one class of several. Under the same guard as
+#: `_SHARES`: a count a hundredth of the cover's is in thousands.
+_BASIC = ("if(shares_basic > 0 AND NOT (cover_shares > 0 AND shares_basic * 100 < cover_shares), "
+          "shares_basic, NULL)")
 #: When the share count was last filed. A split after it is not in the count;
 #: a split before it is, even for a period that ended earlier, because a later
 #: filing restates its comparatives onto the new basis. The valuation executors
@@ -484,7 +492,7 @@ def _quarterly_snapshot_sql(symbols=None) -> str:
     )
     return (
         "SELECT symbol, filed, period_end,\n"
-        f"    {_SHARES} AS shares_outstanding, shares_filed,\n"
+        f"    {_SHARES} AS shares_outstanding, {_BASIC} AS weighted_basic, shares_filed,\n"
                 # Same rule as total_debt: one missing side must not erase the
         # figure. `debt_current + debt_noncurrent` is NULL if either is
         # absent, which silently dropped net_debt for thousands of
@@ -631,7 +639,7 @@ def _annual_year_sql(capable_sql: str, symbols=None) -> str:
     ttm += f",\n    if({_SHARES} > 0, net_income / {_SHARES}, NULL) AS ttm_eps"
     return (
         "SELECT symbol, filed, period_end,\n"
-        f"    {_SHARES} AS shares_outstanding, shares_filed,\n"
+        f"    {_SHARES} AS shares_outstanding, {_BASIC} AS weighted_basic, shares_filed,\n"
         "    (coalesce(greatest(coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total),\n"
         "              coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total)\n"
         "       - coalesce(cash_and_equivalents, 0) - coalesce(short_term_investments, 0)) AS net_debt,\n"

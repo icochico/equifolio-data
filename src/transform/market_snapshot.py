@@ -7,7 +7,7 @@ company: IEX's (within ten sessions), else the SEC's fails-to-deliver price
 internal, and every internal reader of `queries.latest_close` gets them first.
 
 The multiples are the metric engine's own expressions (`executors._VALUATION`:
-ADS ratio, the larger of diluted and cover-page shares, the stale-filing
+ADS ratio, the cover-page share count unless it is partial, the stale-filing
 guard). The engine computes them over a `prices` view it re-points at each
 compute batch, so a reader can never use that view. Here every relation is
 inlined, and the price relation is the one above.
@@ -94,9 +94,8 @@ def valuation_sql(as_of: str) -> str:
                            for c, m in COLUMNS)
     # When the count the market value is struck on became known: a split after
     # it is not yet in the filed count (`apply_pending_splits`).
-    known = (f"if(f.shares_outstanding IS NULL OR c.shares >= {E.PARTIAL_COVER} * f.shares_outstanding, "
-             "c.known, f.filed) "
-             "AS shares_known")
+    known = (f"if({E._cover_stands('f.shares_outstanding', 'c.shares', 'f.weighted_basic')}, "
+             "c.known, f.filed) AS shares_known")
     return (f"SELECT p.symbol AS symbol, p.close AS price, p.dt AS price_date, "
             f"p.source AS price_source, {known},\n    {cols}\n{frm}")
 

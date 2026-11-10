@@ -673,18 +673,33 @@ _R = "if(r.ratio > 0, r.ratio, 1)"
 # stands unless it is under PARTIAL_COVER of the diluted count, which is how a
 # one-class cover or a placeholder looks (200 of 5,839 filers); then the
 # diluted count. Above it (4,318 within 5%), the cover is the current count.
+#
+# The test is against the weighted BASIC count where one is filed, not the
+# diluted: a profitable quarter's diluted count adds a convertible's
+# if-converted shares. Core Scientific's Q3 2026 read 469.0M diluted against
+# 327.7M basic and 322.2M on the cover, so the cover looked partial and its
+# market value was struck on the diluted count, $5.97bn against $4.10bn.
 PARTIAL_COVER = 0.8
 
 
-def _value_shares(diluted: str, cover: str) -> str:
-    """The shares a market value is struck on (see PARTIAL_COVER). With no
-    diluted count the cover stands, as greatest() let it: IREN's fiscal-year-end
-    row carries none (its Q4 count is in the 10-K only), and a NULL comparison
-    cost it its market cap."""
-    return f"if({diluted} IS NULL OR {cover} >= {PARTIAL_COVER} * {diluted}, {cover}, {diluted})"
+def _value_shares(diluted: str, cover: str, basic: str = "NULL") -> str:
+    """The shares a market value is struck on (see PARTIAL_COVER): the cover,
+    unless it is under PARTIAL_COVER of the basic count (the diluted count
+    where no basic is filed); then the diluted count, else the basic. With
+    neither count the cover stands, as greatest() let it: IREN's
+    fiscal-year-end row carries none (its Q4 count is in the 10-K only), and a
+    NULL comparison cost it its market cap: `x >= k * NULL` is NULL, not false."""
+    return f"if({_cover_stands(diluted, cover, basic)}, {cover}, coalesce({diluted}, {basic}))"
 
 
-_SH = _value_shares(f"f.shares_outstanding * {_K('f.shares_filed')}", f"c.shares * {_K('c.shares_filed')}")
+def _cover_stands(diluted: str, cover: str, basic: str = "NULL") -> str:
+    """Whether the cover count is the market value's (`_value_shares`)."""
+    ref = f"coalesce({basic}, {diluted})"
+    return f"({ref} IS NULL OR {cover} >= {PARTIAL_COVER} * {ref})"
+
+
+_SH = _value_shares(f"f.shares_outstanding * {_K('f.shares_filed')}", f"c.shares * {_K('c.shares_filed')}",
+                    f"f.weighted_basic * {_K('f.shares_filed')}")
 _MC = f"(p.close * {_SH} / {_R})"  # market cap
 # A filer with no debt line is debt-free, not of unknown value: the bare
 # `f.net_debt` is NULL there, which blanked EV, EV/EBITDA and EV/revenue for

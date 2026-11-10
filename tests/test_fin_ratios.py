@@ -188,3 +188,12 @@ def test_a_convertible_in_the_diluted_count_is_not_priced_into_market_value():
     latest = dict(shares_outstanding=34.7e6, shares_diluted=40.7e6)
     assert fr.valuation(100.0, "2026-10-30", "iex", latest, {})["shares"] == 34.7e6
     assert fr.PARTIAL_COVER == __import__("executors").PARTIAL_COVER
+
+
+def test_a_convertible_issuers_cover_is_tested_against_its_basic_count():
+    # CORZ Q3 2026: cover 322.2M, basic 327.7M, diluted 469.0M (if-converted notes).
+    latest = dict(shares_outstanding=322.2362e6, shares_basic=327.7e6, shares_diluted=469.006e6)
+    assert fr.valuation(12.72, "2026-11-09", "iex", latest, {})["shares"] == 322.2362e6
+    # A one-class cover stays partial against basic: the diluted count.
+    latest = dict(shares_outstanding=50e6, shares_basic=99e6, shares_diluted=100e6)
+    assert fr.valuation(10.0, "2026-11-09", "iex", latest, {})["shares"] == 100e6
