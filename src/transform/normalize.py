@@ -160,7 +160,8 @@ def _an_earlier_quarter(p: dict, tag: str, report: tuple) -> bool:
     10-Q dated its quarter's EPS share counts (268.4M) January-March and filed
     none for April-June, and as the newer filing they replaced the 267.8M
     that quarter's own 10-Q filed. A 10-Q that also files its own quarter is
-    restating the earlier one, and stands."""
+    restating the earlier one, and stands. A mis-dated figure gives way to
+    any other filing's for that period, and stands only where it is alone."""
     if not str(p.get("form", "")).startswith("10-Q") or not p.get("start"):
         return False
     ends, quarters = report
@@ -877,8 +878,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 continue
             if field.get("taxonomy") != "dei" and _after_filing(p):
                 continue
-            if field["field"] in _PER_SHARE_FIELDS and _an_earlier_quarter(p, tag, report_ends):
-                continue
+            misdated = (field["field"] in _PER_SHARE_FIELDS
+                        and _an_earlier_quarter(p, tag, report_ends))
             # A flow has a start. IREN's fiscal 2025 10-K tagged two purchase
             # amounts in its notes as instants (capex of $411.4M "at" 2 January
             # 2025), which became years of their own.
@@ -922,12 +923,19 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 # Position in the field's fallback list. Carried through so the
                 # dedupe can prefer the tag the map ranks first.
                 "tag_rank": rank,
+                **({"misdated": True} if misdated else {}),
                 # Differenced from the filer's own cumulative figures: arithmetic
                 # on reported numbers, not an accounting identity to verify.
                 **({"arithmetic": True} if is_derived == "ytd" else {}),
                 **({"parts": p["parts"]} if is_derived is True and p.get("parts") else {}),
             })
 
+    # A mis-dated figure (`_an_earlier_quarter`) never replaces one another
+    # filing gives that period; alone, it is all there is.
+    filed_elsewhere = {(r["field"], r["period_end"], r["period_type"])
+                       for r in raw if not r.get("misdated")}
+    raw = [r for r in raw if not (
+        r.get("misdated") and (r["field"], r["period_end"], r["period_type"]) in filed_elsewhere)]
     raw = _from_balance_sheets(raw)
     raw = _onto_the_split_basis(raw, cf, gmap)
     raw = [r for r in raw if not (r["tag"] in _BANK_DEBT_TAGS and r["value"] <= 0)]
@@ -1077,7 +1085,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
             elif r["period_type"] == "annual":
                 fp = "FY"
             r = {**r, "fy": fy, "fp": fp}
-        best[key] = {**{k: v for k, v in r.items() if k not in ("known", "parts")},
+        best[key] = {**{k: v for k, v in r.items() if k not in ("known", "parts", "misdated")},
                      "first_filed": first.get(key) or r["filed"]}
 
     dei_fields = {f["field"] for f in gmap if f.get("taxonomy") == "dei"}
