@@ -866,7 +866,7 @@ def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str,
 NON_COMMON_SQL = security_lines.NON_COMMON_SQL
 
 #: What NON_COMMON_SQL reads beyond `company_profiles`.
-_LINE_TABLES = ("class_shares", "snap_13f_holder_counts", "snap_market_cap")
+_LINE_TABLES = ("class_shares", "snap_13f_holder_counts", "eod_bars")
 
 
 def _non_common_sql(client) -> str | None:

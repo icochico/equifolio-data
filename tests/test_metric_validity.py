@@ -178,7 +178,7 @@ def test_preferreds_and_notes_get_no_valuation_once_the_line_tables_exist():
             name = sql.split()[-1]
             return type("R", (), {"result_rows": [[1 if name in self.tables else 0]]})()
 
-    every = {"company_profiles", "class_shares", "snap_13f_holder_counts", "snap_market_cap"}
+    every = {"company_profiles", "class_shares", "snap_13f_holder_counts", "eod_bars"}
     assert compute._non_common_sql(Client(every)) == security_lines.NON_COMMON_SQL
     derivative_only = compute._non_common_sql(Client({"company_profiles"}))
     assert derivative_only == security_lines.DERIVATIVE_LINES_SQL

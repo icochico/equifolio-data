@@ -42,8 +42,6 @@ _DDL = [
     "CREATE TABLE class_shares (symbol String, cik UInt64) ENGINE=MergeTree ORDER BY symbol",
     "CREATE TABLE snap_13f_holder_counts (symbol String, period_end Date, n UInt64) "
     "ENGINE=MergeTree ORDER BY symbol",
-    "CREATE TABLE snap_market_cap (symbol String, mcap Float64, last_dt Date) "
-    "ENGINE=MergeTree ORDER BY symbol",
 ]
 
 _QUARTERS = ["2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30"]
@@ -179,8 +177,12 @@ def test_every_view_is_inlined():
 
 
 def test_no_vendor_bar_is_ever_read():
-    sql = M.valuation_sql(AS_OF.isoformat())
+    """No vendor price, that is: which of an issuer's lines is its common
+    stock reads only whether a line has a bar lately (security_lines)."""
+    from src.transform import security_lines
+    sql = M.valuation_sql(AS_OF.isoformat()).replace(security_lines.NON_COMMON_SQL, "")
     assert "eod_bars " not in sql and "eod_bars\n" not in sql and "eod_bars)" not in sql
+    assert "close" not in security_lines.NON_COMMON_SQL
 
 
 def test_a_company_with_no_debt_line_has_its_cash_taken_off(snap):

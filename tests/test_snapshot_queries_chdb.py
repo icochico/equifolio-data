@@ -239,12 +239,18 @@ def _d(days):
 SECTORS = ("Energy", "Health Care", "Industrials")
 
 
+#: What security_lines reads to tell which lines trade (a bar's existence only).
+_EOD_BARS = ("CREATE TABLE IF NOT EXISTS eod_bars (symbol String, dt Date, close Float64) "
+             "ENGINE=MergeTree ORDER BY (symbol, dt)")
+
+
 def _discover_fixture(s):
     _apply(s, "002_gold.sql", "006_company_profiles.sql", "009_company_profile_address.sql",
            "033_class_shares.sql",
            "014_activist_event_date.sql", "011_eightk_events.sql", "025_corporate_deals.sql",
            "030_eightk_classifications.sql", "031_eightk_securities.sql",
            "024_company_guidance.sql", "021_earnings_dates.sql")
+    s.query(_EOD_BARS)
     prof = [("AAPL", 320193, "Apple Inc.", "3571", "Technology"),
             ("MSFT", 789019, "Microsoft Corp", "7372", "Technology"),
             ("JPM", 19617, "JPMorgan Chase", "6021", "Financials"),
@@ -389,6 +395,7 @@ def test_holder_changes_read_only_the_symbols_rows(s):
 def _peers_fixture(s):
     _apply(s, "019_fails_to_deliver.sql", "022_business_peers.sql", "023_business_peers_misfit.sql",
            "037_named_competitors.sql")
+    s.query(_EOD_BARS)
     s.query("INSERT INTO fails_to_deliver (symbol, cusip, settlement_date, quantity, price, description) "
             f"VALUES ('F22','000000000','{_d(30)}',10,1,'UBS AG ETRACS NOTES')")
     old_build, build = "2026-10-01 00:00:00", "2026-10-25 00:00:00"

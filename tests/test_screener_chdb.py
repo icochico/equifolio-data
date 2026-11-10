@@ -22,7 +22,7 @@ def _session():
     for ddl in ("company_profiles (symbol String, cik UInt32)",
                 "class_shares (symbol String, cik UInt64)",
                 "snap_13f_holder_counts (symbol String, period_end Date, n UInt64)",
-                "snap_market_cap (symbol String, mcap Float64, last_dt Date)"):
+                "eod_bars (symbol String, dt Date, close Float64)"):
         s.query(f"CREATE TABLE {ddl} ENGINE=MergeTree ORDER BY symbol")
     s.query("INSERT INTO company_profiles VALUES ('CCC', 3), ('CCCP', 3)")
     s.query("INSERT INTO snap_13f_holder_counts VALUES ('CCC', '2025-12-31', 50), "
