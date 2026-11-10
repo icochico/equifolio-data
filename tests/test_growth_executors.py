@@ -21,7 +21,8 @@ def test_yoy_ttm_lags_the_trailing_year() -> None:
 
 def test_share_count_growth_is_yoy_point() -> None:
     sql = E.render("share_count_growth")
-    assert "lagInFrame((shares_diluted_on_basis), 4)" in sql  # one share basis across splits
+    assert "lagInFrame(shares_basic_on_basis, 4)" in sql  # one share basis across splits
+    assert "lagInFrame(shares_diluted_on_basis, 4)" in sql
 
 
 def test_fcf_cagr_inlines_fcf_definition() -> None:

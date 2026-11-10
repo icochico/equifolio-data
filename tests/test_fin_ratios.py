@@ -188,3 +188,14 @@ def test_a_convertible_in_the_diluted_count_is_not_priced_into_market_value():
     latest = dict(shares_outstanding=34.7e6, shares_diluted=40.7e6)
     assert fr.valuation(100.0, "2026-10-30", "iex", latest, {})["shares"] == 34.7e6
     assert fr.PARTIAL_COVER == __import__("executors").PARTIAL_COVER
+
+
+def test_share_count_growth_is_on_basic_counts_where_both_years_file_them():
+    """IREN: September 2025 was a profit quarter (361.7M diluted with its
+    convertible notes, 270.7M basic), September 2026 a loss (398.6M both)."""
+    q = {"2025-09-30": dict(revenue=240.3, shares_basic=270.70, shares_diluted=361.68),
+         "2025-12-31": dict(revenue=184.7), "2026-03-31": dict(revenue=137.2),
+         "2026-06-30": dict(revenue=137.2),
+         "2026-09-30": dict(revenue=228.0, shares_basic=398.56, shares_diluted=398.56)}
+    r = latest(fr.compute(q, quarterly=True))
+    assert r["share_count_growth_yoy"] == pytest.approx(47.23, abs=0.01)

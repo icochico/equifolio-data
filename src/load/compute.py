@@ -144,7 +144,8 @@ def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
     # 20-for-1, and its 3-year EPS CAGR read -50%. The as-filed columns stay
     # what valuation reads: they pair with the price as it traded.
     cols += (",\n    anyIfOrNull(v / factor, field = 'eps_diluted') AS eps_diluted_on_basis"
-             ",\n    anyIfOrNull(v * factor, field = 'shares_diluted') AS shares_diluted_on_basis")
+             ",\n    anyIfOrNull(v * factor, field = 'shares_diluted') AS shares_diluted_on_basis"
+             ",\n    anyIfOrNull(v * factor, field = 'shares_basic') AS shares_basic_on_basis")
     # A fiscal Q4's balance sheet is filed only in the 10-K, as annual rows at
     # the same period end, so the quarterly row carried income and no equity,
     # assets or debt until the next 10-Q repeated them: Costco's ROE read null
@@ -166,8 +167,8 @@ def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
         "SELECT symbol, period_end, period_type,\n" + cols + "\n"
         "FROM (\n"
         "    SELECT g.symbol AS symbol, period_end, period_type, field, v,\n"
-        # Only the two fields that use it; the box runs near its memory ceiling.
-        "        if(field NOT IN ('eps_diluted', 'shares_diluted')\n"
+        # Only the fields that use it; the box runs near its memory ceiling.
+        "        if(field NOT IN ('eps_diluted', 'shares_diluted', 'shares_basic')\n"
         "           OR empty(arrayFilter(x -> x.1 > last_filed, s.splits)), 1.0,\n"
         "           arrayProduct(arrayMap(x -> x.2, arrayFilter(x -> x.1 > last_filed, s.splits))))\n"
         "        AS factor\n"

@@ -205,7 +205,25 @@ def fcf_cagr_3y() -> str:
 
 
 def share_count_growth() -> str:
-    return _yoy_simple("share_count_growth", "shares_diluted_on_basis", 4)
+    """Weighted basic shares vs four quarters ago; diluted where either end has
+    no basic count. A profitable quarter's diluted count adds the shares its
+    convertible notes would convert into and a loss quarter's leaves them out,
+    so diluted on diluted read IREN's 47% growth to September 2026 as 10.2%."""
+    return (
+        "-- share_count_growth: basic (else diluted) weighted shares vs 4q ago\n"
+        "SELECT symbol, period_end,\n"
+        "    if(cur_b > 0 AND prev_b > 0, (cur_b / prev_b - 1) * 100,\n"
+        "       if(cur_d > 0 AND prev_d > 0, (cur_d / prev_d - 1) * 100, NULL))\n"
+        "    AS share_count_growth\n"
+        "FROM (\n"
+        "    SELECT symbol, period_end,\n"
+        "        shares_basic_on_basis AS cur_b, shares_diluted_on_basis AS cur_d,\n"
+        f"        lagInFrame(shares_basic_on_basis, 4) OVER ({_ORD}) AS prev_b,\n"
+        f"        lagInFrame(shares_diluted_on_basis, 4) OVER ({_ORD}) AS prev_d\n"
+        "    FROM financials_q\n"
+        ") t\n"
+        "ORDER BY symbol, period_end"
+    )
 
 
 # Metric id -> renderer. compile_sql imports this to know which "unhandled"

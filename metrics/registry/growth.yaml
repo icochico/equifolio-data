@@ -92,9 +92,9 @@
   valid_range: [-100, 5000]
   period_types: [ttm]
   ttm_default: true
-  definition: "Change in diluted share count vs. a year ago (dilution when positive)."
-  formula: "shares_diluted[t] / shares_diluted[t-1y] - 1"
-  inputs: [{fact: shares_diluted}]
+  definition: "Change in weighted basic share count vs. a year ago (dilution when positive); diluted where a basic count is missing."
+  formula: "shares_basic[t] / shares_basic[t-1y] - 1  (else shares_diluted)"
+  inputs: [{fact: shares_basic}, {fact: shares_diluted}]
   pit: "Year-over-year, filed <= as_of."
   edge_cases: "Negative = net buybacks (good); positive = dilution."
   difficulty: low

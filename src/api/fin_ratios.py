@@ -188,7 +188,12 @@ def period_ratios(v: dict, flows: dict, prior: dict | None, prior_flows: dict | 
         "net_income_growth_yoy": _growth(ni, (prior or {}).get("net_income")),
         "eps_growth_yoy": _growth(eps, (prior or {}).get("eps_diluted")),
         "fcf_growth_yoy": _growth(fcf, (prior_flows or {}).get("free_cash_flow")),
-        "share_count_growth_yoy": _growth(shares, (prior or {}).get("shares_diluted")),
+        # Basic on basic where both are filed: a profitable quarter's diluted
+        # count adds convertible shares a loss quarter's leaves out (IREN).
+        "share_count_growth_yoy": (
+            _growth(v.get("shares_basic"), (prior or {}).get("shares_basic"))
+            if v.get("shares_basic") and (prior or {}).get("shares_basic")
+            else _growth(shares, (prior or {}).get("shares_diluted"))),
         "roe": _pct(f_ni, equity) if equity and equity > 0 else None,
         "roa": _pct(f_ni, assets),
         "roic": (_pct(f_oi * (1 - rate), invested)
