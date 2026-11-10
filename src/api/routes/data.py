@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
 from src.api import auth, cache, catalog, licensing, models, queries, ratelimit
 from src.api.deps import get_client, require_plan
-from src.ingest import iex_hist
+from src.ingest import iex_hist, sic_overrides
 from src.transform import market_snapshot as market_snapshot_tx
 from src.transform.person_name import forward_name
 from src.transform.private_companies import company_key, company_of, is_vehicle_name
@@ -1784,9 +1784,13 @@ def profile(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends
         if adr and adr[0][0] and adr[0][0] > 0:
             adr_ratio, adr_source = float(adr[0][0]), adr[0][2]
 
+        # A listed non-lender's row may predate the list (sic_overrides.yaml).
+        sector, industry, effective_sic = sic_overrides.served_classification(
+            cik, sic, sector, industry)
+
         return models.ProfileResponse(
-            symbol=symbol, cik=cik, name=name, sic=sic, industry=industry,
-            sector=sector, exchange=exchange, fiscal_year_end=fy_end,
+            symbol=symbol, cik=cik, name=name, sic=sic, effective_sic=effective_sic,
+            industry=industry, sector=sector, exchange=exchange, fiscal_year_end=fy_end,
             hq_city=hq_city, hq_state=hq_state, hq_street=hq_street,
             hq_zip=hq_zip, phone=phone, state_of_incorporation=incorp,
             entity_type=entity, ceo=ceo, ceo_title=ceo_title,
