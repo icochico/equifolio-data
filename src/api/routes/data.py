@@ -805,6 +805,14 @@ def peers(symbol: str, limit: int = Query(10, le=50),
     # came from the sector filler.
     ident = _rows(client, *queries.peer_identity(sym))
     own_sic, own_industry = (ident[0][0], ident[0][1]) if ident else ("", "")
+    # Ranked by peer code (sic_overrides.peer_code): a listed miner's peers by
+    # code are the other miners, not the lenders sharing its filed 6199. The
+    # filed SIC is what each row serves.
+    own_code = sic_overrides.peer_code(ident[0][3], own_sic) if ident else ""
+
+    def coded(rows: list[dict]) -> list[dict]:
+        return [dict(r, filed_sic=r["sic"], sic=sic_overrides.peer_code(r.get("cik"), r["sic"]))
+                for r in rows]
 
     from src.transform.business_peers import merge_peers
 
@@ -826,16 +834,16 @@ def peers(symbol: str, limit: int = Query(10, le=50),
         if not _table_missing(exc):
             raise
         named_rows = []
-    merged = merge_peers(own_sic, sic_rows, biz_rows, limit, own_cap=own_cap,
-                         named_rows=named_rows)
+    merged = merge_peers(own_code, coded(sic_rows), coded(biz_rows), limit, own_cap=own_cap,
+                         named_rows=coded(named_rows))
     return {
         "symbol": sym,
         "sic": own_sic,
         "industry": own_industry,
-        "peers": [{"symbol": r["symbol"], "name": r["name"], "sic": r["sic"],
+        "peers": [{"symbol": r["symbol"], "name": r["name"], "sic": r["filed_sic"],
                    "industry": r["industry"], "sector": r["sector"],
                    "market_cap": r["market_cap"],
-                   "same_industry": bool(r["sic"]) and r["sic"] == own_sic,
+                   "same_industry": bool(r["sic"]) and r["sic"] == own_code,
                    "basis": r["basis"], "similarity": r.get("similarity")}
                   for r in merged],
         "attribution": licensing.valuation_attribution(["market_cap"]),

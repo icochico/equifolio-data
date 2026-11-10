@@ -12,8 +12,8 @@ def test_industry_matches_come_before_sector_fillers():
     sql, _ = queries.peers("KO")
     # Three tiers now: exact SIC code (0), SIC three-digit industry group (1),
     # sector filler (2). The exact code must still outrank both.
-    assert "multiIf(p.sic != '' AND p.sic = (SELECT sic FROM me), 0," in sql
-    assert "substring(p.sic, 1, 3)" in sql, "the industry-group tier must exist"
+    assert "multiIf(pc != '' AND pc = (SELECT sic FROM me), 0," in sql
+    assert "substring(pc, 1, 3)" in sql, "the industry-group tier must exist"
     order = sql.rsplit("ORDER BY", 1)[1]
     assert order.index("sic_tier") < order.index("abs(log("), (
         "the industry tier must be the first sort key")
@@ -42,7 +42,7 @@ def test_companies_without_a_market_cap_cannot_be_ranked():
 def test_a_blank_sic_never_counts_as_an_industry_match():
     """Two companies the SEC has no code for are not in the same industry."""
     sql, _ = queries.peers("AAPL")
-    assert "p.sic != '' AND p.sic = (SELECT sic FROM me)" in sql
+    assert "pc != '' AND pc = (SELECT sic FROM me)" in sql
 
 
 def test_the_subject_identity_is_read_directly():
@@ -119,7 +119,7 @@ def test_an_industry_group_outranks_a_bare_sector_match():
     """
     sql, _ = queries.peers("LITE")
     # The middle tier admits the three-digit group...
-    assert "substring(p.sic, 1, 3) " in sql
+    assert "substring(pc, 1, 3) " in sql
     assert "= substring((SELECT sic FROM me), 1, 3), 1," in sql
     # ...and a sector-only match outranks neither industry tier while the
     # industry peer is within a hundredfold of the subject's size.

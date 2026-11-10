@@ -22,6 +22,8 @@ import math
 import re
 from collections import Counter, defaultdict
 
+from src.ingest import sic_overrides
+
 #: Words that carry no business meaning in a filing's opening section.
 STOP = frozenset("""
 a about above across after again against all also among an and any are as at be because
@@ -273,7 +275,21 @@ def merge_peers(own_sic: str, sic_rows: list[dict], biz_rows: list[dict],
         # on "cloud"; the gold trust JPMorgan is custodian for matched JPMorgan).
         alike = [b for b in biz if comparable(b)
                  and (b.get("sic") or "") not in CATCH_ALL | {"6221"}]
-        order = both + alike + rest + biz + sector
+        if own_sic in CATCH_ALL:
+            # Nor does sharing it rank a company ahead of one whose business
+            # matches: SharonAI (7374, an AI cloud) listed TaskUs, LegalZoom
+            # and Yext, its code's companies by size, before the AI-cloud
+            # operators its description matches. Matches of comparable size
+            # lead, the code's companies by size follow.
+            order = alike + [b for b in biz if comparable(b)] + rest + biz + sector
+        elif sic_overrides.is_category(own_sic):
+            # A category was reviewed filer by filer (sic_overrides.yaml); a
+            # description match is a score. Keel's (Bitfarms) 0.107 to argenx,
+            # a biotech, came from both describing a redomiciliation, and it
+            # ranked ahead of the other miners.
+            order = both + rest + alike + biz + sector
+        else:
+            order = both + alike + rest + biz + sector
     out, seen = [], set()
     for r in named + order:
         key = r.get("cik") or r["symbol"]

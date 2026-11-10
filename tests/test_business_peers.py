@@ -167,3 +167,25 @@ def test_named_competitors_are_not_cut_before_the_size_filter():
     before the size filter (in merge_peers) cut Meta and kept small names."""
     from src.api import queries as q
     assert q.named_competitors("GOOG")[1]["lim"] >= 200
+
+
+def test_a_listed_category_ranks_its_members_before_description_matches():
+    """Keel (Bitfarms) matched argenx, a biotech, at 0.107 on both describing a
+    redomiciliation; the reviewed miner category outranks a similarity score."""
+    from src.ingest import sic_overrides
+
+    miners = sic_overrides.peer_code(1812477, "6199")
+    sic = [_r("CLSK", miners, cap=1.8e9), _r("MARA", miners, cap=2.6e9), _r("RIOT", miners, cap=6.6e9)]
+    biz = [_r("ARGX", "2836", 0.107, cap=59e9), _r("CLSK", miners, 0.145, cap=1.8e9)]
+    got = [r["symbol"] for r in bp.merge_peers(miners, sic, biz, 10, own_cap=1.2e9)]
+    assert got == ["CLSK", "MARA", "RIOT", "ARGX"]
+
+
+def test_under_a_catch_all_code_a_business_match_outranks_a_code_neighbour_by_size():
+    """SharonAI (7374, an AI cloud) listed TaskUs, LegalZoom and Yext, its
+    code's companies by size, before Applied Digital, whose description matches
+    and which shares the code."""
+    sic = [_r("TASK", "7374", cap=8e8), _r("LZ", "7374", cap=8e8), _r("APLD", "7374", cap=5e9)]
+    biz = [_r("IREN", "X01", 0.11, cap=9e9), _r("APLD", "7374", 0.09, cap=5e9)]
+    got = [r["symbol"] for r in bp.merge_peers("7374", sic, biz, 10, own_cap=8.6e8)]
+    assert got == ["IREN", "APLD", "TASK", "LZ"]

@@ -10,6 +10,7 @@ import functools
 import re
 from datetime import date
 
+from src.ingest import sic_overrides
 from src.transform import security_lines
 
 
@@ -1219,9 +1220,14 @@ _CAPS = ("caps AS (SELECT symbol, mcap FROM snap_market_cap "
          f"WHERE symbol NOT IN ({security_lines.NON_COMMON_SQL}))")
 
 
+#: The code peers are ranked by (sic_overrides.peer_code), over a profile row.
+_PEER_CODE = sic_overrides.peer_code_sql("cik", "sic")
+_P_PEER_CODE = sic_overrides.peer_code_sql("p.cik", "p.sic")
+
+
 def peer_identity(symbol: str) -> tuple[str, dict]:
-    """The subject's own SIC and industry — needed to label peers correctly."""
-    return ("SELECT sic, industry, sector FROM company_profiles "
+    """The subject's own SIC, industry, sector and CIK — to label peers correctly."""
+    return ("SELECT sic, industry, sector, cik FROM company_profiles "
             "WHERE symbol = {symbol:String} LIMIT 1"), {"symbol": symbol.upper()}
 
 
@@ -1293,8 +1299,11 @@ def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
                "AND g.gm >= (SELECT gm FROM my_gm) * 0.4 "
                "AND g.gm <= (SELECT gm FROM my_gm) * 2.5")
     sql = (
+        # `sic` here is the code peers are ranked by (sic_overrides.peer_code):
+        # a listed miner's is its category, so its same-code peers are the
+        # other miners rather than the lenders that share its filed 6199.
         "WITH me AS ("
-        "    SELECT sic, sector, cik FROM company_profiles "
+        f"    SELECT {_PEER_CODE} AS sic, sector, cik FROM company_profiles "
         "    WHERE symbol = {symbol:String} LIMIT 1"
         # Every company's latest market cap, and its gross margin (the median
         # of its last four quarters, DDL 054), are snapshots recomputed every
@@ -1321,6 +1330,7 @@ def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
         "  SELECT p.symbol AS symbol, p.name AS name, p.sic AS sic, "
         "         p.industry AS industry, p.sector AS sector, c.mcap AS mcap, "
         "         p.cik AS cik, "
+        f"         {_P_PEER_CODE} AS pc, "
         "         row_number() OVER (PARTITION BY p.cik ORDER BY c.mcap DESC, "
         "                            length(p.symbol) ASC) AS rn, "
         f"         if({gm_band}, 0, 1) AS gm_tier, "
@@ -1335,8 +1345,8 @@ def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
         # The middle tier is SIC's own three-digit industry GROUP, so this
         # borrows the classification's existing hierarchy rather than inventing
         # a similarity measure. It pulls Lumentum's cohort from 8 to 31.
-        "         multiIf(p.sic != '' AND p.sic = (SELECT sic FROM me), 0, "
-        "                 p.sic != '' AND substring(p.sic, 1, 3) "
+        "         multiIf(pc != '' AND pc = (SELECT sic FROM me), 0, "
+        "                 pc != '' AND substring(pc, 1, 3) "
         "                   = substring((SELECT sic FROM me), 1, 3), 1, "
         "                 2) AS sic_code_tier, "
         # Within an order of magnitude on market cap. Turtle Beach shares
@@ -1368,7 +1378,7 @@ def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
         f"    AND p.symbol NOT IN (SELECT DISTINCT symbol FROM fails_to_deliver "
         f"      WHERE symbol IN (SELECT symbol FROM company_profiles "
         f"                       WHERE sector = (SELECT sector FROM me) "
-        f"                          OR substring(sic, 1, 3) = substring((SELECT sic FROM me), 1, 3)) "
+        f"                          OR substring({_PEER_CODE}, 1, 3) = substring((SELECT sic FROM me), 1, 3)) "
         f"        AND settlement_date >= today() - 730 "
         f"        AND match(upper(description), '{_NOTE_PATTERN}')) "
         "    AND c.mcap > 0 "
@@ -1379,8 +1389,8 @@ def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
         "    AND p.symbol NOT IN (SELECT DISTINCT symbol FROM business_peers "
         "        WHERE code_misfit = 1 "
         "          AND computed_at = (SELECT max(computed_at) FROM business_peers)) "
-        "    AND ((p.sic != '' AND p.sic = (SELECT sic FROM me)) "
-        "         OR (p.sic != '' AND substring(p.sic, 1, 3) "
+        "    AND ((pc != '' AND pc = (SELECT sic FROM me)) "
+        "         OR (pc != '' AND substring(pc, 1, 3) "
         "             = substring((SELECT sic FROM me), 1, 3)) "
         "         OR p.sector = (SELECT sector FROM me)) "
         ") WHERE rn = 1 "
