@@ -126,6 +126,60 @@ def _points_any_currency(source: dict, tag: str, unit_key: str, fx) -> list[tupl
     return usd
 
 
+#: Per-share figures and the weighted counts behind them.
+_PER_SHARE_FIELDS = frozenset({"eps_basic", "eps_diluted", "shares_basic", "shares_diluted"})
+
+
+def _report_ends(facts: dict) -> tuple[dict[str, str], set[tuple[str, str, str]]]:
+    """Each filing's (accession's) latest period end, the period it reports,
+    and the (accession, tag, end) of every three-month figure in it.
+    Durations only, and none ending after the filing: a cover date or a
+    maturity schedule is not the period reported."""
+    ends: dict[str, str] = {}
+    quarters: set[tuple[str, str, str]] = set()
+    for name, ns in facts.items():
+        if name == "dei":
+            continue
+        for tag, d in ns.items():
+            for pts in d.get("units", {}).values():
+                for p in pts:
+                    a, e = p.get("accn"), p.get("end", "")
+                    if not a or not p.get("start") or _after_filing(p):
+                        continue
+                    if e > ends.get(a, ""):
+                        ends[a] = e
+                    if 80 <= _days_between(p["start"], e) <= 100:
+                        quarters.add((a, tag, e))
+    return ends, quarters
+
+
+def _an_earlier_quarter(p: dict, tag: str, report: tuple) -> bool:
+    """A 10-Q's three-month figure for neither its own quarter nor the one a
+    year before, where the 10-Q files none for its own quarter under that tag:
+    the quarter's own figure under a mis-dated context. CleanSpark's June 2026
+    10-Q dated its quarter's EPS share counts (268.4M) January-March and filed
+    none for April-June, and as the newer filing they replaced the 267.8M
+    that quarter's own 10-Q filed. A 10-Q that also files its own quarter is
+    restating the earlier one, and stands. A mis-dated figure gives way to
+    any other filing's for that period, and stands only where it is alone."""
+    if not str(p.get("form", "")).startswith("10-Q") or not p.get("start"):
+        return False
+    ends, quarters = report
+    a = p.get("accn") or ""
+    rep = ends.get(a)
+    if not rep or (a, tag, rep) in quarters:
+        return False
+    span = _days_between(p["start"], p["end"])
+    gap = _days_between(p["end"], rep)
+    return 80 <= span <= 100 and 60 <= gap <= 300
+
+
+def _after_filing(p: dict) -> bool:
+    """The point's period ends after the filing that reports it was filed."""
+    filed = p.get("filed") or ""
+    return bool(filed) and p.get("end", "") > filed
+
+
 def _duration_ok(p: dict, period_type: str) -> bool:
     """Keep only the right-length duration for flow facts: ~1 quarter for
     quarterly, ~1 year for annual. companyfacts reports a 3-month AND a
@@ -459,6 +513,76 @@ def _other_debt_beside_an_instrument(best: dict[tuple, dict], raw: list[dict]) -
                          "tag": f"{cur['tag']}+{_OTHER_DEBT}"}
 
 
+#: A balance-sheet line of long-term debt, and the instrument line a filer may
+#: list beside it (`_instruments_beside_long_term_debt`).
+_BESIDE = {"debt_noncurrent": ("LongTermDebtNoncurrent", "ConvertibleDebtNoncurrent"),
+           "debt_current": ("LongTermDebtCurrent", "ConvertibleDebtCurrent")}
+
+
+def _instruments_beside_long_term_debt(best: dict[tuple, dict], raw: list[dict]) -> None:
+    """Convertibles on their own lines beside long-term debt are added to it,
+    where the filer's own per-kind statement shows the lines are separate.
+
+    TeraWulf's 10-K and March 2026 10-Q tag the senior notes as LongTermDebt*
+    ($43.6M + $3,060.2M) and the convertibles on lines of their own ($490.4M +
+    $1,597.3M); LongTermDebt is the notes alone. Most filers that tag both put
+    the convertibles inside LongTermDebtNoncurrent, and companyfacts cannot
+    tell the two apart. TeraWulf's September 10-Q restates December per kind
+    of debt (`by_type`, filing_xbrl.debt_by_type): $4,635.0M, exactly the
+    10-K's $3,052.2M + $1,582.8M. With that proof (any date, either line):
+    - each period's long-term line takes the same filing's convertible line;
+    - a LongTermDebt total that is that filing's long-term lines alone, below
+      the completed lines, is no total and is dropped.
+    """
+    def same(a: float, b: float) -> bool:
+        return abs(a - b) <= 0.001 * max(abs(a), abs(b))
+
+    by = defaultdict(list)                       # (field, end, filed) -> rows
+    for r in raw:
+        if r["field"] in _BESIDE or r["field"] == "debt_total":
+            by[(r["field"], r["period_end"], r["filed"])].append(r)
+
+    def tagged(field: str, end: str, filed: str, tag: str) -> dict | None:
+        return next((r for r in by.get((field, end, filed), ())
+                     if r["tag"] == tag and not r.get("by_type")), None)
+
+    proven = False
+    for r in raw:
+        if not (r.get("by_type") and r["field"] in _BESIDE):
+            continue
+        line_tag, inst_tag = _BESIDE[r["field"]]
+        for (f, end, filed), _rows in list(by.items()):
+            if f != r["field"] or end != r["period_end"]:
+                continue
+            line, inst = tagged(f, end, filed, line_tag), tagged(f, end, filed, inst_tag)
+            if (line and inst and inst["value"] > 0
+                    and same(line["value"] + inst["value"], r["value"])):
+                proven = True
+    if not proven:
+        return
+
+    for key in [k for k in best if k[0] in _BESIDE]:
+        cur = best[key]
+        line_tag, inst_tag = _BESIDE[key[0]]
+        if cur["tag"] != line_tag or cur.get("by_type"):
+            continue
+        inst = tagged(key[0], key[1], cur["filed"], inst_tag)
+        if inst and inst["value"] > 0:
+            best[key] = {**cur, "value": cur["value"] + inst["value"],
+                         "tag": f"{line_tag}+{inst_tag}"}
+
+    for key in [k for k in best if k[0] == "debt_total"]:
+        total = best[key]
+        if total["tag"] != "LongTermDebt":
+            continue
+        parts = [tagged(f, key[1], total["filed"], _BESIDE[f][0])
+                 for f in ("debt_current", "debt_noncurrent")]
+        own = sum(p["value"] for p in parts if p)
+        lines = sum(best[(f,) + key[1:]]["value"] for f in _BESIDE if (f,) + key[1:] in best)
+        if parts[1] and same(own, total["value"]) and lines > total["value"] * 1.001:
+            del best[key]
+
+
 _CASH_TOTAL = "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"
 #: The filer's restricted cash, as one figure or as its current and non-current parts.
 _RESTRICTED_CASH = (("RestrictedCash",), ("RestrictedCashAndCashEquivalents",),
@@ -555,9 +679,14 @@ def _days_between(a: str, b: str) -> int:
 #: How close face less discount must come to the balance-sheet lines for the
 #: footnote to read as face value.
 _FACE_VALUE_TOLERANCE = 0.05
+#: The same for the issuance-cost tags (debt_discount's last two).
+_ISSUANCE_COST_TOLERANCE = 0.005
+#: debt_discount's discount-only tags, which `_FACE_VALUE_TOLERANCE` applies to.
+_DISCOUNT_ONLY = frozenset({"DebtInstrumentUnamortizedDiscountPremiumNet",
+                            "DebtInstrumentUnamortizedDiscount"})
 
 
-def _face_value_footnote_gives_way(best: dict[tuple, dict]) -> None:
+def _face_value_footnote_gives_way(best: dict[tuple, dict], raw: list[dict]) -> None:
     """Drop a DebtInstrumentCarryingAmount total that is face value.
 
     The tag means the carrying amount, but some filers put the principal
@@ -567,19 +696,39 @@ def _face_value_footnote_gives_way(best: dict[tuple, dict]) -> None:
     its net debt and EV. Where face less the period's discount is within
     `_FACE_VALUE_TOLERANCE` of the lines, the lines are the debt. The
     discount (`debt_discount`) is read only for this; a footnote with no
-    discount filed, or one the discount does not explain, stands.
+    discount filed, or one the discount does not explain, stands. Another
+    total from the same filing that is the lines' own figure (CoreWeave's
+    LongTermDebt, $24,859M beside $25,149M of principal) takes its place;
+    with none, there is no total.
+
+    The discount with issuance costs, or deferred financing costs (CoreWeave
+    $290M, IREN $144M), must reconcile within `_ISSUANCE_COST_TOLERANCE`: a
+    deferred-cost balance can be a revolver's asset rather than the gap
+    between principal and carrying amount, and only an exact fit says it is.
     """
     for key in [k for k in best if k[0] == "debt_total"]:
         total = best[key]
         if total["tag"] != "DebtInstrumentCarryingAmount":
             continue
-        disc = best.get(("debt_discount",) + key[1:])
         lines = [best[(f,) + key[1:]]["value"] for f in ("debt_current", "debt_noncurrent")
                  if (f,) + key[1:] in best]
-        if not disc or disc["value"] <= 0 or not lines or sum(lines) <= 0:
+        if not lines or sum(lines) <= 0:
             continue
-        if abs(total["value"] - disc["value"] - sum(lines)) <= _FACE_VALUE_TOLERANCE * sum(lines):
-            del best[key]
+        # Any filing's discount for the date, each tag at its own tolerance: a
+        # later filing's issuance-cost figure must not hide the discount an
+        # earlier one reconciled with.
+        discs = [r for r in raw if r["field"] == "debt_discount" and r["period_end"] == key[1]
+                 and r["value"] > 0]
+        if any(abs(total["value"] - d["value"] - sum(lines))
+               <= (_FACE_VALUE_TOLERANCE if d["tag"] in _DISCOUNT_ONLY else _ISSUANCE_COST_TOLERANCE)
+               * sum(lines) for d in discs):
+            same = [r for r in raw if r["field"] == "debt_total" and r["period_end"] == key[1]
+                    and r["filed"] == total["filed"] and r["tag"] != total["tag"]
+                    and _same_figure(r["value"], sum(lines))]
+            if same:
+                best[key] = {**same[0], "period_type": key[2]}
+            else:
+                del best[key]
 
 
 #: How far back the engine carries a long-term total into a period that
@@ -686,6 +835,42 @@ def _reconcile_ifrs_debt(best: dict[tuple, dict], raw: list[dict]) -> None:
             del best[key]
 
 
+#: The debt note's interest figure, which a same-filing net figure may raise.
+_DEBT_NOTE_INTEREST = "InterestExpenseDebt"
+#: How far above the debt note's figure the net one may be and still be read
+#: as interest. CoreWeave's runs to 1.26x; beyond 1.5x the net line carries
+#: something else (a zero or mis-scaled note figure, other financing items):
+#: unbounded, the rule moved 70 filers, up to 31,000x; bounded, 51 (219 periods), within 1.5x.
+_NET_INTEREST_MAX_RATIO = 1.5
+
+
+def _net_interest_over_the_debt_note(best: dict[tuple, dict], net_rows: list[dict]) -> None:
+    """The income statement's net interest expense replaces a smaller figure
+    from the debt note.
+
+    CoreWeave's income statement carries "Interest expense, net"
+    (InterestIncomeExpenseNonoperatingNet, $640M in June 2026) and no gross
+    line; the only gross tag it files is the debt note's InterestExpenseDebt
+    ($558M), which leaves out finance-lease and financing-obligation interest.
+    Net of interest income, the net figure is a floor under the true expense:
+    where, as an expense, it exceeds the debt note's figure from the same
+    filing (by up to `_NET_INTEREST_MAX_RATIO`), the note's figure is short by
+    at least that much. Never where the
+    filer's interest line is gross (InterestExpense, InterestExpenseNonoperating
+    rank first and stand), never on its own, never as net interest income.
+    """
+    net = {(r["period_end"], r["period_type"], r["filed"]): r for r in net_rows
+           if r["field"] == "interest_expense"}
+    for key in [k for k in best if k[0] == "interest_expense"]:
+        cur = best[key]
+        if not cur["tag"].startswith(_DEBT_NOTE_INTEREST):
+            continue
+        n = net.get((key[1], key[2], cur["filed"]))
+        if (n is not None and cur["value"] > 0
+                and cur["value"] < -n["value"] <= _NET_INTEREST_MAX_RATIO * cur["value"]):
+            best[key] = {**n, "value": -n["value"], "period_type": key[2]}
+
+
 def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> list[dict]:
     gmap = gmap or load_map()
     cik = cf.get("cik", 0)
@@ -695,6 +880,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
 
     raw: list[dict] = []
     derived_rows: list[dict] = []
+    report_ends = _report_ends(facts)
     #: Fields whose `components` are an accounting identity rather than a
     #: decomposition, and so must be checked against the filer's own reported
     #: values before being trusted. Declared in the registry, not inferred.
@@ -743,6 +929,15 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         for offset, tag in enumerate(field.get("ifrs_tags") or []):
             collected += [(tag, len(field["tags"]) + offset, p, ccy)
                           for p, ccy in _points_any_currency(ifrs, tag, unit_key, fx)]
+
+        # A period that ends after the filing that reports it is a schedule,
+        # not a result: CleanSpark tagged its future amortization of
+        # intangibles as AmortizationOfIntangibleAssets for fiscal 2026-2028,
+        # and a -$1.8M "quarter" ending September 2026 put its trailing D&A at
+        # $331M against the $442M its four filed quarters sum to. The cover
+        # count (dei) is exempt: some filers date it a few days ahead.
+        if field.get("taxonomy") != "dei":
+            collected = [c for c in collected if not _after_filing(c[2])]
 
         # Components fill GAPS, not just total absence.
         #
@@ -799,6 +994,11 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 ytd += [(tag, rank, d) for d in _first_quarter_from_half(pts)]
 
         label = "+".join(field.get("components") or [])
+        # Only where the field's own points carry durations: then an instant
+        # is a note's figure, not the filer's way of tagging the flow.
+        flow_money = (field.get("statement") in ("income", "cashflow")
+                      and field.get("unit", "currency") == "currency"
+                      and any(c[2].get("start") for c in collected))
         for tag, rank, p, ccy, is_derived in (
             [(t, r, pt_, c, False) for t, r, pt_, c in collected]
             + [(label, len(field["tags"]), d, "USD", True) for d in derived]
@@ -806,6 +1006,15 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         ):
             pt = _period_type(p.get("fp"), p)
             if pt is None or "end" not in p:
+                continue
+            if field.get("taxonomy") != "dei" and _after_filing(p):
+                continue
+            misdated = (field["field"] in _PER_SHARE_FIELDS
+                        and _an_earlier_quarter(p, tag, report_ends))
+            # A flow has a start. IREN's fiscal 2025 10-K tagged two purchase
+            # amounts in its notes as instants (capex of $411.4M "at" 2 January
+            # 2025), which became years of their own.
+            if is_derived is False and flow_money and not p.get("start"):
                 continue
             if not _duration_ok(p, pt):  # drop YTD/partial durations for flows
                 continue
@@ -845,12 +1054,21 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 # Position in the field's fallback list. Carried through so the
                 # dedupe can prefer the tag the map ranks first.
                 "tag_rank": rank,
+                **({"misdated": True} if misdated else {}),
                 # Differenced from the filer's own cumulative figures: arithmetic
                 # on reported numbers, not an accounting identity to verify.
                 **({"arithmetic": True} if is_derived == "ytd" else {}),
+                # Summed from the filing's per-kind debt lines (filing_xbrl.debt_by_type).
+                **({"by_type": True} if p.get("by_type") else {}),
                 **({"parts": p["parts"]} if is_derived is True and p.get("parts") else {}),
             })
 
+    # A mis-dated figure (`_an_earlier_quarter`) never replaces one another
+    # filing gives that period; alone, it is all there is.
+    filed_elsewhere = {(r["field"], r["period_end"], r["period_type"])
+                       for r in raw if not r.get("misdated")}
+    raw = [r for r in raw if not (
+        r.get("misdated") and (r["field"], r["period_end"], r["period_type"]) in filed_elsewhere)]
     raw = _from_balance_sheets(raw)
     raw = _onto_the_split_basis(raw, cf, gmap)
     raw = [r for r in raw if not (r["tag"] in _BANK_DEBT_TAGS and r["value"] <= 0)]
@@ -889,6 +1107,13 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     #
     # It is not a licence to take the biggest number on the page: the candidates
     # are fixed by the registry, and all of them are total-revenue concepts.
+    # A field's `net_floor` tag stays out of the ranking: it only ever raises a
+    # footnote figure (`_net_interest_over_the_debt_note`).
+    floors = {(f["field"], f["net_floor"]) for f in gmap if f.get("net_floor")}
+    net_rows = [r for r in raw + derived_rows if (r["field"], r["tag"]) in floors]
+    if net_rows:
+        raw = [r for r in raw if (r["field"], r["tag"]) not in floors]
+        derived_rows = [r for r in derived_rows if (r["field"], r["tag"]) not in floors]
     max_select = {f["field"] for f in gmap if f.get("select") == "max"}
     # A field's `prefer` tags beat every other tag in the same filing, whatever
     # `select` says: they name the exact concept, where the value rule is there
@@ -950,8 +1175,9 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                     {(r["period_end"], r["filed"]) for r in raw if r["field"] == "total_assets"})
     _bank_total_only_fills_in(best, raw)
     _components_yield_to_carried_debt(best, raw)
-    _face_value_footnote_gives_way(best)
+    _face_value_footnote_gives_way(best, raw)
     _other_debt_beside_an_instrument(best, raw)
+    _instruments_beside_long_term_debt(best, raw)
     _cash_net_of_restricted(best, usgaap)
     _receivables_from_contract_assets(best, usgaap)
 
@@ -973,12 +1199,16 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     for key, r, fy_key in _fourth_quarters_from_quarters(best, flows):
         best[key] = r
         first[key] = first.get(fy_key) or r["filed"]
+    # After the fourth quarters: one built from the year less its quarters
+    # must not mix the net figure with the debt note's.
+    _net_interest_over_the_debt_note(best, net_rows)
     for key, r, fy_key in _fourth_quarter_eps(best):
         best[key] = r
         first[key] = first.get(fy_key) or r["filed"]
     for key, r, src_key in _liabilities_from_balance(best):
         best[key] = r
         first[key] = first.get(src_key) or r["filed"]
+    _gross_profit_of_a_single_step_statement(best, raw, usgaap)
     for key, r, src_keys in _cost_from_gross_profit(best):
         best[key] = r
         first[key] = max((first.get(k) or r["filed"]) for k in src_keys)
@@ -1000,7 +1230,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
             elif r["period_type"] == "annual":
                 fp = "FY"
             r = {**r, "fy": fy, "fp": fp}
-        best[key] = {**{k: v for k, v in r.items() if k not in ("known", "parts")},
+        best[key] = {**{k: v for k, v in r.items() if k not in ("known", "parts", "misdated")},
                      "first_filed": first.get(key) or r["filed"]}
 
     dei_fields = {f["field"] for f in gmap if f.get("taxonomy") == "dei"}
@@ -1191,6 +1421,117 @@ def _fourth_quarter_shares(best: dict, shares_fld: str, end: str,
     return q4, 3.5 * _rounding_unit(vals)
 
 
+def _own_count(best: dict, shares_fld: str, end: str,
+               quarter_ends: list[str]) -> tuple[float, float] | None:
+    """The fourth quarter's weighted count, four times the year's less the
+    three quarters', with no limit on how far it lies from the third's; and how
+    far rounding can move it."""
+    year = best.get((shares_fld, end, "annual"))
+    qs = [best.get((shares_fld, q, "quarterly")) for q in quarter_ends]
+    if not year or not all(qs) or year["value"] <= 0:
+        return None
+    q4 = 4 * year["value"] - sum(q["value"] for q in qs)
+    if q4 <= 0:
+        return None
+    return q4, 3.5 * _rounding_unit([year["value"]] + [q["value"] for q in qs])
+
+
+def _between_neighbours(best: dict, shares_fld: str, count: float, end: str,
+                        last_quarter: str) -> bool:
+    """Whether a derived fourth-quarter count lies between the third quarter's
+    and the next year's first (5% either side), or within a tenth of the third
+    quarter's where no later quarter is filed. A year and quarters on different
+    bases fail it: CF Industries' 2013 year restated for a later split beside
+    its quarters as filed (a $0.34 quarter for $5.71), or a stock dividend
+    restating one and not the others."""
+    q3 = best.get((shares_fld, last_quarter, "quarterly"))
+    if not q3 or q3["value"] <= 0:
+        return False
+    nxt = [r for (f, pe, pt), r in best.items()
+           if f == shares_fld and pt == "quarterly" and 60 <= _days_between(end, pe) <= 120]
+    if nxt:
+        lo = min(q3["value"], nxt[0]["value"]) * 0.95
+        hi = max(q3["value"], nxt[0]["value"]) * 1.05
+    else:
+        lo, hi = q3["value"] * 0.9, q3["value"] * 1.1
+    return lo <= count <= hi
+
+
+def _counts_prove_eps(best: dict, eps_fld: str, shares_fld: str, end: str,
+                      last_quarter: str) -> bool:
+    """Whether the year's and the third quarter's filed EPS are their net
+    income over these counts: the counts are on the per-share figures' scale
+    (not in thousands, as Nutanix files them) and describe the same shares."""
+    for pe, pt in ((end, "annual"), (last_quarter, "quarterly")):
+        eps, ni, sh = (best.get((f, pe, pt)) for f in (eps_fld, "net_income", shares_fld))
+        if not eps or not ni or not sh or sh["value"] <= 0:
+            return False
+        if abs(ni["value"] / sh["value"] - eps["value"]) > max(0.02, 0.05 * abs(eps["value"])):
+            return False
+    return True
+
+
+def _struck_over_own_count(best: dict, fld: str, end: str, quarter_ends: list[str],
+                           ni: float) -> tuple[float, float, str] | None:
+    """The fourth quarter's EPS as its net income over its own weighted count,
+    where the filed figures prove the counts: (EPS, count, count field).
+
+    Exact however far the count moved within the year, where the year less
+    three quarters is not: EPS struck over different counts does not add up.
+    IREN's count grew from 271M to 362M through fiscal 2026, and the year less
+    three quarters put its June quarter at -$2.04 diluted for -$1.89.
+
+    A loss quarter's diluted EPS is its basic one (dilution would reduce the
+    loss), so it is struck over the basic count. A profitable quarter's diluted
+    count lies between its basic count and half as much again; IREN's fiscal
+    2025 year was diluted and its three loss quarters were not, so the year
+    less three quarters put the fourth at $0.83 diluted above $0.74 basic.
+    """
+    basic_fld = "shares_basic"
+    basic_eps = "eps_basic" if (fld == "eps_basic" or best.get(("eps_basic", end, "annual"))) \
+        else fld
+    basic = _own_count(best, basic_fld, end, quarter_ends)
+    if basic and not _counts_prove_eps(best, basic_eps, basic_fld, end, quarter_ends[-1]):
+        basic = None
+    if basic and not _between_neighbours(best, basic_fld, basic[0], end, quarter_ends[-1]):
+        basic = None
+    if fld == "eps_basic" or (fld == "eps_diluted" and ni < 0):
+        if not basic:
+            return None
+        count, slack = basic
+        shares_fld = basic_fld
+    else:
+        dil = _own_count(best, "shares_diluted", end, quarter_ends)
+        if not dil or not basic or not _counts_prove_eps(best, fld, "shares_diluted", end,
+                                                         quarter_ends[-1]):
+            return None
+        count, slack = dil
+        if not basic[0] - basic[1] - slack <= count <= 1.5 * basic[0]:
+            return None
+        if not _between_neighbours(best, "shares_diluted", count, end, quarter_ends[-1]):
+            return None
+        shares_fld = "shares_diluted"
+    eps = ni / count
+    if abs(eps) * slack / count >= 0.02:
+        return None         # rounding in the counts moves the cents
+    # Net income is the numerator only where nothing comes between it and the
+    # common holders. The filed figures give the quarter's own: the year's EPS
+    # times its count less each quarter's. A quarter that differs (preferred
+    # dividends, minority interests, a two-class split) is left to the
+    # arithmetic below.
+    eps_fld = fld if shares_fld != basic_fld else basic_eps
+    parts = [(best.get((eps_fld, end, "annual")), best.get((shares_fld, end, "annual")))]
+    parts += [(best.get((eps_fld, q, "quarterly")), best.get((shares_fld, q, "quarterly")))
+              for q in quarter_ends]
+    if not all(e and c for e, c in parts):
+        return None
+    common = parts[0][0]["value"] * parts[0][1]["value"] - sum(
+        e["value"] * c["value"] for e, c in parts[1:])
+    if abs(common / count - eps) > max(0.03, 0.05 * abs(eps)):
+        return None
+    return eps, count, shares_fld
+
+
 def _count_moved(best: dict, shares_fld: str, end: str, quarter_ends: list[str]) -> bool:
     """Whether the year's weighted count puts the fourth quarter's more than a
     tenth from the third's: the share count moved within the year."""
@@ -1253,13 +1594,29 @@ def _fourth_quarter_eps(best: dict) -> list[tuple]:
             shares = best.get((shares_fld, inside[-1][1]["period_end"], "quarterly"))
             if not ni or not shares or shares["value"] <= 0:
                 continue
+            q_ends = [r["period_end"] for _, r in inside]
+            own = _struck_over_own_count(best, fld, y["period_end"], q_ends, ni["value"])
+            if own:
+                eps, count, count_fld = own
+                out.append(((fld, y["period_end"], "quarterly"),
+                            {**y, "period_type": "quarterly", "fp": "Q4",
+                             "value": float(round(eps, 2)),
+                             "tag": f"net_income/{count_fld}-Q4", "arithmetic": True},
+                            (fld, y["period_end"], "annual")))
+                sh_key = (shares_fld, y["period_end"], "quarterly")
+                year_sh = best.get((count_fld, y["period_end"], "annual"))
+                if sh_key not in best and year_sh:
+                    out.append((sh_key, {**year_sh, "field": shares_fld,
+                                         "period_type": "quarterly", "fp": "Q4",
+                                         "value": float(round(count)),
+                                         "tag": f"{year_sh['tag']}-Q1..Q3", "arithmetic": True},
+                                (shares_fld, y["period_end"], "annual")))
+                continue
             q4 = round(y["value"] - sum(r["value"] for _, r in inside), 2)
-            q4_shares = _fourth_quarter_shares(best, shares_fld, y["period_end"],
-                                               [r["period_end"] for _, r in inside])
+            q4_shares = _fourth_quarter_shares(best, shares_fld, y["period_end"], q_ends)
             # Judged on the basic count: a loss year holds its diluted count
             # at basic, which only looks like a move.
-            if q4_shares is None and _count_moved(best, "shares_basic", y["period_end"],
-                                                  [r["period_end"] for _, r in inside]):
+            if q4_shares is None and _count_moved(best, "shares_basic", y["period_end"], q_ends):
                 # EPS struck over counts that far apart does not add up to the
                 # year's: Lumentum's fourth quarter came to -$96.11 that way
                 # against a released -$84.65, converts having taken its count
@@ -1365,6 +1722,73 @@ def _onto_the_split_basis(raw: list[dict], cf: dict, gmap: list[dict]) -> list[d
             r = {**r, "value": r["value"] / k}
         out.append(r)
     return out
+
+
+#: How far a filed gross profit may sit below revenue less cost of revenue.
+_GROSS_PROFIT_TOLERANCE = 0.03
+#: How closely revenue less total costs and expenses must give operating income.
+_SINGLE_STEP_TOLERANCE = 0.005
+#: Periods in which the filer's own GrossProfit was revenue less the cost tag.
+_GROSS_PROFIT_PROOFS = 2
+
+
+def _gross_profit_of_a_single_step_statement(best: dict, raw: list[dict], usgaap: dict) -> None:
+    """Gross profit is revenue less cost of revenue where the filing's income
+    statement has no gross profit line and its GrossProfit says otherwise.
+
+    TeraWulf's statement of operations is single-step: revenue, then total
+    costs and expenses (cost of revenue among them), then operating income. Its
+    GrossProfit is the segment note's "segment profit", revenue less cost of
+    revenue less operating expenses: $11.6M in September 2026 against $51.0M of
+    revenue less cost, a 15.2% gross margin for a 67.0% one.
+
+    A filing is single-step where it files CostsAndExpenses for a period and
+    revenue less that is its operating income. There, a gross profit more than
+    `_GROSS_PROFIT_TOLERANCE` of revenue below the same filing's revenue less
+    cost of revenue (a profit after more costs than cost of revenue, as a
+    segment profit is) is replaced by that difference, when the difference
+    lies between zero and revenue, and only where the cost tag is shown to be the whole cost of revenue: in
+    `_GROSS_PROFIT_PROOFS` or more periods the filer's GrossProfit was exactly
+    revenue less it (TeraWulf's 2023 and early 2024 quarters). Without that,
+    the cost tag may be one part of the cost (Centene's $2.7B cost of services
+    beside $180B of medical costs) and the tagged figure stands. A multi-step
+    statement's gross profit is its own line and stands too, whatever the
+    cost tag holds (a cost of revenue before D&A beside a gross profit after it).
+    """
+    by_span: dict[tuple, list[float]] = defaultdict(list)
+    for r in raw:
+        if r["field"] in ("revenue", "operating_income"):
+            by_span[(r["field"], r["period_end"], r["period_type"], r["filed"])].append(r["value"])
+    single_step: set[str] = set()
+    for pts in ((usgaap.get("CostsAndExpenses") or {}).get("units") or {}).values():
+        for p in pts:
+            pt = _period_type(p.get("fp"), p)
+            if pt is None or not p.get("start") or not p.get("val") or p["val"] <= 0:
+                continue
+            span = (p["end"], pt, p.get("filed", ""))
+            if any(rev > 0 and abs(rev - p["val"] - oi) <= _SINGLE_STEP_TOLERANCE * rev
+                   for rev in by_span.get(("revenue",) + span, ())
+                   for oi in by_span.get(("operating_income",) + span, ())):
+                single_step.add(p.get("filed", ""))
+    if not single_step:
+        return
+    cases = []
+    proofs: dict[str, int] = defaultdict(int)          # cost tag -> periods it made gross profit
+    for key in [k for k in best if k[0] == "gross_profit"]:
+        gp = best[key]
+        rev, cost = best.get(("revenue",) + key[1:]), best.get(("cost_of_revenue",) + key[1:])
+        if rev is None or cost is None or rev["value"] <= 0 or cost["filed"] != gp["filed"]:
+            continue
+        diff = rev["value"] - cost["value"]
+        if abs(gp["value"] - diff) <= _SINGLE_STEP_TOLERANCE * rev["value"]:
+            proofs[cost["tag"]] += 1
+        elif (gp["filed"] in single_step and 0 <= diff <= rev["value"]
+              and diff - gp["value"] > _GROSS_PROFIT_TOLERANCE * rev["value"]):
+            cases.append((key, gp, cost["tag"], diff))
+    for key, gp, cost_tag, diff in cases:
+        if proofs[cost_tag] >= _GROSS_PROFIT_PROOFS:
+            best[key] = {**gp, "value": float(diff), "tag": "revenue-cost_of_revenue",
+                         "arithmetic": True}
 
 
 def _cost_from_gross_profit(best: dict) -> list[tuple]:

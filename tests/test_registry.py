@@ -38,3 +38,11 @@ def test_the_institutional_flow_is_a_share_count() -> None:
     # 35.7 million shares bought, and the review flagged its own reading.
     reg = R.load()
     assert reg.metrics["institutional_net_flow"].raw["unit"] == "shares"
+
+
+def test_debt_to_ebitda_says_it_is_net_debt():
+    """The formula is net_debt / ebitda; it was labelled "Debt / EBITDA"
+    (CRWV 7.98x shown against 9.45x on gross debt)."""
+    m = R.load().metrics["debt_to_ebitda"]
+    assert "net_debt / ebitda" in m.raw["formula"]
+    assert m.raw["name"] == "Net debt / EBITDA" and m.raw["definition"].startswith("Net debt")

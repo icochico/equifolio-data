@@ -130,3 +130,34 @@ def test_market_value_counts_the_shares_outstanding_unless_the_cover_is_partial(
     # 10-K only): the cover stands, as greatest() let it; NULL lost its market cap.
     assert float(str(chdb.query(f"SELECT {E._value_shares('NULL', '394.06e6')}", "CSV")).strip()) == 394.06e6
     assert f">= {E.PARTIAL_COVER} * " in E._MC and "greatest(" not in E._SH
+
+
+def test_a_convertible_issuers_diluted_count_does_not_make_its_cover_look_partial() -> None:
+    """Core Scientific, 10-Q for Q3 2026 (0001839341-26-000030): 322,236,200
+    shares on the cover, 327.7M weighted basic, 469.0M weighted diluted (the
+    convertible notes if-converted in a profitable quarter). The cover is
+    69% of diluted, so the old rule took 469.0M: $5.97bn at $12.72 against
+    $4.10bn. Against the basic count the cover stands."""
+    import chdb
+
+    def shares(dil, cov, basic):
+        sql = f"SELECT {E._value_shares(str(dil), str(cov), str(basic))}"
+        return float(str(chdb.query(sql, "CSV")).strip())
+
+    assert shares(469.006e6, 322.2362e6, 327.7e6) == 322.2362e6     # CORZ: the cover
+    # CoreWeave: the cover's 551.5M counts every class; basic is the same.
+    assert shares(551e6, 551.536602e6, 551e6) == 551.536602e6
+    # A one-class cover is still partial against the basic count: the diluted count.
+    assert shares(100e6, 50e6, 99e6) == 100e6
+    # No basic filed: the diluted count is the test, as before.
+    assert shares(469.006e6, 322.2362e6, "NULL") == 469.006e6
+    # Partial cover, no diluted: the basic count, not NULL.
+    assert shares("NULL", 50e6, 99e6) == 99e6
+    assert "f.weighted_basic" in E._SH
+
+
+def test_the_snapshot_carries_the_basic_count_under_the_units_guard() -> None:
+    from src.load import compute as C
+    q = C._quarterly_snapshot_sql()
+    assert "AS weighted_basic" in q and "'shares_basic'" in q
+    assert "AS weighted_basic" in C._annual_year_sql("SELECT ''")

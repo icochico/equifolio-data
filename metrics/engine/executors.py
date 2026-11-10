@@ -204,8 +204,87 @@ def fcf_cagr_3y() -> str:
     return _cagr("fcf_cagr_3y", FCF, 3)
 
 
+#: How far the diluted-to-basic ratio may move between the two ends before
+#: the diluted counts are taken to be on different footings.
+SHARE_DILUTION_FLIP = 0.05
+
+#: Symbols (every listing of the issuer) whose listed class is under 90% of
+#: the company's shares: an Up-C, whose basic count is its Class A alone.
+MINORITY_CLASS_SQL = (
+    "SELECT symbol FROM class_shares FINAL GROUP BY symbol\n"
+    "           HAVING argMax(shares, as_of) < 0.9 * argMax(total_shares, as_of)\n"
+    "           UNION DISTINCT SELECT symbol FROM company_profiles FINAL WHERE cik IN (\n"
+    "             SELECT cik FROM class_shares FINAL WHERE cik > 0 GROUP BY cik\n"
+    "             HAVING argMax(shares, as_of) < 0.9 * argMax(total_shares, as_of))"
+)
+
+
+#: How close, in points, basic growth must come to the cover count's over the
+#: same year for the swing to basic to stand.
+SHARE_COVER_AGREEMENT = 10.0
+
+
 def share_count_growth() -> str:
-    return _yoy_simple("share_count_growth", "shares_diluted_on_basis", 4)
+    """Diluted shares vs four quarters ago, unless the dilution swung between
+    a profit and a loss and the cover count confirms basic; then basic on
+    basic. A profitable quarter's diluted count adds the shares its
+    convertible notes would convert into and a loss quarter's leaves them out
+    (antidilutive), so diluted on diluted read IREN's 47% growth to September
+    2026 as 10.2% (361.7M diluted against 270.7M basic in a profit quarter,
+    398.6M both in a loss quarter). Its cover count grew 49.7%.
+
+    Basic only where all of these hold:
+    - one end is a loss quarter whose diluted count is its basic one, the
+      other a profit quarter diluted above it, and the ratio moved by more
+      than five points;
+    - each end has a cover count (dei, dated within 75 days after it) and
+      basic growth is within ten points of the cover count's growth;
+    - the company's listed class is not a minority of its shares (an Up-C in
+      `class_shares`, on any of its symbols).
+    An Up-C's Class A grows as units are exchanged: OpFi read +202% on basic
+    against a cover count that fell 2%. Wherever any test fails, diluted on
+    diluted, as before."""
+    flip = SHARE_DILUTION_FLIP
+    agree = SHARE_COVER_AGREEMENT
+    swing = ("((cur_ni < 0 AND cur_d <= cur_b * 1.005 AND prev_ni > 0 AND prev_d > prev_b * 1.005)"
+             "\n        OR (prev_ni < 0 AND prev_d <= prev_b * 1.005"
+             " AND cur_ni > 0 AND cur_d > cur_b * 1.005))")
+    return (
+        "-- share_count_growth: diluted shares vs 4q ago; basic across a profit/loss swing\n"
+        "-- the cover count confirms\n"
+        "WITH cov AS (\n"
+        "    SELECT symbol, period_end AS d, argMax(value, filed) AS c FROM financials_std\n"
+        "    WHERE statement = 'dei' AND field = 'shares_outstanding' AND value > 0\n"
+        "    GROUP BY symbol, period_end\n"
+        ")\n"
+        "SELECT symbol, period_end,\n"
+        "    if(cur_b > 0 AND prev_b > 0 AND cur_d > 0 AND prev_d > 0\n"
+        f"       AND abs(cur_d / cur_b - prev_d / prev_b) > {flip}\n"
+        f"       AND {swing}\n"
+        "       AND cur_c > 0 AND prev_c > 0\n"
+        f"       AND abs((cur_b / prev_b - cur_c / prev_c) * 100) <= {agree}\n"
+        f"       AND symbol NOT IN ({MINORITY_CLASS_SQL}),\n"
+        "       (cur_b / prev_b - 1) * 100,\n"
+        "       if(cur_d > 0 AND prev_d > 0, (cur_d / prev_d - 1) * 100, NULL))\n"
+        "    AS share_count_growth\n"
+        "FROM (\n"
+        "    SELECT symbol, period_end, cur_b, cur_d, cur_ni, cur_c,\n"
+        f"        lagInFrame(cur_b, 4) OVER ({_ORD}) AS prev_b,\n"
+        f"        lagInFrame(cur_d, 4) OVER ({_ORD}) AS prev_d,\n"
+        f"        lagInFrame(cur_ni, 4) OVER ({_ORD}) AS prev_ni,\n"
+        f"        lagInFrame(cur_c, 4) OVER ({_ORD}) AS prev_c\n"
+        "    FROM (\n"
+        "        SELECT f.symbol AS symbol, f.period_end AS period_end,\n"
+        "            f.shares_basic_on_basis AS cur_b, f.shares_diluted_on_basis AS cur_d,\n"
+        "            f.net_income AS cur_ni,\n"
+        "            if(dateDiff('day', f.period_end, cov.d) BETWEEN 0 AND 75, cov.c, NULL)\n"
+        "                AS cur_c\n"
+        "        FROM financials_q AS f\n"
+        "        ASOF LEFT JOIN cov ON cov.symbol = f.symbol AND cov.d >= f.period_end\n"
+        "    )\n"
+        ") t\n"
+        "ORDER BY symbol, period_end"
+    )
 
 
 # Metric id -> renderer. compile_sql imports this to know which "unhandled"
@@ -673,24 +752,47 @@ _R = "if(r.ratio > 0, r.ratio, 1)"
 # stands unless it is under PARTIAL_COVER of the diluted count, which is how a
 # one-class cover or a placeholder looks (200 of 5,839 filers); then the
 # diluted count. Above it (4,318 within 5%), the cover is the current count.
+#
+# The test is against the weighted BASIC count where one is filed, not the
+# diluted: a profitable quarter's diluted count adds a convertible's
+# if-converted shares. Core Scientific's Q3 2026 read 469.0M diluted against
+# 327.7M basic and 322.2M on the cover, so the cover looked partial and its
+# market value was struck on the diluted count, $5.97bn against $4.10bn.
 PARTIAL_COVER = 0.8
 
 
-def _value_shares(diluted: str, cover: str) -> str:
-    """The shares a market value is struck on (see PARTIAL_COVER). With no
-    diluted count the cover stands, as greatest() let it: IREN's fiscal-year-end
-    row carries none (its Q4 count is in the 10-K only), and a NULL comparison
-    cost it its market cap."""
-    return f"if({diluted} IS NULL OR {cover} >= {PARTIAL_COVER} * {diluted}, {cover}, {diluted})"
+def _value_shares(diluted: str, cover: str, basic: str = "NULL") -> str:
+    """The shares a market value is struck on (see PARTIAL_COVER): the cover,
+    unless it is under PARTIAL_COVER of the basic count (the diluted count
+    where no basic is filed); then the diluted count, else the basic. With
+    neither count the cover stands, as greatest() let it: IREN's
+    fiscal-year-end row carries none (its Q4 count is in the 10-K only), and a
+    NULL comparison cost it its market cap: `x >= k * NULL` is NULL, not false."""
+    return f"if({_cover_stands(diluted, cover, basic)}, {cover}, coalesce({diluted}, {basic}))"
 
 
-_SH = _value_shares(f"f.shares_outstanding * {_K('f.shares_filed')}", f"c.shares * {_K('c.shares_filed')}")
+def _cover_stands(diluted: str, cover: str, basic: str = "NULL") -> str:
+    """Whether the cover count is the market value's (`_value_shares`)."""
+    ref = f"coalesce({basic}, {diluted})"
+    return f"({ref} IS NULL OR {cover} >= {PARTIAL_COVER} * {ref})"
+
+
+_SH = _value_shares(f"f.shares_outstanding * {_K('f.shares_filed')}", f"c.shares * {_K('c.shares_filed')}",
+                    f"f.weighted_basic * {_K('f.shares_filed')}")
 _MC = f"(p.close * {_SH} / {_R})"  # market cap
 # A filer with no debt line is debt-free, not of unknown value: the bare
 # `f.net_debt` is NULL there, which blanked EV, EV/EBITDA and EV/revenue for
 # every debt-free company. The rule the market snapshot already applies.
+# Redeemable noncontrolling interest is a claim ahead of the common too
+# (`compute._NCI`, the snapshot's `nci_claims`): Applied Digital's subsidiary
+# preferred, $2.01bn in temporary equity, was missing from its EV.
+# Not for an issuer whose cover lists several classes (`class_shares`): in an
+# Up-C the redeemable units belong to the holders of the paired Class B or C
+# shares the cover count already prices (Intuitive Machines $1.19bn, EVgo,
+# ProKidney); added, the claim counted twice.
+_NCI_EV = "if(p.symbol IN (SELECT symbol FROM class_shares), 0, coalesce(f.nci_claims, 0))"
 _EV = (f"({_MC} + coalesce(f.net_debt, 0 - coalesce(f.cash_and_equivalents, 0)"
-       " - coalesce(f.short_term_investments, 0)))")  # enterprise value
+       f" - coalesce(f.short_term_investments, 0)) + {_NCI_EV})")  # enterprise value
 
 
 #: A snapshot filed longer ago than this describes a company that has stopped

@@ -112,3 +112,33 @@ def test_the_scoped_views_at_the_cap_fit_the_default_max_query_size():
     for sql in (compute._fundamentals_snapshot_sql(syms), compute._prices_sql(syms, latest_iex=True),
                 compute._cover_shares_sql(syms)):
         assert len("CREATE OR REPLACE VIEW fundamentals_snapshot AS " + sql) < 200_000
+
+
+class _WithTables(_Recorder):
+    def __init__(self, tables):
+        super().__init__()
+        self.tables = tables
+
+    def query(self, sql, *a, **kw):
+        if sql.startswith("EXISTS TABLE "):
+            hit = sql.split()[-1] in self.tables
+
+            class _E:
+                result_rows = [[1 if hit else 0]]
+            return _E()
+        return super().query(sql, *a, **kw)
+
+
+def test_enterprise_value_needs_no_cover_table_before_its_first_build():
+    """Every EV and EV multiple failed on a database without `class_shares`
+    (a fresh environment): the Up-C test read it unconditionally."""
+    from src.load import compute
+
+    bare = _WithTables(set())
+    compute.materialize(bare, symbols=["AAA", "BBB"])
+    (ev,) = _inserts(bare, "enterprise_value")
+    assert "class_shares" not in ev and "coalesce(f.nci_claims, 0)" in ev
+    built = _WithTables({"class_shares"})
+    compute.materialize(built, symbols=["AAA", "BBB"])
+    (ev,) = _inserts(built, "enterprise_value")
+    assert "SELECT symbol FROM class_shares" in ev

@@ -23,6 +23,7 @@ from datetime import date, timedelta
 
 import polars as pl
 
+from src.ingest import sic_overrides
 from src.transform.ratings import prices as P
 
 #: Flows, summed to TTM.
@@ -132,7 +133,10 @@ def load_store(ch, since: date) -> Store:  # pragma: no cover - db
         "WHERE dt >= {s:Date} AND metric IN {m:Array(String)} AND isFinite(value) "
         "GROUP BY symbol, period_type, dt, metric",
         {"s": since, "m": list(RATIO_METRICS) + BASELINE_METRICS})
-    sic = dict(ch.query("SELECT symbol, any(sic) FROM company_profiles FINAL GROUP BY symbol").result_rows)
+    # The SIC each classification reads: the filed code, except for the listed
+    # non-lenders filing under a lender code (ingest/sic_overrides.yaml).
+    sic = sic_overrides.effective_sics(ch.query(
+        "SELECT symbol, any(sic), any(cik) FROM company_profiles FINAL GROUP BY symbol").result_rows)
     g = _frame(ch,
         "SELECT symbol, filed, metric, scope, period_end, unit, low, high FROM company_guidance FINAL "
         "WHERE metric IN ('revenue', 'revenue_growth') AND basis = '' AND scope = 'year'")

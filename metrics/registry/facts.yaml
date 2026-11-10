@@ -148,7 +148,15 @@
   # Amazon, Meta, Micron and CrowdStrike all file it and nothing above it —
   # 25 of 35 watchlist companies had no interest expense in their latest
   # quarter, and every interest-coverage figure went stale with it.
-  xbrl: [InterestExpense, InterestExpenseNonoperating, InterestExpenseDebt, InterestAndDebtExpense]
+  xbrl: [InterestExpense, InterestExpenseNonoperating, InterestExpenseDebt, InterestAndDebtExpense,
+         InterestIncomeExpenseNonoperatingNet]
+  # The income statement's "interest expense, net": net of interest income, so
+  # a floor under the expense, not the expense. It is read only to replace a
+  # smaller InterestExpenseDebt from the same filing, the debt note's figure
+  # without lease and financing-obligation interest (CoreWeave: $558M in the
+  # note, $640M on the income statement, June 2026). Never on its own, and
+  # never as net interest income (normalize._net_interest_over_the_debt_note).
+  net_floor: InterestIncomeExpenseNonoperatingNet
   ifrs: [InterestExpense]
   sign: as_reported
 
@@ -602,7 +610,11 @@
   # less this discount is the balance sheet's debt was filed at face value
   # (Nebius: $4,836.8M less $650.4M against $4,127.7M of lines), and gives way
   # to the lines (transform/normalize.py `_face_value_footnote_gives_way`).
-  xbrl: [DebtInstrumentUnamortizedDiscountPremiumNet, DebtInstrumentUnamortizedDiscount]
+  # The discount with issuance costs, and deferred financing costs, last: the
+  # gap between principal and carrying amount where the filer files only
+  # those (CoreWeave $290M, IREN $144M; principal stood as debt, +1.2%/+1.5%).
+  xbrl: [DebtInstrumentUnamortizedDiscountPremiumNet, DebtInstrumentUnamortizedDiscount,
+         DebtInstrumentUnamortizedDiscountPremiumAndDebtIssuanceCostsNet, DeferredFinanceCostsNet]
   sign: as_reported
 
 - id: ppe_net
@@ -635,6 +647,9 @@
   statement: balance
   unit: currency
   xbrl: [AccountsReceivableNetCurrent, ReceivablesNetCurrent]
+  # Aehr Test Systems has tagged its receivables without the current qualifier
+  # since late 2022; it fills only balance dates the tags above leave empty.
+  fallback: [AccountsReceivableNet]
   ifrs: [CurrentTradeReceivables, TradeAndOtherCurrentReceivables]
   sign: as_reported
 
@@ -681,6 +696,20 @@
   unit: currency
   xbrl: [MinorityInterest]
   ifrs: [NoncontrollingInterests]
+  sign: as_reported
+
+- id: redeemable_noncontrolling_interest
+  name: Redeemable Noncontrolling Interest
+  statement: balance
+  unit: currency
+  # Temporary (mezzanine) equity: outside stockholders' equity and outside
+  # liabilities, a claim on the business ahead of the common all the same.
+  # Applied Digital's $2.01bn of subsidiary preferred (10-Q, 31 August 2026)
+  # sits here, and its enterprise value left it out.
+  xbrl: [RedeemableNoncontrollingInterestEquityCarryingAmount,
+         RedeemableNoncontrollingInterestEquityPreferredCarryingAmount,
+         RedeemableNoncontrollingInterestEquityCommonCarryingAmount,
+         RedeemableNoncontrollingInterestEquityOtherCarryingAmount]
   sign: as_reported
 
 - id: preferred_stock
