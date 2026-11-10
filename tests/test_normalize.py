@@ -1373,6 +1373,23 @@ def test_a_cash_fallback_that_names_the_same_line_is_not_overruled():
     assert rows and {r["value"] for r in rows} == {26_343_000}
 
 
+def test_a_later_total_with_restricted_cash_does_not_replace_balance_sheet_cash():
+    """Astera Labs' Q3 2026 10-Q repeats its September 2025 cash-flow total with
+    restricted cash ($141.5M); its Q3 2025 balance sheet said $140.4M of cash.
+    0.8% apart is no proof by margin, but the total is another concept."""
+    inst = lambda val, filed, fp, fy: {"end": "2025-09-30", "val": val, "filed": filed,
+                                       "fp": fp, "fy": fy, "form": "10-Q"}
+    cf = {"cik": 1736297, "facts": {"us-gaap": {
+        "CashAndCashEquivalentsAtCarryingValue": {"units": {"USD": [inst(140_407_000, "2025-11-05", "Q3", 2025)]}},
+        "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents": {"units": {"USD": [
+            inst(141_482_000, "2025-11-05", "Q3", 2025), inst(141_482_000, "2026-11-04", "Q3", 2026)]}},
+    }}}
+    rows = [r for r in norm.standardize_company(cf)
+            if r["field"] == "cash_and_equivalents" and r["period_type"] == "quarterly"]
+    latest = max(rows, key=lambda r: r["filed"])
+    assert latest["value"] == 140_407_000, rows
+
+
 def _marvell_fy26(refiled: bool = False):
     """Marvell fiscal 2026 as filed: three 10-Q quarters and the 10-K year
     (repeated in the fiscal 2027 10-K when `refiled`)."""

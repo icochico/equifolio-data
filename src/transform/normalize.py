@@ -1917,6 +1917,15 @@ def _prefer_primary_tag_quarters(best: dict, raw: list[dict], derived_rows: list
 _CONCEPT_WITNESS = {"stockholders_equity": "minority_interest"}
 
 
+#: Fallback tags that are another concept whenever they differ at all, so no
+#: proof by margin is needed: the cash-flow statement's total with restricted
+#: cash is cash plus restricted cash. Astera Labs' later 10-Qs repeat it for
+#: earlier quarters ($141.5M against $140.4M of balance-sheet cash at
+#: September 2025), and being filed later it replaced the balance-sheet line:
+#: 0.8% apart, under the 10% proof, at 922 companies since 2023.
+_ALWAYS_ANOTHER_CONCEPT = {("cash_and_equivalents", _CASH_TOTAL)}
+
+
 def _prefer_primary_concept(best: dict, raw: list[dict], fields: dict[str, set[str]]) -> None:
     """Keep a field on the map's first-ranked concept where the filer proves the
     lesser tag is a different one.
@@ -1972,9 +1981,11 @@ def _prefer_primary_concept(best: dict, raw: list[dict], fields: dict[str, set[s
         witness = _CONCEPT_WITNESS.get(field)
         w = best.get((witness, period_end, period_type)) if witness else None
         witnessed = w is not None and abs(w["value"]) > 0
+        other = (field, cur["tag"]) in _ALWAYS_ANOTHER_CONCEPT
         better = [r for t, r in latest.get(key, {}).items()
                   if r["tag_rank"] < cur["tag_rank"]
-                  and (witnessed or (field, t, cur["tag"]) in distinct)]
+                  and (witnessed or (field, t, cur["tag"]) in distinct
+                       or (other and r["value"] != cur["value"]))]
         if better:
             best[key] = {**min(better, key=lambda r: r["tag_rank"]), "primary": True}
 
