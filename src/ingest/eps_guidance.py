@@ -187,7 +187,7 @@ def _pieces(text: str) -> list[tuple[str, str]]:
 #: million Non-GAAP Financial Outlook (2) :". As one piece ending in a colon the
 #: bullet read as a heading, and both of its ranges were lost.
 _TRAILING_HEADING = re.compile(
-    r"\s((?:[A-Z][\w&-]*\s+){0,6}(?:Outlook|Guidance)\b[^.:;]{0,20}:)$")
+    r"\s((?:[A-Z0-9][\w&-]*\s+){0,8}(?:Outlook|Guidance)\b[^.:;]{0,20}:)$")
 
 
 def _heading_off_a_bullet(piece: str, kind: str) -> list[tuple[str, str]]:

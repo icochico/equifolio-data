@@ -295,3 +295,16 @@ _ALAB_OUTLOOK = (
 def test_a_heading_run_onto_the_last_bullet_is_split_off_and_keeps_the_quarter():
     got = {(r["scope"], r["basis"]): (r["eps_low"], r["eps_high"]) for r in parse_guidance(_ALAB_OUTLOOK)}
     assert got == {("quarter", "gaap"): (0.87, 0.92), ("quarter", "non-gaap"): (1.16, 1.21)}
+
+
+def test_a_year_heading_run_onto_a_bullet_keeps_its_year():
+    """Flex's release (8-K 0000866374-26-000009): the full-year heading follows
+    the quarter's last bullet, and must not inherit the quarter."""
+    text = ("First Quarter Fiscal Year 2027 Guidance: • Adjusted EPS: $0.86 to $0.92*, growth of 24% "
+            "at the midpoint • Weighted average shares outstanding: approximately 374 million Fiscal "
+            "Year 2027 Guidance † : • Net Sales: $32.3 billion to $33.8 billion • Adjusted EPS: $4.21 to "
+            "$4.51*, growth of 32% at the midpoint")
+    got = {(r["scope"], r["basis"]): (r["eps_low"], r["eps_high"]) for r in parse_guidance(text)}
+    # The quarter's heading names a quarter and a fiscal year, which the parser
+    # reads as no period: only the year is read, as before.
+    assert got == {("year", "non-gaap"): (4.21, 4.51)}
