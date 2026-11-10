@@ -11,9 +11,23 @@ proxy:
 accessories:
   clickhouse:
     host: dev-server.example.com   # TODO
+    # The whole env block, repeated so it stands however the destination is merged.
+    env:
+      clear:
+        CLICKHOUSE_DB: findata
+        CLICKHOUSE_USER: findata
+        CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+        # Under the 6g container: 4.5 GiB server, 3 GiB a query, spill at 512 MiB
+        # (deploy/clickhouse/*.xml read these; docs/deploy.md).
+        CLICKHOUSE_MAX_SERVER_MEMORY: "4831838208"
+        CLICKHOUSE_MAX_QUERY_MEMORY: "3221225472"
+        CLICKHOUSE_SPILL_BYTES: "536870912"
+        CLICKHOUSE_MARK_CACHE_SIZE: "536870912"
+      secret:
+        - CLICKHOUSE_PASSWORD
     options:
       ulimit: nofile=262144:262144
-      memory: 6g          # 16 GB dev server: lower memory.xml to 4.5/3 GiB too (docs/deploy.md)
+      memory: 6g          # 16 GB dev server
   postgres:
     host: dev-server.example.com   # TODO
   redis:

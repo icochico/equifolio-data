@@ -28,6 +28,14 @@ services:
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-findata}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-change_me}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      # Memory, sized for an 11.7 GiB Docker VM shared with the scheduler
+      # (deploy/clickhouse/*.xml hold the >=16 GiB defaults these replace):
+      # 6 GiB server, 4 GiB a query, spilling group-by and sort at 2 GiB.
+      # Keep them ordered: mem_limit > server > query > spill.
+      CLICKHOUSE_MAX_SERVER_MEMORY: ${CLICKHOUSE_MAX_SERVER_MEMORY:-6442450944}
+      CLICKHOUSE_MAX_QUERY_MEMORY: ${CLICKHOUSE_MAX_QUERY_MEMORY:-4294967296}
+      CLICKHOUSE_SPILL_BYTES: ${CLICKHOUSE_SPILL_BYTES:-2147483648}
+      CLICKHOUSE_MARK_CACHE_SIZE: ${CLICKHOUSE_MARK_CACHE_SIZE:-536870912}
     ports: ["127.0.0.1:8123:8123", "127.0.0.1:9000:9000"]
     volumes:
       - clickhouse_data:/var/lib/clickhouse
@@ -35,11 +43,13 @@ services:
       - ./deploy/clickhouse/users-memory.xml:/etc/clickhouse-server/users.d/memory.xml:ro
       - ./deploy/clickhouse/logs.xml:/etc/clickhouse-server/config.d/logs.xml:ro
     ulimits: { nofile: { soft: 262144, hard: 262144 } }
-    # Hard container ceiling above max_server_memory_usage (12 GiB in
-    # deploy/clickhouse/memory.xml) so ClickHouse self-limits and errors
-    # gracefully instead of being OOM-killed by the host. Lower both together on
-    # a smaller machine — this one alone does not protect anything.
-    mem_limit: ${CLICKHOUSE_MEM_LIMIT:-14g}
+    # Hard container ceiling above max_server_memory_usage (6 GiB above) so
+    # ClickHouse self-limits and errors gracefully instead of being OOM-killed
+    # by the host. Change both together — this one alone protects nothing. On a
+    # >=16 GiB host: CLICKHOUSE_MEM_LIMIT=14g, CLICKHOUSE_MAX_SERVER_MEMORY=
+    # 12884901888, CLICKHOUSE_MAX_QUERY_MEMORY=8589934592, CLICKHOUSE_SPILL_BYTES=
+    # 4294967296 (docs/deploy.md).
+    mem_limit: ${CLICKHOUSE_MEM_LIMIT:-7g}
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:8123/ping"]
       interval: 10s
@@ -118,6 +128,12 @@ services:
     env_file: [.env]
     environment: *app-env
     volumes: ["./data:/app/data"]
+    # The scheduler and the jobs it runs, children included (runtime.
+    # ISOLATED_JOBS). Unbounded, the one process reached 5.7 GiB and left
+    # ClickHouse ~4.5 GiB of an 11.7 GiB VM; with ClickHouse at 7g this keeps
+    # the two inside it. A child over the limit is killed and its job recorded
+    # as failed; the loop lives on.
+    mem_limit: ${SCHEDULER_MEM_LIMIT:-4g}
     depends_on:
       migrate: { condition: service_completed_successfully }
       clickhouse: { condition: service_healthy }

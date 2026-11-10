@@ -20,18 +20,44 @@ docker compose up -d      # migrate (once) -> api + scheduler + dbs
   records each to `job_runs`, and on **startup runs any job whose last scheduled
   fire was missed** (reboot catch-up, 24h lookback).
 - ClickHouse is memory-capped by `deploy/clickhouse/memory.xml` (server ceiling)
-  and `users-memory.xml` (per-query ceiling and spill thresholds). Defaults are
-  sized for a host with **>=16 GiB**: 14g container, 12 GiB server, 8 GiB query.
+  and `users-memory.xml` (per-query ceiling and spill thresholds). Each value is
+  read from an environment variable, with the file's own value as the default
+  when it is unset:
 
-  Three numbers must stay ordered — `mem_limit` > `max_server_memory_usage` >
-  `max_memory_usage` — so ClickHouse hits its OWN limit and fails one query,
-  rather than being OOM-killed with the server going down. The spill thresholds
-  sit below the per-query cap, or a query dies before it tries to spill.
+  | variable | compose default (11.7 GiB VM) | XML default (>=16 GiB host) |
+  |---|---|---|
+  | `CLICKHOUSE_MEM_LIMIT` (container) | `7g` | — (Kamal: `memory: 14g`) |
+  | `CLICKHOUSE_MAX_SERVER_MEMORY` | 6 GiB | 12 GiB |
+  | `CLICKHOUSE_MAX_QUERY_MEMORY` | 4 GiB | 8 GiB |
+  | `CLICKHOUSE_SPILL_BYTES` (group-by and sort) | 2 GiB | 4 GiB |
+  | `CLICKHOUSE_MARK_CACHE_SIZE` | 512 MiB | 1 GiB |
+  | `SCHEDULER_MEM_LIMIT` (scheduler container) | `4g` | — |
 
-  **On a 4 GiB box** set `CLICKHOUSE_MEM_LIMIT=6g` and lower the two XML files to
-  4.5 GiB / 3 GiB with 512 MiB spill thresholds — the values these files held
-  before. That profile runs the API fine; it is a full-universe `compute-metrics`
-  rebuild that needs the headroom.
+  `docker-compose.yml` passes the left column unless `.env` overrides it; a
+  Kamal deploy passes nothing, so the XML defaults apply (`config/deploy.dev.yml`
+  sets its own for the 6g dev box). On a >=16 GiB host running compose, set
+  `CLICKHOUSE_MEM_LIMIT=14g` and the XML values in `.env`.
+
+  Four numbers must stay ordered — `mem_limit` > server > query > spill — so
+  ClickHouse hits its OWN limit and fails one query, rather than being
+  OOM-killed with the server going down, and a query spills before it dies.
+  A server ceiling above what the box can actually give is no ceiling: on the
+  11.7 GiB Docker VM the 12 GiB default left ClickHouse sizing itself from the
+  memory still free, which fell to ~4.5 GiB as the scheduler grew to 5.7 GiB
+  (831 failed metric inserts on 9 November 2026). The compute inserts carry
+  their own spill thresholds (`compute._MEMORY_SETTINGS`).
+
+  The scheduler runs its heaviest Python jobs (`runtime.ISOLATED_JOBS`: ratings,
+  market snapshot, business peers, named competitors) in a child process each,
+  so their memory goes back to the OS when they finish;
+  `SCHEDULER_ISOLATED_JOBS` (comma-separated, empty for none) replaces the
+  list. Its `mem_limit` covers those children: one over it is killed and its
+  job recorded as failed.
+
+  **On a 4 GiB box** set `CLICKHOUSE_MEM_LIMIT=6g`, `CLICKHOUSE_MAX_SERVER_MEMORY=4831838208`
+  (4.5 GiB), `CLICKHOUSE_MAX_QUERY_MEMORY=3221225472` (3 GiB) and
+  `CLICKHOUSE_SPILL_BYTES=536870912` (512 MiB). That profile runs the API fine;
+  it is a full-universe `compute-metrics` rebuild that needs the headroom.
 - Everything has `restart: unless-stopped`.
 
 Back up the lake (the source of truth) nightly via host cron; ClickHouse is

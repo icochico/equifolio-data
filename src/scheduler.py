@@ -382,8 +382,8 @@ if __name__ == "__main__":  # pragma: no cover
     else:
         from src.db import pg
         from src.prod_guard import enforce
-        from src.runtime import (default_runners, lazy_ch_client, pg_recorder,
-                                 unwired_jobs)
+        from src.runtime import (default_runners, isolate, isolated_jobs, lazy_ch_client,
+                                 pg_recorder, unwired_jobs)
 
         from src.observability import configure_logging, init_sentry
 
@@ -402,11 +402,14 @@ if __name__ == "__main__":  # pragma: no cover
         # retry, and a real outage into a recorded job failure that is visible in
         # `job_runs` rather than a job that quietly does not exist.
         ch = lazy_ch_client()
-        runners = default_runners(pg_conn=conn, ch_client=ch)
+        # The heaviest batch jobs run in a child process each, so their memory
+        # goes back to the OS when they finish (runtime.ISOLATED_JOBS).
+        runners = isolate(default_runners(pg_conn=conn, ch_client=ch))
         unwired = unwired_jobs(runners)
         if unwired:
             print(f"[scheduler] scheduled but not yet wired (skipped): {unwired}")
-        print(f"[scheduler] running; wired jobs: {sorted(runners)}")
+        print(f"[scheduler] running; wired jobs: {sorted(runners)}; "
+              f"in a process of their own: {isolated_jobs()}")
         # The fast lane gets connections of its own: a psycopg connection and
         # a ClickHouse session are not shared between threads.
         fast_conn = pg.connect()
