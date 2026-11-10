@@ -261,6 +261,10 @@ def test_compute_metrics_full_first_then_incremental(monkeypatch):
     runtime._compute_metrics(_CH(5000, ["AAPL", "MSFT"]))   # has data -> incremental
     assert seen["symbols"] == ["AAPL", "MSFT"]
 
+    many = [f"S{i:05d}" for i in range(runtime.FULL_RUN_DIRTY_SYMBOLS + 1)]
+    runtime._compute_metrics(_CH(5000, many))   # most of the universe -> full rebuild
+    assert seen["symbols"] is None
+
 
 def test_compute_metrics_merges_financials_std_before_reading_it(monkeypatch):
     """The metrics pivot reads financials_std without FINAL; a re-normalize

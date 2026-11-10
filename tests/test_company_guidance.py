@@ -472,3 +472,13 @@ def test_respectively_on_a_rate_after_the_range_keeps_the_range():
             "to $160 million, translating to an estimated comparable net sales increase of 6% "
             "to 10%, respectively, relative to last year's second quarter", "2026-05-06")
     assert (r["low"], r["high"]) == (154e6, 160e6)
+
+
+def test_revenue_within_a_range_under_a_quarter_heading():
+    """Astera Labs' Q2 2026 release (8-K 0001736297-26-000033)."""
+    text = ("Third Quarter of Fiscal 2026 Financial Outlook Based on current business trends and "
+            "conditions, Astera Labs estimates the following: GAAP Financial Outlook: • Revenue within "
+            "a range of $540 million to $560 million • GAAP gross margin of approximately 72%")
+    got = rows(text, "2026-08-04")
+    assert [(r["metric"], r["fiscal_quarter"], r["low"], r["high"]) for r in got] == [
+        ("revenue", 3, 540e6, 560e6)]

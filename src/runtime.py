@@ -730,6 +730,10 @@ def _metrics_since(pg_conn) -> str:
             f"- INTERVAL {METRICS_RUN_OVERLAP_HOURS} HOUR)")
 
 
+#: Past this many changed symbols the nightly run rebuilds every symbol.
+FULL_RUN_DIRTY_SYMBOLS = 5000
+
+
 def _compute_metrics(ch_client, pg_conn=None) -> int:
     from src.load import compute
 
@@ -768,7 +772,13 @@ def _compute_metrics(ch_client, pg_conn=None) -> int:
         "UNION DISTINCT "
         f"SELECT DISTINCT symbol FROM corporate_actions WHERE ingested_at >= {since} "
         "AND symbol != ''").result_rows})
-    n = compute.materialize(ch_client, symbols=dirty) if dirty else 0
+    # A re-normalisation dirties most of the universe; listed symbol by symbol
+    # it is a statement near ClickHouse's 256 KiB max_query_size, and the
+    # staged full build does the same work.
+    if len(dirty) > FULL_RUN_DIRTY_SYMBOLS:
+        n = compute.materialize(ch_client)
+    else:
+        n = compute.materialize(ch_client, symbols=dirty) if dirty else 0
     # Then the valuation family for every symbol. A symbol-scoped run values
     # only its own symbols, so one with no new filing would hold the market
     # cap of the afternoon's market snapshot, and if that job failed, an older

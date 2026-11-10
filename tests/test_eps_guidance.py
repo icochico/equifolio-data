@@ -276,3 +276,22 @@ def test_a_two_column_outlook_table_gives_each_column_its_basis():
 ])
 def test_a_dividend_is_never_the_guidance(text):
     assert parse_guidance(text) == []
+
+
+#: Astera Labs' Q2 2026 release (8-K 0001736297-26-000033), as flattened: the
+#: non-GAAP heading carries no bullet and runs onto the GAAP EPS bullet.
+_ALAB_OUTLOOK = (
+    "Third Quarter of Fiscal 2026 Financial Outlook Based on current business trends and conditions, "
+    "Astera Labs estimates the following: GAAP Financial Outlook: • Revenue within a range of $540 "
+    "million to $560 million • GAAP gross margin of approximately 72% • GAAP diluted net income per "
+    "share of approximately $0.87 to $0.92 on weighted-average diluted shares outstanding of "
+    "approximately 185 million Non-GAAP Financial Outlook (2) : • Non-GAAP gross margin of "
+    "approximately 72% • Non-GAAP dilu ted net income per share of approximately $1.16 to $1.21 on "
+    "weighted-average diluted shares outstanding of approximately 185 million _____________ (2) See "
+    "“Reconciliation of GAAP to Non-GAAP Outlook” table included below. Earnings Webcast and "
+    "Conference Call Astera Labs will host a conference call to review its financial results.")
+
+
+def test_a_heading_run_onto_the_last_bullet_is_split_off_and_keeps_the_quarter():
+    got = {(r["scope"], r["basis"]): (r["eps_low"], r["eps_high"]) for r in parse_guidance(_ALAB_OUTLOOK)}
+    assert got == {("quarter", "gaap"): (0.87, 0.92), ("quarter", "non-gaap"): (1.16, 1.21)}

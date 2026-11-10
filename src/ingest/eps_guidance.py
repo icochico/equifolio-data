@@ -179,7 +179,22 @@ def _pieces(text: str) -> list[tuple[str, str]]:
     piece = clean[pos:].strip()
     if piece:
         out.append((piece, kind))
-    return out
+    return [q for piece, kind in out for q in _heading_off_a_bullet(piece, kind)]
+
+
+#: The heading of the next block, run onto the last bullet of this one because
+#: the heading has no bullet of its own: Astera Labs' "... of approximately 185
+#: million Non-GAAP Financial Outlook (2) :". As one piece ending in a colon the
+#: bullet read as a heading, and both of its ranges were lost.
+_TRAILING_HEADING = re.compile(
+    r"\s((?:[A-Z][\w&-]*\s+){0,6}(?:Outlook|Guidance)\b[^.:;]{0,20}:)$")
+
+
+def _heading_off_a_bullet(piece: str, kind: str) -> list[tuple[str, str]]:
+    m = _TRAILING_HEADING.search(piece) if kind == "bullet" else None
+    if m is None or not piece[:m.start()].strip():
+        return [(piece, kind)]
+    return [(piece[:m.start()].strip(), kind), (m.group(1), "text")]
 
 
 def _table_row(sentence: str, context: str) -> list[dict] | None:
@@ -278,7 +293,12 @@ def parse_guidance(text: str) -> list[dict]:
                     out.append(r)
             continue
         if sentence.endswith(":") or (not bullet and _TITLE.match(sentence)):
-            heading = _scope_of(sentence)
+            # "Non-GAAP Financial Outlook:" under "Third Quarter of Fiscal 2026
+            # Financial Outlook" names no period: it is the same outlook's
+            # second list, for the same quarter.
+            within = outlook and heading and _FORWARD.search(sentence) and not (
+                _QUARTER.search(sentence) or _FULL_YEAR.search(sentence) or _YEAR_LOOSE.search(sentence))
+            heading = heading if within else _scope_of(sentence)
             outlook = outlook or bool(_FORWARD.search(sentence))
             continue
         if not bullet:

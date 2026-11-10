@@ -504,7 +504,8 @@ _LEAD = re.compile(r"\s*(?:\(\d\)|\d(?=\s))?\s*"
                    # million": "to" only after guidance, or "revenue grew to $X" would read,
                    # and only before the figure, or "guidance to be in the range of" stops.
                    r"(?:guidance|outlook)(?:\s+to(?=\s+(?:a\s+range\s+of\b|\$|\d)))?|"
-                   r"a\s+range\s+of|range|"
+                   # "Revenue within a range of $540 million to $560 million" (Astera Labs).
+                   r"within|a\s+range\s+of|range|"
                    r"approximately|about|roughly|around|between|of\s+between|:|,|–|—|\s)*", re.I)
 _GROWTH_LEAD = re.compile(
     # "Net sales for FY27 are expected to grow": the period may sit between.
