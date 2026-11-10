@@ -290,7 +290,8 @@ def valuation(price: float | None, price_date: str | None, source: str | None,
     diluted where no basic is filed), so a cover listing one class of several
     (Mastercard, CME) or a placeholder does not shrink it, and a convertible
     the diluted count adds is not priced in (TMDX), nor taken for a partial
-    cover (Core Scientific: 322.2M on the cover, 327.7M basic, 469.0M diluted). It is then put in traded shares: a 20-F counts ordinary shares
+    cover (Core Scientific: 322.2M on the cover, 327.7M basic, 469.0M
+    diluted). It is then put in traded shares: a 20-F counts ordinary shares
     while an ADS price is per depositary share, five of them for TSMC, whose
     market value and multiples otherwise read five times over. `shares` is in
     traded shares, so price x shares is the market value."""
