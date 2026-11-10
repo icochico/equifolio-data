@@ -187,3 +187,34 @@ def test_preferreds_and_notes_get_no_valuation_once_the_line_tables_exist():
     mc = compute._insert_metric("market_cap", reg, "executor", "2026-11-10",
                                 non_common=compute._non_common_sql(Client(every)))
     assert "snap_13f_holder_counts" in mc and "class_shares" in mc
+
+
+def test_net_debt_to_ebitda_is_unknown_where_ebitda_is_unknown():
+    """NaN is "not meaningful": CleanSpark's negative trailing EBITDA. A
+    trailing year with no EBITDA on file is unknown, and stored as NaN it
+    withdrew the filed year from every reader (queries._latest_grid):
+    Starbucks' fiscal 2025 2.70x, NextEra's 6.07x, Exelon's 5.51x, Waters'
+    0.81x, 219 companies in all on 10 November 2026."""
+    import re
+
+    chdb = pytest.importorskip("chdb")
+    reg = R.load()
+    expr = compute.C.inline("debt_to_ebitda", reg)
+    facts = sorted(set(re.findall(r"f\.(\w+)", expr)))
+    rows = {  # operating income, D&A, debt, cash
+        "SBUX": (None, 1.0e9, 15.0e9, 3.0e9),     # no operating income on file
+        "CLSK": (-600e6, 150e6, 1.8e9, 0.4e9),    # EBITDA negative: not meaningful
+        "OK": (800e6, 200e6, 3.0e9, 1.0e9),
+    }
+    cols = ", ".join(f"{c} Nullable(Float64)" for c in facts)
+    values = []
+    for sym, (oi, da, debt, cash) in rows.items():
+        known = {"operating_income": oi, "depreciation_amortization": da,
+                 "debt_total": debt, "cash_and_equivalents": cash}
+        values.append(f"('{sym}', " + ", ".join(
+            "NULL" if known.get(c) is None else repr(known[c]) for c in facts) + ")")
+    sql = (f"SELECT symbol, toString({expr}) FROM values('symbol String, {cols}', "
+           + ", ".join(values) + ") AS f ORDER BY symbol")
+    out = dict(line.split(",") for line in
+               str(chdb.query(sql, "CSV")).replace('"', "").split())
+    assert out == {"CLSK": "nan", "OK": "2", "SBUX": "\\N"}

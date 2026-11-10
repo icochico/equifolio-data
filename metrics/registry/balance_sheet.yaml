@@ -151,10 +151,13 @@
     EBITDA (leverage). Negative when cash exceeds borrowings."
   # Net cash over negative EBITDA is a positive quotient of two negatives:
   # CRWD read 79.9x, NET 6.9x. NaN, as debt_to_equity writes it: no reader serves it.
-  formula: "if(ebitda > 0, net_debt / ebitda, nan)"
+  # Unknown EBITDA is unknown (NULL, not stored), not "not meaningful": as NaN
+  # it withdrew the filed year (queries._latest_grid) of Starbucks, NextEra,
+  # Exelon, Waters and 215 others whose trailing EBITDA was simply not on file.
+  formula: "if(ebitda > 0, net_debt / ebitda, if(isNull(ebitda), ebitda, nan))"
   inputs: [{metric: net_debt}, {metric: ebitda}]
   pit: "Net debt period-end; EBITDA TTM."
-  edge_cases: "Null when EBITDA <= 0; negative when net cash."
+  edge_cases: "Not meaningful (NaN) when EBITDA <= 0; null when EBITDA is unknown; negative when net cash."
   difficulty: low
 
 - id: interest_coverage
