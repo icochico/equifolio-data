@@ -110,6 +110,9 @@ class Reading:
     flows: dict[str, float] = field(default_factory=dict)
     ytd: dict[str, float] = field(default_factory=dict)
     balance: dict[str, float] = field(default_factory=dict)
+    #: Per part, the fields this document printed two values for: it cannot
+    #: say which is the quarter's, so no other document of the quarter can.
+    disputed: dict[str, set[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -392,12 +395,12 @@ def read(tables: list, q: date, known_q: dict[str, float], prior: dict[str, floa
         for every, j in income_columns:
             for f, v in _per_share(every, j, ni_q).items():
                 flows.setdefault(f, set()).add(v)
-    res.flows = {f: v.pop() for f, v in flows.items() if len(v) == 1}
     if "stockholders_equity" not in balance:
         for v in _equity(balance_columns, balance, prior):
             balance.setdefault("stockholders_equity", set()).add(v)
-    res.balance = {f: v.pop() for f, v in balance.items() if len(v) == 1}
-    res.ytd = {f: v.pop() for f, v in ytd.items() if len(v) == 1}
+    for part, got in (("flows", flows), ("balance", balance), ("ytd", ytd)):
+        setattr(res, part, {f: next(iter(v)) for f, v in got.items() if len(v) == 1})
+        res.disputed[part] = {f for f, v in got.items() if len(v) > 1}
     return res
 
 
@@ -681,12 +684,14 @@ def _agreed(readings: list[tuple[Doc, Reading]], part: str, first: bool) -> dict
     """Per field, the one value its documents agree on, from the earliest of
     them (`first`) or the latest; nothing where they disagree."""
     values: dict[str, dict[float, list[Doc]]] = {}
+    disputed: set[str] = set()
     for d, r in readings:
+        disputed |= r.disputed.get(part, set())
         for f, v in getattr(r, part).items():
             values.setdefault(f, {}).setdefault(v, []).append(d)
     out = {}
     for f, by in values.items():
-        if len(by) != 1:
+        if len(by) != 1 or f in disputed:
             continue
         v, ds = next(iter(by.items()))
         d = min(ds, key=lambda x: x.filed) if first else max(ds, key=lambda x: x.filed)

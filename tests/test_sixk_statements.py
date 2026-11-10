@@ -590,3 +590,15 @@ def test_equity_with_a_minority_the_20f_leaves_out_is_not_read():
     t = _bs({"Total equity": ["4,894.0", "10,340.5"]})
     r = S.read([t], date(2026, 6, 30), {}, _prior(Y25), _BS_LABELS)
     assert "stockholders_equity" not in r.balance
+
+
+def test_a_field_one_document_disputes_is_not_taken_from_another():
+    """POET's statements printed payables of $2.9M at September 2025 and a
+    second table read as a balance printed another figure; its MD&A printed
+    -$2.9M. With the statements disputed, the MD&A alone is not the answer."""
+    a = S.Doc("a", date(2025, 11, 10), [])
+    b = S.Doc("b", date(2025, 11, 10), [])
+    ra = S.Reading(disputed={"balance": {"payables"}})
+    rb = S.Reading(balance={"payables": -2.9e6})
+    assert S._agreed([(a, ra), (b, rb)], "balance", first=True) == {}
+    assert S._agreed([(b, rb)], "balance", first=True)["payables"].value == -2.9e6
