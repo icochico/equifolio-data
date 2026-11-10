@@ -75,3 +75,18 @@ def test_a_symbol_scoped_run_builds_the_valuation_views_for_its_symbols_then_res
     last_snap = max(i for i, c in enumerate(client.commands)
                     if c.startswith("CREATE OR REPLACE VIEW fundamentals_snapshot"))
     assert first_mc < last_snap, "valued before the universe views came back"
+
+
+def test_every_compute_insert_is_memory_bounded():
+    """Past its join, group-by and sort thresholds a compute insert spills to
+    disk; without them 831 of the poller's inserts failed in one afternoon."""
+    from src.load import compute
+
+    client = _Recorder()
+    compute.materialize(client)
+    inserts = [c for c in client.commands if c.startswith("INSERT INTO")]
+    assert inserts
+    for sql in inserts:
+        settings = sql.rsplit("\nSETTINGS ", 1)[1]
+        assert "join_algorithm = 'grace_hash,full_sorting_merge,hash'" in settings
+        assert "max_bytes_before_external_group_by" in settings and "max_threads = 4" in settings

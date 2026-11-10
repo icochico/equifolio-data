@@ -151,3 +151,20 @@ def test_a_scoped_run_puts_the_universe_views_back(ch):
     priced = {r[0] for r in ch.query("SELECT DISTINCT symbol FROM prices").result_rows}
     assert {"AAA", "BBB", "ZZZ", "FPI"} <= snap
     assert {"AAA", "BBB", "ZZZ", "OUT"} <= priced
+
+
+def test_the_spill_settings_change_no_value(ch, monkeypatch):
+    """The joins as they ran before (in-memory hash), as they run now, and
+    forced to spill at every step, all write the same rows."""
+    metrics = C.valuation_metrics()
+    forced = C._MEMORY_SETTINGS.replace("max_bytes_in_join = 268435456", "max_bytes_in_join = 4096")
+    forced = forced.replace("1073741824", "1")
+    out = []
+    for settings in ("max_partitions_per_insert_block = 100000",
+                     f"max_partitions_per_insert_block = 100000, {C._MEMORY_SETTINGS}",
+                     f"max_partitions_per_insert_block = 100000, {forced}"):
+        monkeypatch.setattr(C, "_INSERT_SETTINGS", f"\nSETTINGS {settings}")
+        ch.command("TRUNCATE TABLE metric_values")
+        C.materialize(ch, metrics=metrics)
+        out.append(_rows(ch))
+    assert out[0] and out[0] == out[1] == out[2]

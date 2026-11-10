@@ -842,8 +842,33 @@ NON_COMMON_SQL = (
     "AND match(substring(a.symbol, length(b.symbol) + 1), '^(W|WS|WW|R|RT|U|UN|Z|ZZ)$')"
 )
 
+#: Memory bounds for every compute INSERT ... SELECT: past them a query
+#: spills to disk instead of failing. Sized for a ~5 GiB ClickHouse budget
+#: (deploy/clickhouse: 6 GiB server, 4 GiB a query, on an 11.7 GiB Docker VM),
+#: where on 9 November 2026 these inserts failed 831 times with
+#: MEMORY_LIMIT_EXCEEDED, building a hash table of the whole snapshot
+#: ("FillingRightJoinSide ... 770 MiB").
+#:
+#: join_algorithm: the first that can run each join. grace_hash for INNER,
+#:   LEFT and ANTI joins: one in-memory bucket of the right side at a time,
+#:   doubling the buckets past max_bytes_in_join. full_sorting_merge for ASOF
+#:   joins (grace_hash cannot), which sorts both sides and so spills past the
+#:   sort threshold. hash last, for any join neither runs; none here does.
+#: max_bytes_in_join 256 MiB: a valuation insert holds four joins at once.
+#: external group-by / sort at 1 GiB: with the joins, ~3 GiB at worst, under
+#:   the 4 GiB query cap and leaving the API room inside the server's 6 GiB.
+#: max_threads 4 of 10 cores: each thread aggregates into its own state, so
+#:   threads cost memory, and the API shares the CPU.
+#: Window functions cannot spill; they are partitioned by symbol, and what
+#: bounds them is a scoped run's symbols (`build_valuation_grid`).
+_MEMORY_SETTINGS = ("join_algorithm = 'grace_hash,full_sorting_merge,hash', "
+                    "max_bytes_in_join = 268435456, "
+                    "max_bytes_before_external_group_by = 1073741824, "
+                    "max_bytes_before_external_sort = 1073741824, "
+                    "max_threads = 4")
+
 # a metric's history spans >100 monthly partitions of metric_values in one block
-_INSERT_SETTINGS = "\nSETTINGS max_partitions_per_insert_block = 100000"
+_INSERT_SETTINGS = f"\nSETTINGS max_partitions_per_insert_block = 100000, {_MEMORY_SETTINGS}"
 
 
 def _insert_score(sid: str, reg: R.Registry, *, dest: str = "metric_values",
