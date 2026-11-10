@@ -482,7 +482,12 @@ def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
         (pl.col("total_shareholder_return_payout") / 100).alias("payout"),
         pl.when(mta > 0).then(pl.col("net_income_t") / mta).alias("nimta"),
         pl.when(mta > 0).then(pl.col("total_liabilities") / mta).alias("tlmta"),
-        pl.when(mta > 0).then(pl.col("cash_and_equivalents") / mta).alias("cashmta"),
+        # Cash and short-term investments, as Campbell, Hilscher & Szilagyi define
+        # it: cash alone read Astera Labs' $1.38bn of liquidity as $0.21bn.
+        pl.when(mta > 0).then(pl.when(pl.col("cash_and_equivalents").is_not_null()
+                                      | pl.col("short_term_investments").is_not_null())
+                              .then(pl.col("cash_and_equivalents").fill_null(0)
+                                    + pl.col("short_term_investments").fill_null(0)) / mta).alias("cashmta"),
         pl.when(pl.col("mcap") > 0).then((pl.col("mcap") / tot).log()).alias("rsize"),
         pl.when(pl.col("price") > 0).then(pl.min_horizontal(pl.col("price"), pl.lit(15.0)).log()).alias("log_price"),
         pl.when(pl.col("mcap") > 0).then(pl.col("stockholders_equity") / pl.col("mcap")).alias("book_to_market"),

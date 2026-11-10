@@ -133,6 +133,16 @@ def test_negative_equity_still_has_market_leverage():
     assert f["book_to_market"] == pytest.approx(-0.5)
 
 
+def test_cash_to_market_assets_counts_short_term_investments():
+    """Astera Labs holds most of its liquidity as marketable securities."""
+    bal = lambda m, v: ("X", "fs", "quarterly", date(2026, 6, 30), m, v, date(2026, 7, 30))
+    rows = _shares("X", date(2026, 6, 30), 1e8) + [bal("total_liabilities", 0.0),
+                                                    bal("cash_and_equivalents", 1e8), bal("short_term_investments", 4e8)]
+    px = monthly("X", date(2026, 6, 30), 3, lambda i: 10.0)
+    f = F.features_at(store(rows, px), date(2026, 9, 14), ratio_lag_days=0).row(0, named=True)
+    assert f["cashmta"] == pytest.approx(5e8 / 1e9)
+
+
 def test_runway_only_for_cash_burners():
     burn = quarters("X", "operating_cash_flow", zip(Q[2:], [-30, -30, -30, -30])) + [
         ("X", "fs", "quarterly", Q[-1], "cash_and_equivalents", 240.0, Q[-1] + timedelta(days=40))]
