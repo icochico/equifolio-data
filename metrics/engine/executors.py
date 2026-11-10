@@ -204,15 +204,30 @@ def fcf_cagr_3y() -> str:
     return _cagr("fcf_cagr_3y", FCF, 3)
 
 
+#: How far the diluted-to-basic ratio may move between the two ends before
+#: the diluted counts are taken to be on different footings.
+SHARE_DILUTION_FLIP = 0.05
+
+
 def share_count_growth() -> str:
-    """Weighted basic shares vs four quarters ago; diluted where either end has
-    no basic count. A profitable quarter's diluted count adds the shares its
-    convertible notes would convert into and a loss quarter's leaves them out,
-    so diluted on diluted read IREN's 47% growth to September 2026 as 10.2%."""
+    """Diluted shares vs four quarters ago, unless the two diluted counts are
+    on different footings; then basic on basic. A profitable quarter's diluted
+    count adds the shares its convertible notes would convert into and a loss
+    quarter's leaves them out, so diluted on diluted read IREN's 47% growth to
+    September 2026 as 10.2% (361.7M diluted against 270.7M basic a year
+    earlier, 398.6M both now). Where the ratio holds, diluted stays. So does
+    a company whose listed class is a minority of its shares (`class_shares`):
+    an Up-C's basic count is its Class A alone, which exchanges of units grow
+    (OpFi's read +202% that way)."""
+    flip = SHARE_DILUTION_FLIP
     return (
-        "-- share_count_growth: basic (else diluted) weighted shares vs 4q ago\n"
+        "-- share_count_growth: diluted shares vs 4q ago; basic where dilution flipped\n"
         "SELECT symbol, period_end,\n"
-        "    if(cur_b > 0 AND prev_b > 0, (cur_b / prev_b - 1) * 100,\n"
+        f"    if(cur_b > 0 AND prev_b > 0 AND cur_d > 0 AND prev_d > 0\n"
+        f"       AND abs(cur_d / cur_b - prev_d / prev_b) > {flip}\n"
+        "       AND symbol NOT IN (SELECT symbol FROM class_shares FINAL GROUP BY symbol\n"
+        "           HAVING argMax(shares, as_of) < 0.9 * argMax(total_shares, as_of)),\n"
+        "       (cur_b / prev_b - 1) * 100,\n"
         "       if(cur_d > 0 AND prev_d > 0, (cur_d / prev_d - 1) * 100, NULL))\n"
         "    AS share_count_growth\n"
         "FROM (\n"

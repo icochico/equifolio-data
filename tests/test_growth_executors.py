@@ -22,6 +22,7 @@ def test_yoy_ttm_lags_the_trailing_year() -> None:
 def test_share_count_growth_is_yoy_point() -> None:
     sql = E.render("share_count_growth")
     assert "lagInFrame(shares_basic_on_basis, 4)" in sql  # one share basis across splits
+    assert "abs(cur_d / cur_b - prev_d / prev_b) > 0.05" in sql
     assert "lagInFrame(shares_diluted_on_basis, 4)" in sql
 
 

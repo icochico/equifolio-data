@@ -92,8 +92,8 @@
   valid_range: [-100, 5000]
   period_types: [ttm]
   ttm_default: true
-  definition: "Change in weighted basic share count vs. a year ago (dilution when positive); diluted where a basic count is missing."
-  formula: "shares_basic[t] / shares_basic[t-1y] - 1  (else shares_diluted)"
+  definition: "Change in weighted diluted share count vs. a year ago (dilution when positive); basic on basic where the diluted-to-basic ratio moved more than 5 points between the two (a profit quarter's diluted count beside a loss quarter's), except where the listed class is under 90% of the shares (Up-C)."
+  formula: "shares_diluted[t] / shares_diluted[t-1y] - 1  (shares_basic when the dilution footing flipped)"
   inputs: [{fact: shares_basic}, {fact: shares_diluted}]
   pit: "Year-over-year, filed <= as_of."
   edge_cases: "Negative = net buybacks (good); positive = dilution."

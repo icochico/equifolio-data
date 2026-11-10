@@ -199,3 +199,48 @@ def test_share_count_growth_is_on_basic_counts_where_both_years_file_them():
          "2026-09-30": dict(revenue=228.0, shares_basic=398.56, shares_diluted=398.56)}
     r = latest(fr.compute(q, quarterly=True))
     assert r["share_count_growth_yoy"] == pytest.approx(47.23, abs=0.01)
+
+
+def test_share_count_growth_stays_diluted_where_the_dilution_ratio_holds():
+    q = {"2025-09-30": dict(revenue=1.0, shares_basic=50.0, shares_diluted=100.0),
+         "2026-09-30": dict(revenue=1.0, shares_basic=51.0, shares_diluted=101.0)}
+    r = latest(fr.compute(q, quarterly=True))
+    assert r["share_count_growth_yoy"] == pytest.approx(1.0)
+
+
+def test_an_up_c_keeps_diluted_share_growth_through_a_flip():
+    q = {"2025-09-30": dict(revenue=1.0, shares_basic=30.0, shares_diluted=86.0),
+         "2026-09-30": dict(revenue=1.0, shares_basic=84.0, shares_diluted=84.0)}
+    r = latest(fr.compute(q, quarterly=True, minority_class=True))
+    assert r["share_count_growth_yoy"] == pytest.approx(-2.33, abs=0.01)
+
+
+class _Client:
+    """Answers the /ratios route's queries: an Up-C's income statements and its
+    class_shares row."""
+
+    def __init__(self, minority: bool):
+        self.minority = minority
+
+    def query(self, sql, parameters=None):
+        class R:
+            result_rows: list = []
+        r = R()
+        if "class_shares" in sql:
+            r.result_rows = [(self.minority,)]
+        elif parameters and parameters.get("statement") == "income" \
+                and parameters.get("ptype") == "quarterly":
+            r.result_rows = [(pe, f, v, pe) for pe, vals in (
+                ("2025-09-30", {"revenue": 1.0, "shares_basic": 30.0, "shares_diluted": 86.0}),
+                ("2026-09-30", {"revenue": 1.0, "shares_basic": 84.0, "shares_diluted": 84.0}))
+                for f, v in vals.items()]
+        return r
+
+
+@pytest.mark.parametrize("minority, growth", [(True, -2.33), (False, 180.0)])
+def test_the_ratios_route_reads_whether_the_listed_class_is_a_minority(minority, growth):
+    from src.api import auth
+    from src.api.routes import data
+    out = data.ratios("UPC", "quarterly", plan=auth.Plan("t", 1, None, internal=True),
+                      client=_Client(minority))
+    assert out["periods"][0]["share_count_growth_yoy"] == pytest.approx(growth, abs=0.01)

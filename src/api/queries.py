@@ -1617,6 +1617,13 @@ def adr_ratio(symbol: str) -> tuple[str, dict]:
             "WHERE symbol = {symbol:String} LIMIT 1"), {"symbol": symbol.upper()}
 
 
+def minority_class(symbol: str) -> tuple[str, dict]:
+    """Whether the listed class is under 90% of the company's shares (an Up-C's
+    Class A beside its Class V), from the latest cover."""
+    return ("SELECT argMax(shares, as_of) < 0.9 * argMax(total_shares, as_of) "
+            "FROM class_shares FINAL WHERE symbol = {symbol:String}"), {"symbol": symbol.upper()}
+
+
 def events(symbol: str, limit: int = 25) -> tuple[str, dict]:
     """A company's 8-K material events, most recent first."""
     return ("SELECT filed, period, accepted_at, items, url, accession "

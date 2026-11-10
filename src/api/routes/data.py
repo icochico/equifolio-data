@@ -305,7 +305,9 @@ def ratios(symbol: str, period: str = "quarterly",
                     if "shares_outstanding" in v)
     stmt_periods = {pe: v for pe, v in periods.items()
                     if {"revenue", "net_income", "total_assets"} & v.keys()}
-    rows = fin_ratios.compute(stmt_periods, quarterly=period == "quarterly")
+    minority = _rows(client, *queries.minority_class(sym))
+    rows = fin_ratios.compute(stmt_periods, quarterly=period == "quarterly",
+                              minority_class=bool(minority and minority[0][0]))
     t = fin_ratios.ttm(stmt_periods) if period == "quarterly" else None
 
     latest = None
