@@ -80,6 +80,18 @@ def test_catch_up_ignores_fires_older_than_lookback():
     assert catch_up(now, {"weekly": None}, jobs) == []
 
 
+def test_catch_up_runs_a_weekly_job_whose_sunday_fire_was_missed_days_ago():
+    now = datetime(2026, 11, 9, 22, 40, tzinfo=UTC)  # Monday, 29.7h after Sunday 17:00
+    jobs = {"weekly": Schedule(hour=17, minute=0, weekdays=frozenset({6})),
+            "daily": Schedule(hour=3, minute=0)}
+    last = {"weekly": datetime(2026, 10, 26, 12, 56, tzinfo=UTC),
+            "daily": datetime(2026, 11, 7, 3, 1, tzinfo=UTC)}
+    assert catch_up(now, last, jobs) == ["weekly", "daily"]
+    # and not again once the week's run is in
+    last["weekly"] = datetime(2026, 11, 9, 23, 0, tzinfo=UTC)
+    assert catch_up(now + timedelta(hours=1), last, jobs) == ["daily"]
+
+
 def test_the_minute_pollers_have_a_lane_of_their_own():
     """A long job in the main loop must not hold back the earnings poll."""
     from src.scheduler import FAST_LANE, JOBS, split_lanes

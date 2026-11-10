@@ -281,12 +281,24 @@ def catch_up(now: datetime, last_success: dict[str, datetime | None],
     out: list[str] = []
     for name, sched in jobs.items():
         prev = sched.previous_fire(now)
-        if prev is None or now - prev > lookback:
-            continue
         ls = last_success.get(name)
+        # A weekly job that has run before is owed its week's fire: a restart
+        # 30 hours after a Sunday otherwise skipped it for another week, and
+        # eps_reported went two Sundays without the week's releases (November 2026).
+        window = WEEKLY_LOOKBACK if ls is not None and _weekly(sched) else lookback
+        if prev is None or now - prev > window:
+            continue
         if ls is None or ls < prev:
             out.append(name)
     return out
+
+
+#: How far back a weekly job's missed fire is caught up on (see `catch_up`).
+WEEKLY_LOOKBACK = timedelta(days=7)
+
+
+def _weekly(sched: Schedule) -> bool:
+    return not sched.every_minutes and sched.weekdays is not None and len(sched.weekdays) == 1
 
 
 #: Pollers whose whole point is minutes. They run in a lane of their own, with
