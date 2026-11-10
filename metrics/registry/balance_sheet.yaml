@@ -135,7 +135,11 @@
   difficulty: low
 
 - id: debt_to_ebitda
-  name: Debt / EBITDA
+  # The id says debt; the figure is NET debt (borrowings less cash and
+  # short-term investments). The id stays, as readers and the ratings key on
+  # it; the name and definition say what it is. CRWV read 7.98x labelled
+  # "Debt / EBITDA" against 9.45x gross, DOCN -0.57x with $465M borrowed.
+  name: Net debt / EBITDA
   category: balance_sheet
   tier: 1
   needs_price: false
@@ -143,7 +147,8 @@
   valid_range: [-100, 100]
   period_types: [ttm]
   ttm_default: true
-  definition: "Net debt over trailing EBITDA (leverage)."
+  definition: "Net debt (borrowings less cash and short-term investments) over trailing
+    EBITDA (leverage). Negative when cash exceeds borrowings."
   # Net cash over negative EBITDA is a positive quotient of two negatives:
   # CRWD read 79.9x, NET 6.9x. NaN, as debt_to_equity writes it: no reader serves it.
   formula: "if(ebitda > 0, net_debt / ebitda, nan)"
