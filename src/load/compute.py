@@ -692,6 +692,13 @@ def _price_period_type() -> str:
     return "quarterly" if METRIC_PRICE_SOURCE == "price_marks" else "daily"
 
 
+#: The most symbols a run builds the valuation views for (`build_valuation_grid`).
+#: Each adds ~410 bytes to the snapshot view; 200 keep it near 115 KB, under
+#: ClickHouse's default 256 KiB max_query_size. A larger run reads the universe
+#: views, as every run did before 9 November 2026.
+SCOPED_GRID_MAX_SYMBOLS = 200
+
+
 def build_valuation_grid(client, symbols=None) -> None:
     """Full-universe views for the metrics that run once over shared tables,
     or, given `symbols`, views of just those symbols.
@@ -1257,12 +1264,17 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
     # the ownership family: its insider and activist windows move with the
     # day, and nothing else refreshes the symbols the day's filings did not
     # touch. It reads its own tables, not these views.
-    scoped_grid = symbols is not None
+    #
+    # Over SCOPED_GRID_MAX_SYMBOLS the views stay the universe's and the insert
+    # alone is filtered: the scope is inlined into every financials_std read, and
+    # the night's 2,860 re-normalised symbols made a 1.2 MB snapshot view that
+    # ClickHouse refused at its 256 KiB max_query_size (10 November 2026).
+    scoped_grid = symbols is not None and len(targets) <= SCOPED_GRID_MAX_SYMBOLS
     build_valuation_grid(client, targets if scoped_grid else None)
     ownership = set(ownership_metric_ids(reg))
     try:
         for group in _chunks(once, 1):
-            scoped = scoped_grid and not (set(group) & ownership)
+            scoped = symbols is not None and not (set(group) & ownership)
             if scoped and not targets:
                 continue  # an empty scope: unscoped views would value everyone
             _run_group(group, targets if scoped else None)

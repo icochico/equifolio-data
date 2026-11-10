@@ -90,3 +90,25 @@ def test_every_compute_insert_is_memory_bounded():
         settings = sql.rsplit("\nSETTINGS ", 1)[1]
         assert "join_algorithm = 'grace_hash,full_sorting_merge,hash'" in settings
         assert "max_bytes_before_external_group_by" in settings and "max_threads = 4" in settings
+
+
+def test_a_large_symbol_run_reads_the_universe_views_and_filters_only_its_insert():
+    """2,860 re-normalised symbols inlined into every financials_std read made a
+    1.2 MB snapshot view, over ClickHouse's 256 KiB max_query_size."""
+    from src.load import compute
+
+    syms = [f"S{i:05d}" for i in range(compute.SCOPED_GRID_MAX_SYMBOLS + 1)]
+    client = _Recorder()
+    compute.materialize(client, symbols=syms)
+    views = [c for c in client.commands if c.startswith("CREATE OR REPLACE VIEW fundamentals_snapshot")]
+    assert views and not any("'S00000'" in v for v in views)
+    assert all("'S00000'" in c for c in _inserts(client, "market_cap"))
+
+
+def test_the_scoped_views_at_the_cap_fit_the_default_max_query_size():
+    from src.load import compute
+
+    syms = [f"SYMBL{i:05d}" for i in range(compute.SCOPED_GRID_MAX_SYMBOLS)]
+    for sql in (compute._fundamentals_snapshot_sql(syms), compute._prices_sql(syms, latest_iex=True),
+                compute._cover_shares_sql(syms)):
+        assert len("CREATE OR REPLACE VIEW fundamentals_snapshot AS " + sql) < 200_000
