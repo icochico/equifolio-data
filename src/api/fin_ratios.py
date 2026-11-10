@@ -53,14 +53,24 @@ def _ratio(a, b, digits: int = 2):
 
 
 def _share_growth(v: dict, prior: dict, minority_class: bool = False):
-    """Diluted on diluted, unless the diluted-to-basic ratio moved by more than
-    five points between the two (executors.share_count_growth): a profitable
-    quarter's diluted count adds convertible shares a loss quarter's leaves
-    out (IREN), and then basic on basic. Not where the listed class is a
-    minority of the shares (`minority_class`, an Up-C): exchanges grow it."""
+    """Diluted on diluted, unless the dilution swung between a profit and a
+    loss and the cover counts confirm basic (executors.share_count_growth):
+    one end a loss quarter whose diluted count is its basic one, the other a
+    profit quarter diluted above it, the ratio moved by more than five points
+    (IREN's convertible shares), and basic growth within ten points of the
+    cover count's. Never for an Up-C (`minority_class`)."""
     b, pb = v.get("shares_basic"), prior.get("shares_basic")
     d, pd = v.get("shares_diluted"), prior.get("shares_diluted")
-    if not minority_class and b and pb and d and pd and abs(d / b - pd / pb) > 0.05:
+    ni, pni = v.get("net_income"), prior.get("net_income")
+    # `_cover`: the cover count dated within 75 days after the period (the
+    # route attaches it); else the period's own.
+    c = v.get("_cover") or v.get("shares_outstanding")
+    pc = prior.get("_cover") or prior.get("shares_outstanding")
+    if not minority_class and b and pb and d and pd and c and pc \
+            and ni is not None and pni is not None \
+            and abs(d / b - pd / pb) > 0.05 and abs((b / pb - c / pc) * 100) <= 10 and (
+                (ni < 0 and d <= b * 1.005 and pni > 0 and pd > pb * 1.005)
+                or (pni < 0 and pd <= pb * 1.005 and ni > 0 and d > b * 1.005)):
         return _growth(b, pb)
     return _growth(d, pd)
 

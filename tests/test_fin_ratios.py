@@ -193,10 +193,12 @@ def test_a_convertible_in_the_diluted_count_is_not_priced_into_market_value():
 def test_share_count_growth_is_on_basic_counts_where_both_years_file_them():
     """IREN: September 2025 was a profit quarter (361.7M diluted with its
     convertible notes, 270.7M basic), September 2026 a loss (398.6M both)."""
-    q = {"2025-09-30": dict(revenue=240.3, shares_basic=270.70, shares_diluted=361.68),
+    q = {"2025-09-30": dict(revenue=240.3, net_income=385.0, shares_basic=270.70,
+                            shares_diluted=361.68, _cover=283.47),
          "2025-12-31": dict(revenue=184.7), "2026-03-31": dict(revenue=137.2),
          "2026-06-30": dict(revenue=137.2),
-         "2026-09-30": dict(revenue=228.0, shares_basic=398.56, shares_diluted=398.56)}
+         "2026-09-30": dict(revenue=228.0, net_income=-263.0, shares_basic=398.56,
+                            shares_diluted=398.56, shares_outstanding=424.36)}
     r = latest(fr.compute(q, quarterly=True))
     assert r["share_count_growth_yoy"] == pytest.approx(47.23, abs=0.01)
 
@@ -209,8 +211,8 @@ def test_share_count_growth_stays_diluted_where_the_dilution_ratio_holds():
 
 
 def test_an_up_c_keeps_diluted_share_growth_through_a_flip():
-    q = {"2025-09-30": dict(revenue=1.0, shares_basic=30.0, shares_diluted=86.0),
-         "2026-09-30": dict(revenue=1.0, shares_basic=84.0, shares_diluted=84.0)}
+    q = {"2025-09-30": dict(revenue=1.0, net_income=5.0, shares_basic=30.0, shares_diluted=86.0),
+         "2026-09-30": dict(revenue=1.0, net_income=-2.0, shares_basic=84.0, shares_diluted=84.0)}
     r = latest(fr.compute(q, quarterly=True, minority_class=True))
     assert r["share_count_growth_yoy"] == pytest.approx(-2.33, abs=0.01)
 
@@ -228,11 +230,18 @@ class _Client:
         r = R()
         if "class_shares" in sql:
             r.result_rows = [(self.minority,)]
+        elif parameters and parameters.get("statement") == "dei" \
+                and parameters.get("ptype") == "quarterly":
+            # Cover counts, dated a month after each quarter.
+            r.result_rows = [("2025-10-31", "shares_outstanding", 30.5, "2025-11-05"),
+                             ("2026-10-31", "shares_outstanding", 84.5, "2026-11-05")]
         elif parameters and parameters.get("statement") == "income" \
                 and parameters.get("ptype") == "quarterly":
             r.result_rows = [(pe, f, v, pe) for pe, vals in (
-                ("2025-09-30", {"revenue": 1.0, "shares_basic": 30.0, "shares_diluted": 86.0}),
-                ("2026-09-30", {"revenue": 1.0, "shares_basic": 84.0, "shares_diluted": 84.0}))
+                ("2025-09-30", {"revenue": 1.0, "net_income": 5.0, "shares_basic": 30.0,
+                                "shares_diluted": 86.0}),
+                ("2026-09-30", {"revenue": 1.0, "net_income": -2.0, "shares_basic": 84.0,
+                                "shares_diluted": 84.0}))
                 for f, v in vals.items()]
         return r
 
@@ -244,3 +253,23 @@ def test_the_ratios_route_reads_whether_the_listed_class_is_a_minority(minority,
     out = data.ratios("UPC", "quarterly", plan=auth.Plan("t", 1, None, internal=True),
                       client=_Client(minority))
     assert out["periods"][0]["share_count_growth_yoy"] == pytest.approx(growth, abs=0.01)
+
+
+def test_share_count_growth_stays_diluted_without_a_profit_loss_swing():
+    """OpFi: profitable at both ends while its units were exchanged into
+    Class A (28.2M -> 85.1M basic, 88.2M -> 85.6M diluted)."""
+    q = {"2025-09-30": dict(revenue=1.0, net_income=41.6, shares_basic=28.16, shares_diluted=88.24,
+                            shares_outstanding=87.31),
+         "2026-09-30": dict(revenue=1.0, net_income=34.5, shares_basic=85.07, shares_diluted=85.57,
+                            shares_outstanding=84.73)}
+    r = latest(fr.compute(q, quarterly=True))
+    assert r["share_count_growth_yoy"] == pytest.approx(-3.02, abs=0.01)
+
+
+def test_share_count_growth_stays_diluted_without_cover_counts():
+    q = {"2025-09-30": dict(revenue=240.3, net_income=385.0, shares_basic=270.70,
+                            shares_diluted=361.68),
+         "2026-09-30": dict(revenue=228.0, net_income=-263.0, shares_basic=398.56,
+                            shares_diluted=398.56)}
+    r = latest(fr.compute(q, quarterly=True))
+    assert r["share_count_growth_yoy"] == pytest.approx(10.2, abs=0.01)

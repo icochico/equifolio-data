@@ -208,34 +208,80 @@ def fcf_cagr_3y() -> str:
 #: the diluted counts are taken to be on different footings.
 SHARE_DILUTION_FLIP = 0.05
 
+#: Symbols (every listing of the issuer) whose listed class is under 90% of
+#: the company's shares: an Up-C, whose basic count is its Class A alone.
+MINORITY_CLASS_SQL = (
+    "SELECT symbol FROM class_shares FINAL GROUP BY symbol\n"
+    "           HAVING argMax(shares, as_of) < 0.9 * argMax(total_shares, as_of)\n"
+    "           UNION DISTINCT SELECT symbol FROM company_profiles FINAL WHERE cik IN (\n"
+    "             SELECT cik FROM class_shares FINAL WHERE cik > 0 GROUP BY cik\n"
+    "             HAVING argMax(shares, as_of) < 0.9 * argMax(total_shares, as_of))"
+)
+
+
+#: How close, in points, basic growth must come to the cover count's over the
+#: same year for the swing to basic to stand.
+SHARE_COVER_AGREEMENT = 10.0
+
 
 def share_count_growth() -> str:
-    """Diluted shares vs four quarters ago, unless the two diluted counts are
-    on different footings; then basic on basic. A profitable quarter's diluted
-    count adds the shares its convertible notes would convert into and a loss
-    quarter's leaves them out, so diluted on diluted read IREN's 47% growth to
-    September 2026 as 10.2% (361.7M diluted against 270.7M basic a year
-    earlier, 398.6M both now). Where the ratio holds, diluted stays. So does
-    a company whose listed class is a minority of its shares (`class_shares`):
-    an Up-C's basic count is its Class A alone, which exchanges of units grow
-    (OpFi's read +202% that way)."""
+    """Diluted shares vs four quarters ago, unless the dilution swung between
+    a profit and a loss and the cover count confirms basic; then basic on
+    basic. A profitable quarter's diluted count adds the shares its
+    convertible notes would convert into and a loss quarter's leaves them out
+    (antidilutive), so diluted on diluted read IREN's 47% growth to September
+    2026 as 10.2% (361.7M diluted against 270.7M basic in a profit quarter,
+    398.6M both in a loss quarter). Its cover count grew 49.7%.
+
+    Basic only where all of these hold:
+    - one end is a loss quarter whose diluted count is its basic one, the
+      other a profit quarter diluted above it, and the ratio moved by more
+      than five points;
+    - each end has a cover count (dei, dated within 75 days after it) and
+      basic growth is within ten points of the cover count's growth;
+    - the company's listed class is not a minority of its shares (an Up-C in
+      `class_shares`, on any of its symbols).
+    An Up-C's Class A grows as units are exchanged: OpFi read +202% on basic
+    against a cover count that fell 2%. Wherever any test fails, diluted on
+    diluted, as before."""
     flip = SHARE_DILUTION_FLIP
+    agree = SHARE_COVER_AGREEMENT
+    swing = ("((cur_ni < 0 AND cur_d <= cur_b * 1.005 AND prev_ni > 0 AND prev_d > prev_b * 1.005)"
+             "\n        OR (prev_ni < 0 AND prev_d <= prev_b * 1.005"
+             " AND cur_ni > 0 AND cur_d > cur_b * 1.005))")
     return (
-        "-- share_count_growth: diluted shares vs 4q ago; basic where dilution flipped\n"
+        "-- share_count_growth: diluted shares vs 4q ago; basic across a profit/loss swing\n"
+        "-- the cover count confirms\n"
+        "WITH cov AS (\n"
+        "    SELECT symbol, period_end AS d, argMax(value, filed) AS c FROM financials_std\n"
+        "    WHERE statement = 'dei' AND field = 'shares_outstanding' AND value > 0\n"
+        "    GROUP BY symbol, period_end\n"
+        ")\n"
         "SELECT symbol, period_end,\n"
-        f"    if(cur_b > 0 AND prev_b > 0 AND cur_d > 0 AND prev_d > 0\n"
+        "    if(cur_b > 0 AND prev_b > 0 AND cur_d > 0 AND prev_d > 0\n"
         f"       AND abs(cur_d / cur_b - prev_d / prev_b) > {flip}\n"
-        "       AND symbol NOT IN (SELECT symbol FROM class_shares FINAL GROUP BY symbol\n"
-        "           HAVING argMax(shares, as_of) < 0.9 * argMax(total_shares, as_of)),\n"
+        f"       AND {swing}\n"
+        "       AND cur_c > 0 AND prev_c > 0\n"
+        f"       AND abs((cur_b / prev_b - cur_c / prev_c) * 100) <= {agree}\n"
+        f"       AND symbol NOT IN ({MINORITY_CLASS_SQL}),\n"
         "       (cur_b / prev_b - 1) * 100,\n"
         "       if(cur_d > 0 AND prev_d > 0, (cur_d / prev_d - 1) * 100, NULL))\n"
         "    AS share_count_growth\n"
         "FROM (\n"
-        "    SELECT symbol, period_end,\n"
-        "        shares_basic_on_basis AS cur_b, shares_diluted_on_basis AS cur_d,\n"
-        f"        lagInFrame(shares_basic_on_basis, 4) OVER ({_ORD}) AS prev_b,\n"
-        f"        lagInFrame(shares_diluted_on_basis, 4) OVER ({_ORD}) AS prev_d\n"
-        "    FROM financials_q\n"
+        "    SELECT symbol, period_end, cur_b, cur_d, cur_ni, cur_c,\n"
+        f"        lagInFrame(cur_b, 4) OVER ({_ORD}) AS prev_b,\n"
+        f"        lagInFrame(cur_d, 4) OVER ({_ORD}) AS prev_d,\n"
+        f"        lagInFrame(cur_ni, 4) OVER ({_ORD}) AS prev_ni,\n"
+        f"        lagInFrame(cur_c, 4) OVER ({_ORD}) AS prev_c\n"
+        "    FROM (\n"
+        "        SELECT f.symbol AS symbol, f.period_end AS period_end,\n"
+        "            f.shares_basic_on_basis AS cur_b, f.shares_diluted_on_basis AS cur_d,\n"
+        "            f.net_income AS cur_ni,\n"
+        "            if(dateDiff('day', f.period_end, cov.d) BETWEEN 0 AND 75, cov.c, NULL)\n"
+        "                AS cur_c\n"
+        "        FROM financials_q AS f\n"
+        "        ASOF LEFT JOIN cov ON cov.symbol = f.symbol AND cov.d >= f.period_end\n"
+        "    )\n"
         ") t\n"
         "ORDER BY symbol, period_end"
     )
