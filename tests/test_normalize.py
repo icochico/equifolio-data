@@ -2336,3 +2336,21 @@ def test_net_interest_never_replaces_a_larger_gross_figure_or_stands_as_income()
          "form": "10-Q", "filed": "2026-08-12"})
     assert [r for r in norm.standardize_company(alone) if r["field"] == "interest_expense"] == []
 
+
+def test_a_face_value_footnote_gives_way_where_issuance_costs_explain_it():
+    """CoreWeave's March 2026 10-Q: DebtInstrumentCarryingAmount $25,149M is
+    principal; less $290M of discount and issuance costs it is exactly the
+    balance sheet's $7,547M + $17,312M. IREN's September 2026 10-Q: $10,041M
+    less $144M of deferred financing costs is its $950M + $8,947M. The cost
+    tags were not read, so face value stood as total debt (+1.2%, +1.5%)."""
+    crwv = _fields(norm.standardize_company(_usgaap_cf({
+        "LongTermDebtCurrent": 7547e6, "LongTermDebtNoncurrent": 17312e6, "LongTermDebt": 24859e6,
+        "DebtInstrumentCarryingAmount": 25149e6,
+        "DebtInstrumentUnamortizedDiscountPremiumAndDebtIssuanceCostsNet": 290e6})),
+        "debt_current", "debt_noncurrent", "debt_total")
+    assert crwv == {"debt_current": 7547e6, "debt_noncurrent": 17312e6, "debt_total": 24859e6}
+    iren = _fields(norm.standardize_company(_usgaap_cf({
+        "LongTermDebtCurrent": 950e6, "LongTermDebtNoncurrent": 8947e6, "LongTermDebt": 9897e6,
+        "DebtInstrumentCarryingAmount": 10041e6, "DeferredFinanceCostsNet": 144e6}, end="2026-09-30")),
+        "debt_total")
+    assert iren == {"debt_total": 9897e6}

@@ -539,6 +539,8 @@
   tags:
   - DebtInstrumentUnamortizedDiscountPremiumNet
   - DebtInstrumentUnamortizedDiscount
+  - DebtInstrumentUnamortizedDiscountPremiumAndDebtIssuanceCostsNet
+  - DeferredFinanceCostsNet
 - field: ppe_net
   statement: balance
   unit: currency

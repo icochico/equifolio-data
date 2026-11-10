@@ -610,7 +610,11 @@
   # less this discount is the balance sheet's debt was filed at face value
   # (Nebius: $4,836.8M less $650.4M against $4,127.7M of lines), and gives way
   # to the lines (transform/normalize.py `_face_value_footnote_gives_way`).
-  xbrl: [DebtInstrumentUnamortizedDiscountPremiumNet, DebtInstrumentUnamortizedDiscount]
+  # The discount with issuance costs, and deferred financing costs, last: the
+  # gap between principal and carrying amount where the filer files only
+  # those (CoreWeave $290M, IREN $144M; principal stood as debt, +1.2%/+1.5%).
+  xbrl: [DebtInstrumentUnamortizedDiscountPremiumNet, DebtInstrumentUnamortizedDiscount,
+         DebtInstrumentUnamortizedDiscountPremiumAndDebtIssuanceCostsNet, DeferredFinanceCostsNet]
   sign: as_reported
 
 - id: ppe_net

@@ -625,9 +625,14 @@ def _days_between(a: str, b: str) -> int:
 #: How close face less discount must come to the balance-sheet lines for the
 #: footnote to read as face value.
 _FACE_VALUE_TOLERANCE = 0.05
+#: The same for the issuance-cost tags (debt_discount's last two).
+_ISSUANCE_COST_TOLERANCE = 0.005
+#: debt_discount's discount-only tags, which `_FACE_VALUE_TOLERANCE` applies to.
+_DISCOUNT_ONLY = frozenset({"DebtInstrumentUnamortizedDiscountPremiumNet",
+                            "DebtInstrumentUnamortizedDiscount"})
 
 
-def _face_value_footnote_gives_way(best: dict[tuple, dict]) -> None:
+def _face_value_footnote_gives_way(best: dict[tuple, dict], raw: list[dict]) -> None:
     """Drop a DebtInstrumentCarryingAmount total that is face value.
 
     The tag means the carrying amount, but some filers put the principal
@@ -637,19 +642,39 @@ def _face_value_footnote_gives_way(best: dict[tuple, dict]) -> None:
     its net debt and EV. Where face less the period's discount is within
     `_FACE_VALUE_TOLERANCE` of the lines, the lines are the debt. The
     discount (`debt_discount`) is read only for this; a footnote with no
-    discount filed, or one the discount does not explain, stands.
+    discount filed, or one the discount does not explain, stands. Another
+    total from the same filing that is the lines' own figure (CoreWeave's
+    LongTermDebt, $24,859M beside $25,149M of principal) takes its place;
+    with none, there is no total.
+
+    The discount with issuance costs, or deferred financing costs (CoreWeave
+    $290M, IREN $144M), must reconcile within `_ISSUANCE_COST_TOLERANCE`: a
+    deferred-cost balance can be a revolver's asset rather than the gap
+    between principal and carrying amount, and only an exact fit says it is.
     """
     for key in [k for k in best if k[0] == "debt_total"]:
         total = best[key]
         if total["tag"] != "DebtInstrumentCarryingAmount":
             continue
-        disc = best.get(("debt_discount",) + key[1:])
         lines = [best[(f,) + key[1:]]["value"] for f in ("debt_current", "debt_noncurrent")
                  if (f,) + key[1:] in best]
-        if not disc or disc["value"] <= 0 or not lines or sum(lines) <= 0:
+        if not lines or sum(lines) <= 0:
             continue
-        if abs(total["value"] - disc["value"] - sum(lines)) <= _FACE_VALUE_TOLERANCE * sum(lines):
-            del best[key]
+        # Any filing's discount for the date, each tag at its own tolerance: a
+        # later filing's issuance-cost figure must not hide the discount an
+        # earlier one reconciled with.
+        discs = [r for r in raw if r["field"] == "debt_discount" and r["period_end"] == key[1]
+                 and r["value"] > 0]
+        if any(abs(total["value"] - d["value"] - sum(lines))
+               <= (_FACE_VALUE_TOLERANCE if d["tag"] in _DISCOUNT_ONLY else _ISSUANCE_COST_TOLERANCE)
+               * sum(lines) for d in discs):
+            same = [r for r in raw if r["field"] == "debt_total" and r["period_end"] == key[1]
+                    and r["filed"] == total["filed"] and r["tag"] != total["tag"]
+                    and _same_figure(r["value"], sum(lines))]
+            if same:
+                best[key] = {**same[0], "period_type": key[2]}
+            else:
+                del best[key]
 
 
 #: How far back the engine carries a long-term total into a period that
@@ -1065,7 +1090,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                     {(r["period_end"], r["filed"]) for r in raw if r["field"] == "total_assets"})
     _bank_total_only_fills_in(best, raw)
     _components_yield_to_carried_debt(best, raw)
-    _face_value_footnote_gives_way(best)
+    _face_value_footnote_gives_way(best, raw)
     _other_debt_beside_an_instrument(best, raw)
     _instruments_beside_long_term_debt(best, raw)
     _cash_net_of_restricted(best, usgaap)
