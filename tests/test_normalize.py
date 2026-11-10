@@ -974,10 +974,11 @@ def test_one_total_filed_as_current_and_long_term_counts_once():
 
 # ---- debt and cash under instrument-specific tags --------------------------
 
-def _usgaap_cf(tags: dict[str, float], end: str = "2026-06-30", form: str = "10-Q") -> dict:
+def _usgaap_cf(tags: dict[str, float], end: str = "2026-06-30", form: str = "10-Q",
+               filed: str = "2026-08-01") -> dict:
     def pt(v):
         return {"end": end, "val": v, "fy": 2026, "fp": "Q2", "form": form,
-                "filed": "2026-08-01"}
+                "filed": filed}
     return {"cik": 1, "facts": {"us-gaap": {
         t: {"units": {"USD": [pt(v)]}} for t, v in tags.items()}}}
 
@@ -2540,6 +2541,6 @@ def test_a_face_value_footnote_gives_way_where_issuance_costs_explain_it():
     assert crwv == {"debt_current": 7547e6, "debt_noncurrent": 17312e6, "debt_total": 24859e6}
     iren = _fields(norm.standardize_company(_usgaap_cf({
         "LongTermDebtCurrent": 950e6, "LongTermDebtNoncurrent": 8947e6, "LongTermDebt": 9897e6,
-        "DebtInstrumentCarryingAmount": 10041e6, "DeferredFinanceCostsNet": 144e6}, end="2026-09-30")),
+        "DebtInstrumentCarryingAmount": 10041e6, "DeferredFinanceCostsNet": 144e6}, end="2026-09-30", filed="2026-11-05")),
         "debt_total")
     assert iren == {"debt_total": 9897e6}
