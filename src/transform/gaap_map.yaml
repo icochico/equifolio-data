@@ -113,6 +113,8 @@
   - InterestExpenseNonoperating
   - InterestExpenseDebt
   - InterestAndDebtExpense
+  - InterestIncomeExpenseNonoperatingNet
+  net_floor: InterestIncomeExpenseNonoperatingNet
   ifrs_tags:
   - InterestExpense
 - field: operating_expenses

@@ -459,6 +459,76 @@ def _other_debt_beside_an_instrument(best: dict[tuple, dict], raw: list[dict]) -
                          "tag": f"{cur['tag']}+{_OTHER_DEBT}"}
 
 
+#: A balance-sheet line of long-term debt, and the instrument line a filer may
+#: list beside it (`_instruments_beside_long_term_debt`).
+_BESIDE = {"debt_noncurrent": ("LongTermDebtNoncurrent", "ConvertibleDebtNoncurrent"),
+           "debt_current": ("LongTermDebtCurrent", "ConvertibleDebtCurrent")}
+
+
+def _instruments_beside_long_term_debt(best: dict[tuple, dict], raw: list[dict]) -> None:
+    """Convertibles on their own lines beside long-term debt are added to it,
+    where the filer's own per-kind statement shows the lines are separate.
+
+    TeraWulf's 10-K and March 2026 10-Q tag the senior notes as LongTermDebt*
+    ($43.6M + $3,060.2M) and the convertibles on lines of their own ($490.4M +
+    $1,597.3M); LongTermDebt is the notes alone. Most filers that tag both put
+    the convertibles inside LongTermDebtNoncurrent, and companyfacts cannot
+    tell the two apart. TeraWulf's September 10-Q restates December per kind
+    of debt (`by_type`, filing_xbrl.debt_by_type): $4,635.0M, exactly the
+    10-K's $3,052.2M + $1,582.8M. With that proof (any date, either line):
+    - each period's long-term line takes the same filing's convertible line;
+    - a LongTermDebt total that is that filing's long-term lines alone, below
+      the completed lines, is no total and is dropped.
+    """
+    def same(a: float, b: float) -> bool:
+        return abs(a - b) <= 0.001 * max(abs(a), abs(b))
+
+    by = defaultdict(list)                       # (field, end, filed) -> rows
+    for r in raw:
+        if r["field"] in _BESIDE or r["field"] == "debt_total":
+            by[(r["field"], r["period_end"], r["filed"])].append(r)
+
+    def tagged(field: str, end: str, filed: str, tag: str) -> dict | None:
+        return next((r for r in by.get((field, end, filed), ())
+                     if r["tag"] == tag and not r.get("by_type")), None)
+
+    proven = False
+    for r in raw:
+        if not (r.get("by_type") and r["field"] in _BESIDE):
+            continue
+        line_tag, inst_tag = _BESIDE[r["field"]]
+        for (f, end, filed), _rows in list(by.items()):
+            if f != r["field"] or end != r["period_end"]:
+                continue
+            line, inst = tagged(f, end, filed, line_tag), tagged(f, end, filed, inst_tag)
+            if (line and inst and inst["value"] > 0
+                    and same(line["value"] + inst["value"], r["value"])):
+                proven = True
+    if not proven:
+        return
+
+    for key in [k for k in best if k[0] in _BESIDE]:
+        cur = best[key]
+        line_tag, inst_tag = _BESIDE[key[0]]
+        if cur["tag"] != line_tag or cur.get("by_type"):
+            continue
+        inst = tagged(key[0], key[1], cur["filed"], inst_tag)
+        if inst and inst["value"] > 0:
+            best[key] = {**cur, "value": cur["value"] + inst["value"],
+                         "tag": f"{line_tag}+{inst_tag}"}
+
+    for key in [k for k in best if k[0] == "debt_total"]:
+        total = best[key]
+        if total["tag"] != "LongTermDebt":
+            continue
+        parts = [tagged(f, key[1], total["filed"], _BESIDE[f][0])
+                 for f in ("debt_current", "debt_noncurrent")]
+        own = sum(p["value"] for p in parts if p)
+        lines = sum(best[(f,) + key[1:]]["value"] for f in _BESIDE if (f,) + key[1:] in best)
+        if parts[1] and same(own, total["value"]) and lines > total["value"] * 1.001:
+            del best[key]
+
+
 _CASH_TOTAL = "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"
 #: The filer's restricted cash, as one figure or as its current and non-current parts.
 _RESTRICTED_CASH = (("RestrictedCash",), ("RestrictedCashAndCashEquivalents",),
@@ -686,6 +756,42 @@ def _reconcile_ifrs_debt(best: dict[tuple, dict], raw: list[dict]) -> None:
             del best[key]
 
 
+#: The debt note's interest figure, which a same-filing net figure may raise.
+_DEBT_NOTE_INTEREST = "InterestExpenseDebt"
+#: How far above the debt note's figure the net one may be and still be read
+#: as interest. CoreWeave's runs to 1.26x; beyond 1.5x the net line carries
+#: something else (a zero or mis-scaled note figure, other financing items):
+#: unbounded, the rule moved 70 filers, up to 31,000x; bounded, 46, within 1.5x.
+_NET_INTEREST_MAX_RATIO = 1.5
+
+
+def _net_interest_over_the_debt_note(best: dict[tuple, dict], net_rows: list[dict]) -> None:
+    """The income statement's net interest expense replaces a smaller figure
+    from the debt note.
+
+    CoreWeave's income statement carries "Interest expense, net"
+    (InterestIncomeExpenseNonoperatingNet, $640M in June 2026) and no gross
+    line; the only gross tag it files is the debt note's InterestExpenseDebt
+    ($558M), which leaves out finance-lease and financing-obligation interest.
+    Net of interest income, the net figure is a floor under the true expense:
+    where, as an expense, it exceeds the debt note's figure from the same
+    filing (by up to `_NET_INTEREST_MAX_RATIO`), the note's figure is short by
+    at least that much. Never where the
+    filer's interest line is gross (InterestExpense, InterestExpenseNonoperating
+    rank first and stand), never on its own, never as net interest income.
+    """
+    net = {(r["period_end"], r["period_type"], r["filed"]): r for r in net_rows
+           if r["field"] == "interest_expense"}
+    for key in [k for k in best if k[0] == "interest_expense"]:
+        cur = best[key]
+        if not cur["tag"].startswith(_DEBT_NOTE_INTEREST):
+            continue
+        n = net.get((key[1], key[2], cur["filed"]))
+        if (n is not None and cur["value"] > 0
+                and cur["value"] < -n["value"] <= _NET_INTEREST_MAX_RATIO * cur["value"]):
+            best[key] = {**n, "value": -n["value"], "period_type": key[2]}
+
+
 def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> list[dict]:
     gmap = gmap or load_map()
     cik = cf.get("cik", 0)
@@ -848,6 +954,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 # Differenced from the filer's own cumulative figures: arithmetic
                 # on reported numbers, not an accounting identity to verify.
                 **({"arithmetic": True} if is_derived == "ytd" else {}),
+                # Summed from the filing's per-kind debt lines (filing_xbrl.debt_by_type).
+                **({"by_type": True} if p.get("by_type") else {}),
                 **({"parts": p["parts"]} if is_derived is True and p.get("parts") else {}),
             })
 
@@ -889,6 +997,13 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     #
     # It is not a licence to take the biggest number on the page: the candidates
     # are fixed by the registry, and all of them are total-revenue concepts.
+    # A field's `net_floor` tag stays out of the ranking: it only ever raises a
+    # footnote figure (`_net_interest_over_the_debt_note`).
+    floors = {(f["field"], f["net_floor"]) for f in gmap if f.get("net_floor")}
+    net_rows = [r for r in raw + derived_rows if (r["field"], r["tag"]) in floors]
+    if net_rows:
+        raw = [r for r in raw if (r["field"], r["tag"]) not in floors]
+        derived_rows = [r for r in derived_rows if (r["field"], r["tag"]) not in floors]
     max_select = {f["field"] for f in gmap if f.get("select") == "max"}
     # A field's `prefer` tags beat every other tag in the same filing, whatever
     # `select` says: they name the exact concept, where the value rule is there
@@ -952,6 +1067,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     _components_yield_to_carried_debt(best, raw)
     _face_value_footnote_gives_way(best)
     _other_debt_beside_an_instrument(best, raw)
+    _instruments_beside_long_term_debt(best, raw)
     _cash_net_of_restricted(best, usgaap)
     _receivables_from_contract_assets(best, usgaap)
 
@@ -973,12 +1089,16 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     for key, r, fy_key in _fourth_quarters_from_quarters(best, flows):
         best[key] = r
         first[key] = first.get(fy_key) or r["filed"]
+    # After the fourth quarters: one built from the year less its quarters
+    # must not mix the net figure with the debt note's.
+    _net_interest_over_the_debt_note(best, net_rows)
     for key, r, fy_key in _fourth_quarter_eps(best):
         best[key] = r
         first[key] = first.get(fy_key) or r["filed"]
     for key, r, src_key in _liabilities_from_balance(best):
         best[key] = r
         first[key] = first.get(src_key) or r["filed"]
+    _gross_profit_of_a_single_step_statement(best, raw, usgaap)
     for key, r, src_keys in _cost_from_gross_profit(best):
         best[key] = r
         first[key] = max((first.get(k) or r["filed"]) for k in src_keys)
@@ -1365,6 +1485,73 @@ def _onto_the_split_basis(raw: list[dict], cf: dict, gmap: list[dict]) -> list[d
             r = {**r, "value": r["value"] / k}
         out.append(r)
     return out
+
+
+#: How far a filed gross profit may sit below revenue less cost of revenue.
+_GROSS_PROFIT_TOLERANCE = 0.03
+#: How closely revenue less total costs and expenses must give operating income.
+_SINGLE_STEP_TOLERANCE = 0.005
+#: Periods in which the filer's own GrossProfit was revenue less the cost tag.
+_GROSS_PROFIT_PROOFS = 2
+
+
+def _gross_profit_of_a_single_step_statement(best: dict, raw: list[dict], usgaap: dict) -> None:
+    """Gross profit is revenue less cost of revenue where the filing's income
+    statement has no gross profit line and its GrossProfit says otherwise.
+
+    TeraWulf's statement of operations is single-step: revenue, then total
+    costs and expenses (cost of revenue among them), then operating income. Its
+    GrossProfit is the segment note's "segment profit", revenue less cost of
+    revenue less operating expenses: $11.6M in September 2026 against $51.0M of
+    revenue less cost, a 15.2% gross margin for a 67.0% one.
+
+    A filing is single-step where it files CostsAndExpenses for a period and
+    revenue less that is its operating income. There, a gross profit more than
+    `_GROSS_PROFIT_TOLERANCE` of revenue below the same filing's revenue less
+    cost of revenue (a profit after more costs than cost of revenue, as a
+    segment profit is) is replaced by that difference, when the difference
+    lies between zero and revenue, and only where the cost tag is shown to be the whole cost of revenue: in
+    `_GROSS_PROFIT_PROOFS` or more periods the filer's GrossProfit was exactly
+    revenue less it (TeraWulf's 2023 and early 2024 quarters). Without that,
+    the cost tag may be one part of the cost (Centene's $2.7B cost of services
+    beside $180B of medical costs) and the tagged figure stands. A multi-step
+    statement's gross profit is its own line and stands too, whatever the
+    cost tag holds (a cost of revenue before D&A beside a gross profit after it).
+    """
+    by_span: dict[tuple, list[float]] = defaultdict(list)
+    for r in raw:
+        if r["field"] in ("revenue", "operating_income"):
+            by_span[(r["field"], r["period_end"], r["period_type"], r["filed"])].append(r["value"])
+    single_step: set[str] = set()
+    for pts in ((usgaap.get("CostsAndExpenses") or {}).get("units") or {}).values():
+        for p in pts:
+            pt = _period_type(p.get("fp"), p)
+            if pt is None or not p.get("start") or not p.get("val") or p["val"] <= 0:
+                continue
+            span = (p["end"], pt, p.get("filed", ""))
+            if any(rev > 0 and abs(rev - p["val"] - oi) <= _SINGLE_STEP_TOLERANCE * rev
+                   for rev in by_span.get(("revenue",) + span, ())
+                   for oi in by_span.get(("operating_income",) + span, ())):
+                single_step.add(p.get("filed", ""))
+    if not single_step:
+        return
+    cases = []
+    proofs: dict[str, int] = defaultdict(int)          # cost tag -> periods it made gross profit
+    for key in [k for k in best if k[0] == "gross_profit"]:
+        gp = best[key]
+        rev, cost = best.get(("revenue",) + key[1:]), best.get(("cost_of_revenue",) + key[1:])
+        if rev is None or cost is None or rev["value"] <= 0 or cost["filed"] != gp["filed"]:
+            continue
+        diff = rev["value"] - cost["value"]
+        if abs(gp["value"] - diff) <= _SINGLE_STEP_TOLERANCE * rev["value"]:
+            proofs[cost["tag"]] += 1
+        elif (gp["filed"] in single_step and 0 <= diff <= rev["value"]
+              and diff - gp["value"] > _GROSS_PROFIT_TOLERANCE * rev["value"]):
+            cases.append((key, gp, cost["tag"], diff))
+    for key, gp, cost_tag, diff in cases:
+        if proofs[cost_tag] >= _GROSS_PROFIT_PROOFS:
+            best[key] = {**gp, "value": float(diff), "tag": "revenue-cost_of_revenue",
+                         "arithmetic": True}
 
 
 def _cost_from_gross_profit(best: dict) -> list[tuple]:
