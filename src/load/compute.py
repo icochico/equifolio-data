@@ -36,6 +36,8 @@ from executors import EXECUTORS, FCF, MIN_LISTED_SHARES  # noqa: E402
 from plan import classify  # noqa: E402
 from price_executors import PRICE_EXECUTORS  # noqa: E402
 
+from src.transform import security_lines  # noqa: E402
+
 
 def _in_clause(symbols) -> str:
     """`symbol IN (...)` filter, or '' for all. Symbols come from our own DB."""
@@ -746,7 +748,7 @@ _COVER_SHARES_SQL = _cover_shares_sql()
 
 
 def _metric_select(mid: str, reg: R.Registry, producer: str, as_of: str,
-                   *, non_common: bool = False) -> str | None:
+                   *, non_common: bool | str = False) -> str | None:
     """The SELECT that yields one metric's rows in metric_values column order.
 
     Kept separate from the INSERT so many metrics can share a single insert: one
@@ -781,9 +783,10 @@ def _combined_insert(selects: list[str], dest: str = "metric_values",
 
 
 def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str,
-                   *, non_common: bool = False) -> str | None:
-    """`non_common` leaves warrants, rights and units out of valuation metrics;
-    it needs `company_profiles`, so the caller says whether that table exists."""
+                   *, non_common: bool | str = False) -> str | None:
+    """`non_common` leaves tickers that are not common stock out of valuation
+    metrics: True for NON_COMMON_SQL, or the SQL naming them
+    (`_non_common_sql`, which says what the database can name)."""
     if reg.metrics[mid].source_inputs():
         # ownership aggregations (13F/Form4/13D-G): PIT-bound to as_of. Institutional
         # metrics carry period_end (a series); insider/activist are as-of snapshots.
@@ -829,9 +832,12 @@ def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str,
     # A warrant, right or unit is priced as itself but shares its issuer's
     # filings, so a valuation multiple pairs the warrant's price with the
     # company's per-share figures: GMBLZ's dividend yield read 2,403% and
-    # AIIOW's FCF yield 11,436%. Such a security has no P/E; it gets none.
+    # AIIOW's FCF yield 11,436%. A preferred is the same: SLNHP's market cap
+    # was Soluna's common share count at the preferred's price, 20x the
+    # common's. Such a security has no P/E; it gets none.
     if non_common and reg.metrics[mid].category == "valuation":
-        keep += f" AND symbol NOT IN ({NON_COMMON_SQL})"
+        excluded = non_common if isinstance(non_common, str) else NON_COMMON_SQL
+        keep += f" AND symbol NOT IN ({excluded})"
     return (
         "INSERT INTO metric_values (symbol, metric, dt, period_type, value)\n"
         f"SELECT symbol, '{mid}' AS metric, {date} AS dt, {ptype} AS period_type, "
@@ -840,15 +846,23 @@ def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str,
     )
 
 
-#: Tickers that are not an issuer's common stock: one that extends another
-#: ticker of the same CIK by a warrant, right or unit suffix (ONFO -> ONFOW,
-#: AACB -> AACBR, AACI -> AACIU). Share classes (GOOG/GOOGL) do not match.
-NON_COMMON_SQL = (
-    "SELECT DISTINCT a.symbol FROM company_profiles AS a "
-    "INNER JOIN company_profiles AS b ON a.cik = b.cik "
-    "WHERE a.cik > 0 AND a.symbol != b.symbol AND startsWith(a.symbol, b.symbol) "
-    "AND match(substring(a.symbol, length(b.symbol) + 1), '^(W|WS|WW|R|RT|U|UN|Z|ZZ)$')"
-)
+#: Tickers that are not an issuer's common stock (`security_lines`): its
+#: preferreds, notes and ETNs, and warrants, rights and units.
+NON_COMMON_SQL = security_lines.NON_COMMON_SQL
+
+#: What NON_COMMON_SQL reads beyond `company_profiles`.
+_LINE_TABLES = ("class_shares", "snap_13f_holder_counts", "snap_market_cap")
+
+
+def _non_common_sql(client) -> str | None:
+    """The non-common tickers this database can name: every one, or before
+    the cover and 13F snapshots exist, only warrants, rights and units."""
+    if not _has_table(client, "company_profiles"):
+        return None
+    if all(_has_table(client, t) for t in _LINE_TABLES):
+        return NON_COMMON_SQL
+    return security_lines.DERIVATIVE_LINES_SQL
+
 
 #: Memory bounds for every compute INSERT ... SELECT: past them a query
 #: spills to disk instead of failing. Sized for a ~5 GiB ClickHouse budget
@@ -1185,7 +1199,7 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
     produced: set[str] = set()
     failures: list[tuple[str, str]] = []
     # Profiles are loaded by their own job; before the first run there are none.
-    non_common = str(client.command("EXISTS TABLE company_profiles")).strip() == "1"
+    non_common = _non_common_sql(client) or False
 
     def _run(mid: str, sql: str) -> None:
         try:

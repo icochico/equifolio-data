@@ -162,3 +162,28 @@ def test_every_ebit_reads_operating_income_first():
     from src.load import compute
     assert E._EBIT.startswith("coalesce(operating_income,")
     assert compute._SNAP_TTM["ttm_ebit"] == E._EBIT
+
+
+def test_preferreds_and_notes_get_no_valuation_once_the_line_tables_exist():
+    """SLNHP's market cap was Soluna's common share count at the preferred's
+    $11.00 (security_lines). Before the cover and 13F snapshots exist, only
+    warrants, rights and units can be named."""
+    from src.transform import security_lines
+
+    class Client:
+        def __init__(self, tables):
+            self.tables = tables
+
+        def query(self, sql):
+            name = sql.split()[-1]
+            return type("R", (), {"result_rows": [[1 if name in self.tables else 0]]})()
+
+    every = {"company_profiles", "class_shares", "snap_13f_holder_counts", "snap_market_cap"}
+    assert compute._non_common_sql(Client(every)) == security_lines.NON_COMMON_SQL
+    derivative_only = compute._non_common_sql(Client({"company_profiles"}))
+    assert derivative_only == security_lines.DERIVATIVE_LINES_SQL
+    assert compute._non_common_sql(Client(set())) is None
+    reg = R.load()
+    mc = compute._insert_metric("market_cap", reg, "executor", "2026-11-10",
+                                non_common=compute._non_common_sql(Client(every)))
+    assert "snap_13f_holder_counts" in mc and "class_shares" in mc

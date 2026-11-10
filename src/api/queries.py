@@ -7,9 +7,10 @@ handlers pass these to the client.
 from __future__ import annotations
 
 import functools
+import re
 from datetime import date
 
-import re
+from src.transform import security_lines
 
 
 @functools.lru_cache(maxsize=1)
@@ -480,6 +481,9 @@ def screen(filters: list[tuple[str, str, float]], order_by: str | None = None,
         f"SELECT symbol, {out_cols} FROM ("
         f"SELECT symbol, {', '.join(select_pivot)} FROM metric_values "
         f"WHERE metric IN ({in_list}) AND {_latest_grid()}{NO_DAILY if no_daily else ''} "
+        # Common stock only: an issuer's preferreds and notes share its
+        # filings, so they passed every fundamental filter beside it.
+        f"  AND symbol NOT IN ({security_lines.NON_COMMON_SQL}) "
         "GROUP BY symbol) "
         f"WHERE {' AND '.join(conds)} "
         f"ORDER BY {order_col} {'DESC' if desc else 'ASC'} "
@@ -1195,7 +1199,12 @@ def fails_to_deliver(symbol: str, limit: int = 500,
 
 #: Every symbol's latest market cap, from a snapshot (DDL 053) rather than an
 #: aggregate over every market cap ever computed, on each call (DATA-P-05).
-_CAPS = "caps AS (SELECT symbol, mcap FROM snap_market_cap)"
+#: Common stock only (`security_lines`). A preferred's stored cap was its
+#: issuer's common share count at the preferred's price, and the per-issuer
+#: dedupe keeps the largest: Soluna's preferred SLNHP ($2.69bn) stood in for
+#: its common SLNH ($134M) in WULF's, IREN's and CoreWeave's peer lists.
+_CAPS = ("caps AS (SELECT symbol, mcap FROM snap_market_cap "
+         f"WHERE symbol NOT IN ({security_lines.NON_COMMON_SQL}))")
 
 
 def peer_identity(symbol: str) -> tuple[str, dict]:

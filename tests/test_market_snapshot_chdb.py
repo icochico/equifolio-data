@@ -37,13 +37,20 @@ _DDL = [
     "ENGINE=ReplacingMergeTree(ingested_at) ORDER BY symbol",
     "CREATE TABLE corporate_actions (symbol String, dt Date, kind String, amount Float64, "
     "ingested_at DateTime DEFAULT now()) ENGINE=ReplacingMergeTree(ingested_at) ORDER BY (symbol, dt, kind)",
+    # What security_lines reads to tell an issuer's common stock from its other lines.
+    "CREATE TABLE company_profiles (symbol String, cik UInt32) ENGINE=MergeTree ORDER BY symbol",
+    "CREATE TABLE class_shares (symbol String, cik UInt64) ENGINE=MergeTree ORDER BY symbol",
+    "CREATE TABLE snap_13f_holder_counts (symbol String, period_end Date, n UInt64) "
+    "ENGINE=MergeTree ORDER BY symbol",
+    "CREATE TABLE snap_market_cap (symbol String, mcap Float64, last_dt Date) "
+    "ENGINE=MergeTree ORDER BY symbol",
 ]
 
 _QUARTERS = ["2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30"]
 
 
 def _company(sym: str, diluted: float, ni_q: float, cover: float | None = None,
-             debt: bool = True) -> list[str]:
+             debt: bool = True, basic: float | None = None) -> list[str]:
     """Four filed quarters: revenue 1e9, the given net income, a balance sheet."""
     rows = []
     for pe in _QUARTERS:
@@ -57,6 +64,8 @@ def _company(sym: str, diluted: float, ni_q: float, cover: float | None = None,
                "current_liabilities": 2e9, "retained_earnings": 1e9}
         if not debt:
             del bal["debt_total"]
+        if basic:
+            flows["shares_basic"] = basic
         for f, v in flows.items():
             st = "income" if f not in ("operating_cash_flow", "capex", "depreciation_amortization") else "cashflow"
             rows.append(f"('{sym}',1,'{st}','{pe}','quarterly',2026,'Q','{f}',{v},'{filed}',1,now(),'','{filed}')")
@@ -83,7 +92,17 @@ def db():
     fin += _company("ADR", 1e9, 2.5e8)              # TTM net income 1e9 on 1e9 ordinary shares
     fin += _company("ONECLASS", 1e9, 1e8, cover=1e8)  # the cover lists one class of several
     fin += _company("NODEBT", 1e8, 1e8, debt=False)    # files no debt line at all
+    # Core Scientific, Q3 2026: 322.2M on the cover, 327.7M weighted basic,
+    # 469.0M diluted with its convertible notes if-converted.
+    fin += _company("CONVERT", 469.006e6, 1e8, cover=322.2362e6, basic=327.7e6)
+    # Soluna: the common SLNH and its 9% preferred SLNHP share CIK 64463 and
+    # its filings (244.59M common shares).
+    for sym in ("SLNH", "SLNHP"):
+        fin += _company(sym, 244.590575e6, 1e7, cover=244.590575e6)
     s.query("INSERT INTO financials_std VALUES " + ",".join(fin))
+    s.query("INSERT INTO company_profiles VALUES ('SLNH', 64463), ('SLNHP', 64463), ('IEXCO', 1)")
+    s.query("INSERT INTO snap_13f_holder_counts VALUES ('SLNH', '2026-06-30', 101), "
+            "('SLNHP', '2026-06-30', 3)")
     s.query("INSERT INTO adr_ratios (symbol, ratio) VALUES ('ADR', 5)")
     # A session calendar: IEX traded every weekday of the last month.
     days = [AS_OF - timedelta(days=i) for i in range(1, 31) if (AS_OF - timedelta(days=i)).weekday() < 5]
@@ -92,6 +111,9 @@ def db():
              f"('ADR','{D(1)}',100,100,100,100,100,100,'iex',now())",
              f"('ONECLASS','{D(1)}',30,30,30,30,100,30,'iex',now())",
              f"('NODEBT','{D(1)}',40,40,40,40,100,40,'iex',now())",
+             f"('CONVERT','{D(1)}',12.72,12.72,12.72,12.72,100,12.72,'iex',now())",
+             f"('SLNH','{D(1)}',0.5465,0.5465,0.5465,0.5465,100,0.5465,'iex',now())",
+             f"('SLNHP','{D(1)}',11,11,11,11,100,11,'iex',now())",
              # 20 days old: beyond 10 sessions
              f"('STALE','{D(20)}',9,9,9,9,100,9,'iex',now())"]
     s.query("INSERT INTO eod_bars_iex VALUES " + ",".join(bars))
@@ -215,3 +237,16 @@ def test_a_lens_failure_leaves_the_snapshot_standing(monkeypatch):
     val = pl.DataFrame({"symbol": ["A"], "price": [10.0], "market_cap": [1e9]})
     out = M.lens_or_empty(None, AS_OF, val)
     assert out.height == 0 and set(M.BOOK_LENS_COLUMNS) <= set(out.columns)
+
+
+def test_a_convertible_issuers_cover_is_its_market_value(snap):
+    # Tested against the basic count, the cover is not partial: $4.10bn, not
+    # $5.97bn on the if-converted diluted count.
+    assert snap["CONVERT"]["market_cap"] == pytest.approx(12.72 * 322.2362e6)
+
+
+def test_a_preferred_line_gets_no_market_value_and_the_common_keeps_its_own(snap):
+    # SLNHP read $2.69bn: Soluna's common share count at the preferred's $11.00.
+    assert snap["SLNHP"]["price"] == 11 and snap["SLNHP"]["market_cap"] is None
+    assert snap["SLNHP"]["pe"] is None and snap["SLNHP"]["enterprise_value"] is None
+    assert snap["SLNH"]["market_cap"] == pytest.approx(0.5465 * 244.590575e6)

@@ -81,14 +81,20 @@ def _ev_with_no_debt_as_zero(expr: str) -> str:
     return expr.replace("f.net_debt", _NET_DEBT)
 
 
-def valuation_sql(as_of: str) -> str:
+def valuation_sql(as_of: str, non_common: str | None = C.NON_COMMON_SQL) -> str:
+    """`non_common` names the tickers that are not common stock
+    (`security_lines`); they keep their price and get no market value or
+    multiple, which would be the issuer's common share count at a preferred's
+    or a warrant's price. None values every ticker."""
     frm = _inline(E._VAL_FROM, "FROM prices AS p", f"FROM ({latest_close_sql(as_of)}) AS p")
     frm = _inline(frm, "SELECT * FROM fundamentals_snapshot",
                   f"SELECT * FROM ({C._fundamentals_snapshot_sql()})")
     frm = _inline(frm, "FROM cover_shares", f"FROM ({C._COVER_SHARES_SQL})")
+    common = f" AND p.symbol NOT IN ({non_common})" if non_common else ""
 
     def fresh(expr: str) -> str:
-        return f"if(dateDiff('day', f.filed, p.dt) <= {E.STALE_SNAPSHOT_DAYS}, {expr}, NULL)"
+        recent = f"dateDiff('day', f.filed, p.dt) <= {E.STALE_SNAPSHOT_DAYS}"
+        return f"if({recent}{common}, {expr}, NULL)"
 
     cols = ",\n    ".join(f"{fresh(_ev_with_no_debt_as_zero(E._VALUATION[m]))} AS {c}"
                            for c, m in COLUMNS)
@@ -162,7 +168,8 @@ def build(ch, as_of: date) -> int:  # pragma: no cover - db
     from src.transform import revenue_forecast
     from src.transform.ratings import features, prices
 
-    val = pl.from_arrow(ch.query_arrow(valuation_sql(as_of.isoformat()))).with_columns(
+    sql = valuation_sql(as_of.isoformat(), C._non_common_sql(ch))
+    val = pl.from_arrow(ch.query_arrow(sql)).with_columns(
         pl.col("shares_known").cast(pl.Date), pl.col("price_date").cast(pl.Date))
     jumps, _ = prices.load_jumps(ch, as_of - timedelta(days=200))
     val = flag_pending_splits(val, jumps)
