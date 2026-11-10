@@ -75,7 +75,7 @@ def _latest_grid(scope: str | None = None) -> str:
             f"OR (period_type = 'annual' AND dt >= today() - {ANNUAL_MAX_AGE_DAYS} "
             f"AND (symbol, metric) NOT IN (SELECT symbol, metric FROM metric_values "
             f"WHERE metric IN ({names}) AND period_type IN ('ttm', 'annual') "
-            f"AND dt >= today() - {ANNUAL_MAX_AGE_DAYS}{also} GROUP BY symbol, metric "
+            f"AND dt >= today() - {ANNUAL_MAX_AGE_DAYS}{also} GROUP BY metric, symbol "
             "HAVING NOT isFinite(argMax(value, (dt, period_type = 'ttm')))))) "
             f"AND dt >= today() - {LATEST_MAX_AGE_DAYS} AND isFinite(value) "
             f"AND (metric NOT IN ({fund}) OR (symbol, period_type, dt) IN ("
@@ -432,6 +432,9 @@ def rank(metric: str, limit: int = 50, offset: int = 0, desc: bool = True,
     sql = (
         f"SELECT symbol, argMax(value, {LATEST}) AS v FROM metric_values "
         f"WHERE metric = {{metric:String}} AND {_latest_grid()}{NO_DAILY if no_daily else ''} "
+        # Common stock only, as in the screen: a bank's preferreds share its
+        # filings and took places of their own in every ranking.
+        f"AND symbol NOT IN ({security_lines.NON_COMMON_SQL}) "
         "GROUP BY symbol HAVING isFinite(v) "
         f"ORDER BY v {order} LIMIT {{lim:UInt32}} OFFSET {{off:UInt32}}"
     )

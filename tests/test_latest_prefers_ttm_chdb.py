@@ -169,7 +169,8 @@ def test_a_filed_year_is_no_latest_value_once_a_newer_trailing_year_is_not_meani
             "('CIFRX','fcf_margin','2026-06-30','ttm',-780.3185),"
             "('CIFRX','fcf_margin','2026-09-30','ttm',nan),"
             "('CIFRX','gross_margin','2026-09-30','ttm',40.0)")
-    sql, params = queries.compare(["CLSKX", "CIFRX"], ["debt_to_ebitda", "fcf_margin", "gross_margin"])
+    sql, params = queries.compare(["CLSKX", "CIFRX"],
+                                  ["debt_to_ebitda", "fcf_margin", "gross_margin"])
     rows = {(r["symbol"], r["metric"]) for r in _run(s, sql, params)}
     assert rows == {("CIFRX", "gross_margin")}
     sql, params, _ = queries.screen([("debt_to_ebitda", "lte", 3.0)])
