@@ -261,6 +261,13 @@ def ingest_fundamentals(symbols: list[dict], as_of: str, state: dict[str, str] |
             # out (it drops the per-class counts of a multi-class filer).
             if filing_xbrl.add_cover_shares(cf, cik):
                 print(f"[edgar] {tkr}: cover share count read from the filing", flush=True)
+        # Balance-sheet debt stated only per kind of debt (TeraWulf from June
+        # 2026), which companyfacts drops. Every run, not only for new filings:
+        # companyfacts is fetched afresh, and the per-filing result is kept.
+        from src.ingest import filing_xbrl
+
+        if filing_xbrl.add_debt_by_type(cf, cik, root / "bronze" / "edgar" / "debt_by_type"):
+            print(f"[edgar] {tkr}: debt stated per kind read from the filing", flush=True)
         std = normalize.standardize_company(cf, fx=fx)
         if not std:
             del cf

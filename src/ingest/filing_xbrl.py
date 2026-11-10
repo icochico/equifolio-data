@@ -166,6 +166,172 @@ def parse_instance(xml: bytes | str, *, accession: str, filed: str) -> dict:
     return {"facts": facts, "dei": dei}
 
 
+#: Balance-sheet debt lines a filer may state only per kind of debt.
+_BY_TYPE_TAGS = ("LongTermDebtCurrent", "LongTermDebtNoncurrent")
+#: The axes that split debt by kind (senior notes, convertibles, term loans).
+_DEBT_TYPE_AXES = ("LongtermDebtTypeAxis", "ShortTermDebtTypeAxis")
+
+
+def debt_by_type(xml: bytes | str, *, accession: str, filed: str) -> dict:
+    """Balance-sheet debt a filing states only per kind of debt, summed.
+
+    From June 2026 TeraWulf's balance sheet tags each debt line with the kind
+    of debt (`LongtermDebtTypeAxis`: senior notes, convertibles) and states no
+    undimensioned figure. companyfacts drops dimensional facts, so its $3.2B
+    of senior notes vanished and total debt read $1.6B against $5.2B filed.
+
+    Returns a companyfacts-shaped document holding `LongTermDebtCurrent` and
+    `LongTermDebtNoncurrent`, each the sum of its per-type members, only:
+    - at a date the filing has a balance sheet for (total assets), so a
+      footnote's dated breakdown never stands in for a line;
+    - where the filing states no undimensioned figure for that line and date;
+    - over two or more kinds, each context carrying the type axis alone.
+    Points carry `by_type: True` (see normalize._instruments_beside_long_term_debt).
+    """
+    root = ET.fromstring(xml if isinstance(xml, bytes) else xml.encode())
+    plain: dict[str, str] = {}
+    typed: dict[str, tuple[str, str]] = {}          # context -> (instant, member)
+    for ctx in root.iter(f"{{{_XBRLI}}}context"):
+        inst = ctx.findtext(f"{{{_XBRLI}}}period/{{{_XBRLI}}}instant")
+        if not inst:
+            continue
+        seg = ctx.find(f".//{{{_XBRLI}}}segment")
+        if seg is None and ctx.find(f".//{{{_XBRLI}}}scenario") is None:
+            plain[ctx.get("id")] = inst.strip()
+            continue
+        members = list(seg) if seg is not None else []
+        if (ctx.find(f".//{{{_XBRLI}}}scenario") is None and len(members) == 1
+                and _split(members[0].tag)[1] == "explicitMember"
+                and (members[0].get("dimension") or "").split(":")[-1] in _DEBT_TYPE_AXES):
+            typed[ctx.get("id")] = (inst.strip(), (members[0].text or "").strip())
+    units = {u.get("id"): _measure(u.findtext(f"{{{_XBRLI}}}measure"))
+             for u in root.iter(f"{{{_XBRLI}}}unit") if u.find(f"{{{_XBRLI}}}divide") is None}
+    dei = {}
+    for el in root:
+        ns, local = _split(el.tag)
+        if _taxonomy(ns) == "dei" and el.text:
+            dei.setdefault(local, el.text.strip())
+    fy = dei.get("DocumentFiscalYearFocus")
+    meta = {"accn": accession, "filed": filed, "fy": int(fy) if fy and fy.isdigit() else None,
+            "fp": dei.get("DocumentFiscalPeriodFocus"), "form": dei.get("DocumentType")}
+
+    sheets: set[str] = set()
+    stated: set[tuple[str, str]] = set()
+    parts: dict[tuple[str, str, str], dict[str, float]] = {}   # (tag, end, unit) -> member -> val
+    for el in root:
+        ns, local = _split(el.tag)
+        if _taxonomy(ns) != "us-gaap" or el.get(_XSI_NIL) == "true":
+            continue
+        ref = el.get("contextRef")
+        if local == "Assets" and ref in plain:
+            sheets.add(plain[ref])
+        if local not in _BY_TYPE_TAGS:
+            continue
+        if ref in plain:
+            stated.add((local, plain[ref]))
+            continue
+        if ref not in typed or units.get(el.get("unitRef")) is None:
+            continue
+        try:
+            val = float((el.text or "").strip())
+        except ValueError:
+            continue
+        end, member = typed[ref]
+        parts.setdefault((local, end, units[el.get("unitRef")]), {})[member] = val
+
+    facts: dict[str, dict] = {}
+    for (tag, end, unit), by_member in sorted(parts.items()):
+        if end not in sheets or (tag, end) in stated or len(by_member) < 2:
+            continue
+        total = sum(by_member.values())
+        total = int(total) if float(total).is_integer() else total
+        (facts.setdefault("us-gaap", {}).setdefault(tag, {"units": {}})["units"]
+         .setdefault(unit, []).append({"end": end, "val": total, **meta, "by_type": True}))
+    return {"facts": facts}
+
+
+#: Undimensioned lines that state the balance sheet's debt as a whole.
+_DEBT_LINES = frozenset({"LongTermDebtCurrent", "LongTermDebtNoncurrent", "LongTermDebt",
+                         "DebtCurrent",
+                         "LongTermDebtAndCapitalLeaseObligations",
+                         "DebtLongtermAndShorttermCombinedAmount"})
+#: One instrument's figure: on its own it is a part of the debt, not all of it.
+_INSTRUMENT_LINES = frozenset({
+    "ConvertibleDebt", "ConvertibleDebtCurrent", "ConvertibleDebtNoncurrent",
+    "ConvertibleNotesPayable",
+    "ConvertibleNotesPayableCurrent", "ConvertibleLongTermNotesPayable", "SeniorNotes",
+    "SeniorNotesCurrent", "SeniorLongTermNotes", "SecuredDebt", "SecuredDebtCurrent",
+    "SecuredLongTermDebt", "UnsecuredLongTermDebt", "UnsecuredDebtCurrent"})
+_PERIODIC = ("10-Q", "10-K", "10-Q/A", "10-K/A")
+#: How far back filings are read for per-kind debt (each one once: the result is kept).
+DEBT_BY_TYPE_SINCE = "2024-01-01"
+
+
+def filings_stating_debt_by_type(cf: dict,
+                                 since: str = DEBT_BY_TYPE_SINCE) -> list[tuple[str, str]]:
+    """Periodic filings whose balance sheet may state its debt only per kind.
+
+    The shape TeraWulf's June and September 2026 10-Qs leave in companyfacts:
+    at the balance-sheet date an instrument's figure (its convertibles) and
+    none of the lines that state debt as a whole. Only these are read from the
+    instance (`add_debt_by_type`). Returns [(accession, filed)].
+    """
+    g = (cf.get("facts") or {}).get("us-gaap") or {}
+    sheet: dict[str, tuple[str, str]] = {}
+    for pts in ((g.get("Assets") or {}).get("units") or {}).values():
+        for p in pts:
+            if p.get("form") in _PERIODIC and p.get("accn") and (p.get("filed") or "") >= since:
+                if p["accn"] not in sheet or p["end"] > sheet[p["accn"]][0]:
+                    sheet[p["accn"]] = (p["end"], p["filed"])
+    tags: dict[str, set[str]] = {}
+    for tag in _DEBT_LINES | _INSTRUMENT_LINES:
+        for pts in ((g.get(tag) or {}).get("units") or {}).values():
+            for p in pts:
+                if "start" not in p and sheet.get(p.get("accn"), ("",))[0] == p.get("end"):
+                    tags.setdefault(p["accn"], set()).add(tag)
+    return sorted(((a, sheet[a][1]) for a, ts in tags.items()
+                   if ts & _INSTRUMENT_LINES and not ts & _DEBT_LINES), key=lambda x: x[1])
+
+
+def add_debt_by_type(cf: dict, cik: int | str, cache_dir, fetch=None,
+                     since: str = DEBT_BY_TYPE_SINCE) -> int:
+    """Merge into `cf` the per-kind debt (`debt_by_type`) of the filings that
+    may state it (`filings_stating_debt_by_type`). Each filing's instance is
+    read once: the result, empty or not, is kept under `cache_dir` by
+    accession, so a later ingest (companyfacts is fetched afresh every time)
+    merges it again without a request. Returns the facts merged."""
+    from pathlib import Path
+
+    cache = Path(cache_dir)
+    added = 0
+    for accn, filed in filings_stating_debt_by_type(cf, since):
+        path = cache / f"{accn}.json"
+        if path.exists():
+            doc = json.loads(path.read_text())
+        else:
+            doc = (fetch or _fetch_debt_by_type)(cik, accn, filed)
+            if doc is None:
+                continue                  # unreadable now: tried again next run
+            cache.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(doc))
+        if doc.get("facts"):
+            merge_into(cf, doc)
+            added += sum(len(pts) for body in doc["facts"].get("us-gaap", {}).values()
+                         for pts in body["units"].values())
+    return added
+
+
+def _fetch_debt_by_type(cik: int | str, accession: str,
+                        filed: str) -> dict | None:  # pragma: no cover - network
+    url = instance_url(cik, accession)
+    if not url:
+        return None
+    try:
+        return debt_by_type(sec._get(url), accession=accession, filed=filed)
+    except Exception:  # noqa: BLE001 - an unreadable instance is a skipped filing
+        return None
+
+
 def add_cover_shares(cf: dict, cik: int | str) -> bool:  # pragma: no cover - network
     """Read the cover share count from the latest periodic filing's instance
     when companyfacts does not carry it (multi-class filers). Adds only that

@@ -2356,3 +2356,190 @@ def test_a_ten_q_that_files_its_own_quarter_may_restate_the_one_before():
     got = {r["period_end"]: r["value"] for r in norm.standardize_company(cf)
            if r["field"] == "eps_diluted" and r["period_type"] == "quarterly"}
     assert got["2026-03-31"] == 0.01
+
+
+def _wulf_debt_cf(with_q3: bool = True) -> dict:
+    """TeraWulf's debt lines as filed (companyfacts, plus the per-type sums the
+    ingest reads from the September 2026 10-Q's instance)."""
+    k10 = ("0001083301-26-000031", "2026-02-27", "10-K", "FY", 2025)
+    q1 = ("0001083301-26-000092", "2026-05-08", "10-Q", "Q1", 2026)
+    q3 = ("0001628280-26-071671", "2026-11-06", "10-Q", "Q3", 2026)
+
+    def pt(end, val, f, **extra):
+        return {"end": end, "val": val, "accn": f[0], "filed": f[1], "form": f[2],
+                "fp": f[3], "fy": f[4], **extra}
+    facts = {
+        "Assets": [pt("2025-12-31", 6558182000, k10), pt("2026-03-31", 7000000000, q1),
+                   pt("2026-09-30", 8150702000, q3)],
+        "LongTermDebtCurrent": [pt("2025-12-31", 46316000, k10), pt("2025-12-31", 46316000, q1),
+                                pt("2026-03-31", 43564000, q1)],
+        "LongTermDebtNoncurrent": [pt("2025-12-31", 3052240000, k10), pt("2025-12-31", 3052240000, q1),
+                                   pt("2026-03-31", 3060194000, q1)],
+        "LongTermDebt": [pt("2025-12-31", 3098556000, k10), pt("2025-12-31", 3098556000, q1),
+                         pt("2026-03-31", 3103758000, q1)],
+        "ConvertibleDebtCurrent": [pt("2025-12-31", 489767000, k10), pt("2026-03-31", 490354000, q1)],
+        "ConvertibleDebtNoncurrent": [pt("2025-12-31", 1582788000, k10), pt("2026-03-31", 1597266000, q1)],
+        "ConvertibleDebt": [pt("2025-12-31", 1582788000, k10), pt("2026-03-31", 1597266000, q1),
+                            pt("2025-12-31", 1582788000, q3), pt("2026-09-30", 1627342000, q3)],
+    }
+    if with_q3:
+        facts["LongTermDebtCurrent"] += [pt("2025-12-31", 536083000, q3, by_type=True),
+                                         pt("2026-09-30", 572874000, q3, by_type=True)]
+        facts["LongTermDebtNoncurrent"] += [pt("2025-12-31", 4635028000, q3, by_type=True),
+                                            pt("2026-09-30", 4659436000, q3, by_type=True)]
+    return {"cik": 1083301, "facts": {"us-gaap": {
+        t: {"units": {"USD": pts}} for t, pts in facts.items()}}}
+
+
+def _debt_by_date(rows) -> dict:
+    out: dict = {}
+    for r in rows:
+        if r["field"] in ("debt_current", "debt_noncurrent", "debt_total"):
+            out.setdefault((r["period_end"], r["period_type"]), {})[r["field"]] = r["value"]
+    return out
+
+
+def test_debt_stated_per_kind_is_the_balance_sheet_debt():
+    """TeraWulf's September 2026 10-Q states its debt only per kind of debt:
+    senior notes $81.3M + $3,032.1M and convertibles $491.5M + $1,627.3M,
+    $5,232.3M in all. Read as the convertibles alone it was $1,627.3M."""
+    got = _debt_by_date(norm.standardize_company(_wulf_debt_cf()))
+    assert got[("2026-09-30", "quarterly")] == {"debt_current": 572874000,
+                                                "debt_noncurrent": 4659436000}
+
+
+def test_instruments_beside_long_term_debt_are_added_once_the_filer_shows_it():
+    """TeraWulf's 10-K and March 10-Q put the senior notes under LongTermDebt*
+    and the convertibles on their own lines beside them; LongTermDebt is the
+    notes alone ($3,103.8M against $5,191.4M of the two kinds). Its September
+    10-Q restates December per kind, which shows the two lines are separate:
+    $3,052.2M + $1,582.8M = $4,635.0M. So March adds them too, and the notes'
+    LongTermDebt is no total."""
+    got = _debt_by_date(norm.standardize_company(_wulf_debt_cf()))
+    assert got[("2026-03-31", "quarterly")] == {"debt_current": 43564000 + 490354000,
+                                                "debt_noncurrent": 3060194000 + 1597266000}
+    for pt in ("annual", "quarterly"):
+        assert got[("2025-12-31", pt)] == {"debt_current": 536083000,
+                                           "debt_noncurrent": 4635028000}
+
+
+def test_instruments_beside_long_term_debt_stay_apart_without_the_proof():
+    # Without a per-kind statement nothing shows whether the convertibles sit
+    # inside LongTermDebtNoncurrent (most filers) or beside it: as before.
+    got = _debt_by_date(norm.standardize_company(_wulf_debt_cf(with_q3=False)))
+    assert got[("2026-03-31", "quarterly")] == {"debt_current": 43564000,
+                                                "debt_noncurrent": 3060194000,
+                                                "debt_total": 3103758000}
+
+
+def _wulf_income_cf(gp_q3: float = 11587000, proofs: bool = True) -> dict:
+    """TeraWulf's September 2026 quarter as filed (0001628280-26-071671). Its
+    statement of operations is single-step (total costs and expenses, no gross
+    profit line); GrossProfit is the segment note's "segment profit", revenue
+    less cost of revenue less operating expenses. In its first two 2023
+    quarters GrossProfit was exactly revenue less CostOfGoodsAndServicesSold."""
+    def pt(start, end, v, fp, fy, filed):
+        return {"start": start, "end": end, "val": v, "fp": fp, "fy": fy, "form": "10-Q",
+                "filed": filed}
+    q3 = ("2026-07-01", "2026-09-30", "Q3", 2026, "2026-11-06")
+    q1_23 = ("2023-01-01", "2023-03-31", "Q1", 2023, "2023-05-15")
+    q2_23 = ("2023-04-01", "2023-06-30", "Q2", 2023, "2023-08-14")
+    series = {"Revenues": [(q3, 76230000)], "CostOfGoodsAndServicesSold": [(q3, 25188000)],
+              "GrossProfit": [(q3, gp_q3)], "CostsAndExpenses": [(q3, 164455000)],
+              "OperatingIncomeLoss": [(q3, -88225000)]}
+    if proofs:
+        series["Revenues"] += [(q1_23, 11533000), (q2_23, 15456000)]
+        series["CostOfGoodsAndServicesSold"] += [(q1_23, 5002000), (q2_23, 5113000)]
+        series["GrossProfit"] += [(q1_23, 6531000), (q2_23, 10343000)]
+    return {"cik": 1083301, "facts": {"us-gaap": {
+        tag: {"units": {"USD": [pt(s[0], s[1], v, s[2], s[3], s[4]) for s, v in pts]}}
+        for tag, pts in series.items()}}}
+
+
+def _q3_2026(rows, *names):
+    return {r["field"]: r["value"] for r in rows if r["field"] in names
+            and r["period_end"] == "2026-09-30" and r["period_type"] == "quarterly"}
+
+
+def test_a_segment_profit_tagged_gross_profit_gives_way_to_revenue_less_cost():
+    """Read as gross profit, TeraWulf's segment profit ($11.6M) put its gross
+    margin at 15.2% against 67.0% from its own revenue ($76.2M) and cost of
+    revenue ($25.2M)."""
+    got = _q3_2026(norm.standardize_company(_wulf_income_cf()), "gross_profit", "cost_of_revenue")
+    assert got == {"gross_profit": 76230000 - 25188000, "cost_of_revenue": 25188000}
+
+
+def test_a_gross_profit_that_is_revenue_less_cost_stands():
+    got = _q3_2026(norm.standardize_company(_wulf_income_cf(gp_q3=76230000 - 25188000)),
+                   "gross_profit")
+    assert got == {"gross_profit": 51042000}
+
+
+def test_gross_profit_stands_where_the_cost_tag_never_made_it():
+    """Centene's single-step statement tags $2.7B of cost of services beside
+    $180B of medical costs: revenue less that tag is no gross profit. Only a
+    cost tag the filer's own GrossProfit has matched is trusted."""
+    got = _q3_2026(norm.standardize_company(_wulf_income_cf(proofs=False)), "gross_profit")
+    assert got == {"gross_profit": 11587000}
+
+
+def test_a_multi_step_statements_gross_profit_stands():
+    # Without a total of costs that takes revenue to operating income, the
+    # gross profit line may be the face's own (cost of revenue less D&A).
+    cf = _wulf_income_cf()
+    del cf["facts"]["us-gaap"]["CostsAndExpenses"]
+    assert _q3_2026(norm.standardize_company(cf), "gross_profit") == {"gross_profit": 11587000}
+
+
+def _crwv_interest_cf(net: float = -640000000) -> dict:
+    """CoreWeave's June 2026 quarter (0001769628-26-000366): the income
+    statement's "Interest expense, net" is InterestIncomeExpenseNonoperatingNet;
+    InterestExpenseDebt is the debt note's figure, without finance-lease and
+    financing-obligation interest."""
+    def q(v):
+        return {"units": {"USD": [{"start": "2026-04-01", "end": "2026-06-30", "val": v, "fp": "Q2",
+                                   "fy": 2026, "form": "10-Q", "filed": "2026-08-12"}]}}
+    return {"cik": 1769628, "facts": {"us-gaap": {
+        "InterestExpenseDebt": q(558000000), "InterestIncomeExpenseNonoperatingNet": q(net)}}}
+
+
+def test_the_income_statements_net_interest_outranks_the_debt_notes_figure():
+    """CoreWeave's interest expense read $558M from its debt note against the
+    $640M on its income statement: TTM interest was 13.6% short."""
+    got = _fields(norm.standardize_company(_crwv_interest_cf()), "interest_expense")
+    assert got == {"interest_expense": 640000000}
+
+
+def test_net_interest_never_replaces_a_larger_gross_figure_or_stands_as_income():
+    # Net of interest income it is a floor: below the gross figure it is not
+    # the expense, as net interest income it is no expense at all, and far
+    # above the note's figure it holds more than interest.
+    for net in (-500000000, 30000000, -1.6 * 558000000):
+        got = _fields(norm.standardize_company(_crwv_interest_cf(net)), "interest_expense")
+        assert got == {"interest_expense": 558000000}
+    alone = _crwv_interest_cf()
+    del alone["facts"]["us-gaap"]["InterestExpenseDebt"]
+    # A half-year beside it, so a quarter is also differenced out of the net tag.
+    alone["facts"]["us-gaap"]["InterestIncomeExpenseNonoperatingNet"]["units"]["USD"].append(
+        {"start": "2026-01-01", "end": "2026-06-30", "val": -1176000000, "fp": "Q2", "fy": 2026,
+         "form": "10-Q", "filed": "2026-08-12"})
+    assert [r for r in norm.standardize_company(alone) if r["field"] == "interest_expense"] == []
+
+
+def test_a_face_value_footnote_gives_way_where_issuance_costs_explain_it():
+    """CoreWeave's March 2026 10-Q: DebtInstrumentCarryingAmount $25,149M is
+    principal; less $290M of discount and issuance costs it is exactly the
+    balance sheet's $7,547M + $17,312M. IREN's September 2026 10-Q: $10,041M
+    less $144M of deferred financing costs is its $950M + $8,947M. The cost
+    tags were not read, so face value stood as total debt (+1.2%, +1.5%)."""
+    crwv = _fields(norm.standardize_company(_usgaap_cf({
+        "LongTermDebtCurrent": 7547e6, "LongTermDebtNoncurrent": 17312e6, "LongTermDebt": 24859e6,
+        "DebtInstrumentCarryingAmount": 25149e6,
+        "DebtInstrumentUnamortizedDiscountPremiumAndDebtIssuanceCostsNet": 290e6})),
+        "debt_current", "debt_noncurrent", "debt_total")
+    assert crwv == {"debt_current": 7547e6, "debt_noncurrent": 17312e6, "debt_total": 24859e6}
+    iren = _fields(norm.standardize_company(_usgaap_cf({
+        "LongTermDebtCurrent": 950e6, "LongTermDebtNoncurrent": 8947e6, "LongTermDebt": 9897e6,
+        "DebtInstrumentCarryingAmount": 10041e6, "DeferredFinanceCostsNet": 144e6}, end="2026-09-30")),
+        "debt_total")
+    assert iren == {"debt_total": 9897e6}
