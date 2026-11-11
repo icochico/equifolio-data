@@ -330,6 +330,7 @@ def ratios(symbol: str, period: str = "quarterly",
         latest.update({k: stmt_periods[balance_end].get(k) for k in fin_ratios.INSTANTS})
         if covers:
             latest["shares_outstanding"] = covers[-1][1]
+            latest["_cover_end"], latest["_count_end"] = covers[-1][0], end
     sources = licensing.servable_eod_sources(plan)
     price = _rows(client, *queries.latest_close(sym, sources)) if sources != [] else []
     if not price:

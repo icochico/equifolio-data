@@ -689,8 +689,9 @@ _VAL_FROM = (
     "  ON p.symbol = f.symbol AND p.dt >= f.filed\n"
     "ASOF LEFT JOIN (\n"
     # `sh`: an alias named like the column it aggregates shadows it.
-    "    SELECT symbol, known, max(sh) AS shares, argMax(last_filed, sh) AS shares_filed\n"
-    "    FROM (SELECT symbol, known, shares AS sh, last_filed FROM cover_shares)\n"
+    "    SELECT symbol, known, max(sh) AS shares, argMax(last_filed, sh) AS shares_filed,\n"
+    "        argMax(cover_end, sh) AS cover_end\n"
+    "    FROM (SELECT symbol, known, shares AS sh, last_filed, cover_end FROM cover_shares)\n"
     "    GROUP BY symbol, known\n"
     ") AS c\n"
     "  ON p.symbol = c.symbol AND p.dt >= c.known\n"
@@ -761,24 +762,49 @@ _R = "if(r.ratio > 0, r.ratio, 1)"
 PARTIAL_COVER = 0.8
 
 
-def _value_shares(diluted: str, cover: str, basic: str = "NULL") -> str:
+#: A cover this many days older than the quarter the snapshot's weighted
+#: counts describe is stale. A foreign filer files a cover once a year, with
+#: its 20-F or 10-K, and lands it on the fiscal year (`cover_end`); its 6-K
+#: releases file the counts each quarter. Nebius's cover of April 2026
+#: (253.0M, landed on 2025-12-31) still stood after its Q2 2026 6-K counted
+#: 280.4M basic shares, and its market value read $35.8bn against ~$39.7bn.
+#: Q1's counts (90 days on) are about as old as the cover itself; Q2's (181)
+#: are newer. A domestic filer lands a cover on each 10-Q's quarter and is
+#: never this far behind unless two covers in a row are missing.
+STALE_COVER_DAYS = 120
+_STALE_COVER = f"(dateDiff('day', c.cover_end, f.count_end) > {STALE_COVER_DAYS})"
+
+
+def _value_shares(diluted: str, cover: str, basic: str = "NULL", stale: str = "0") -> str:
     """The shares a market value is struck on (see PARTIAL_COVER): the cover,
     unless it is under PARTIAL_COVER of the basic count (the diluted count
     where no basic is filed); then the diluted count, else the basic. With
     neither count the cover stands, as greatest() let it: IREN's
     fiscal-year-end row carries none (its Q4 count is in the 10-K only), and a
-    NULL comparison cost it its market cap: `x >= k * NULL` is NULL, not false."""
-    return f"if({_cover_stands(diluted, cover, basic)}, {cover}, coalesce({diluted}, {basic}))"
+    NULL comparison cost it its market cap: `x >= k * NULL` is NULL, not false.
+
+    A `stale` cover (STALE_COVER_DAYS) gives way to a higher weighted BASIC
+    count, never to a diluted one (Prologis's and Digital Realty's diluted
+    counts add operating-partnership units: +3.9% and +8.1% where their 10-Q
+    covers are missing), never to a lower one and never to none (On
+    Holding's 6-K quarters carry no count: NULL there erased its market
+    value in a first draft of this rule): after buybacks
+    the old cover is the nearer, and a one-class basic count (an Up-C's Class
+    A) under an all-class cover must not shrink it."""
+    ref = f"coalesce({basic}, {diluted})"
+    return (f"if({_cover_stands(diluted, cover, basic, stale)}, {cover}, "
+            f"if({cover} >= {PARTIAL_COVER} * {ref}, {basic}, coalesce({diluted}, {basic})))")
 
 
-def _cover_stands(diluted: str, cover: str, basic: str = "NULL") -> str:
+def _cover_stands(diluted: str, cover: str, basic: str = "NULL", stale: str = "0") -> str:
     """Whether the cover count is the market value's (`_value_shares`)."""
     ref = f"coalesce({basic}, {diluted})"
-    return f"({ref} IS NULL OR {cover} >= {PARTIAL_COVER} * {ref})"
+    return (f"(({ref} IS NULL OR {cover} >= {PARTIAL_COVER} * {ref})"
+            f" AND NOT ({stale} AND ifNull({basic} > {cover}, 0)))")
 
 
 _SH = _value_shares(f"f.shares_outstanding * {_K('f.shares_filed')}", f"c.shares * {_K('c.shares_filed')}",
-                    f"f.weighted_basic * {_K('f.shares_filed')}")
+                    f"f.weighted_basic * {_K('f.shares_filed')}", _STALE_COVER)
 _MC = f"(p.close * {_SH} / {_R})"  # market cap
 # A filer with no debt line is debt-free, not of unknown value: the bare
 # `f.net_debt` is NULL there, which blanked EV, EV/EBITDA and EV/revenue for
