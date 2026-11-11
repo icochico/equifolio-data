@@ -391,7 +391,12 @@ def build_views(client, reg: R.Registry, symbols=None) -> None:
 # executors ASOF-join to each price date (filed <= dt = the look-ahead guard).
 _SNAP_TTM = {
     "ttm_revenue": "revenue",
-    "ttm_ebitda": "operating_income + depreciation_amortization",
+    # The EBITDA metric's rule (income_statement.yaml): operating income, else
+    # pretax + interest for a filer with a cost of revenue, never for a lender.
+    # Coherent files no operating line; its EBITDA filled in and its EV/EBITDA
+    # stayed NULL from October 2024.
+    "ttm_ebitda": ("coalesce(operating_income, if(isNotNull(cost_of_revenue), "
+                   "pretax_income + coalesce(interest_expense, 0), NULL)) + depreciation_amortization"),
     # Operating income, else pretax + interest (see executors._EBIT).
     "ttm_ebit": "coalesce(operating_income, pretax_income + coalesce(interest_expense, 0))",
     "ttm_fcf": FCF, "ttm_dividends": "dividends_paid",
@@ -400,7 +405,7 @@ _SNAP_Q_FIELDS = ["shares_diluted", "shares_basic", "debt_current", "debt_noncur
                   "short_term_investments",
                   "stockholders_equity", "total_assets", "total_liabilities",
                   "retained_earnings", "current_assets", "current_liabilities",
-                  "eps_diluted", "revenue", "operating_income", "depreciation_amortization",
+                  "eps_diluted", "revenue", "cost_of_revenue", "operating_income", "depreciation_amortization",
                   "pretax_income", "interest_expense", "operating_cash_flow", "capex",
                   "capitalized_software",
                   "dividends_paid", "net_income", "redeemable_noncontrolling_interest"]
