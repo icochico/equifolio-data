@@ -36,6 +36,7 @@ def build() -> list[dict]:
                 **({"components_verify": True} if f.get("components_verify") else {}),
                 **({"components_mode": f["components_mode"]} if f.get("components_mode") else {}),
                 **({"components_subsumed": f["components_subsumed"]} if f.get("components_subsumed") else {}),
+                **({"components_successors": f["components_successors"]} if f.get("components_successors") else {}),
                 # `select: max` ranks candidate tags by value rather than by
                 # position — see the dedupe in normalize.py.
                 **({"select": f["select"]} if f.get("select") else {}),

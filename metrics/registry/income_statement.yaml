@@ -92,9 +92,17 @@
   unit: currency
   period_types: [quarterly, annual, ttm]
   ttm_default: true
-  definition: "Operating income plus depreciation & amortization."
-  formula: "operating_income + depreciation_amortization"
-  inputs: [{fact: operating_income}, {fact: depreciation_amortization}]
+  definition: "Operating income plus depreciation & amortization; for a filer that
+    reports no operating income and sells goods or services, pretax income plus
+    interest expense in its place, as EBIT."
+  # A statement with no operating subtotal had no EBITDA at all: Coherent's
+  # costs run straight to pretax income, so its EV/EBITDA was blank, and so were
+  # Clorox's, ConocoPhillips', D.R. Horton's (about 330 filers). The fallback is
+  # EBIT's, kept to filers with a cost of revenue: a lender reports none, and
+  # its pretax income plus interest expense is no operating profit.
+  formula: "coalesce(operating_income, if(isNotNull(cost_of_revenue), pretax_income + coalesce(interest_expense, 0), operating_income)) + depreciation_amortization"
+  inputs: [{fact: operating_income}, {fact: cost_of_revenue}, {fact: pretax_income},
+           {fact: interest_expense}, {fact: depreciation_amortization}]
   pit: "As-of filing; D&A from the cash-flow statement."
   edge_cases: "Null when D&A tag absent; do not silently treat missing D&A as 0."
   difficulty: med

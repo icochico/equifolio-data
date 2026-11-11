@@ -397,7 +397,8 @@ def _span_key(p: dict) -> tuple:
 
 
 def _component_sum(source: dict, comps: list[str], unit_key: str,
-                   mode: str = "all", subsumed: dict[str, str] | None = None) -> list[dict]:
+                   mode: str = "all", subsumed: dict[str, str] | None = None,
+                   successors: dict[str, list[str]] | None = None) -> list[dict]:
     """Sum component tags aligned on (start, end, fp).
 
     `mode="all"` requires every component in a period (D&A is depreciation AND
@@ -417,8 +418,17 @@ def _component_sum(source: dict, comps: list[str], unit_key: str,
     `subsumed` maps a component to the one that already contains it where both
     are filed for a period (`components_subsumed` in facts.yaml). Each result
     carries its `parts`, the values summed.
+
+    `successors` maps a component to tags a filer may move it to
+    (`components_successors`). One fills the component's periods only where
+    the filer proves the move: the two tags give the same figure for a span
+    both report. Coherent moved its intangibles amortization ($69.4M a
+    quarter) to OtherAmortizationOfDeferredCharges in its September 2026
+    10-Q, restating the year-ago quarter under it at the same $69,446K, and
+    its D&A read as depreciation alone: $77.7M for $147.1M.
     """
     subsumed = subsumed or {}
+    successors = successors or {}
     containers: dict[str, dict[tuple, float]] = {}
     for tag, outer in subsumed.items():
         outer_pts = _points(source, outer, unit_key)
@@ -429,6 +439,13 @@ def _component_sum(source: dict, comps: list[str], unit_key: str,
     per_key: dict[tuple, dict] = {}
     for i, tag in enumerate(comps):
         pts = _points(source, tag, unit_key)
+        for nxt in successors.get(tag, ()):
+            later = _points(source, nxt, unit_key)
+            own = {_span_key(p): p["val"] for p in pts}
+            shared = [k for k in own if k in {_span_key(q) for q in later}]
+            theirs = {_span_key(q): q["val"] for q in later}
+            if shared and all(_same_figure(own[k], theirs[k]) for k in shared):
+                pts = pts + [q for q in later if _span_key(q) not in own]
         if tag in containers:
             # Only a line at least as large can hold this one.
             held = containers[tag]
@@ -969,7 +986,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         if field.get("components"):
             derived = _component_sum(source, field["components"], unit_key,
                                      field.get("components_mode", "all"),
-                                     field.get("components_subsumed"))
+                                     field.get("components_subsumed"),
+                                     field.get("components_successors"))
 
         if not collected and not derived:
             continue

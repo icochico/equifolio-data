@@ -148,8 +148,13 @@
   # Amazon, Meta, Micron and CrowdStrike all file it and nothing above it —
   # 25 of 35 watchlist companies had no interest expense in their latest
   # quarter, and every interest-coverage figure went stale with it.
-  xbrl: [InterestExpense, InterestExpenseNonoperating, InterestExpenseDebt, InterestAndDebtExpense,
-         InterestIncomeExpenseNonoperatingNet]
+  # InterestExpenseOperating: the 2024 taxonomy's line for interest presented
+  # among operating costs. Coherent's $46.3M a quarter is filed only there, so
+  # its EBIT (pretax + interest) left the interest in. Ahead of the debt
+  # note's InterestExpenseDebt: lenders restate their statement line under it
+  # beside that narrower figure (Synchrony: $992M against $106M).
+  xbrl: [InterestExpense, InterestExpenseNonoperating, InterestExpenseOperating, InterestExpenseDebt,
+         InterestAndDebtExpense, InterestIncomeExpenseNonoperatingNet]
   # The income statement's "interest expense, net": net of interest income, so
   # a floor under the expense, not the expense. It is read only to replace a
   # smaller InterestExpenseDebt from the same filing, the debt note's figure
@@ -314,6 +319,10 @@
   # their Depreciation is the PP&E note's figure inside it: adding both served
   # Marvell's FY2026 D&A as 1,512.3 for 1,290.6.
   components_subsumed: {Depreciation: OtherDepreciationAndAmortization}
+  # A component the filer moved to another tag, where it proves the move with
+  # one figure under both (normalize._component_sum): Coherent's intangibles
+  # amortization went to OtherAmortizationOfDeferredCharges in 2026.
+  components_successors: {AmortizationOfIntangibleAssets: [OtherAmortizationOfDeferredCharges]}
   # Every tag names the total, but a filer may put the PP&E note's depreciation
   # under one of them: Salesforce's DepreciationDepletionAndAmortization is
   # 1,200 beside a 3,631 DepreciationAndAmortization on its cash-flow statement.

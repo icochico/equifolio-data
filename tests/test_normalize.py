@@ -1976,6 +1976,44 @@ def test_continuing_operations_twins_that_disagree_lend_nothing():
          if r["field"] == "financing_cash_flow" and r["period_type"] == "quarterly"}
     assert "2026-06-30" not in q
 
+
+def _da(tags: dict) -> dict:
+    def pt(start, end, val, filed):
+        return {"start": start, "end": end, "val": val, "fp": "Q1", "fy": 2027,
+                "form": "10-Q", "filed": filed, "accn": filed}
+    return {"cik": 820318, "facts": {"us-gaap": {
+        t: {"units": {"USD": [pt(*p) for p in pts]}} for t, pts in tags.items()}}}
+
+
+def test_a_component_moved_to_another_tag_still_counts_where_the_filer_proves_it():
+    """Coherent moved its intangibles amortization to
+    OtherAmortizationOfDeferredCharges in its September 2026 10-Q, restating
+    the year-ago quarter there at the same $69,446K: its D&A read as
+    depreciation alone, $77.7M for $147.1M."""
+    cf = _da({
+        "Depreciation": [("2025-07-01", "2025-09-30", 52_983e3, "2025-11-05"),
+                         ("2026-07-01", "2026-09-30", 77_665e3, "2026-11-04")],
+        "AmortizationOfIntangibleAssets": [("2025-07-01", "2025-09-30", 69_446e3, "2025-11-05")],
+        "OtherAmortizationOfDeferredCharges": [("2025-07-01", "2025-09-30", 69_446e3, "2026-11-04"),
+                                               ("2026-07-01", "2026-09-30", 69_451e3, "2026-11-04")]})
+    q = {r["period_end"]: r["value"] for r in norm.standardize_company(cf)
+         if r["field"] == "depreciation_amortization" and r["period_type"] == "quarterly"}
+    assert q["2026-09-30"] == 77_665e3 + 69_451e3
+
+
+def test_another_tag_is_no_component_without_proof():
+    """Deferred-charge amortization is usually its own line (debt costs,
+    contract costs): with no span where it equals the intangibles
+    amortization, it is not added to D&A."""
+    cf = _da({
+        "Depreciation": [("2026-07-01", "2026-09-30", 77_665e3, "2026-11-04")],
+        "AmortizationOfIntangibleAssets": [("2025-07-01", "2025-09-30", 69_446e3, "2025-11-05")],
+        "OtherAmortizationOfDeferredCharges": [("2025-07-01", "2025-09-30", 3_000e3, "2026-11-04"),
+                                               ("2026-07-01", "2026-09-30", 2_458e3, "2026-11-04")]})
+    q = {r["period_end"]: r["value"] for r in norm.standardize_company(cf)
+         if r["field"] == "depreciation_amortization" and r["period_type"] == "quarterly"}
+    assert q["2026-09-30"] == 77_665e3
+
 def _tmdx(extra: dict | None = None) -> dict:
     """TransMedics' 30 June 2026 balance sheet, as its Q2 10-Q tags it."""
     def inst(val, end="2026-06-30"):
