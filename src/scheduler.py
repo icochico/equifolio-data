@@ -262,6 +262,12 @@ def run_jobs(names: list[str], now: datetime, runners: dict[str, Runner],
             record(name, now.date(), "ok", rows, None)
         except Exception as exc:  # noqa: BLE001 - record and keep the loop alive
             record(name, now.date(), "error", None, str(exc))
+        except SystemExit as exc:
+            # A job's sys.exit is that job ending, not the scheduler: uncaught,
+            # it stopped the process with code 0 and no traceback, and the
+            # container restarted into the same catch-up (42 times on 11 Nov
+            # 2026, about once a minute, with nothing in job_runs to say which).
+            record(name, now.date(), "error", None, f"SystemExit({exc.code!r})")
         ran.append(name)
     return ran
 

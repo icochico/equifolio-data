@@ -245,3 +245,22 @@ def test_jobs_due_during_a_long_catch_up_are_not_skipped(monkeypatch):
     scheduler.run_forever(runners, lambda *a: None, {"daily": None, "every5": None}, jobs, now=start)
     assert seen["last"] == start, "the loop starts from the catch-up's minute"
     assert ran == ["daily", "every5"], "the catch-up and the start minute's own jobs, once each"
+
+
+def test_a_job_that_calls_sys_exit_is_recorded_and_the_rest_still_run():
+    """A job's SystemExit ended the scheduler with code 0 and no traceback."""
+    from datetime import UTC, datetime
+
+    from src.scheduler import run_jobs
+
+    seen = []
+
+    def bail():
+        raise SystemExit(0)
+
+    ran = run_jobs(["a", "b"], datetime(2026, 11, 11, tzinfo=UTC),
+                   {"a": bail, "b": lambda: 3},
+                   lambda name, d, status, rows, msg: seen.append((name, status, rows, msg)))
+    assert ran == ["a", "b"]
+    assert seen == [("a", "error", None, "SystemExit(0)"), ("b", "ok", 3, None)]
+
