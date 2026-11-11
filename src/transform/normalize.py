@@ -1236,7 +1236,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     dei_fields = {f["field"] for f in gmap if f.get("taxonomy") == "dei"}
     rows = _align_basic_scale(_rescale_share_counts(_rescale_cover_counts(list(best.values()))))
     rows = _drop_cover_page_periods(rows, dei_fields)
-    rows = _one_date_per_period(rows, dei_fields)
+    rows = _one_date_per_period(rows, dei_fields, _duration_ends(facts))
     return sorted(rows, key=lambda r: (r["field"], r["period_end"]))
 
 
@@ -1244,7 +1244,23 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
 _SAME_PERIOD_DAYS = 7
 
 
-def _one_date_per_period(rows: list[dict], dei_fields: set[str]) -> list[dict]:
+def _duration_ends(facts: dict) -> set[str]:
+    """Every date a filer ends a reported duration on: the period ends it
+    reports to. Not a cover date or a schedule dated after the filing."""
+    ends: set[str] = set()
+    for name, ns in facts.items():
+        if name == "dei":
+            continue
+        for d in ns.values():
+            for pts in d.get("units", {}).values():
+                for p in pts:
+                    if p.get("start") and not _after_filing(p):
+                        ends.add(p.get("end", ""))
+    return ends
+
+
+def _one_date_per_period(rows: list[dict], dei_fields: set[str],
+                         period_ends: set[str] | None = None) -> list[dict]:
     """One row for a period a field holds under two dates.
 
     Aehr's first quarter of fiscal 2024 ended 31 August 2023 in its 10-Q and
@@ -1255,6 +1271,14 @@ def _one_date_per_period(rows: list[dict], dei_fields: set[str]) -> list[dict]:
     latest filing's row stands, public from the earliest. Only within a
     field: across fields a 52/53-week filer's own dates and a calendar
     month-end are each the filer's, and moving them misaligns the rest.
+
+    Where the earlier date is a period end the filer reports a duration to
+    (`period_ends`) and the later one is not, the later is an opening
+    balance or a subsequent event, no period at all: Thermo Fisher's
+    retained earnings were 15,914M at 31 December 2017 and, after adopting
+    ASC 606, 16,032M at 1 January 2018, and the later date won, so the year
+    end lost its closing balance. The period end's row stands, and keeps its
+    own first filing unless the other date held the same figure.
     """
     groups: dict[tuple, list[dict]] = defaultdict(list)
     others: list[dict] = []
@@ -1271,8 +1295,14 @@ def _one_date_per_period(rows: list[dict], dei_fields: set[str]) -> list[dict]:
             if prev is None or _days_between(prev["period_end"], r["period_end"]) >= _SAME_PERIOD_DAYS:
                 kept.append(r)
                 continue
-            first = min(prev["first_filed"], r["first_filed"])
-            win = r if r["filed"] >= prev["filed"] else prev
+            ends = period_ends or set()
+            if prev["period_end"] in ends and r["period_end"] not in ends:
+                win = prev
+                same = _same_figure(prev["value"], r["value"])
+                first = min(prev["first_filed"], r["first_filed"]) if same else win["first_filed"]
+            else:
+                first = min(prev["first_filed"], r["first_filed"])
+                win = r if r["filed"] >= prev["filed"] else prev
             kept[-1] = {**win, "first_filed": first}
         others.extend(kept)
     return others
