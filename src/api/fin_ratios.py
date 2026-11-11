@@ -40,6 +40,9 @@ MIN_LISTED_SHARES = 10_000
 #: A cover count under this share of the diluted count lists one class of
 #: several or a placeholder (metrics/engine/executors.PARTIAL_COVER).
 PARTIAL_COVER = 0.8
+#: A cover this many days older than the period of the counts beside it is
+#: stale (metrics/engine/executors.STALE_COVER_DAYS).
+STALE_COVER_DAYS = 120
 #: The statutory US rate, for a period whose own tax rate cannot be read.
 DEFAULT_TAX = 0.21
 
@@ -328,6 +331,13 @@ def valuation(price: float | None, price_date: str | None, source: str | None,
     basic = latest.get("shares_basic") or None
     ref = basic or diluted
     count = cover if cover and (ref is None or cover >= PARTIAL_COVER * ref) else (diluted or basic)
+    # A cover filed once a year (a 6-K filer's 10-K or 20-F) gives way to a
+    # higher basic count two quarters on: Nebius's 253.0M against 280.4M.
+    cover_end, count_end = latest.get("_cover_end"), latest.get("_count_end")
+    if count == cover and cover and basic and basic > cover and cover_end and count_end and (
+            date.fromisoformat(str(count_end)[:10])
+            - date.fromisoformat(str(cover_end)[:10])).days > STALE_COVER_DAYS:
+        count = basic
     if not count:
         return None
     shares = count / (adr_ratio if adr_ratio and adr_ratio > 0 else 1)

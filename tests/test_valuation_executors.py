@@ -161,3 +161,24 @@ def test_the_snapshot_carries_the_basic_count_under_the_units_guard() -> None:
     q = C._quarterly_snapshot_sql()
     assert "AS weighted_basic" in q and "'shares_basic'" in q
     assert "AS weighted_basic" in C._annual_year_sql("SELECT ''")
+
+
+def test_a_stale_cover_gives_way_only_to_a_higher_count_that_exists() -> None:
+    """Nebius: cover 253.0M two quarters older than the 280.4M basic count of
+    its Q2 2026 6-K: the basic count. A stale cover with no count beside it
+    (On Holding's 6-K quarters file none) stands; NULL must not erase it."""
+    import chdb
+
+    def shares(dil, cov, basic, stale):
+        sql = f"SELECT {E._value_shares(str(dil), str(cov), str(basic), stale)}"
+        out = str(chdb.query(sql, "CSV")).strip()
+        return None if out in ("\\N", "") else float(out)
+
+    assert shares(280381615, 253016971, 280381615, "1") == 280381615
+    assert shares(280381615, 253016971, 280381615, "0") == 253016971
+    assert shares("NULL", 296873353, "NULL", "1") == 296873353       # ONON
+    # Prologis: no basic count, a diluted one with OP units: the cover stands.
+    assert shares(968.511e6, 932.338e6, "NULL", "1") == 932.338e6
+    assert shares(240e6, 253016971, 240e6, "1") == 253016971          # buybacks: the cover
+    assert shares(100e6, 50e6, 99e6, "1") == 100e6                    # partial: the diluted
+    assert E._STALE_COVER in E._SH

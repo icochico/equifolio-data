@@ -300,3 +300,19 @@ def test_share_count_growth_stays_diluted_without_cover_counts():
                             shares_diluted=398.56)}
     r = latest(fr.compute(q, quarterly=True))
     assert r["share_count_growth_yoy"] == pytest.approx(10.2, abs=0.01)
+
+
+def test_a_cover_two_quarters_older_than_the_counts_gives_way_to_a_higher_basic_count():
+    # NBIS: the 10-K cover (253.0M) lands on FY2025; the Q2 2026 6-K counts
+    # 280.4M basic. 181 days apart: the basic count. After Q1 (90 days): the cover.
+    latest = dict(shares_outstanding=253016971, shares_basic=280381615, shares_diluted=280381615,
+                  _cover_end="2025-12-31", _count_end="2026-06-30")
+    assert fr.valuation(141.415, "2026-11-09", "iex", latest, {})["shares"] == 280381615
+    latest.update(_count_end="2026-03-31", shares_basic=258298911)
+    assert fr.valuation(141.415, "2026-11-09", "iex", latest, {})["shares"] == 253016971
+    # No basic count: a diluted one (OP units, convertibles) never replaces it.
+    latest.update(shares_basic=None, shares_diluted=300e6)
+    assert fr.valuation(141.415, "2026-11-09", "iex", latest, {})["shares"] == 253016971
+    # A stale cover above the basic count (buybacks; a one-class basic) stands.
+    latest.update(_count_end="2026-06-30", shares_basic=240e6, shares_diluted=240e6)
+    assert fr.valuation(141.415, "2026-11-09", "iex", latest, {})["shares"] == 253016971
