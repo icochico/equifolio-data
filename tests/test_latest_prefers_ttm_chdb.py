@@ -23,7 +23,11 @@ def s():
     for ddl in ("company_profiles (symbol String, cik UInt32)",
                 "class_shares (symbol String, cik UInt64)",
                 "snap_13f_holder_counts (symbol String, period_end Date, n UInt64)",
-                "eod_bars (symbol String, dt Date, close Float64)"):
+                "eod_bars (symbol String, dt Date, close Float64)",
+                # The filings behind the grid: an earnings release's lines carry
+                # an '8-K:<accession>' tag.
+                "financials_std (symbol String, period_end Date, period_type String, "
+                "field String, value Float64, filed Date, tag String)"):
         s.query(f"CREATE TABLE {ddl} ENGINE=MergeTree ORDER BY symbol")
     s.query("INSERT INTO metric_values (symbol, metric, dt, period_type, value) VALUES "
             # CRDO: its latest quarter's FCF and the trailing year, same date.
@@ -200,9 +204,9 @@ def test_a_symbol_scoped_latest_read_scans_only_those_symbols():
     """The grid's subqueries (each company's newest filing date and newest
     market cap) read every symbol's rows for a one-symbol request."""
     sql, _ = queries.compare(["CRDO"], ["free_cash_flow"])
-    assert sql.count("symbol IN {syms:Array(String)}") == 5, "outer read + four subqueries"
+    assert sql.count("symbol IN {syms:Array(String)}") == 7, "outer read + six subqueries"
     sql, _ = queries.latest_metric_value("CRDO", "free_cash_flow")
-    assert sql.count("symbol = {symbol:String}") == 5
+    assert sql.count("symbol = {symbol:String}") == 7
 
 
 def test_a_series_point_rewritten_before_a_merge_is_served_once(s):
@@ -217,3 +221,96 @@ def test_a_series_point_rewritten_before_a_merge_is_served_once(s):
     got = [(r["dt"], r["value"], r["period_type"])
            for r in _run(s, *queries.metric_series("DUPX", "roe"))]
     assert got == [("2026-03-31", 10.0, "quarterly"), ("2026-06-30", 12.0, "quarterly")]
+
+
+FSTD = "INSERT INTO financials_std (symbol, period_end, period_type, field, value, filed, tag) "
+
+
+def _ago(days: int) -> str:
+    from datetime import date, timedelta
+    return (date.today() - timedelta(days=days)).isoformat()
+
+
+def _crwv(s, sym: str, release_filed: int, q3_10q: bool = False) -> None:
+    """CoreWeave as filed: total debt from the 10-Qs to 30 June ($35,551M),
+    then an earnings release for 30 September with its balance sheet but no
+    debt line. Dates relative to today: the second quarter ~4.5 months back,
+    the third ~1.5, the year end ~10.5."""
+    fy, q1, q2, q3 = _ago(315), _ago(225), _ago(133), _ago(max(41, release_filed + 20))
+    s.query("INSERT INTO metric_values (symbol, metric, dt, period_type, value) VALUES "
+            f"('{sym}','total_debt','{fy}','annual',21373),"
+            f"('{sym}','total_debt','{fy}','quarterly',21373),"
+            f"('{sym}','total_debt','{q1}','quarterly',24859),"
+            f"('{sym}','total_debt','{q2}','quarterly',35551),"
+            f"('{sym}','current_ratio','{fy}','annual',0.4555),"
+            f"('{sym}','current_ratio','{q2}','quarterly',0.4551),"
+            f"('{sym}','current_ratio','{q3}','quarterly',0.4431)")
+    s.query(FSTD + "VALUES "
+            f"('{sym}','{q2}','quarterly','debt_total',35551,'{_ago(90)}',"
+            "'DebtInstrumentCarryingAmount'),"
+            f"('{sym}','{q2}','quarterly','current_assets',9520,'{_ago(90)}','AssetsCurrent'),"
+            f"('{sym}','{q3}','quarterly','current_assets',10806,'{_ago(release_filed)}',"
+            "'8-K:0001769628-26-000461'),"
+            f"('{sym}','{q3}','quarterly','total_assets',91481,'{_ago(release_filed)}',"
+            "'8-K:0001769628-26-000461')")
+    if q3_10q:
+        s.query(FSTD + f"VALUES ('{sym}','{q3}','quarterly','current_assets',10806,"
+                f"'{_ago(1)}','AssetsCurrent')")
+
+
+def test_an_earnings_release_does_not_make_the_last_10q_stale(s):
+    """CoreWeave's release for 30 September carried no debt line, and its 10-Q
+    was not yet filed: the grid's newest quarter became the release's, the
+    June total debt ($35,551M) was dropped as stale, and every reader served
+    the December 2025 annual ($21,373M). Until the quarter's 10-Q, a
+    release-only date makes no filed value stale; its own lines stand."""
+    _crwv(s, "CRWVX", release_filed=1)
+    q2, q3 = _ago(133), _ago(41)
+    rows = {(r["symbol"], r["metric"]): (r["v"], r["d"], r["pt"])
+            for r in _run(s, *queries.compare(["CRWVX"], ["total_debt", "current_ratio"]))}
+    assert rows[("CRWVX", "total_debt")] == (35551, q2, "quarterly")
+    assert rows[("CRWVX", "current_ratio")] == (0.4431, q3, "quarterly")
+    got = _run(s, *queries.latest_metric_value("CRWVX", "total_debt"))
+    assert (got[0]["value"], got[0]["dt"]) == (35551, q2)
+    ranked = _run(s, *queries.rank("total_debt", 50))
+    assert ("CRWVX", 35551) in [(r["symbol"], r["v"]) for r in ranked]
+    sql, params, _ = queries.screen([("total_debt", "gte", 30000.0)])
+    assert "CRWVX" in [r["symbol"] for r in _run(s, sql, params)]
+
+
+def test_once_the_10q_is_filed_a_line_it_lacks_is_stale_again(s):
+    """The quarter's 10-Q filed without the line: FLNC's rule applies, and the
+    newest filed year stands."""
+    _crwv(s, "CRWVQ", release_filed=5, q3_10q=True)
+    rows = {(r["symbol"], r["metric"]): (r["v"], r["pt"])
+            for r in _run(s, *queries.compare(["CRWVQ"], ["total_debt", "current_ratio"]))}
+    assert rows[("CRWVQ", "total_debt")] == (21373, "annual")
+    assert rows[("CRWVQ", "current_ratio")] == (0.4431, "quarterly")
+
+
+def test_a_release_whose_10q_never_came_counts_after_the_grace(s):
+    """A release older than RELEASE_GRACE_DAYS with no 10-Q behind it is the
+    company's latest quarter like any other."""
+    _crwv(s, "CRWVL", release_filed=queries.RELEASE_GRACE_DAYS + 2)
+    rows = {(r["symbol"], r["metric"]): (r["v"], r["pt"])
+            for r in _run(s, *queries.compare(["CRWVL"], ["total_debt"]))}
+    assert rows[("CRWVL", "total_debt")] == (21373, "annual")
+
+
+def test_a_release_does_not_revive_a_ratio_that_stopped_before_the_last_10q(s):
+    """FLNC's interest coverage stopped a year before its latest 10-Q; a newer
+    earnings release leaves the 10-Q's quarter the grid's newest, and the
+    stopped ratio still is not current."""
+    old, last, rel = _ago(400), _ago(130), _ago(40)
+    s.query("INSERT INTO metric_values (symbol, metric, dt, period_type, value) VALUES "
+            f"('FLNCX','interest_coverage','{old}','quarterly',3.1),"
+            f"('FLNCX','current_ratio','{last}','quarterly',1.6),"
+            f"('FLNCX','current_ratio','{rel}','quarterly',1.7)")
+    s.query(FSTD + "VALUES "
+            f"('FLNCX','{last}','quarterly','current_assets',1,'{_ago(90)}','AssetsCurrent'),"
+            f"('FLNCX','{rel}','quarterly','current_assets',1,'{_ago(2)}',"
+            "'8-K:0000000000-26-000001')")
+    rows = {(r["symbol"], r["metric"]): r["v"]
+            for r in _run(s, *queries.compare(["FLNCX"], ["interest_coverage", "current_ratio"]))}
+    assert ("FLNCX", "interest_coverage") not in rows
+    assert rows[("FLNCX", "current_ratio")] == 1.7
