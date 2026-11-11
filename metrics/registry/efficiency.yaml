@@ -95,3 +95,20 @@
   pit: "TTM."
   edge_cases: "Null when any component is null (e.g. no inventory)."
   difficulty: med
+
+- id: backlog_to_revenue
+  name: Backlog / Revenue
+  category: efficiency
+  tier: 1
+  needs_price: false
+  unit: x
+  valid_range: [0, 1000]
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Remaining performance obligations over trailing revenue: years of revenue under contract."
+  formula: "remaining_performance_obligation / revenue"
+  inputs: [{fact: remaining_performance_obligation}, {fact: revenue}]
+  pit: "Revenue TTM; backlog from the latest balance sheet."
+  edge_cases: "Null where no backlog is disclosed or revenue <= 0."
+  difficulty: low
+

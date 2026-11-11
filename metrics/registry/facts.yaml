@@ -669,6 +669,41 @@
   ifrs: [Goodwill]
   sign: as_reported
 
+- id: crypto_assets_total
+  name: Crypto Assets (fair value, as tagged)
+  statement: balance
+  unit: currency
+  # ASU 2023-08 (2025 on): crypto held at fair value. Not always the whole
+  # holding: CleanSpark tags its $100.6M of bitcoin pledged as collateral
+  # with it and its $714M of holdings as current and non-current parts. The
+  # metric crypto_holdings takes the larger of this and the parts.
+  xbrl: [CryptoAssetFairValue]
+  sign: as_reported
+
+- id: crypto_assets_current
+  name: Crypto Assets, Current (fair value)
+  statement: balance
+  unit: currency
+  xbrl: [CryptoAssetFairValueCurrent]
+  sign: as_reported
+
+- id: crypto_assets_noncurrent
+  name: Crypto Assets, Non-current (fair value)
+  statement: balance
+  unit: currency
+  xbrl: [CryptoAssetFairValueNoncurrent]
+  sign: as_reported
+
+- id: remaining_performance_obligation
+  name: Remaining Performance Obligations (backlog)
+  statement: balance
+  unit: currency
+  # Contracted revenue not yet recognised (ASC 606 / IFRS 15): Fluence's
+  # $6.4B against $2.6B of trailing revenue. Not every filer discloses it.
+  xbrl: [RevenueRemainingPerformanceObligation]
+  ifrs: [TransactionPriceAllocatedToRemainingPerformanceObligations]
+  sign: as_reported
+
 - id: intangibles
   name: Intangible Assets (ex-goodwill)
   statement: balance

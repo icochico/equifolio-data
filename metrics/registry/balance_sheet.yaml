@@ -213,3 +213,36 @@
   pit: "Period-end; missing goodwill/intangibles treated as 0."
   edge_cases: "Can be negative for goodwill-heavy rollups — valid."
   difficulty: low
+
+- id: crypto_holdings
+  name: Crypto Holdings
+  category: balance_sheet
+  tier: 1
+  needs_price: false
+  unit: currency
+  period_types: [quarterly, annual]
+  ttm_default: false
+  definition: "Crypto assets held at fair value (ASU 2023-08)."
+  # The larger of the total tag and its current and non-current parts, as
+  # total_debt: CleanSpark's CryptoAssetFairValue is only its pledged bitcoin.
+  formula: "coalesce(greatest(coalesce(crypto_assets_current + crypto_assets_noncurrent, crypto_assets_current, crypto_assets_noncurrent), crypto_assets_total), coalesce(crypto_assets_current + crypto_assets_noncurrent, crypto_assets_current, crypto_assets_noncurrent), crypto_assets_total)"
+  inputs: [{fact: crypto_assets_current}, {fact: crypto_assets_noncurrent}, {fact: crypto_assets_total}]
+  pit: "As-of the balance sheet filed <= D."
+  edge_cases: "Null for a filer that discloses no crypto at fair value (most companies; before 2025, crypto was an impaired intangible)."
+  difficulty: low
+
+- id: remaining_performance_obligation
+  name: Backlog (Remaining Performance Obligations)
+  category: balance_sheet
+  tier: 1
+  needs_price: false
+  unit: currency
+  period_types: [quarterly, annual]
+  ttm_default: false
+  definition: "Contracted revenue not yet recognised."
+  formula: "remaining_performance_obligation"
+  inputs: [{fact: remaining_performance_obligation}]
+  pit: "As-of the filing that disclosed it, filed <= D."
+  edge_cases: "Null where not disclosed."
+  difficulty: low
+

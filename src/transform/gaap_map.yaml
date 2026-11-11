@@ -602,6 +602,36 @@
   - Goodwill
   ifrs_tags:
   - Goodwill
+- field: crypto_assets_total
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - CryptoAssetFairValue
+- field: crypto_assets_current
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - CryptoAssetFairValueCurrent
+- field: crypto_assets_noncurrent
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - CryptoAssetFairValueNoncurrent
+- field: remaining_performance_obligation
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - RevenueRemainingPerformanceObligation
+  ifrs_tags:
+  - TransactionPriceAllocatedToRemainingPerformanceObligations
 - field: intangibles
   statement: balance
   unit: currency
