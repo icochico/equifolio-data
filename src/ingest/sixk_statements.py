@@ -113,6 +113,8 @@ class Reading:
     #: Per part, the fields this document printed two values for: it cannot
     #: say which is the quarter's, so no other document of the quarter can.
     disputed: dict[str, set[str]] = field(default_factory=dict)
+    #: The scale the document's cash-flow statement was read at, where one was.
+    scale: float | None = None
 
 
 @dataclass(frozen=True)
@@ -339,16 +341,20 @@ def _at(lb: Learned, v: float, s: float) -> float:
 
 
 def read(tables: list, q: date, known_q: dict[str, float], prior: dict[str, float],
-         labels: dict[str, Learned], first_quarter: bool = False) -> Reading:
+         labels: dict[str, Learned], first_quarter: bool = False,
+         cash_scale: float | None = None) -> Reading:
     """The quarter `q` from one document's statements. `known_q` holds what is
     already proven for `q` (revenue), `prior` the 20-F's figures at the year
     end before it; `first_quarter` whether `q` opens its fiscal year, where a
-    three-month cash-flow column is the year to date."""
+    three-month cash-flow column is the year to date. `cash_scale` is the
+    scale the document's own quarter proved, where `q` is a year-ago column:
+    a table prints every column at one scale."""
     res = Reading()
     flows: dict[str, set[float]] = {}
     balance: dict[str, set[float]] = {}
     ytd: dict[str, set[float]] = {}
     doc_scales: set[float] = set()
+    balance_scales: set[float] = set()
     cash_tables = []
     income_columns: list[tuple[list[_Row], int]] = []
     balance_columns: list[tuple[list[_Row], int, float, int]] = []
@@ -369,6 +375,7 @@ def read(tables: list, q: date, known_q: dict[str, float], prior: dict[str, floa
         if "balance" in stmts and (hit := _balance_columns(t, rows, q, prior, labels)):
             c, s, p = hit
             doc_scales.add(s)
+            balance_scales.add(s)
             balance_columns.append((every, c, s, p))
             for r in rows:
                 lb = labels[r.key]
@@ -376,8 +383,23 @@ def read(tables: list, q: date, known_q: dict[str, float], prior: dict[str, floa
                     balance.setdefault(lb.field, set()).add(_at(lb, r.vals[c], s))
         if "cashflow" in stmts:
             cash_tables.append((t, rows))
-    if len(doc_scales) == 1:
+    # The cash-flow statement is printed at the balance sheet's scale: both are
+    # full statements, where a release's summary table may be in millions.
+    # Bitdeer's 2024 third quarter was on file rounded to millions ($62.0M),
+    # which only the summary matched, so its nine months' cash flows, printed
+    # in thousands, read 1000 times over: a fourth-quarter financing cash flow
+    # of -$320.6 billion. A year-ago column takes the scale its document's
+    # own quarter read (`cash_scale`): a table prints every column at one.
+    if cash_scale is not None:
+        s = cash_scale
+    elif len(balance_scales) == 1:
+        s = next(iter(balance_scales))
+    elif len(doc_scales) == 1:
         s = next(iter(doc_scales))
+    else:
+        s = None
+    res.scale = s
+    if s is not None:
         for t, rows in cash_tables:
             c = _ytd_column(t, rows, q, labels, first_quarter)
             # A cash-flow statement, not a statement of equity or a note that
@@ -636,12 +658,14 @@ def assemble(flows: dict[date, dict[str, Fact]], ytd: dict[date, dict[str, Fact]
     return out
 
 
-def _read_for(d: Doc, q: date, annual, existing, labels, fye) -> Reading:
+def _read_for(d: Doc, q: date, annual, existing, labels, fye,
+              cash_scale: float | None = None) -> Reading:
     fq, fy = sk.fiscal_quarter(q, fye)
     prior_ye = sk._month_end(fy - 1, fye.month)
     known_q = {f: v for (p, f), v in existing.items() if p == q}
     prior = {f: by[prior_ye] for f, by in annual.items() if prior_ye in by}
-    return read(d.tables, q, known_q, prior, labels, first_quarter=fq == 1)
+    return read(d.tables, q, known_q, prior, labels, first_quarter=fq == 1,
+                cash_scale=cash_scale)
 
 
 def prove(docs: list[Doc], annual: dict[str, dict[date, float]],
@@ -657,12 +681,14 @@ def prove(docs: list[Doc], annual: dict[str, dict[date, float]],
     proven_qs = sorted({p for p, f in existing if f == "revenue"})
     for d in docs:
         q = sk.reported_period(d.filed, fye)
-        own.setdefault(q, []).append((d, _read_for(d, q, annual, existing, labels, fye)))
+        mine = _read_for(d, q, annual, existing, labels, fye)
+        own.setdefault(q, []).append((d, mine))
         # The year-ago column of a later release: where a quarter's own
         # release cannot be anchored because the company has since restated it.
         for p in proven_qs:
             if p < q and 360 <= (q - p).days <= 370:
-                later.setdefault(p, []).append((d, _read_for(d, p, annual, existing, labels, fye)))
+                later.setdefault(p, []).append(
+                    (d, _read_for(d, p, annual, existing, labels, fye, cash_scale=mine.scale)))
     merged: dict[str, dict[date, dict[str, Fact]]] = {"flows": {}, "ytd": {}, "balance": {}}
     for q in set(own) | set(later):
         for part, into in merged.items():

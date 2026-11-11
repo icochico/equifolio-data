@@ -125,11 +125,16 @@ def is_results_document(html: str) -> bool:
 
 #: Wordings a 6-K uses that the 8-K patterns do not: IFRS ("operating
 #: profit", "profit for the period") and a loss-maker's "loss from operations".
+#: A table of several columns says "for the periods" (Bitdeer's fourth-quarter
+#: 2025 release), and was no results document: no 2025 year could be proven.
 EXTRA: dict[str, re.Pattern] = {
     "operating_income": re.compile(
         r"^(operating\s+(profit|loss|income)(\s*/?\s*\((loss|profit)\))?|(loss|profit)\s+from\s+operations)$"),
     "net_income": re.compile(
-        r"^(net\s+)?(profit|loss)(\s*/?\s*\((loss|profit)\))?\s+for\s+the\s+(period|year|quarter)$"
+        r"^(net\s+)?(profit|loss)(\s*/?\s*\((loss|profit)\))?\s+for\s+the\s+(periods?|years?|quarters?)$"
+        # IFRS's "net profit / (loss)": Bitdeer's summary table, the one that
+        # heads its columns by quarter, said it after a profitable quarter.
+        r"|^net\s+profit(\s*/?\s*\(loss\))?$"
         r"|^(net\s+)?(profit|income|earnings)\s+attributable\s+to\s+(owners|shareholders|equity\s+holders)"
         r"\s+of\s+the\s+(parent|company)$"),
     "revenue": re.compile(r"^total\s+(net\s+)?revenues?$|^net\s+sales$|^revenues?\s+from\s+contracts\s+with\s+customers$"),
@@ -257,10 +262,17 @@ def _pair(a: set[float], b: set[float], target: float, rel_tol: float) -> tuple[
 
 def _distinct(hits: list[tuple], tol: float) -> list[tuple]:
     """Answers within tolerance of one another are one answer: the same figure
-    printed in millions and in thousands is not two."""
+    printed in millions and in thousands is not two. The one answer keeps the
+    finer printing of each figure: once Bitdeer's and Alarum's summary tables
+    (in millions, to one decimal) were read as well, 7,133 thousand came back
+    as 7.1 million."""
     out: list[tuple] = []
     for h in hits:
-        if not any(all(abs(a - b) <= tol for a, b in zip(h, o)) for o in out):
+        for i, o in enumerate(out):
+            if all(abs(a - b) <= tol for a, b in zip(h, o)):
+                out[i] = tuple(_finer(a, b) for a, b in zip(o, h))
+                break
+        else:
             out.append(h)
     return out
 
@@ -336,11 +348,29 @@ def sum_year(cands: dict[date, set[float]], annual: float, rel_tol: float = 0.00
 def prove_year(cands: dict[date, set[float]], annual: float) -> dict[date, float] | None:
     """A fiscal year's quarters by whichever identity the releases support:
     their year-to-date columns (`chain_year`) or their quarters alone
-    (`sum_year`). Two answers that disagree prove nothing."""
+    (`sum_year`). Two answers that disagree prove nothing; two that differ by
+    a release's rounding are one answer, at its finer figures. Bitdeer prints
+    each quarter twice, in millions to one decimal and in thousands: 70.1
+    and 70,128 proved the same 2025 two ways, and the year was refused.
+    """
     a, b = chain_year(cands, annual), sum_year(cands, annual)
     if a and b and a != b:
-        return None
+        tol = max(rel_tol_default * abs(annual), 1e-6)
+        if any(abs(a[q] - b[q]) > tol for q in a):
+            return None
+        return {q: _finer(a[q], b[q]) for q in a}
     return a or b
+
+
+#: chain_year's and sum_year's own tolerance.
+rel_tol_default = 0.0015
+
+
+def _finer(x: float, y: float) -> float:
+    """Of two printings of one figure, the one with more significant digits."""
+    def digits(v: float) -> int:
+        return len(f"{abs(v):.0f}".rstrip("0"))
+    return x if digits(x) >= digits(y) else y
 
 
 def current_quarter(tables_list, period_end: date, fld: str, year_ago: float, ytd_before: float,

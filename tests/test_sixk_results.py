@@ -124,6 +124,9 @@ def test_the_years_own_column_and_tiny_figures_are_not_a_quarter():
     ("Operating profit", "operating_income"),
     ("Operating loss", "operating_income"),
     ("Profit for the period", "net_income"),
+    # Bitdeer's fourth-quarter 2025 release: several periods, and a profit.
+    ("Profit / (loss) for the periods", "net_income"),
+    ("Net profit / (loss)", "net_income"),
     ("Profit attributable to owners of the parent", "net_income"),
     ("Net income attributable to shareholders of the parent", "net_income"),
     ("Total revenue", "revenue"),
@@ -494,3 +497,32 @@ def test_every_currency_the_releases_name_is_tried_most_named_first():
     assert S.currencies(["USD", "KRW"] * 8) == ["KRW", "USD"]
     assert S.currencies(["EUR", "USD", "EUR", "GBP"]) == ["EUR", "GBP", "USD"]
     assert S.currencies([]) == ["USD"]
+
+
+def test_a_year_proven_two_ways_at_two_roundings_is_one_answer():
+    """Bitdeer prints each quarter in millions to one decimal and again in
+    thousands: its year-to-date columns proved Q1 2025 as 70,128 and its
+    quarters alone as 70.1, and the year was refused as two answers."""
+    M = 1e6
+    q = [date(2025, 3, 31), date(2025, 6, 30), date(2025, 9, 30), date(2025, 12, 31)]
+    cands = {q[0]: {70.1 * M, 70.128 * M}, q[1]: {155.6 * M, 155.582 * M, 225.71 * M},
+             q[2]: {169.7 * M, 169.708 * M, 395.418 * M}, q[3]: {224.8 * M, 620.3 * M}}
+    got = S.prove_year(cands, 620.253 * M)
+    truth = {q[0]: 70.128 * M, q[1]: 155.582 * M, q[2]: 169.708 * M, q[3]: 224.8 * M}
+    # The finer printing of every quarter: one answer at two roundings keeps
+    # the thousands.
+    assert got == truth
+
+
+def test_the_two_identities_agreeing_but_for_rounding_are_one_answer(monkeypatch):
+    M = 1e6
+    q = [date(2025, 3, 31), date(2025, 6, 30), date(2025, 9, 30), date(2025, 12, 31)]
+    a = {q[0]: 70.1 * M, q[1]: 155.582 * M, q[2]: 169.7 * M, q[3]: 224.8 * M}
+    b = {q[0]: 70.128 * M, q[1]: 155.6 * M, q[2]: 169.708 * M, q[3]: 224.8 * M}
+    monkeypatch.setattr(S, "chain_year", lambda c, y: a)
+    monkeypatch.setattr(S, "sum_year", lambda c, y: b)
+    assert S.prove_year({}, 620.253 * M) == {q[0]: 70.128 * M, q[1]: 155.582 * M,
+                                             q[2]: 169.708 * M, q[3]: 224.8 * M}
+    far = {**b, q[0]: 80 * M}
+    monkeypatch.setattr(S, "sum_year", lambda c, y: far)
+    assert S.prove_year({}, 620.253 * M) is None

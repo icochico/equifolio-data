@@ -602,3 +602,31 @@ def test_a_field_one_document_disputes_is_not_taken_from_another():
     rb = S.Reading(balance={"payables": -2.9e6})
     assert S._agreed([(a, ra), (b, rb)], "balance", first=True) == {}
     assert S._agreed([(b, rb)], "balance", first=True)["payables"].value == -2.9e6
+
+
+def test_a_year_ago_column_reads_its_cash_flows_at_the_scale_its_document_proved():
+    """Bitdeer's 2024 third quarter was on file rounded to millions ($62.0M).
+    Read as the year-ago column of its 2025 release, only the summary table,
+    in millions, matched it, and the cash-flow statement, in thousands, was
+    read at that scale: nine months' financing of $321.5 billion, and a
+    fourth quarter of -$320.6 billion. The release's own quarter proved
+    thousands; a table prints every column at one scale."""
+    summary = [["", "Three Months Ended September 30, 2025", "Three Months Ended September 30, 2024"],
+               ["Total revenue", "169.7", "62.0"]]
+    cash = [["", "Nine Months Ended September 30, 2025", "Nine Months Ended September 30, 2024"],
+            ["Net cash generated from financing activities", "914,549", "321,492"],
+            ["Net cash used in investing activities", "(59,023)", "(122,660)"],
+            ["Net cash used in operating activities", "(500,111)", "(304,551)"]]
+    def key(label):
+        return S.rows_of([[label, "1"]])[0].key
+
+    labels = {key("Total revenue"): S.Learned("revenue", 1, None),
+              key("Net cash generated from financing activities"): S.Learned("financing_cash_flow", 1, None),
+              key("Net cash used in investing activities"): S.Learned("investing_cash_flow", 1, None),
+              key("Net cash used in operating activities"): S.Learned("operating_cash_flow", 1, None)}
+    q24 = date(2024, 9, 30)
+    alone = S.read([summary, cash], q24, {"revenue": 62.0e6}, {}, labels)
+    assert alone.scale == 1e6, "the summary table proves millions for the year-ago quarter"
+    got = S.read([summary, cash], q24, {"revenue": 62.0e6}, {}, labels, cash_scale=1e3)
+    assert got.ytd["financing_cash_flow"] == pytest.approx(321.492e6)
+    assert got.ytd["investing_cash_flow"] == pytest.approx(-122.66e6)
