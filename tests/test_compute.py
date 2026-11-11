@@ -875,3 +875,97 @@ def test_rows_of_the_daily_price_family_left_from_marks_are_removed():
                               "('rsi_14','volatility_30d')", "CSV")).strip()
         assert left == "0"
         assert _market_caps(sess, "AAA")
+
+
+#: Nebius (NBIS), as filed: the FY2025 10-K (2026-04-30, cover 253,016,971
+#: dated 2026-04-30, landed on its fiscal year) and the 6-K releases since.
+#: Q4 2025's net income is derived from the year less three quarters and
+#: became known only on 2026-05-20, after the Q1 2026 release.
+_NBIS_ROWS = [
+    ("2025-12-31", "annual", "revenue", 529.8e6, "2026-04-30", "2026-04-30", "Revenues"),
+    ("2025-12-31", "annual", "net_income", 82.5e6, "2026-04-30", "2026-04-30", "NetIncomeLoss"),
+    ("2025-12-31", "annual", "shares_diluted", 247679946, "2026-04-30", "2026-04-30", "x"),
+    ("2025-12-31", "annual", "shares_basic", 242531291, "2026-04-30", "2026-04-30", "x"),
+    ("2025-12-31", "annual", "stockholders_equity", 4594e6, "2026-04-30", "2026-04-30", "x"),
+    ("2025-12-31", "annual", "shares_outstanding", 253016971, "2026-05-22", "2026-04-30",
+     "EntityCommonStockSharesOutstanding"),
+    ("2025-06-30", "quarterly", "revenue", 105.1e6, "2025-08-07", "2025-08-07", "6-K:a"),
+    ("2025-06-30", "quarterly", "net_income", 584.4e6, "2025-08-07", "2025-08-07", "6-K:a"),
+    ("2025-09-30", "quarterly", "revenue", 146.1e6, "2025-11-12", "2025-11-12", "6-K:b"),
+    ("2025-09-30", "quarterly", "net_income", -119.6e6, "2025-11-12", "2025-11-12", "6-K:b"),
+    ("2025-12-31", "quarterly", "revenue", 227.7e6, "2026-02-12", "2026-02-12", "6-K:c"),
+    ("2025-12-31", "quarterly", "net_income", -268.8e6, "2026-05-20", "2026-05-20",
+     "6-K:NetIncomeLoss-Q1..Q3"),
+    ("2026-03-31", "quarterly", "revenue", 399.0e6, "2026-05-13", "2026-05-13", "6-K:d"),
+    ("2026-03-31", "quarterly", "net_income", 621.2e6, "2026-05-13", "2026-05-13", "6-K:d"),
+    ("2026-03-31", "quarterly", "shares_basic", 258298911, "2026-05-13", "2026-05-13", "6-K:d"),
+    ("2026-03-31", "quarterly", "shares_diluted", 308971701, "2026-05-13", "2026-05-13", "6-K:d"),
+    ("2026-06-30", "quarterly", "revenue", 582.3e6, "2026-08-12", "2026-08-12", "6-K:e"),
+    ("2026-06-30", "quarterly", "net_income", -190.4e6, "2026-08-12", "2026-08-12", "6-K:e"),
+    ("2026-06-30", "quarterly", "shares_basic", 280381615, "2026-08-12", "2026-08-12", "6-K:e"),
+    ("2026-06-30", "quarterly", "shares_diluted", 280381615, "2026-08-12", "2026-08-12", "6-K:e"),
+]
+
+
+def _nbis_session():
+    from chdb import session as chs
+
+    sess = chs.Session()
+    for ddl in _DDL:
+        sess.query(ddl)
+    sess.query("INSERT INTO financials_std VALUES " + ",".join(
+        f"('NBIS','{pe}','{pt}','{f}',{v},'{fd}','{ff}','{t}')"
+        for pe, pt, f, v, fd, ff, t in _NBIS_ROWS))
+    return sess
+
+
+def test_a_6k_filers_release_is_valued_on_its_released_earnings_and_share_count():
+    """Nebius's P/E read 424x on 9 November 2026: the release rows of the
+    annual path kept the FY2025 10-K's EPS (82.5M / 247.7M = 0.333) although
+    the 6-Ks had filed every quarter's net income and, from 2026, its weighted
+    counts. The trailing year from the releases, Q3'25 -119.6,
+    Q4'25 -268.8, Q1'26 621.2, Q2'26 -190.4 = 42.4M over the Q2 count of
+    280.4M, so EPS 0.151 (P/E ~935 at $141.42). A release whose trailing net
+    income was not all public by its date keeps the year's EPS."""
+    sess = _nbis_session()
+    try:
+        rows = str(sess.query(
+            "SELECT filed, round(ttm_eps, 4), shares_outstanding, weighted_basic, count_end "
+            f"FROM ({compute._fundamentals_snapshot_sql()}) WHERE symbol = 'NBIS' ORDER BY filed",
+            "CSV")).strip()
+    finally:
+        sess.close()
+    got = [r.replace('"', "").split(",") for r in rows.splitlines()]
+    assert got == [
+        ["2026-04-30", "0.3331", "247679946", "242531291", "2025-12-31"],
+        # Q4 2025's net income came out on 20 May: the year's EPS, the quarter's counts.
+        ["2026-05-13", "0.3331", "308971701", "258298911", "2026-03-31"],
+        ["2026-08-12", "0.1512", "280381615", "280381615", "2026-06-30"],
+    ], rows
+
+
+def test_a_6k_filers_market_value_moves_off_a_cover_two_quarters_stale():
+    """Nebius's market cap read $35.8bn on 253.0M shares: the 10-K cover of
+    30 April 2026, while its Q2 2026 6-K (12 August) had 280.4M weighted basic
+    shares (Class A + B and NVIDIA's pre-funded warrants). A cover older than
+    the counts' quarter by more than STALE_COVER_DAYS gives way to a higher
+    basic count; after the Q1 release (90 days on) it still stands."""
+    sess = _nbis_session()
+    try:
+        _value_nbis(sess)
+    finally:
+        sess.close()
+
+
+def _value_nbis(sess):
+    sess.query("INSERT INTO price_marks VALUES ('NBIS','2026-06-30',100,120,0.0,'sec_13f'),"
+               "('NBIS','2026-09-30',141.415,120,0.0,'sec_13f')")
+    compute.materialize(_Client(sess), metrics=["market_cap", "pe_ratio"])
+
+    def val(metric, dt):
+        return float(str(sess.query(f"SELECT round(value, 2) FROM metric_values "
+                                    f"WHERE metric='{metric}' AND symbol='NBIS' AND dt='{dt}'",
+                                    "CSV")).strip())
+    assert val("market_cap", "2026-06-30") == 100 * 253016971
+    assert val("market_cap", "2026-09-30") == round(141.415 * 280381615, 2)
+    assert val("pe_ratio", "2026-09-30") == round(141.415 / (42.4e6 / 280381615), 2)
