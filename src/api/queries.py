@@ -65,6 +65,13 @@ def _latest_grid(scope: str | None = None) -> str:
     # And NaN, stored where a ratio has no meaning (ARM's debt to equity with
     # no borrowings), is no value at all.
     fund = ", ".join(f"'{m}'" for m in filing_metrics())
+    # An earnings release (an 8-K) files a quarter's headline lines weeks
+    # before its 10-Q files the rest. Its date is no newest date of the grid
+    # until the 10-Q comes or RELEASE_GRACE_DAYS pass: CoreWeave's release for
+    # 30 September carried no debt line, the June total debt ($35,551M) was
+    # read as stale, and its December annual ($21,373M) was served. The
+    # release's own lines stand at its date.
+    release = _release_only_dates(also)
     val = ", ".join(f"'{m}'" for m in price_multiples())
     #
     # And a filed year stands in for no trailing year that is stored as not
@@ -80,13 +87,25 @@ def _latest_grid(scope: str | None = None) -> str:
             f"AND dt >= today() - {LATEST_MAX_AGE_DAYS} AND isFinite(value) "
             f"AND (metric NOT IN ({fund}) OR (symbol, period_type, dt) IN ("
             f"SELECT symbol, period_type, max(dt) FROM metric_values WHERE metric IN ({fund}) "
-            f"AND dt >= today() - {LATEST_MAX_AGE_DAYS}{also} GROUP BY symbol, period_type)) "
+            f"AND dt >= today() - {LATEST_MAX_AGE_DAYS} AND (symbol, dt) NOT IN ({release})"
+            f"{also} GROUP BY symbol, period_type) OR (symbol, dt) IN ({release})) "
             f"AND (metric NOT IN ({val}) OR (symbol, dt) IN ("
             f"SELECT symbol, max(dt) FROM metric_values WHERE metric = 'market_cap'{also} "
             "GROUP BY symbol) "
             "OR symbol NOT IN (SELECT symbol FROM metric_values WHERE metric = 'market_cap'"
             f"{also})))"
             f" AND {_due_13f()}")
+
+
+def _release_only_dates(also: str = "") -> str:
+    """(symbol, period end) pairs filed so far only by an earnings release
+    (lines tagged '8-K:<accession>'), first filed within RELEASE_GRACE_DAYS.
+    A 6-K is a foreign filer's interim report itself, not a forerunner."""
+    return (f"SELECT symbol, period_end FROM financials_std "
+            f"WHERE period_end >= today() - {RELEASE_WINDOW_DAYS}{also} "
+            "GROUP BY symbol, period_end "
+            "HAVING min(startsWith(tag, '8-K:')) = 1 "
+            f"AND min(filed) > today() - {RELEASE_GRACE_DAYS}")
 
 
 def _due_13f() -> str:
@@ -142,6 +161,15 @@ ANNUAL_MAX_AGE_DAYS = 550
 #: How old any value may be and still be read as a metric's latest. A filing
 #: quarter plus a late 10-K and some slack: about six quarters.
 LATEST_MAX_AGE_DAYS = 550
+
+#: How long an earnings release's date waits for its 10-Q before it counts as
+#: the company's newest quarter (the 10-Q is due 40-45 days after the quarter;
+#: a release precedes it by days to weeks).
+RELEASE_GRACE_DAYS = 45
+
+#: The period ends a release-only date is looked for in: a release is filed
+#: within a quarter of its period end, and counts after RELEASE_GRACE_DAYS.
+RELEASE_WINDOW_DAYS = 200
 
 #: The order "latest" means: the newest date, and at one date the trailing
 #: year before the filed year (a year end carries both).

@@ -245,7 +245,8 @@ _EOD_BARS = ("CREATE TABLE IF NOT EXISTS eod_bars (symbol String, dt Date, close
 
 
 def _discover_fixture(s):
-    _apply(s, "002_gold.sql", "006_company_profiles.sql", "009_company_profile_address.sql",
+    _apply(s, "002_gold.sql", "004_lineage.sql", "006_company_profiles.sql",
+           "009_company_profile_address.sql",
            "033_class_shares.sql",
            "014_activist_event_date.sql", "011_eightk_events.sql", "025_corporate_deals.sql",
            "030_eightk_classifications.sql", "031_eightk_securities.sql",
