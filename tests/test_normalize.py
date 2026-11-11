@@ -1931,6 +1931,51 @@ def test_a_quarter_never_spans_two_tags_that_disagree():
     assert "2026-06-30" not in q
 
 
+
+def test_a_quarter_spans_a_switch_to_the_continuing_operations_twin():
+    """Keel (Bitfarms) tags its financing cash flow as continuing operations
+    in its first-quarter 10-Qs and its 10-K, and as the plain total in the
+    others, never both in one filing. No span is shared to prove them one
+    line, and Q2 2025 ($70.55M half year less $23.57M first quarter), Q4 and
+    Q2 2026 went missing. A tag and its continuing-operations twin are one
+    line less discontinued operations."""
+    def pt(start, end, val, fp, form, filed):
+        return {"start": start, "end": end, "val": val, "fp": fp, "fy": 2026,
+                "form": form, "filed": filed, "accn": filed}
+    cont = "NetCashProvidedByUsedInFinancingActivitiesContinuingOperations"
+    cf = {"cik": 1812477, "facts": {"us-gaap": {
+        cont: {"units": {"USD": [
+            pt("2025-01-01", "2025-03-31", 23_568e3, "Q1", "10-Q", "2026-05-11"),
+            pt("2025-01-01", "2025-12-31", 694_278e3, "FY", "10-K", "2026-03-31"),
+            pt("2026-01-01", "2026-03-31", -113_126e3, "Q1", "10-Q", "2026-05-11")]}},
+        "NetCashProvidedByUsedInFinancingActivities": {"units": {"USD": [
+            pt("2025-01-01", "2025-06-30", 70_552e3, "Q2", "10-Q", "2026-08-10"),
+            pt("2025-01-01", "2025-09-30", 86_058e3, "Q3", "10-Q", "2026-11-05"),
+            pt("2026-01-01", "2026-06-30", 296_384e3, "Q2", "10-Q", "2026-08-10")]}}}}}
+    q = {r["period_end"]: r["value"] for r in norm.standardize_company(cf)
+         if r["field"] == "financing_cash_flow" and r["period_type"] == "quarterly"}
+    assert q["2025-06-30"] == 46_984e3
+    assert q["2025-12-31"] == 608_220e3
+    assert q["2026-06-30"] == 409_510e3
+
+
+def test_continuing_operations_twins_that_disagree_lend_nothing():
+    """Where both are filed for one span and differ, discontinued operations
+    are material: the twins are two lines."""
+    def pt(start, end, val, fp):
+        return {"start": start, "end": end, "val": val, "fp": fp, "fy": 2026,
+                "form": "10-Q", "filed": "2026-07-23", "accn": "a"}
+    cont = "NetCashProvidedByUsedInFinancingActivitiesContinuingOperations"
+    cf = {"cik": 1, "facts": {"us-gaap": {
+        cont: {"units": {"USD": [pt("2025-01-01", "2025-06-30", 50e6, "Q2"),
+                                 pt("2026-01-01", "2026-03-31", 20e6, "Q1")]}},
+        "NetCashProvidedByUsedInFinancingActivities": {"units": {"USD": [
+            pt("2025-01-01", "2025-06-30", 80e6, "Q2"),
+            pt("2026-01-01", "2026-06-30", 70e6, "Q2")]}}}}}
+    q = {r["period_end"] for r in norm.standardize_company(cf)
+         if r["field"] == "financing_cash_flow" and r["period_type"] == "quarterly"}
+    assert "2026-06-30" not in q
+
 def _tmdx(extra: dict | None = None) -> dict:
     """TransMedics' 30 June 2026 balance sheet, as its Q2 10-Q tags it."""
     def inst(val, end="2026-06-30"):

@@ -295,8 +295,15 @@ def _spans(points: list[dict]) -> dict[tuple, float]:
     return {k: v for k, (_, v) in out.items()}
 
 
+def _continuing_twins(a: str, b: str) -> bool:
+    """A tag and its "...ContinuingOperations" form: one line, the second
+    without discontinued operations."""
+    return a + "ContinuingOperations" == b or b + "ContinuingOperations" == a
+
+
 def _predecessors_across_a_tag_switch(points: list[dict],
-                                      others: list[list[dict]]) -> list[dict]:
+                                      others: list[list[dict]],
+                                      twins: frozenset[int] = frozenset()) -> list[dict]:
     """Points another tag of the field lends this one's cumulative series: the
     year-to-date figure just before one of its own, which it lacks.
 
@@ -307,13 +314,19 @@ def _predecessors_across_a_tag_switch(points: list[dict],
     span both report, and at least one: the same line, not a sibling (all
     dividends against common only). Marked `lent`; a quarter that ends on a
     lent point is that tag's own to derive.
+
+    A tag and its continuing-operations twin (`twins`, indexes into `others`)
+    need no shared span: Keel files its financing cash flow as continuing
+    operations in its first-quarter 10-Qs and its 10-K and as the plain total
+    in the others, never both in one filing, so no tag held its second or
+    fourth quarter. Any span both do report must still agree.
     """
     mine = _spans(points)
     out: list[dict] = []
-    for other in others:
+    for i, other in enumerate(others):
         theirs = _spans(other)
         shared = mine.keys() & theirs.keys()
-        if not shared or not all(_same_figure(mine[k], theirs[k]) for k in shared):
+        if not (shared or i in twins) or not all(_same_figure(mine[k], theirs[k]) for k in shared):
             continue
         for p in other:
             start, end = p.get("start"), p.get("end")
@@ -978,8 +991,10 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 if ccy == "USD":
                     per_tag.setdefault((tag, rank), []).append(pt_)
             for (tag, rank), pts in per_tag.items():
+                other_keys = [k for k in per_tag if k != (tag, rank)]
                 lent = _predecessors_across_a_tag_switch(
-                    pts, [o for k, o in per_tag.items() if k != (tag, rank)])
+                    pts, [per_tag[k] for k in other_keys],
+                    frozenset(i for i, k in enumerate(other_keys) if _continuing_twins(tag, k[0])))
                 ytd += [(tag, rank, d) for d in _ytd_to_quarters(pts + lent)
                         if not d.get("lent")]
         # Money only: a per-share figure or a weighted share count does not
