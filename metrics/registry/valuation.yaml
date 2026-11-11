@@ -13,16 +13,17 @@
   period_types: [daily]
   ttm_default: false
   definition: "Share price times shares outstanding: the latest cover-page count, unless
-    it is under 80% of the latest weighted diluted count (a cover listing one class of
+    it is under 80% of the latest weighted basic count (a cover listing one class of
     several), when the diluted count is used. Shares a convertible would add are not
-    counted."
-  formula: "price * if(shares_outstanding >= 0.8 * shares_diluted, shares_outstanding, shares_diluted) / adr_ratio"
-  inputs: [{price: close}, {fact: shares_diluted}, {fact: shares_outstanding}]
+    counted. Only an issuer's common stock has a market cap: a preferred, note or
+    other line sharing its filings has none."
+  formula: "price * if(shares_outstanding >= 0.8 * coalesce(shares_basic, shares_diluted), shares_outstanding, shares_diluted) / adr_ratio"
+  inputs: [{price: close}, {fact: shares_basic}, {fact: shares_diluted}, {fact: shares_outstanding}]
   # adr_ratio: ordinary shares per traded depositary share (adr_ratios table),
   # 1 for anything that is not an ADS. The rule and its cases are at `_SH` in
   # metrics/engine/executors.py.
-  pit: "shares_diluted = latest quarterly value filed <= D; shares_outstanding = latest
-    cover-page value with filed <= D."
+  pit: "shares_basic, shares_diluted = latest quarterly value filed <= D; shares_outstanding =
+    latest cover-page value with filed <= D."
   edge_cases: "Null when no shares figure filed on/before D."
   difficulty: low
 
@@ -35,9 +36,10 @@
   valid_range: [-5e12, 3e13]
   period_types: [daily]
   ttm_default: false
-  definition: "Market cap plus net debt."
-  formula: "market_cap + net_debt"
-  inputs: [{metric: market_cap}, {metric: net_debt}]
+  definition: "Market cap plus net debt plus redeemable noncontrolling interest (claims
+    held in temporary equity, such as a subsidiary's preferred)."
+  formula: "market_cap + net_debt + redeemable_noncontrolling_interest"
+  inputs: [{metric: market_cap}, {metric: net_debt}, {fact: redeemable_noncontrolling_interest}]
   pit: "net_debt from latest balance sheet filed <= D."
   edge_cases: "Can be below market cap when net cash — valid."
   difficulty: low

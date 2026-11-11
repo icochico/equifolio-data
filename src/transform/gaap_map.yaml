@@ -113,6 +113,8 @@
   - InterestExpenseNonoperating
   - InterestExpenseDebt
   - InterestAndDebtExpense
+  - InterestIncomeExpenseNonoperatingNet
+  net_floor: InterestIncomeExpenseNonoperatingNet
   ifrs_tags:
   - InterestExpense
 - field: operating_expenses
@@ -537,6 +539,8 @@
   tags:
   - DebtInstrumentUnamortizedDiscountPremiumNet
   - DebtInstrumentUnamortizedDiscount
+  - DebtInstrumentUnamortizedDiscountPremiumAndDebtIssuanceCostsNet
+  - DeferredFinanceCostsNet
 - field: ppe_net
   statement: balance
   unit: currency
@@ -629,6 +633,16 @@
   - MinorityInterest
   ifrs_tags:
   - NoncontrollingInterests
+- field: redeemable_noncontrolling_interest
+  statement: balance
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - RedeemableNoncontrollingInterestEquityCarryingAmount
+  - RedeemableNoncontrollingInterestEquityPreferredCarryingAmount
+  - RedeemableNoncontrollingInterestEquityCommonCarryingAmount
+  - RedeemableNoncontrollingInterestEquityOtherCarryingAmount
 - field: preferred_stock
   statement: balance
   unit: currency

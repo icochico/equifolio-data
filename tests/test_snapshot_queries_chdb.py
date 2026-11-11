@@ -21,6 +21,7 @@ chdb = pytest.importorskip("chdb")
 
 from src.api import queries  # noqa: E402
 from src.load import migrate  # noqa: E402
+from src.transform import security_lines  # noqa: E402
 
 
 # ── The SQL as it was before, verbatim ───────────────────────────────────────
@@ -238,11 +239,18 @@ def _d(days):
 SECTORS = ("Energy", "Health Care", "Industrials")
 
 
+#: What security_lines reads to tell which lines trade (a bar's existence only).
+_EOD_BARS = ("CREATE TABLE IF NOT EXISTS eod_bars (symbol String, dt Date, close Float64) "
+             "ENGINE=MergeTree ORDER BY (symbol, dt)")
+
+
 def _discover_fixture(s):
     _apply(s, "002_gold.sql", "006_company_profiles.sql", "009_company_profile_address.sql",
+           "033_class_shares.sql",
            "014_activist_event_date.sql", "011_eightk_events.sql", "025_corporate_deals.sql",
            "030_eightk_classifications.sql", "031_eightk_securities.sql",
            "024_company_guidance.sql", "021_earnings_dates.sql")
+    s.query(_EOD_BARS)
     prof = [("AAPL", 320193, "Apple Inc.", "3571", "Technology"),
             ("MSFT", 789019, "Microsoft Corp", "7372", "Technology"),
             ("JPM", 19617, "JPMorgan Chase", "6021", "Financials"),
@@ -387,6 +395,7 @@ def test_holder_changes_read_only_the_symbols_rows(s):
 def _peers_fixture(s):
     _apply(s, "019_fails_to_deliver.sql", "022_business_peers.sql", "023_business_peers_misfit.sql",
            "037_named_competitors.sql")
+    s.query(_EOD_BARS)
     s.query("INSERT INTO fails_to_deliver (symbol, cusip, settlement_date, quantity, price, description) "
             f"VALUES ('F22','000000000','{_d(30)}',10,1,'UBS AG ETRACS NOTES')")
     old_build, build = "2026-10-01 00:00:00", "2026-10-25 00:00:00"
@@ -494,11 +503,14 @@ def test_a_feed_reads_no_13f_holdings_or_market_cap_history(s, name, kw):
 
 
 # ── /peers (DATA-P-05) ───────────────────────────────────────────────────────
+#: Common stock only, in the old reads as in the new (security_lines). The
+#: filter reads snapshots of its own, which the swap leaves alone.
+_COMMON = f" AND symbol NOT IN ({security_lines.NON_COMMON_SQL})"
 _OLD_CAPS = ("caps AS (SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
-             "WHERE metric = 'market_cap' GROUP BY symbol)")
+             f"WHERE metric = 'market_cap'{_COMMON} GROUP BY symbol)")
 _OLD_PEERS_CAPS = ("caps AS ("
                    "    SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
-                   "    WHERE metric = 'market_cap' GROUP BY symbol"
+                   f"    WHERE metric = 'market_cap'{_COMMON} GROUP BY symbol"
                    ")")
 _OLD_GMS = (
     "gms AS ("
@@ -510,7 +522,7 @@ _OLD_GMS = (
     "          FROM metric_values WHERE metric = 'gross_margin' AND isFinite(value)) "
     "    GROUP BY symbol"
     ")")
-_NEW_CAPS = "caps AS (SELECT symbol, mcap FROM snap_market_cap)"
+_NEW_CAPS = queries._CAPS
 _NEW_GMS = "gms AS (SELECT symbol, gm FROM snap_gross_margin)"
 
 
@@ -520,7 +532,7 @@ def _old_sql(sql, *swaps):
     for new, old in swaps:
         assert sql.count(new) == 1, new
         sql = sql.replace(new, old)
-    assert "snap_" not in sql
+    assert "snap_" not in sql.replace(security_lines.NON_COMMON_SQL, "")
     return sql
 
 
@@ -557,7 +569,9 @@ def test_the_peers_fixture_exercises_what_the_queries_handle(s):
     assert [r["symbol"] for r in biz] == ["F8", "F9", "F2", "AAPL"], "the newest build only"
     named, _ = _run(s, *queries.named_competitors("F1", own_cap=2e9))
     # named first, then namers; the old build's F17 is gone
-    assert [r["symbol"] for r in named] == ["F15", "F16", "JPM-PC", "F30"]
+    # JPMorgan's common, not its preferred JPM-PC at a common-share market cap
+    # 13x the common's (security_lines).
+    assert [r["symbol"] for r in named] == ["F15", "F16", "JPM", "F30"]
 
 
 def test_peers_read_one_row_per_company_not_its_history(s):
@@ -565,6 +579,9 @@ def test_peers_read_one_row_per_company_not_its_history(s):
     table they are its whole filing history."""
     sql, params = queries.peers("F1", 30)
     old = _old_sql(sql, (_NEW_CAPS, _OLD_PEERS_CAPS), (_NEW_GMS, _OLD_GMS))
+    # Without the common-stock filter, which reads the same rows in both.
+    where = f" WHERE symbol NOT IN ({security_lines.NON_COMMON_SQL})"
+    sql, old = (q.replace(_COMMON, "").replace(where, "") for q in (sql, old))
     _, new_read = _run(s, sql, params)
     _, old_read = _run(s, old, params)
     assert new_read < old_read / 2, (new_read, old_read)

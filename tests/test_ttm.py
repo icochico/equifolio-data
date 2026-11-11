@@ -64,3 +64,29 @@ def test_year_to_date_rows_reach_the_trailing_year():
     t = trailing(rows, date(2026, 10, 20))
     assert t["flows"]["operating_cash_flow"]["value"] == 9900
     assert t["balance"]["cash_and_equivalents"]["value"] == 24747
+
+
+def test_debt_lines_are_shown_only_from_the_debt_total_s_balance_sheet():
+    """Core Scientific's 10-Q for 30 September 2026 files no current debt; the
+    profile showed March's $993.9M current debt beside September's $4,385M
+    total. CoreWeave's June total stood beside March's current and
+    non-current lines, which summed to $24.9bn against $35.6bn."""
+    from datetime import date
+    rows = [("debt_total", "quarterly", date(2026, 9, 30), 4385.0e6, date(2026, 11, 5)),
+            ("debt_noncurrent", "quarterly", date(2026, 9, 30), 4302.2e6, date(2026, 11, 5)),
+            ("debt_current", "quarterly", date(2026, 3, 31), 993.9e6, date(2026, 5, 6)),
+            ("cash_and_equivalents", "quarterly", date(2026, 9, 30), 803.9e6, date(2026, 11, 5))]
+    bal = trailing(rows, today=date(2026, 11, 10))["balance"]
+    assert "debt_current" not in bal
+    assert bal["debt_total"]["value"] == 4385.0e6 and bal["debt_noncurrent"]["value"] == 4302.2e6
+    rows = [("debt_total", "quarterly", date(2026, 6, 30), 35551e6, date(2026, 8, 12)),
+            ("debt_current", "quarterly", date(2026, 3, 31), 7547e6, date(2026, 5, 13)),
+            ("debt_noncurrent", "quarterly", date(2026, 3, 31), 17312e6, date(2026, 5, 13))]
+    bal = trailing(rows, today=date(2026, 11, 10))["balance"]
+    assert set(bal) == {"debt_total"}
+    # A footnote total older than the lines (Teradata repaid its term loan) goes instead.
+    rows = [("debt_total", "annual", date(2025, 12, 31), 456e6, date(2026, 2, 20)),
+            ("debt_current", "quarterly", date(2026, 6, 30), 0.0, date(2026, 8, 1)),
+            ("debt_noncurrent", "quarterly", date(2026, 6, 30), 0.0, date(2026, 8, 1))]
+    bal = trailing(rows, today=date(2026, 11, 10))["balance"]
+    assert set(bal) == {"debt_current", "debt_noncurrent"}

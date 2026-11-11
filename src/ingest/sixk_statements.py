@@ -19,7 +19,9 @@ proven before a figure is read:
    nothing, so one year may be all there is). Labels are the company's own
    ("Property and equipment, net", "Net income / (loss)"), learned from any of
    its documents, restated year-ago columns included; a label that ever
-   matches two fields means neither.
+   matches two fields means neither. Per-share figures and weighted share
+   counts, which no 6-K prints for a 20-F year, are proven instead by
+   arithmetic: basic EPS times basic shares is the quarter's net income.
 2. **Which column, at which scale.** An income statement's quarter column is
    the one where revenue equals the quarter `sixk_results` proved. A balance
    sheet's prior column must match the 20-F's year end on three fields, and
@@ -108,6 +110,9 @@ class Reading:
     flows: dict[str, float] = field(default_factory=dict)
     ytd: dict[str, float] = field(default_factory=dict)
     balance: dict[str, float] = field(default_factory=dict)
+    #: Per part, the fields this document printed two values for: it cannot
+    #: say which is the quarter's, so no other document of the quarter can.
+    disputed: dict[str, set[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -145,7 +150,13 @@ _FILLER = re.compile(r"\b(provided|by|used|in)\b|/")
 _NET = re.compile(r",\s*net$")
 
 
+#: Typographic apostrophes: "Total shareholders’ equity" in one release is
+#: "Total shareholders' equity" in the next (Nebius, 2025 and 2026).
+_APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "ʼ": "'"})
+
+
 def _key(label: str) -> str:
+    label = label.translate(_APOSTROPHES)
     return _NET.sub("", re.sub(r"\s+", " ", _FILLER.sub(" ", _ALTERNATE.sub(" ", label))).strip())
 
 
@@ -236,7 +247,21 @@ def learn(docs_tables: list[list], annual: dict[str, dict[date, float]]) -> dict
         # same year end), so it is years that corroborate, not documents. A
         # balance is printed for two year ends in every year-end release; a
         # flow whose later year was restated has one year, and must be long.
-        alone_ok = kinds()[h[0].field][0] != "balance" and longest[k] >= _TEACHES_ALONE
+        # So must a balance line new that year: Nebius's convertible notes,
+        # first issued in 2025, have one year end, and the year before has no
+        # such figure. A line the year before also had is held to two years:
+        # one year end alone taught Canadian Solar's "Green bonds and
+        # convertible notes" as all its long-term debt.
+        f = h[0].field
+        if kinds()[f][0] == "balance":
+            (y,) = in_years[k] if len(in_years[k]) == 1 else (None,)
+            # The year end a year before; a first year on file has none to say
+            # the line is new.
+            before = [p for p in years if y is not None and 350 <= (y - p).days <= 380]
+            new_line = bool(before) and not any(known.get(f, {}).get(p) for p in before)
+            alone_ok = new_line and longest[k] >= _TEACHES_ALONE
+        else:
+            alone_ok = longest[k] >= _TEACHES_ALONE
         if len(in_years[k]) >= 2 or alone_ok:
             out[k] = h[0]
     return out
@@ -325,21 +350,26 @@ def read(tables: list, q: date, known_q: dict[str, float], prior: dict[str, floa
     ytd: dict[str, set[float]] = {}
     doc_scales: set[float] = set()
     cash_tables = []
+    income_columns: list[tuple[list[_Row], int]] = []
+    balance_columns: list[tuple[list[_Row], int, float, int]] = []
     for t in tables:
-        rows = [r for r in rows_of(t) if r.key in labels]
+        every = rows_of(t)
+        rows = [r for r in every if r.key in labels]
         if not rows:
             continue
         stmts = {kinds()[labels[r.key].field][0] for r in rows}
         if "income" in stmts and (hit := _income_column(rows, known_q, labels)):
             j, s = hit
             doc_scales.add(s)
+            income_columns.append((every, j))
             for r in rows:
                 lb = labels[r.key]
                 if kinds()[lb.field][0] == "income" and j in r.vals:
                     flows.setdefault(lb.field, set()).add(_at(lb, r.vals[j], s))
         if "balance" in stmts and (hit := _balance_columns(t, rows, q, prior, labels)):
-            c, s = hit
+            c, s, p = hit
             doc_scales.add(s)
+            balance_columns.append((every, c, s, p))
             for r in rows:
                 lb = labels[r.key]
                 if kinds()[lb.field][0] == "balance" and c in r.vals:
@@ -359,9 +389,18 @@ def read(tables: list, q: date, known_q: dict[str, float], prior: dict[str, floa
                 lb = labels[r.key]
                 if kinds()[lb.field][0] == "cashflow" and c in r.vals:
                     ytd.setdefault(lb.field, set()).add(_at(lb, r.vals[c], s))
-    res.flows = {f: v.pop() for f, v in flows.items() if len(v) == 1}
-    res.balance = {f: v.pop() for f, v in balance.items() if len(v) == 1}
-    res.ytd = {f: v.pop() for f, v in ytd.items() if len(v) == 1}
+    ni = flows.get("net_income", set())
+    ni_q = next(iter(ni)) if len(ni) == 1 else known_q.get("net_income")
+    if ni_q:
+        for every, j in income_columns:
+            for f, v in _per_share(every, j, ni_q).items():
+                flows.setdefault(f, set()).add(v)
+    if "stockholders_equity" not in balance:
+        for v in _equity(balance_columns, balance, prior):
+            balance.setdefault("stockholders_equity", set()).add(v)
+    for part, got in (("flows", flows), ("balance", balance), ("ytd", ytd)):
+        setattr(res, part, {f: next(iter(v)) for f, v in got.items() if len(v) == 1})
+        res.disputed[part] = {f for f, v in got.items() if len(v) > 1}
     return res
 
 
@@ -385,6 +424,65 @@ def _income_column(rows, known_q, labels) -> tuple[int, float] | None:
     if any(r.vals.get(cols[0]) != r.vals.get(c) for r in rows for c in cols[1:]):
         return None
     return cols[0], next(iter(found))[1]
+
+
+_BASIC = re.compile(r"\bbasic\b")
+_DILUTED = re.compile(r"\bdiluted\b")
+#: A figure per American depositary share, or a count of them, is not per share.
+_ADS = re.compile(r"\bads\b|\badss\b|\badr|depositary")
+
+
+def _per_share(rows: list[_Row], j: int, ni: float) -> dict[str, float]:
+    """EPS and weighted shares of the proven income column `j`, by arithmetic:
+    no 6-K prints a column of a 20-F year's per-share figures to learn them
+    from (Nebius's year-end release has none). A "basic" figure times a
+    "basic" count is the quarter's net income, to the figure's last digit; the
+    "diluted" lines are the same lines' counterparts, with more shares and no
+    larger a figure (convertible interest added back makes diluted EPS times
+    shares no proof). A row labelled "basic and diluted" is both. One pair
+    only, or nothing."""
+    rows = [r for r in rows if j in r.vals and not _ADS.search(r.key)]
+    by_key = {r.key: r for r in rows}
+    basic = [r for r in rows if _BASIC.search(r.key)]
+    found = set()
+    for e in basic:
+        ev, eu = e.vals[j], e.units[j]
+        if not ev or eu >= 1 or not _significant(ev, eu):
+            continue  # a per-share figure is printed with decimals
+        for sh in basic:
+            if sh is e or sh.vals[j] <= 0:
+                continue
+            for sc in SCALES:
+                n = sh.vals[j] * sc
+                slack = _tol(eu, n) + _tol(sh.units[j] * sc, abs(ev)) + 0.001 * abs(ni)
+                if n < 1000 or abs(ev * n - ni) > slack:
+                    continue
+                found.add((e.key, sh.key, ev, round(n, 4), sc))
+    if len({(ev, n) for _, _, ev, n, _ in found}) != 1:
+        return {}
+    _, _, ev, n, _ = next(iter(found))
+    out = {"eps_basic": round(ev, 4), "shares_basic": n}
+
+    def counterpart(key: str) -> _Row | None:
+        if _DILUTED.search(key):
+            return by_key[key]
+        return by_key.get(_BASIC.sub("diluted", key))
+
+    diluted = set()
+    for ek, sk_, _, _, sc in found:
+        de, ds = counterpart(ek), counterpart(sk_)
+        if de is None or ds is None:
+            diluted.add(None)
+            continue
+        dv, dn = de.vals[j], round(ds.vals[j] * sc, 4)
+        # More shares, never fewer; a figure no further from zero than basic's,
+        # and on the same side of it.
+        ok = (n - _tol(ds.units[j], sc) <= dn <= 2 * n and abs(dv) <= abs(ev) + by_key[ek].units[j]
+              and dv * ev >= 0)
+        diluted.add((round(dv, 4), dn) if ok else None)
+    if len(diluted) == 1 and (d := diluted.pop()) is not None:
+        out.update(eps_diluted=d[0], shares_diluted=d[1])
+    return out
 
 
 def _balance_columns(t, rows, q: date, prior, labels) -> tuple[int, float] | None:
@@ -412,7 +510,30 @@ def _balance_columns(t, rows, q: date, prior, labels) -> tuple[int, float] | Non
         return None
     c = common.pop()
     heads = _headers(t)
-    return (c, s) if c < len(heads) and names_period(heads[c], q) else None
+    return (c, s, p) if c < len(heads) and names_period(heads[c], q) else None
+
+
+def _equity(columns, balance: dict[str, set[float]], prior: dict[str, float]) -> set[float]:
+    """Shareholders' equity of a balance sheet whose equity line never taught
+    a label (Nebius: "Total shareholders' equity" and "Total equity
+    attributable to Nebius Group N.V." print one figure at December 2025 and
+    differ by $1M at June 2026, so neither is learned). The line is the one
+    printing the 20-F's equity at the prior year end and total assets less
+    total liabilities at the quarter: equity with no minority to speak of."""
+    ta, tl, ref = balance.get("total_assets", set()), balance.get("total_liabilities", set()), \
+        prior.get("stockholders_equity")
+    if len(ta) != 1 or len(tl) != 1 or not ref:
+        return set()
+    net = next(iter(ta)) - next(iter(tl))
+    out = set()
+    for rows, c, s, p in columns:
+        for r in rows:
+            if c not in r.vals or p not in r.vals or not _significant(r.vals[p], r.units[p]):
+                continue
+            if (abs(r.vals[p] * s - ref) <= _tol(r.units[p], s)
+                    and abs(r.vals[c] * s - net) <= 3 * _tol(r.units[c], s)):
+                out.add(round(r.vals[c] * s, 4))
+    return out if len(out) == 1 else set()
 
 
 def _ytd_column(t, rows, q: date, labels, first_quarter: bool) -> int | None:
@@ -563,12 +684,14 @@ def _agreed(readings: list[tuple[Doc, Reading]], part: str, first: bool) -> dict
     """Per field, the one value its documents agree on, from the earliest of
     them (`first`) or the latest; nothing where they disagree."""
     values: dict[str, dict[float, list[Doc]]] = {}
+    disputed: set[str] = set()
     for d, r in readings:
+        disputed |= r.disputed.get(part, set())
         for f, v in getattr(r, part).items():
             values.setdefault(f, {}).setdefault(v, []).append(d)
     out = {}
     for f, by in values.items():
-        if len(by) != 1:
+        if len(by) != 1 or f in disputed:
             continue
         v, ds = next(iter(by.items()))
         d = min(ds, key=lambda x: x.filed) if first else max(ds, key=lambda x: x.filed)

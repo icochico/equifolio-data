@@ -564,7 +564,8 @@ def ytd_flows(companyfacts: dict, gaap_map: list[dict], since: date) -> list[dic
         f = spec["field"]
         if f not in FLOWS:
             continue
-        for tag in spec.get("tags") or []:
+        # A `net_floor` tag is no figure of its own (normalize._net_interest_over_the_debt_note).
+        for tag in [t for t in spec.get("tags") or [] if t != spec.get("net_floor")]:
             units = (gaap.get(tag) or {}).get("units") or {}
             pts = units.get("USD") or []
             hits = []

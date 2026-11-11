@@ -32,7 +32,7 @@ INSTANTS = ("total_assets", "total_liabilities", "current_assets", "current_liab
             "stockholders_equity", "cash_and_equivalents", "short_term_investments",
             "receivables", "inventory", "debt_current", "debt_noncurrent", "debt_total",
             "goodwill", "intangibles", "ppe_net", "deferred_revenue", "payables",
-            "shares_outstanding")
+            "shares_outstanding", "redeemable_noncontrolling_interest")
 #: Fewer shares than this is a placeholder (a new holding company's nominal
 #: shares, FOX's 1), never the shares in issue. The engine's rule
 #: (metrics/engine/executors.MIN_LISTED_SHARES), which this module cannot import.
@@ -50,6 +50,29 @@ def _pct(a, b):
 
 def _ratio(a, b, digits: int = 2):
     return None if a is None or not b else round(a / b, digits)
+
+
+def _share_growth(v: dict, prior: dict, minority_class: bool = False):
+    """Diluted on diluted, unless the dilution swung between a profit and a
+    loss and the cover counts confirm basic (executors.share_count_growth):
+    one end a loss quarter whose diluted count is its basic one, the other a
+    profit quarter diluted above it, the ratio moved by more than five points
+    (IREN's convertible shares), and basic growth within ten points of the
+    cover count's. Never for an Up-C (`minority_class`)."""
+    b, pb = v.get("shares_basic"), prior.get("shares_basic")
+    d, pd = v.get("shares_diluted"), prior.get("shares_diluted")
+    ni, pni = v.get("net_income"), prior.get("net_income")
+    # `_cover`: the cover count dated within 75 days after the period (the
+    # route attaches it); else the period's own.
+    c = v.get("_cover") or v.get("shares_outstanding")
+    pc = prior.get("_cover") or prior.get("shares_outstanding")
+    if not minority_class and b and pb and d and pd and c and pc \
+            and ni is not None and pni is not None \
+            and abs(d / b - pd / pb) > 0.05 and abs((b / pb - c / pc) * 100) <= 10 and (
+                (ni < 0 and d <= b * 1.005 and pni > 0 and pd > pb * 1.005)
+                or (pni < 0 and pd <= pb * 1.005 and ni > 0 and d > b * 1.005)):
+        return _growth(b, pb)
+    return _growth(d, pd)
 
 
 def _growth(now, then):
@@ -129,7 +152,8 @@ def trailing(quarters: dict[str, dict], end: str) -> dict | None:
     return out
 
 
-def period_ratios(v: dict, flows: dict, prior: dict | None, prior_flows: dict | None) -> dict:
+def period_ratios(v: dict, flows: dict, prior: dict | None, prior_flows: dict | None,
+                  minority_class: bool = False) -> dict:
     """One period's ratios. `v` is the period as filed; `flows` the twelve
     months that returns are measured over (the period itself for a year, the
     trailing four quarters for a quarter); `prior` the same period a year
@@ -168,7 +192,6 @@ def period_ratios(v: dict, flows: dict, prior: dict | None, prior_flows: dict | 
     ca, cl = v.get("current_assets"), v.get("current_liabilities")
     quick = (ca - (v.get("inventory") or 0)) if ca is not None else None
 
-    shares = v.get("shares_diluted")
     eps = v.get("eps_diluted")
     return {
         "revenue": rev, "gross_profit": gp, "operating_expenses": opex, "ebitda": ebitda,
@@ -188,7 +211,7 @@ def period_ratios(v: dict, flows: dict, prior: dict | None, prior_flows: dict | 
         "net_income_growth_yoy": _growth(ni, (prior or {}).get("net_income")),
         "eps_growth_yoy": _growth(eps, (prior or {}).get("eps_diluted")),
         "fcf_growth_yoy": _growth(fcf, (prior_flows or {}).get("free_cash_flow")),
-        "share_count_growth_yoy": _growth(shares, (prior or {}).get("shares_diluted")),
+        "share_count_growth_yoy": _share_growth(v, prior or {}, minority_class),
         "roe": _pct(f_ni, equity) if equity and equity > 0 else None,
         "roa": _pct(f_ni, assets),
         "roic": (_pct(f_oi * (1 - rate), invested)
@@ -231,9 +254,10 @@ def _with_derived(flows: dict) -> dict:
             "free_cash_flow": fcf}
 
 
-def compute(periods: dict[str, dict], quarterly: bool) -> list[dict]:
+def compute(periods: dict[str, dict], quarterly: bool, minority_class: bool = False) -> list[dict]:
     """Every period's ratios, newest first. `periods` maps period end to the
-    period's filed fields (income, balance and cash flow merged)."""
+    period's filed fields (income, balance and cash flow merged).
+    `minority_class`: the listed class is a minority of the shares (an Up-C)."""
     out = []
     for end in sorted(periods, reverse=True):
         v = periods[end]
@@ -251,7 +275,7 @@ def compute(periods: dict[str, dict], quarterly: bool) -> list[dict]:
         # revenue-to-profit flow, a capital-allocation split) needs nothing else.
         row = {"period_end": end, **{f: v.get(f) for f in FLOWS},
                "shares_diluted": v.get("shares_diluted"), "eps_diluted": v.get("eps_diluted"),
-               **period_ratios(v, flows, prior, prior_flows)}
+               **period_ratios(v, flows, prior, prior_flows, minority_class)}
         if quarterly:
             row["ttm_quarters"] = flows.get("ttm_quarters")
         out.append(row)
@@ -281,15 +305,18 @@ def ttm(periods: dict[str, dict]) -> dict | None:
 
 
 def valuation(price: float | None, price_date: str | None, source: str | None,
-              latest: dict | None, t: dict | None, adr_ratio: float | None = None) -> dict | None:
+              latest: dict | None, t: dict | None, adr_ratio: float | None = None,
+              multi_class: bool = False) -> dict | None:
     """Market value and multiples at the latest close, on the latest filed
     share count and trailing twelve months.
 
     The share count is the engine's (executors._value_shares): the cover
-    count, unless it is under PARTIAL_COVER of the diluted count, so a cover
-    listing one class of several (Mastercard, CME) or a placeholder does not
-    shrink it, and a convertible the diluted count adds is not priced in
-    (TMDX). It is then put in traded shares: a 20-F counts ordinary shares
+    count, unless it is under PARTIAL_COVER of the weighted basic count (the
+    diluted where no basic is filed), so a cover listing one class of several
+    (Mastercard, CME) or a placeholder does not shrink it, and a convertible
+    the diluted count adds is not priced in (TMDX), nor taken for a partial
+    cover (Core Scientific: 322.2M on the cover, 327.7M basic, 469.0M
+    diluted). It is then put in traded shares: a 20-F counts ordinary shares
     while an ADS price is per depositary share, five of them for TSMC, whose
     market value and multiples otherwise read five times over. `shares` is in
     traded shares, so price x shares is the market value."""
@@ -298,14 +325,23 @@ def valuation(price: float | None, price_date: str | None, source: str | None,
     cover = latest.get("shares_outstanding")
     cover = cover if cover and cover >= MIN_LISTED_SHARES else None
     diluted = latest.get("shares_diluted") or None
-    count = cover if cover and (diluted is None or cover >= PARTIAL_COVER * diluted) else diluted
+    basic = latest.get("shares_basic") or None
+    ref = basic or diluted
+    count = cover if cover and (ref is None or cover >= PARTIAL_COVER * ref) else (diluted or basic)
     if not count:
         return None
     shares = count / (adr_ratio if adr_ratio and adr_ratio > 0 else 1)
     mcap = price * shares
     cash = (latest.get("cash_and_equivalents") or 0) + (latest.get("short_term_investments") or 0)
     borrowings = debt(latest) or 0
-    ev = mcap + borrowings - cash
+    # Redeemable noncontrolling interest (temporary equity) is a claim ahead
+    # of the common, as in the engine's EV (executors._EV, compute._NCI):
+    # Applied Digital's $2.01bn. Not for a multi-class cover (an Up-C's units
+    # are its Class B shares, already priced) or a filer with no equity line.
+    nci = latest.get("redeemable_noncontrolling_interest") or 0
+    if multi_class or latest.get("stockholders_equity") is None:
+        nci = 0
+    ev = mcap + borrowings - cash + nci
     t = t or {}
     ni, rev, fcf = t.get("net_income"), t.get("revenue"), t.get("free_cash_flow")
     oi, da = t.get("operating_income"), t.get("depreciation_amortization")

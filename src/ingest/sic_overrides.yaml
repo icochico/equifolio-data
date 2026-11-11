@@ -1,0 +1,120 @@
+# Filers whose SEC SIC code says "lender" but whose business is not lending.
+#
+# EDGAR's SIC is self-reported and rarely updated. Bitcoin miners and AI data-
+# center hosts, digital-asset treasury companies and crypto exchanges mostly
+# file under 6199 "Finance Services" (TeraWulf inherited it from the IKONICS
+# shell it reverse-merged into). Read as a SIC, that made each one a bank: the
+# profile sector "Finance & Real Estate", the book-value lens's bank cohort
+# (fair value = justified P/TB x tangible book), and "not rated: lender" on
+# Business Quality and Financial Health.
+#
+# This list is explicit by decision, not a heuristic: each entry was reviewed
+# by name and 10-K description (2026-11-10, every company_profiles filer with
+# SIC 6000-6299). Real lenders in the same codes (AXP, SYF, SOFI, UPST, OPRT,
+# OPFI, VEL, WD, GDOT...) are deliberately absent, as are crypto lenders
+# (ANTA), brokers/asset managers (GLXY, CoinShares, DEFT) and crypto ETFs.
+#
+# The filed SIC is kept as filed everywhere it is shown. A listed filer's
+# `sic` below is the code every classification reads instead (book-lens
+# cohort, ratings lender flag and sector percentiles, the API's model sector):
+# 7374 Services-Computer Processing & Data Preparation, the code Applied
+# Digital (APLD) files under. Keyed by CIK, which survives ticker changes.
+# Read by src/ingest/sic_overrides.py.
+
+categories:
+  mining_hpc:
+    sector: Technology
+    industry: Bitcoin Mining & AI Data Centers
+    sic: "7374"
+  treasury:
+    sector: Technology
+    industry: Digital Asset Treasury
+    sic: "7374"
+  exchange:
+    sector: Technology
+    industry: Crypto Exchanges & Stablecoins
+    sic: "7374"
+
+overrides:
+  # Bitcoin miners and AI/HPC data-center hosts (KEEL is Bitfarms; GREEL/VIP is Greenidge)
+  1878848: mining_hpc  # IREN — IREN Ltd (SIC 6199)
+  1083301: mining_hpc  # WULF — TERAWULF INC. (SIC 6199)
+  1839341: mining_hpc  # CORZ,CORZR,CORZW,CORZZ — Core Scientific, Inc./tx (SIC 6199)
+  1819989: mining_hpc  # CIFR — Cipher Digital Inc. (SIC 6199)
+  827876: mining_hpc  # CLSK,CLSKW — CLEANSPARK, INC. (SIC 6199)
+  1720424: mining_hpc  # HIVE — HIVE Digital Technologies Ltd. (SIC 6199)
+  1964789: mining_hpc  # HUT — Hut 8 Corp. (SIC 6199)
+  1167419: mining_hpc  # RIOT — Riot Platforms, Inc. (SIC 6199)
+  1507605: mining_hpc  # MARA — MARA Holdings, Inc. (SIC 6199)
+  1812477: mining_hpc  # KEEL — Keel Infrastructure Corp. (SIC 6199)
+  1899123: mining_hpc  # BTDR — Bitdeer Technologies Group (SIC 6199)
+  2007691: mining_hpc  # IOND — Ionic Digital Inc. (SIC 6199)
+  64463: mining_hpc  # SLNH,SLNHP — Soluna Holdings, Inc (SIC 6199)
+  1841675: mining_hpc  # ARBK — Argo Blockchain Plc (SIC 6199)
+  1796514: mining_hpc  # BTCT — BTC Digital Ltd. (SIC 6199)
+  1218683: mining_hpc  # BGDE — Big Digital Energy, Inc. (SIC 6199)
+  1854368: mining_hpc  # DGXX — Digi Power X Inc. (SIC 6199)
+  1844971: mining_hpc  # GREEL,VIP — Vulcan Infrastructure & Power Inc. (SIC 6199)
+  2042022: mining_hpc  # WYFI — WhiteFiber, Inc. (SIC 6199)
+  1446159: mining_hpc  # AGPU — Axe Compute Inc. (SIC 6199)
+  1640384: mining_hpc  # PWCM — POWERCOMPUTE, INC. (SIC 6199)
+  1591956: mining_hpc  # ANY — Sphere 3D Corp. (SIC 6199)
+  1437750: mining_hpc  # TRXA — T-REX Acquisition Corp. (SIC 6199)
+  1864055: mining_hpc  # ABTS — Abits Group Inc (SIC 6199)
+  1755953: mining_hpc  # ABTC — American Bitcoin Corp. (SIC 6199)
+  1945565: mining_hpc  # BGIN — BGIN BLOCKCHAIN Ltd (SIC 6199)
+  1921158: mining_hpc  # FUFU,FUFUW — Bitfufu Inc. (SIC 6199)
+  2100457: mining_hpc  # AIBZ — Bitzero Holdings Inc. (SIC 6199)
+  1296774: mining_hpc  # NCTY — The9 LTD (SIC 6199)
+  1517496: mining_hpc  # SLAIY — SOLAI Ltd (SIC 6199)
+  1725123: mining_hpc  # CANG — Cango Inc. (SIC 6199)
+  1780652: mining_hpc  # CAN — Canaan Inc. (SIC 6199)
+  1799290: mining_hpc  # EBON — Ebang International Holdings Inc. (SIC 6200)
+  1346610: mining_hpc  # SOS — SOS Ltd (SIC 6200)
+  2070542: mining_hpc  # AIB — AIB Data Centers Inc. (SIC 6221)
+  1940243: mining_hpc  # GSMT — Global-Smart.Tech Inc. (SIC 6199)
+
+  # Digital-asset treasury companies
+  1050446: treasury  # MSTR,STRC,STRD,STRF,STRK — Strategy Inc (SIC 6199)
+  1829311: treasury  # BMNP,BMNR — BITMINE IMMERSION TECHNOLOGIES, INC. (SIC 6199)
+  1981535: treasury  # SBET — Sharplink, Inc. (SIC 6199)
+  2070457: treasury  # XXI — Twenty One Capital, Inc. (SIC 6199)
+  1920406: treasury  # ASST,SATA — Strive, Inc. (SIC 6199)
+  2078856: treasury  # PURR — Hyperliquid Strategies Inc (SIC 6199)
+  1956744: treasury  # TRON — Tron Inc. (SIC 6199)
+  744452: treasury  # BNBX — BNB PLUS CORP. (SIC 6199)
+  1436229: treasury  # BTCS — BTCS Inc. (SIC 6199)
+  1710350: treasury  # BTBT — Bit Digital, Inc (SIC 6199)
+  1805526: treasury  # DFDV,DFDVW,DFUKF — DeFi Development Corp. (SIC 6199)
+  38264: treasury  # FWDI — Forward Industries, Inc. (SIC 6199)
+  1610853: treasury  # HSDT — Solana Co (SIC 6199)
+  1946573: treasury  # NAKA,NAKAW — Nakamoto Inc. (SIC 6199)
+  1425355: treasury  # SUIG — SUI Group Holdings Ltd. (SIC 6199)
+  1566610: treasury  # TONX — TON Strategy Co (SIC 6199)
+  1775194: treasury  # UPXI — UPEXI, INC. (SIC 6199)
+  1829794: treasury  # EMPD — Empery Digital Inc. (SIC 6199)
+  1892492: treasury  # ORBS — Eightco Holdings Inc. (SIC 6153)
+  1861657: treasury  # CNTN — Canton Strategic Holdings, Inc. (SIC 6199)
+  1826397: treasury  # AVX — AVAX ONE TECHNOLOGY LTD. (SIC 6199)
+  1571934: treasury  # TAOX — TAO Synergies Inc. (SIC 6199)
+  1591890: treasury  # FGNX,FGNXP — FG Nexus Inc. (SIC 6199)
+  2076163: treasury  # BRR,BRRWW — ProCap Financial, Inc. (SIC 6199)
+  1903595: treasury  # HODO — House of Doge Inc. (SIC 6199)
+  1765850: treasury  # AURE — Aurelion Inc. (SIC 6199)
+  2092446: treasury  # AVAT — Avalanche Treasury Corp (SIC 6199)
+  2083583: treasury  # BSTR — BSTR Holdings, Inc. (SIC 6199)
+  1846839: treasury  # STKE — SOL Strategies Inc. (SIC 6199)
+  2080215: treasury  # USDE,USDEW — StableCoinX Inc. (SIC 6199)
+
+  # Crypto exchanges, custodians, wallets and stablecoin issuers
+  1679788: exchange  # COIN — Coinbase Global, Inc. (SIC 6199)
+  1876042: exchange  # CRCL — Circle Internet Group, Inc. (SIC 6199)
+  1740604: exchange  # BTGO — BITGO HOLDINGS, INC. (SIC 6199)
+  1872195: exchange  # BLSH — Bullish (SIC 6199)
+  2055592: exchange  # GEMI — Gemini Space Station, Inc. (SIC 6199)
+  1820302: exchange  # BKKT,BKKT-WT — Bakkt, Inc. (SIC 6199)
+  1821534: exchange  # EXOD — Exodus Movement, Inc. (SIC 6199)
+  1913847: exchange  # CNCK,CNCKW — Coincheck Group N.V. (SIC 6199)
+  1901799: exchange  # BTMCQ — Bitcoin Depot Inc. (SIC 6199)
+  862861: exchange  # AIFC — AI Financial Corp (SIC 6221)
+  1095146: exchange  # ABIT — Athena Bitcoin Global (SIC 6199)

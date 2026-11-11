@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
 from src.api import auth, cache, catalog, licensing, models, queries, ratelimit
 from src.api.deps import get_client, require_plan
-from src.ingest import iex_hist
+from src.ingest import iex_hist, sic_overrides
 from src.transform import market_snapshot as market_snapshot_tx
 from src.transform.person_name import forward_name
 from src.transform.private_companies import company_key, company_of, is_vehicle_name
@@ -305,7 +305,21 @@ def ratios(symbol: str, period: str = "quarterly",
                     if "shares_outstanding" in v)
     stmt_periods = {pe: v for pe, v in periods.items()
                     if {"revenue", "net_income", "total_assets"} & v.keys()}
-    rows = fin_ratios.compute(stmt_periods, quarterly=period == "quarterly")
+    # Each period's cover count, dated up to 75 days after it, for share
+    # count growth (fin_ratios._share_growth).
+    for pe, v in stmt_periods.items():
+        after = [c for d, c in covers if 0 <= (date.fromisoformat(d[:10])
+                                                - date.fromisoformat(pe[:10])).days <= 75]
+        if after:
+            v["_cover"] = after[0]
+    try:
+        minority = _rows(client, *queries.minority_class(sym))
+    except Exception as exc:  # noqa: BLE001 - before the cover parser's first run
+        if not _table_missing(exc):
+            raise
+        minority = []
+    rows = fin_ratios.compute(stmt_periods, quarterly=period == "quarterly",
+                              minority_class=bool(minority and minority[0][0]))
     t = fin_ratios.ttm(stmt_periods) if period == "quarterly" else None
 
     latest = None
@@ -322,8 +336,15 @@ def ratios(symbol: str, period: str = "quarterly",
         price = _rows(client, *queries.latest_mark(sym))
     px_date, px, px_source = price[0] if price else (None, None, None)
     adr = _rows(client, *queries.adr_ratio(sym)) if px else []
+    try:
+        multi = bool(px) and _rows(client, *queries.listed_classes(sym))[0][0] > 0
+    except Exception as exc:  # noqa: BLE001 - before the cover parser's first run
+        if not _table_missing(exc):
+            raise
+        multi = False
     valuation = fin_ratios.valuation(px, str(px_date) if px_date else None, px_source,
-                                     latest, t, adr_ratio=adr[0][0] if adr else None)
+                                     latest, t, adr_ratio=adr[0][0] if adr else None,
+                                     multi_class=multi)
     return {"symbol": sym, "period": period,
             "latest_period": max(stmt_periods) if stmt_periods else None,
             "periods": rows, "ttm": t, "valuation": valuation}
@@ -1784,9 +1805,13 @@ def profile(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends
         if adr and adr[0][0] and adr[0][0] > 0:
             adr_ratio, adr_source = float(adr[0][0]), adr[0][2]
 
+        # A listed non-lender's row may predate the list (sic_overrides.yaml).
+        sector, industry, effective_sic = sic_overrides.served_classification(
+            cik, sic, sector, industry)
+
         return models.ProfileResponse(
-            symbol=symbol, cik=cik, name=name, sic=sic, industry=industry,
-            sector=sector, exchange=exchange, fiscal_year_end=fy_end,
+            symbol=symbol, cik=cik, name=name, sic=sic, effective_sic=effective_sic,
+            industry=industry, sector=sector, exchange=exchange, fiscal_year_end=fy_end,
             hq_city=hq_city, hq_state=hq_state, hq_street=hq_street,
             hq_zip=hq_zip, phone=phone, state_of_incorporation=incorp,
             entity_type=entity, ceo=ceo, ceo_title=ceo_title,
