@@ -508,6 +508,7 @@ def _quarterly_snapshot_sql(symbols=None) -> str:
     return (
         "SELECT symbol, filed, period_end,\n"
         f"    {_SHARES} AS shares_outstanding, {_BASIC} AS weighted_basic, shares_filed,\n"
+        "    period_end AS count_end,\n"
                 # Same rule as total_debt: one missing side must not erase the
         # figure. `debt_current + debt_noncurrent` is NULL if either is
         # absent, which silently dropped net_debt for thousands of
@@ -581,6 +582,25 @@ def _quarterly_snapshot_sql(symbols=None) -> str:
 
 
 
+def _released_count_ok(col: str) -> str:
+    """A release's weighted count, under `_SHARES`'s units guard against the
+    year's: a count a hundredth of it is in thousands."""
+    return f"({col} > 0 AND NOT (a.shares_outstanding > 0 AND {col} * 100 < a.shares_outstanding))"
+
+
+_DIL_OK, _BAS_OK = _released_count_ok("q.diluted"), _released_count_ok("q.basic")
+#: What a 6-K release row takes from the release over the 20-F's year
+#: (`_annual_snapshot_sql`): its trailing EPS on its own diluted count, and the
+#: counts, wherever the release filed them.
+_RELEASED_COUNTS = (
+    f"    if(q.released_ni IS NOT NULL AND {_DIL_OK},\n"
+    "       q.released_ni / q.diluted, a.ttm_eps) AS ttm_eps,\n"
+    f"    if({_DIL_OK}, q.diluted, a.shares_outstanding) AS shares_outstanding,\n"
+    f"    if({_BAS_OK}, q.basic, a.weighted_basic) AS weighted_basic,\n"
+    f"    if({_DIL_OK}, q.shares_filed, a.shares_filed) AS shares_filed,\n"
+    f"    if({_DIL_OK} OR {_BAS_OK}, q.period_end, a.count_end) AS count_end")
+
+
 def _annual_snapshot_sql(capable_sql: str, symbols=None) -> str:
     """Snapshot rows from ANNUAL periods, for filers that have no quarterly series.
 
@@ -602,8 +622,12 @@ def _annual_snapshot_sql(capable_sql: str, symbols=None) -> str:
     year when its trailing four quarters were $1.36B. So revenue is the latest
     released trailing year that ends no earlier than the 20-F's (as of the 20-F's
     date), and each later release is a row of its own from its date, on the
-    20-F's balance sheet and share count. Only revenue: the releases carry no
-    cash flow or interest, and the other figures stay the filed year's.
+    20-F's balance sheet. Revenue, and where the releases filed them, the
+    trailing net income and the latest quarter's weighted counts: Nebius's P/E
+    read 424x on its FY2025 EPS (82.5M / 247.7M) after its 6-Ks had put the
+    trailing year at 42.4M over 280.4M shares (~935x). `count_end` says which
+    quarter the counts describe, so a cover older than them can give way
+    (executors._cover_stands). The other figures stay the filed year's.
     """
     a = _annual_year_sql(capable_sql, symbols)
     q = _released_ttm_revenue_sql(symbols)
@@ -616,7 +640,8 @@ def _annual_snapshot_sql(capable_sql: str, symbols=None) -> str:
         f"SELECT a.* REPLACE (if({better}, q.ttm_revenue, a.ttm_revenue) AS ttm_revenue)\n"
         f"FROM ({a}) AS a ASOF LEFT JOIN ({q}) AS q ON a.symbol = q.symbol AND a.filed >= q.filed\n"
         "UNION ALL\n"
-        "SELECT a.* REPLACE (q.filed AS filed, q.ttm_revenue AS ttm_revenue)\n"
+        "SELECT a.* REPLACE (q.filed AS filed, q.ttm_revenue AS ttm_revenue,\n"
+        f"{_RELEASED_COUNTS})\n"
         f"FROM ({q}) AS q ASOF INNER JOIN ({a_released}) AS a ON q.symbol = a.symbol AND q.filed >= a.filed\n"
         "WHERE q.period_end > a.period_end AND q.filed > a.filed"
     )
@@ -629,20 +654,50 @@ def _xbrl_quarters_sql(symbols=None) -> str:
 
 
 def _released_ttm_revenue_sql(symbols=None) -> str:
-    """(symbol, period_end, filed, ttm_revenue): trailing revenue over four
-    consecutive quarters, for filers with any quarter from a 6-K release,
-    visible from the first filing of its latest quarter."""
+    """(symbol, period_end, filed, ttm_revenue, released_ni, diluted, basic,
+    shares_filed): trailing figures over four consecutive quarters, for filers
+    with any quarter from a 6-K release, visible from the first filing of its
+    latest quarter's revenue.
+
+    Net income and the quarter's weighted counts ride along where the releases
+    filed them (ingest/sixk_statements), each only if it was public by the
+    row's date: Nebius's Q4 2025 net income is the year less three quarters,
+    known from 20 May 2026, so its Q1 2026 release (13 May) has no trailing
+    net income of its own. A missing one is NULL, never a partial sum."""
     contiguous = "dateDiff('day', min(period_end) OVER w4, period_end) <= 300"
     only = _and_in(symbols)
+
+    def latest(field: str) -> str:
+        return f"argMaxIfOrNull(value, filed, field = '{field}')"
+
+    def first(field: str) -> str:
+        return f"minIfOrNull(first_filed, field = '{field}')"
     return (
-        "SELECT symbol, period_end, filed, ttm_revenue FROM (\n"
+        "SELECT symbol, period_end, filed, ttm_revenue,\n"
+        "    if(ni_n = 4 AND ni_seen <= filed, ttm_ni, NULL) AS released_ni,\n"
+        "    if(dil_seen <= filed, dil, NULL) AS diluted,\n"
+        "    if(bas_seen <= filed, bas, NULL) AS basic, shares_filed\n"
+        "FROM (\n"
         "    SELECT symbol, period_end, max(qfiled) OVER w4 AS filed,\n"
-        f"        if(count(rev) OVER w4 = 4 AND {contiguous}, sum(rev) OVER w4, NULL) AS ttm_revenue\n"
-        "    FROM (SELECT symbol, period_end, argMax(value, filed) AS rev, min(first_filed) AS qfiled\n"
-        f"          FROM financials_std WHERE period_type = 'quarterly' AND field = 'revenue'{only}\n"
+        f"        if(count(rev) OVER w4 = 4 AND {contiguous}, sum(rev) OVER w4, NULL)"
+        " AS ttm_revenue,\n"
+        f"        if({contiguous}, count(ni) OVER w4, 0) AS ni_n, sum(ni) OVER w4 AS ttm_ni,\n"
+        "        max(ni_filed) OVER w4 AS ni_seen,\n"
+        "        dil, dil_filed AS dil_seen, bas, bas_filed AS bas_seen, shares_filed\n"
+        "    FROM (SELECT symbol, period_end,\n"
+        f"                 {latest('revenue')} AS rev, {first('revenue')} AS qfiled,\n"
+        f"                 {latest('net_income')} AS ni, {first('net_income')} AS ni_filed,\n"
+        f"                 {latest('shares_diluted')} AS dil,"
+        f" {first('shares_diluted')} AS dil_filed,\n"
+        f"                 {latest('shares_basic')} AS bas, {first('shares_basic')} AS bas_filed,\n"
+        "                 maxIfOrNull(filed, field IN ('shares_diluted', 'shares_basic'))"
+        " AS shares_filed\n"
+        "          FROM financials_std WHERE period_type = 'quarterly'\n"
+        "            AND field IN ('revenue', 'net_income', 'shares_diluted', 'shares_basic')"
+        f"{only}\n"
         "            AND symbol IN (SELECT DISTINCT symbol FROM financials_std WHERE period_type = 'quarterly'\n"
         f"                           AND field = 'revenue' AND startsWith(tag, '6-K:'){only})\n"
-        "          GROUP BY symbol, period_end)\n"
+        "          GROUP BY symbol, period_end HAVING rev IS NOT NULL)\n"
         "    WINDOW w4 AS (PARTITION BY symbol ORDER BY period_end ROWS BETWEEN 3 PRECEDING AND CURRENT ROW)\n"
         ") WHERE ttm_revenue IS NOT NULL"
     )
@@ -656,6 +711,7 @@ def _annual_year_sql(capable_sql: str, symbols=None) -> str:
     return (
         "SELECT symbol, filed, period_end,\n"
         f"    {_SHARES} AS shares_outstanding, {_BASIC} AS weighted_basic, shares_filed,\n"
+        "    period_end AS count_end,\n"
         "    (coalesce(greatest(coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total),\n"
         "              coalesce(debt_current + debt_noncurrent, debt_current, debt_noncurrent), debt_total)\n"
         "       - coalesce(cash_and_equivalents, 0) - coalesce(short_term_investments, 0)) AS net_debt,\n"
@@ -754,7 +810,7 @@ def _cover_shares_sql(symbols=None) -> str:
     # `known`, not `filed`: aliasing to a column the other aggregate reads
     # makes ClickHouse see an aggregate inside an aggregate.
     return ("SELECT symbol, min(first_filed) AS known, argMax(value, filed) AS shares, "
-            "max(filed) AS last_filed\n"
+            "max(filed) AS last_filed, period_end AS cover_end\n"
             f"FROM financials_std WHERE field = 'shares_outstanding' AND value >= {MIN_LISTED_SHARES}"
             f"{_and_in(symbols)}\nGROUP BY symbol, period_end")
 
