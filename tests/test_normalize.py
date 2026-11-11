@@ -2544,3 +2544,74 @@ def test_a_face_value_footnote_gives_way_where_issuance_costs_explain_it():
         "DebtInstrumentCarryingAmount": 10041e6, "DeferredFinanceCostsNet": 144e6}, end="2026-09-30", filed="2026-11-05")),
         "debt_total")
     assert iren == {"debt_total": 9897e6}
+
+
+def _closing_and_opening(cik, tag, field, year_end, closing, opening, filings):
+    """A year-end closing balance and the adoption-day opening balance the
+    next day, both filed by the next year's 10-Qs and 10-Ks. `filings` is
+    (filed, fy, fp, form); the first is the year's own 10-K, which files the
+    closing balance only, beside the year's income statement."""
+    y = int(year_end[:4])
+    day_after = f"{y + 1}-01-01"
+    pts = []
+    for i, (filed, fy, fp, form) in enumerate(filings):
+        pts.append({"end": year_end, "val": closing, "fy": fy, "fp": fp, "form": form,
+                    "filed": filed, "accn": filed})
+        if i:
+            pts.append({"end": day_after, "val": opening, "fy": fy, "fp": fp, "form": form,
+                        "filed": filed, "accn": filed})
+    k = filings[0]
+    ni = {"start": f"{y}-01-01", "end": year_end, "val": 1e6, "fy": k[1], "fp": "FY",
+          "form": "10-K", "filed": k[0], "accn": k[0]}
+    return {"cik": cik, "facts": {"us-gaap": {tag: {"units": {"USD": pts}},
+                                              "NetIncomeLoss": {"units": {"USD": [ni]}}}}}
+
+
+@pytest.mark.parametrize("cik,tag,field,year_end,closing,opening,filings", [
+    # Thermo Fisher: retained earnings 15,914M at 31 Dec 2017, 16,032M at
+    # 1 Jan 2018 after adopting ASC 606.
+    (97745, "RetainedEarningsAccumulatedDeficit", "retained_earnings", "2017-12-31",
+     15_914e6, 16_032e6, [("2018-02-28", 2017, "FY", "10-K"), ("2018-05-04", 2018, "Q1", "10-Q"),
+                          ("2018-11-02", 2018, "Q3", "10-Q"), ("2019-02-27", 2018, "FY", "10-K"),
+                          ("2020-02-26", 2019, "FY", "10-K")]),
+    # Wayfair: net PP&E 607M at 31 Dec 2018, 379M at 1 Jan 2019 (ASC 842).
+    (1616707, "PropertyPlantAndEquipmentNet", "ppe_net", "2018-12-31",
+     606_977e3, 379_268e3, [("2019-02-25", 2018, "FY", "10-K"),
+                            ("2019-05-02", 2019, "Q1", "10-Q"),
+                            ("2019-10-31", 2019, "Q3", "10-Q"),
+                            ("2020-02-28", 2019, "FY", "10-K")]),
+    # OPKO: goodwill 680.6M at 31 Dec 2020, 718.6M at 1 Jan 2021.
+    (944809, "Goodwill", "goodwill", "2020-12-31",
+     680_602e3, 718_625e3, [("2021-02-18", 2020, "FY", "10-K"), ("2021-04-28", 2021, "Q1", "10-Q"),
+                            ("2021-10-28", 2021, "Q3", "10-Q"), ("2022-03-01", 2021, "FY", "10-K"),
+                            ("2023-02-27", 2022, "FY", "10-K")]),
+])
+def test_a_year_end_balance_is_not_replaced_by_the_next_days_opening_balance(
+        cik, tag, field, year_end, closing, opening, filings):
+    """A filer adopting ASC 606/842/326 files its year-end closing balance and,
+    the next day, the opening balance after adoption: two figures, one a
+    period end the filer reports its year to, the other no period's end. The
+    one-date-per-period merge took them for one period dated two ways and the
+    later date won, so the year end lost its balance and a 1 January balance
+    appeared. The period end keeps its own figure; the opening balance is
+    dropped."""
+    rows = [r for r in norm.standardize_company(_closing_and_opening(
+        cik, tag, field, year_end, closing, opening, filings)) if r["field"] == field]
+    got = {(r["period_type"], r["period_end"]): r for r in rows}
+    assert sorted(got) == [("annual", year_end), ("quarterly", year_end)], sorted(got)
+    for r in got.values():
+        assert r["value"] == closing
+    assert got[("annual", year_end)]["first_filed"] == filings[0][0]
+
+
+def test_a_year_end_balance_dated_two_ways_at_one_figure_keeps_the_period_end():
+    """The same figure on the year end and the day after (a line the adoption
+    left alone) is one balance, dated at the period end the filer reports
+    to, not at the opening-balance date."""
+    rows = [r for r in norm.standardize_company(_closing_and_opening(
+        97745, "RetainedEarningsAccumulatedDeficit", "retained_earnings", "2017-12-31",
+        15_914e6, 15_914e6, [("2018-02-28", 2017, "FY", "10-K"), ("2018-05-04", 2018, "Q1", "10-Q"),
+                             ("2019-02-27", 2018, "FY", "10-K")]))
+            if r["field"] == "retained_earnings"]
+    assert sorted({r["period_end"] for r in rows}) == ["2017-12-31"]
+    assert next(r for r in rows if r["period_type"] == "annual")["first_filed"] == "2018-02-28"
