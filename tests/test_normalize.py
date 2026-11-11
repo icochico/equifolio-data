@@ -2615,3 +2615,23 @@ def test_a_year_end_balance_dated_two_ways_at_one_figure_keeps_the_period_end():
             if r["field"] == "retained_earnings"]
     assert sorted({r["period_end"] for r in rows}) == ["2017-12-31"]
     assert next(r for r in rows if r["period_type"] == "annual")["first_filed"] == "2018-02-28"
+
+
+def test_only_a_date_after_the_period_end_gives_way_to_it():
+    """The opening-balance date follows the period end. A balance dated a
+    day BEFORE a 52/53-week period end (31 December beside a year ending
+    1 January) is not an opening balance; there the latest filing's date
+    still stands, as before."""
+    def inst(end, val, filed, fp="FY"):
+        return {"end": end, "val": val, "fy": 2010, "fp": fp, "form": "10-K",
+                "filed": filed, "accn": filed}
+    cf = {"cik": 18169, "facts": {"us-gaap": {
+        "StockholdersEquity": {"units": {"USD": [
+            inst("2011-01-01", 792_169e3, "2011-03-01"),
+            inst("2010-12-31", 816_784e3, "2012-03-01")]}},
+        "NetIncomeLoss": {"units": {"USD": [
+            {"start": "2010-01-03", "end": "2011-01-01", "val": 1e6, "fy": 2010, "fp": "FY",
+             "form": "10-K", "filed": "2011-03-01", "accn": "2011-03-01"}]}}}}}
+    rows = [r for r in norm.standardize_company(cf)
+            if r["field"] == "stockholders_equity" and r["period_type"] == "annual"]
+    assert [(r["period_end"], r["value"]) for r in rows] == [("2010-12-31", 816_784e3)]
