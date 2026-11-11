@@ -162,10 +162,11 @@ ANNUAL_MAX_AGE_DAYS = 550
 #: quarter plus a late 10-K and some slack: about six quarters.
 LATEST_MAX_AGE_DAYS = 550
 
-#: How long an earnings release's date waits for its 10-Q before it counts as
-#: the company's newest quarter (the 10-Q is due 40-45 days after the quarter;
-#: a release precedes it by days to weeks).
-RELEASE_GRACE_DAYS = 45
+#: How long an earnings release's date waits for its 10-Q or 10-K before it
+#: counts as the company's newest quarter. A 10-Q is due 40-45 days after the
+#: quarter, but a 10-K up to 90: of 4,911 releases, 86 waited more than 45
+#: days, 80 of them for a December 10-K.
+RELEASE_GRACE_DAYS = 95
 
 #: The period ends a release-only date is looked for in: a release is filed
 #: within a quarter of its period end, and counts after RELEASE_GRACE_DAYS.
