@@ -1272,12 +1272,13 @@ def _one_date_per_period(rows: list[dict], dei_fields: set[str],
     field: across fields a 52/53-week filer's own dates and a calendar
     month-end are each the filer's, and moving them misaligns the rest.
 
-    Where only one of the two dates is a period end the filer reports a
-    duration to (`period_ends`), the other is no period at all: Thermo
-    Fisher's retained earnings were 15,914M at 31 December 2017 and, after
-    adopting ASC 606, 16,032M at 1 January 2018, and the later date won, so
-    the year end lost its closing balance. The period end's row stands, and
-    keeps its own first filing unless the other date held the same figure.
+    Where the earlier date is a period end the filer reports a duration to
+    (`period_ends`) and the later one is not, the later is an opening
+    balance or a subsequent event, no period at all: Thermo Fisher's
+    retained earnings were 15,914M at 31 December 2017 and, after adopting
+    ASC 606, 16,032M at 1 January 2018, and the later date won, so the year
+    end lost its closing balance. The period end's row stands, and keeps its
+    own first filing unless the other date held the same figure.
     """
     groups: dict[tuple, list[dict]] = defaultdict(list)
     others: list[dict] = []
@@ -1295,9 +1296,8 @@ def _one_date_per_period(rows: list[dict], dei_fields: set[str],
                 kept.append(r)
                 continue
             ends = period_ends or set()
-            p_end, r_end = prev["period_end"] in ends, r["period_end"] in ends
-            if p_end != r_end:
-                win = prev if p_end else r
+            if prev["period_end"] in ends and r["period_end"] not in ends:
+                win = prev
                 same = _same_figure(prev["value"], r["value"])
                 first = min(prev["first_filed"], r["first_filed"]) if same else win["first_filed"]
             else:
