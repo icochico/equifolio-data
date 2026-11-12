@@ -526,3 +526,36 @@ def test_the_two_identities_agreeing_but_for_rounding_are_one_answer(monkeypatch
     far = {**b, q[0]: 80 * M}
     monkeypatch.setattr(S, "sum_year", lambda c, y: far)
     assert S.prove_year({}, 620.253 * M) is None
+
+
+def _bitdeer_q3():
+    # Bitdeer's third quarter of 2026, in thousands, under US GAAP: its 2025
+    # quarters were proven under IFRS, and the year-ago net loss restated from
+    # $266.7M to $30.1M proves nothing.
+    return _rows_release("Three months ended September 30, 2026 2025 Nine months ended September 30, 2026 2025",
+                         {"Total revenues": [320_750, 169_710, 738_460, 395_420],
+                          "Total cost of revenues": [-309_896, -129_998, -775_181, -386_533],
+                          "Net (loss) income": [-125_503, -30_104, -377_308, 12_274]})
+
+
+def test_a_restated_quarter_is_read_in_the_column_of_its_proven_revenue():
+    t = _bitdeer_q3()
+    assert S.pinned_quarter([t], date(2026, 9, 30), "net_income", 320.75 * M) == -125_503_000
+
+
+def test_no_column_holding_the_proven_revenue_means_no_quarter():
+    t = _bitdeer_q3()
+    assert S.pinned_quarter([t], date(2026, 9, 30), "net_income", 300.0 * M) is None
+
+
+def test_a_table_for_another_period_pins_nothing():
+    t = _bitdeer_q3()
+    assert S.pinned_quarter([t], date(2026, 6, 30), "net_income", 320.75 * M) is None
+
+
+def test_a_line_the_statement_does_not_print_pins_nothing():
+    assert S.pinned_quarter([_bitdeer_q3()], date(2026, 9, 30), "gross_profit", 320.75 * M) is None
+
+
+def test_a_cost_printed_in_brackets_is_a_cost():
+    assert S.pinned_quarter([_bitdeer_q3()], date(2026, 9, 30), "cost_of_revenue", 320.75 * M) == 309_896_000

@@ -448,6 +448,39 @@ def aligned_quarter(tables_list, period_end: date, fld: str, fye: date, proven: 
     return picks_[0][0] if len(picks_) == 1 else None
 
 
+def pinned_quarter(tables_list, period_end: date, fld: str, revenue: float,
+                   rel_tol: float = 0.0015) -> float | None:
+    """A quarter after the last 20-F whose year-ago figure was restated: the
+    figure in the column where the same income statement prints the quarter's
+    proven revenue, which proves the column and the scale. One answer, or none.
+
+    Bitdeer reports under US GAAP from 2026 and its 2025 quarters were proven
+    under IFRS: the year-ago net loss its third-quarter release prints, $30.1M,
+    is the $266.7M one restated, and no 2026 quarter had a net income. Revenue
+    is the same under both, and was proven."""
+    picks: list[tuple] = []
+    for tables in tables_list:
+        for t in tables:
+            if not (_income_statement(t) and names_period(
+                    " ".join(" ".join(r) for r in t[:_HEADER_ROWS]), period_end)):
+                continue
+            rev = next(r for r in t if _matches("revenue", _label(r)))
+            row = next((r for r in t if _matches(fld, _label(r))), None)
+            for s in SCALES if row else ():
+                tol = max(rel_tol * abs(revenue), 0.6 * s)
+                cols = [j for j in range(1, len(rev))
+                        if number(rev[j]) is not None and abs(number(rev[j]) * s - revenue) <= tol]
+                vals = {round(number(row[j]) * s, 4) for j in cols
+                        if j < len(row) and number(row[j]) is not None}
+                if len(vals) == 1:
+                    picks.append((vals.pop(),))
+    picks = _distinct(sorted(picks), max(rel_tol * abs(revenue), 1e-6))
+    if len(picks) != 1:
+        return None
+    # A cost printed in brackets, as Bitdeer's "(309.9)", is still a cost.
+    return abs(picks[0][0]) if fld == "cost_of_revenue" else picks[0][0]
+
+
 def _month_end(y: int, m: int) -> date:
     return date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1)
 
@@ -637,6 +670,8 @@ def _prove(ch, fx, symbol, docs, parsed, ccy):  # pragma: no cover - db
             v = current_quarter(since, q, fld, ago, ytd, k) if ago is not None and not gapped else None
             if v is None:
                 v = aligned_quarter(since, q, fld, fye, {d: x[fld] for d, x in proven.items() if fld in x})
+            if v is None and fld != "revenue" and "revenue" in proven.get(q, {}):
+                v = pinned_quarter(since, q, fld, proven[q]["revenue"])
             if v is not None:
                 keep(q, fld, v, origins(q, fld))
     return proven, source
