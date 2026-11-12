@@ -32,7 +32,7 @@ sys.path.insert(0, _ENGINE)
 import compile_sql as C  # noqa: E402
 import registry as R  # noqa: E402
 import scores as SC  # noqa: E402
-from executors import _NCI_EV, EXECUTORS, FCF, MIN_LISTED_SHARES  # noqa: E402
+from executors import _EBIT, _NCI_EV, EXECUTORS, FCF, MIN_LISTED_SHARES  # noqa: E402
 from plan import classify  # noqa: E402
 from price_executors import PRICE_EXECUTORS  # noqa: E402
 
@@ -396,9 +396,11 @@ _SNAP_TTM = {
     # Coherent files no operating line; its EBITDA filled in and its EV/EBITDA
     # stayed NULL from October 2024.
     "ttm_ebitda": ("coalesce(operating_income, if(isNotNull(cost_of_revenue), "
-                   "pretax_income + coalesce(interest_expense, 0), NULL)) + depreciation_amortization"),
-    # Operating income, else pretax + interest (see executors._EBIT).
-    "ttm_ebit": "coalesce(operating_income, pretax_income + coalesce(interest_expense, 0))",
+                   "pretax_income + coalesce(interest_expense, 0) - coalesce(nonoperating_income, 0), "
+                   "NULL)) + depreciation_amortization"),
+    # Operating income, else pretax + interest less non-operating income
+    # (see executors._EBIT).
+    "ttm_ebit": _EBIT,
     "ttm_fcf": FCF, "ttm_dividends": "dividends_paid",
 }
 _SNAP_Q_FIELDS = ["shares_diluted", "shares_basic", "debt_current", "debt_noncurrent", "debt_total", "cash_and_equivalents",
@@ -406,7 +408,7 @@ _SNAP_Q_FIELDS = ["shares_diluted", "shares_basic", "debt_current", "debt_noncur
                   "stockholders_equity", "total_assets", "total_liabilities",
                   "retained_earnings", "current_assets", "current_liabilities",
                   "eps_diluted", "revenue", "cost_of_revenue", "operating_income", "depreciation_amortization",
-                  "pretax_income", "interest_expense", "operating_cash_flow", "capex",
+                  "pretax_income", "interest_expense", "nonoperating_income", "operating_cash_flow", "capex",
                   "capitalized_software",
                   "dividends_paid", "net_income", "redeemable_noncontrolling_interest"]
 

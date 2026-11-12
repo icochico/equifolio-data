@@ -56,14 +56,19 @@
   period_types: [quarterly, annual, ttm]
   ttm_default: true
   definition: "Earnings before interest and taxes: operating income; pretax income plus
-    interest expense for a filer that reports no operating income."
+    interest expense, less non-operating income, for a filer that reports no
+    operating income."
   # Operating income, not pretax + interest, which counted investment gains and
   # interest income: Alphabet's trailing EBIT read $290.7bn against $157.0bn of
   # operating income, above its own EBITDA. The fallback keeps a filer with no
   # operating line (Fluence, banks); no interest line there is no interest
-  # expense, as a debt-free filer does not tag a zero (Fabrinet).
-  formula: "coalesce(operating_income, pretax_income + coalesce(interest_expense, 0))"
-  inputs: [{fact: operating_income}, {fact: pretax_income}, {fact: interest_expense}]
+  # expense, as a debt-free filer does not tag a zero (Fabrinet). Less the
+  # filed non-operating income, the interest income and other gains pretax
+  # income carries: without it the fallback was within 5% of filed operating
+  # income for 40% of company-quarters, with it 57% (facts.yaml).
+  formula: "coalesce(operating_income, pretax_income + coalesce(interest_expense, 0) - coalesce(nonoperating_income, 0))"
+  inputs: [{fact: operating_income}, {fact: pretax_income}, {fact: interest_expense},
+           {fact: nonoperating_income}]
   pit: "As-of filing."
   edge_cases: "Falls back to operating_income when pretax/interest tags missing; differs from OI by non-operating items."
   difficulty: med
@@ -94,15 +99,15 @@
   ttm_default: true
   definition: "Operating income plus depreciation & amortization; for a filer that
     reports no operating income and sells goods or services, pretax income plus
-    interest expense in its place, as EBIT."
+    interest expense less non-operating income in its place, as EBIT."
   # A statement with no operating subtotal had no EBITDA at all: Coherent's
   # costs run straight to pretax income, so its EV/EBITDA was blank, and so were
   # Clorox's, ConocoPhillips', D.R. Horton's (about 330 filers). The fallback is
   # EBIT's, kept to filers with a cost of revenue: a lender reports none, and
   # its pretax income plus interest expense is no operating profit.
-  formula: "coalesce(operating_income, if(isNotNull(cost_of_revenue), pretax_income + coalesce(interest_expense, 0), operating_income)) + depreciation_amortization"
+  formula: "coalesce(operating_income, if(isNotNull(cost_of_revenue), pretax_income + coalesce(interest_expense, 0) - coalesce(nonoperating_income, 0), operating_income)) + depreciation_amortization"
   inputs: [{fact: operating_income}, {fact: cost_of_revenue}, {fact: pretax_income},
-           {fact: interest_expense}, {fact: depreciation_amortization}]
+           {fact: interest_expense}, {fact: nonoperating_income}, {fact: depreciation_amortization}]
   pit: "As-of filing; D&A from the cash-flow statement."
   edge_cases: "Null when D&A tag absent; do not silently treat missing D&A as 0."
   difficulty: med

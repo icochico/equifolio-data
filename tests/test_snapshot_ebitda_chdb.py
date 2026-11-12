@@ -29,7 +29,8 @@ def rows():
         # snapshot, stayed NULL from October 2024.
         vals += [_r(pe, "quarterly", f, v, filed, "NOOP") for f, v in
                  (("revenue", 1500e6), ("cost_of_revenue", 950e6), ("pretax_income", 100e6),
-                  ("interest_expense", 40e6), ("depreciation_amortization", 140e6))]
+                  ("interest_expense", 40e6), ("nonoperating_income", 15e6),
+                  ("depreciation_amortization", 140e6))]
         # A lender: no cost of revenue, so pretax plus interest is not its EBIT.
         vals += [_r(pe, "quarterly", f, v, filed, "BANK") for f, v in
                  (("revenue", 900e6), ("pretax_income", 300e6), ("interest_expense", 400e6),
@@ -44,7 +45,12 @@ def rows():
 
 
 def test_ebitda_falls_back_to_pretax_plus_interest_without_an_operating_line(rows):
-    assert rows[("NOOP", "2026-09-30")]["ttm_ebitda"] == pytest.approx(4 * (100e6 + 40e6 + 140e6))
+    # Less non-operating income: interest income and other gains are no EBIT.
+    assert rows[("NOOP", "2026-09-30")]["ttm_ebitda"] == pytest.approx(4 * (100e6 + 40e6 - 15e6 + 140e6))
+
+
+def test_ebit_without_an_operating_line_leaves_non_operating_income_out(rows):
+    assert rows[("NOOP", "2026-09-30")]["ttm_ebit"] == pytest.approx(4 * (100e6 + 40e6 - 15e6))
 
 
 def test_a_lender_gets_no_ebitda_from_pretax_plus_interest(rows):
