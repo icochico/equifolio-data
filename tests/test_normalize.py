@@ -2396,6 +2396,8 @@ def test_a_ten_q_never_restates_the_quarter_before_its_own_share_count():
     got = {(r["field"], r["period_end"]): r["value"] for r in norm.standardize_company(cf)
            if r["period_type"] == "quarterly"}
     assert got[("shares_basic", "2026-03-31")] == 267_827_913
+    # The count is June's, the quarter its 10-Q reports, which had none.
+    assert got[("shares_basic", "2026-06-30")] == 268_426_611
 
 
 def test_a_flow_tagged_at_an_instant_is_no_period():
@@ -2735,3 +2737,155 @@ def test_only_a_date_after_the_period_end_gives_way_to_it():
     rows = [r for r in norm.standardize_company(cf)
             if r["field"] == "stockholders_equity" and r["period_type"] == "annual"]
     assert [(r["period_end"], r["value"]) for r in rows] == [("2010-12-31", 816_784e3)]
+
+
+def _sharonai(extra: dict | None = None) -> dict:
+    """SharonAI's 30 June 2026 10-Q: its convertibles as the total, the current
+    part and the long-term part, and December's comparative total alone."""
+    def inst(val, end):
+        return {"end": end, "val": val, "fp": "Q2", "fy": 2026, "form": "10-Q",
+                "filed": "2026-08-06", "accn": "a"}
+    tags = {"ConvertibleNotesPayable": [(129_017_286, "2025-12-31"), (1_006_535_059, "2026-06-30")],
+            "ConvertibleNotesPayableCurrent": [(129_017_286, "2025-12-31"), (20_059, "2026-06-30")],
+            "ConvertibleLongTermNotesPayable": [(1_006_515_000, "2026-06-30")], **(extra or {})}
+    return {"cik": 2068385, "facts": {"us-gaap": {
+        t: {"units": {"USD": [inst(v, e) for v, e in pts]}} for t, pts in tags.items()}}}
+
+
+def _at(cf: dict, field: str, end: str) -> float | None:
+    return next((r["value"] for r in norm.standardize_company(cf)
+                 if r["field"] == field and r["period_end"] == end), None)
+
+
+def test_convertible_notes_payable_beside_its_parts_is_their_total():
+    """SharonAI's `ConvertibleNotesPayable` is current plus long-term
+    ($20K + $1,006.5M). Read as long-term debt it counted December's $129.0M of
+    notes, all current, twice."""
+    cf = _sharonai()
+    assert _at(cf, "debt_noncurrent", "2025-12-31") is None
+    assert _at(cf, "debt_current", "2025-12-31") == 129_017_286
+    assert _at(cf, "debt_noncurrent", "2026-06-30") == 1_006_515_000
+
+
+def test_convertible_notes_payable_alone_is_long_term_debt():
+    """Without a current part the total proves nothing: most filers using the
+    tag mean their long-term line."""
+    cf = _sharonai({"ConvertibleNotesPayableCurrent": [], "ConvertibleLongTermNotesPayable": []})
+    assert _at(cf, "debt_noncurrent", "2026-06-30") == 1_006_535_059
+
+
+def test_convertible_notes_payable_beside_an_unrelated_current_part_stays():
+    cf = _sharonai({"ConvertibleNotesPayableCurrent": [(5_000_000, "2026-06-30")],
+                    "ConvertibleLongTermNotesPayable": []})
+    assert _at(cf, "debt_noncurrent", "2026-06-30") == 1_006_535_059
+
+
+_EBIT_NAMED = ("IncomeLossFromContinuingOperationsBeforeInterestExpenseInterestIncome"
+               "IncomeTaxesExtraordinaryItemsNoncontrollingInterestsNet")
+
+
+def _quarter_facts(tags: dict[str, float]) -> dict:
+    def q(val):
+        return {"start": "2026-07-01", "end": "2026-09-30", "val": val, "fp": "Q3",
+                "fy": 2026, "form": "10-Q", "filed": "2026-11-05", "accn": "a"}
+    return {"cik": 1, "facts": {"us-gaap": {t: {"units": {"USD": [q(v)]}} for t, v in tags.items()}}}
+
+
+def _q3(cf: dict, field: str) -> float | None:
+    return next((r["value"] for r in norm.standardize_company(cf)
+                 if r["field"] == field and r["period_end"] == "2026-09-30"
+                 and r["period_type"] == "quarterly"), None)
+
+
+def test_pretax_filed_under_the_ebit_name_where_net_income_and_tax_prove_it():
+    """HIVE's third quarter of 2026: income before taxes -$78.534M under the
+    EBIT-named tag, tax $0.167M, net loss $78.701M. No other pretax tag."""
+    cf = _quarter_facts({_EBIT_NAMED: -78_534e3, "IncomeTaxExpenseBenefit": 167e3,
+                         "NetIncomeLoss": -78_701e3})
+    assert _q3(cf, "pretax_income") == -78_534e3
+
+
+def test_pretax_filed_under_the_ebit_name_where_its_own_lines_add_up_to_it():
+    """RIOT's third quarter: no total tax line, but operating income ($1.224M)
+    plus other income ($2.883M) is the $4.107M filed under the EBIT name."""
+    cf = _quarter_facts({_EBIT_NAMED: 4_107e3, "OperatingIncomeLoss": 1_224e3,
+                         "NonoperatingIncomeExpense": 2_883e3, "NetIncomeLoss": 4_030e3})
+    assert _q3(cf, "pretax_income") == 4_107e3
+
+
+def test_ebit_is_not_pretax_where_interest_comes_after_it():
+    """Earnings before interest less interest is pretax: EBIT itself is not."""
+    cf = _quarter_facts({_EBIT_NAMED: 100e6, "IncomeTaxExpenseBenefit": 20e6,
+                         "NetIncomeLoss": 60e6, "OperatingIncomeLoss": 100e6,
+                         "NonoperatingIncomeExpense": -20e6})
+    assert _q3(cf, "pretax_income") is None
+
+
+def test_the_pretax_tag_wins_over_the_ebit_name():
+    cf = _quarter_facts({_EBIT_NAMED: 100e6, "IncomeTaxExpenseBenefit": 20e6, "NetIncomeLoss": 60e6,
+                         "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItems"
+                         "NoncontrollingInterest": 80e6})
+    assert _q3(cf, "pretax_income") == 80e6
+
+
+def test_an_unproven_ebit_quarter_does_not_refuse_net_income_plus_tax():
+    """A filer's true EBIT in one quarter must not discard the identity that
+    recovers its pretax income in another."""
+    def q(start, end, val, filed):
+        return {"start": start, "end": end, "val": val, "fp": "Q3", "fy": 2026,
+                "form": "10-Q", "filed": filed, "accn": filed}
+    cf = {"cik": 1, "facts": {"us-gaap": {
+        _EBIT_NAMED: {"units": {"USD": [q("2026-07-01", "2026-09-30", 100e6, "2026-11-05")]}},
+        "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest":
+            {"units": {"USD": [q("2026-01-01", "2026-03-31", 50e6, "2026-05-05")]}},
+        "NetIncomeLoss": {"units": {"USD": [q("2026-01-01", "2026-03-31", 40e6, "2026-05-05"),
+                                            q("2026-04-01", "2026-06-30", 48e6, "2026-08-05"),
+                                            q("2026-07-01", "2026-09-30", 60e6, "2026-11-05")]}},
+        "IncomeTaxExpenseBenefit": {"units": {"USD": [q("2026-01-01", "2026-03-31", 10e6, "2026-05-05"),
+                                                      q("2026-04-01", "2026-06-30", 12e6, "2026-08-05"),
+                                                      q("2026-07-01", "2026-09-30", 20e6, "2026-11-05")]}}}}}
+    rows = {(r["field"], r["period_end"]): r["value"] for r in norm.standardize_company(cf)
+            if r["period_type"] == "quarterly"}
+    assert rows[("pretax_income", "2026-06-30")] == 60e6
+    assert rows[("pretax_income", "2026-09-30")] == 80e6
+
+
+def _cleanspark_december(extra: dict | None = None) -> dict:
+    """CleanSpark's December 2025 10-Q: net loss under the pretax tag, the
+    pretax loss under the EBIT name, a tax benefit tagged as expense."""
+    return _quarter_facts({
+        "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest": -378_711e3,
+        _EBIT_NAMED: -410_126e3, "NetIncomeLoss": -378_711e3, "IncomeTaxExpenseBenefit": 31_415e3,
+        **(extra or {})})
+
+
+def test_pretax_that_is_net_income_is_the_ebit_named_line_where_the_tax_is_between_them():
+    assert _q3(_cleanspark_december(), "pretax_income") == -410_126e3
+
+
+def test_a_tax_takes_the_sign_its_own_statement_gives_it():
+    assert _q3(_cleanspark_december(), "income_tax_expense") == -31_415e3
+
+
+def test_pretax_equal_to_net_income_with_nothing_to_prove_which_is_wrong_stands():
+    cf = _quarter_facts({
+        "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest": 364_464e3,
+        "NetIncomeLoss": 364_464e3, "IncomeTaxExpenseBenefit": 39_111e3})
+    assert _q3(cf, "pretax_income") == 364_464e3
+    assert _q3(cf, "income_tax_expense") == 39_111e3
+
+
+def test_a_small_tax_keeps_its_sign_where_pretax_rounding_could_take_either():
+    """$14.352M pretax, $14.283M net, $10K of tax: neither sign of the tax is
+    the difference, and the 0.5% pretax rounding admits one of them."""
+    cf = _quarter_facts({
+        "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest": -14_352e3,
+        "NetIncomeLoss": -14_283e3, "IncomeTaxExpenseBenefit": 10e3})
+    assert _q3(cf, "income_tax_expense") == 10e3
+
+
+def test_pretax_equal_to_net_income_without_tax_stands():
+    cf = _quarter_facts({
+        "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest": -5e6,
+        "NetIncomeLoss": -5e6, "IncomeTaxExpenseBenefit": 0})
+    assert _q3(cf, "pretax_income") == -5e6

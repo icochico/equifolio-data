@@ -130,6 +130,11 @@
   # operations and minority interests break it).
   components: [NetIncomeLoss, IncomeTaxExpenseBenefit]
   components_verify: true
+  # The taxonomy's name for EBIT, which RIOT and HIVE use for their income
+  # before taxes line: no quarter of either had pretax income. Only where it
+  # less tax is net income, or the filing's own operating and other income add
+  # up to it (normalize._pretax_under_an_ebit_name); EBIT is not pretax.
+  fallback: [IncomeLossFromContinuingOperationsBeforeInterestExpenseInterestIncomeIncomeTaxesExtraordinaryItemsNoncontrollingInterestsNet]
 
 - id: income_tax_expense
   name: Income Tax Expense

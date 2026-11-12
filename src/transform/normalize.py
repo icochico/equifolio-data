@@ -654,6 +654,144 @@ def _cash_net_of_restricted(best: dict[tuple, dict], usgaap: dict) -> None:
                 break
 
 
+#: The taxonomy's name for earnings before interest and taxes.
+_EBIT_NAMED = ("IncomeLossFromContinuingOperationsBeforeInterestExpenseInterestIncome"
+               "IncomeTaxesExtraordinaryItemsNoncontrollingInterestsNet")
+_PERIOD_MONTHS = {"quarterly": 3, "annual": 12}
+
+
+def _pretax_under_an_ebit_name(best: dict[tuple, dict], raw: list[dict], usgaap: dict) -> None:
+    """Pretax income filed under the EBIT name is pretax only where it is.
+
+    RIOT and HIVE tag their income-before-taxes line with it, and no quarter of
+    either had pretax income: HIVE's -$78.534M less $0.167M of tax is its
+    -$78.701M net loss; RIOT files no total tax line in its 10-Qs, but its
+    operating income ($1.224M) and other income ($2.883M) add up to the $4.107M.
+    A line that really is before interest proves neither and is dropped, before
+    it can refuse the net income + tax identity a filer's other periods use;
+    and a pretax tag for the period, from any filing, is kept over it.
+    """
+    def filed_lines(r: dict, months: int) -> float | None:
+        total = 0.0
+        for tag in ("OperatingIncomeLoss", "NonoperatingIncomeExpense"):
+            p = next((p for p in _points(usgaap, tag, "USD")
+                      if p.get("end") == r["period_end"] and p.get("filed") == r["filed"]
+                      and _span_key(p)[1] == months), None)
+            if p is None:
+                return None
+            total += p["val"]
+        return total
+
+    for key in [k for k in best if k[0] == "pretax_income" and best[k]["tag"] == _EBIT_NAMED]:
+        r = best[key]
+        named = [x for x in raw if x["field"] == "pretax_income" and x["tag"] != _EBIT_NAMED
+                 and (x["field"], x["period_end"], x["period_type"]) == key
+                 and not _net_income_as_pretax(best, key, x)]
+        if named:
+            best[key] = max(named, key=lambda x: (x["filed"], -x["tag_rank"]))
+            continue
+        net, tax = (best.get((f,) + key[1:]) for f in ("net_income", "income_tax_expense"))
+        if net and tax and _same_figure(net["value"] + tax["value"], r["value"]):
+            continue
+        lines = filed_lines(r, _PERIOD_MONTHS[key[2]])
+        if lines is not None and _same_figure(lines, r["value"]):
+            continue
+        del best[key]
+
+
+def _net_income_as_pretax(best: dict[tuple, dict], key: tuple, r: dict) -> bool:
+    """`r`, a pretax figure, is the period's net income to the dollar, and
+    the period has income tax."""
+    net, tax = (best.get((f,) + key[1:]) for f in ("net_income", "income_tax_expense"))
+    return bool(net and tax and tax["value"] and net["value"] == r["value"])
+
+
+def _pretax_that_is_net_income(best: dict[tuple, dict], usgaap: dict) -> None:
+    """A pretax figure equal to net income to the dollar, with income tax in
+    the period, is net income under the pretax tag where the filing's
+    EBIT-named figure is net income and the tax apart: that is pretax.
+
+    CleanSpark tags its net loss ($378.711M) as pretax and its pretax loss
+    ($410.126M) with the EBIT name, every quarter: pretax read as net income,
+    and its tax rate as nothing.
+    """
+    for key in [k for k in best if k[0] == "pretax_income" and best[k]["tag"] != _EBIT_NAMED]:
+        r = best[key]
+        if not _net_income_as_pretax(best, key, r):
+            continue
+        net, tax = (best[(f,) + key[1:]] for f in ("net_income", "income_tax_expense"))
+        months = _PERIOD_MONTHS[key[2]]
+        ebit = next((p for p in _points(usgaap, _EBIT_NAMED, "USD")
+                     if p.get("end") == key[1] and p.get("filed") == r["filed"]
+                     and _span_key(p)[1] == months), None)
+        # Only on that proof: equal pretax and net income could as well be
+        # pretax under the net income tag.
+        if ebit and _to_the_tax(abs(ebit["val"] - net["value"]), abs(tax["value"]), tax["value"]):
+            best[key] = {**r, "value": float(ebit["val"]), "tag": _EBIT_NAMED}
+
+
+def _to_the_tax(a: float, b: float, tax: float) -> bool:
+    """`a` and `b` agree within 1% of the tax: pretax's own rounding would
+    let a small tax pass with either sign."""
+    return abs(a - b) <= 0.01 * abs(tax)
+
+
+def _tax_signed_by_its_statement(best: dict[tuple, dict]) -> None:
+    """Income tax is pretax less net income: a tax its own statement shows
+    with the other sign takes that sign.
+
+    CleanSpark's December 2025 quarter: pretax loss $410.126M, net loss
+    $378.711M, a $31.415M benefit tagged as $31.415M of expense.
+    """
+    for key in [k for k in best if k[0] == "income_tax_expense"]:
+        tax = best[key]
+        pre, net = (best.get((f,) + key[1:]) for f in ("pretax_income", "net_income"))
+        if not (pre and net and tax["value"]):
+            continue
+        if (_to_the_tax(pre["value"] + tax["value"], net["value"], tax["value"])
+                and not _to_the_tax(pre["value"] - tax["value"], net["value"], tax["value"])):
+            best[key] = {**tax, "value": -tax["value"]}
+
+
+#: A total of a kind of debt, current and non-current, beside its current
+#: part and the non-current lines a filer may give for the rest.
+_TOTAL_AND_PARTS = {
+    "ConvertibleNotesPayable": ("ConvertibleNotesPayableCurrent",
+                                ("ConvertibleLongTermNotesPayable", "ConvertibleDebtNoncurrent")),
+    "ConvertibleDebt": ("ConvertibleDebtCurrent",
+                        ("ConvertibleDebtNoncurrent", "ConvertibleLongTermNotesPayable")),
+}
+
+
+def _total_less_its_current_part(best: dict[tuple, dict], raw: list[dict]) -> None:
+    """Long-term debt that is a total of current and non-current, where the
+    same filing proves it, is the non-current part.
+
+    SharonAI's June 2026 10-Q tags its convertibles as the total ($1,006.535M),
+    the current part ($0.020M) and the long-term part ($1,006.515M), and gives
+    December's total ($129.0M) beside a current part of $129.0M. Read as
+    long-term debt, the total counted the current notes twice. Most filers that
+    use the total tag mean the long-term line, so only that proof moves it.
+    """
+    def line(tag: str, end: str, filed: str) -> dict | None:
+        return next((r for r in raw if r["tag"] == tag and r["period_end"] == end
+                     and r["filed"] == filed), None)
+
+    for key in [k for k in best if k[0] == "debt_noncurrent" and best[k]["tag"] in _TOTAL_AND_PARTS]:
+        total = best[key]
+        cur_tag, rest = _TOTAL_AND_PARTS[total["tag"]]
+        cur = line(cur_tag, key[1], total["filed"])
+        if not cur or cur["field"] != "debt_current":
+            continue
+        if _same_figure(cur["value"], total["value"]):
+            del best[key]
+            continue
+        part = next((x for t in rest if (x := line(t, key[1], total["filed"]))
+                     and _same_figure(cur["value"] + x["value"], total["value"])), None)
+        if part:
+            best[key] = {**part, "period_type": key[2]}
+
+
 _CONTRACT_ASSETS = "ContractWithCustomerAssetNet"
 _AR_CHANGE = "IncreaseDecreaseInAccountsReceivable"
 
@@ -1087,7 +1225,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 # Position in the field's fallback list. Carried through so the
                 # dedupe can prefer the tag the map ranks first.
                 "tag_rank": rank,
-                **({"misdated": True} if misdated else {}),
+                **({"misdated": report_ends[0][p["accn"]]} if misdated else {}),
                 # Differenced from the filer's own cumulative figures: arithmetic
                 # on reported numbers, not an accounting identity to verify.
                 **({"arithmetic": True} if is_derived == "ytd" else {}),
@@ -1100,8 +1238,22 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     # filing gives that period; alone, it is all there is.
     filed_elsewhere = {(r["field"], r["period_end"], r["period_type"])
                        for r in raw if not r.get("misdated")}
+    # Where its own period is filed elsewhere, it is the quarter its filing
+    # reports, if that quarter has no figure of its own: CleanSpark's June 2026
+    # 10-Q dated April-June's 268.4M shares and -$0.89 a share January-March,
+    # where March's own 10-Q filed 267.8M, and June had no share count.
+    # Only onto a quarter the filer reports: a filing's latest period can be a
+    # subsequent event's (a 2026-10-21 span in a June 10-Q).
+    quarters = {r["period_end"] for r in raw if r["field"] in ("net_income", "revenue")
+                and r["period_type"] == "quarterly" and not r.get("misdated")}
+    for r in raw:
+        if (r.get("misdated") and r["misdated"] in quarters
+                and (r["field"], r["period_end"], r["period_type"]) in filed_elsewhere
+                and (r["field"], r["misdated"], r["period_type"]) not in filed_elsewhere):
+            r["period_end"] = r["misdated"]
     raw = [r for r in raw if not (
-        r.get("misdated") and (r["field"], r["period_end"], r["period_type"]) in filed_elsewhere)]
+        r.get("misdated") and r["period_end"] != r["misdated"]
+        and (r["field"], r["period_end"], r["period_type"]) in filed_elsewhere)]
     raw = _from_balance_sheets(raw)
     raw = _onto_the_split_basis(raw, cf, gmap)
     raw = [r for r in raw if not (r["tag"] in _BANK_DEBT_TAGS and r["value"] <= 0)]
@@ -1191,6 +1343,9 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     # to the year — 340 companies' revenue and 709 companies' net income
     # (`ProfitLoss`, with minority interests, beside a parent-only year).
     _lines_over_a_mistagged_total(best, [d for d in derived_rows if d["field"] not in verify_fields])
+    _pretax_under_an_ebit_name(best, raw, usgaap)
+    _pretax_that_is_net_income(best, usgaap)
+    _tax_signed_by_its_statement(best)
 
     year_tag = {(f, pe): r["tag"] for (f, pe, pt), r in best.items() if pt == "annual"}
     for r in sorted(_validated_derived(best, derived_rows, verify_fields),
@@ -1202,6 +1357,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         if r.get("arithmetic") and r["field"] in _NON_NEGATIVE and r["value"] < 0:
             continue
         best.setdefault((r["field"], r["period_end"], r["period_type"]), r)
+    # Again for the quarters differenced from it.
+    _pretax_under_an_ebit_name(best, raw, usgaap)
 
     balance = {f["field"] for f in gmap if f.get("statement") == "balance"}
     _align_instants(best, balance,
@@ -1211,6 +1368,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     _face_value_footnote_gives_way(best, raw)
     _other_debt_beside_an_instrument(best, raw)
     _instruments_beside_long_term_debt(best, raw)
+    _total_less_its_current_part(best, raw)
     _cash_net_of_restricted(best, usgaap)
     _receivables_from_contract_assets(best, usgaap)
 

@@ -92,6 +92,8 @@
   - NetIncomeLoss
   - IncomeTaxExpenseBenefit
   components_verify: true
+  fallback_tags:
+  - IncomeLossFromContinuingOperationsBeforeInterestExpenseInterestIncomeIncomeTaxesExtraordinaryItemsNoncontrollingInterestsNet
   ifrs_tags:
   - ProfitLossBeforeTax
 - field: income_tax_expense
