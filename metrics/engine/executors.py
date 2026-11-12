@@ -79,8 +79,10 @@ _TOTAL_DEBT = (
 # gains and interest income as operating earnings: Alphabet's trailing EBIT read
 # $290.7bn against $157.0bn of operating income (above its own EBITDA), and a
 # cash-rich operating loser such as CrowdStrike showed positive EBIT and ROIC.
-# A filer with no operating line (Fluence, most banks) keeps pretax + interest.
-_EBIT = "coalesce(operating_income, pretax_income + coalesce(interest_expense, 0))"
+# A filer with no operating line (Fluence, most banks) keeps pretax + interest,
+# less the non-operating income it files (interest income, other gains).
+_EBIT = ("coalesce(operating_income, pretax_income + coalesce(interest_expense, 0)"
+         " - coalesce(nonoperating_income, 0))")
 
 #: Free cash flow: operating cash flow less capital spending, where capital
 #: spending is PP&E purchases plus capitalised software, whichever were filed.
