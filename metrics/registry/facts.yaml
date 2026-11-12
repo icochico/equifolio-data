@@ -180,6 +180,17 @@
   components_mode: any
   sign: as_reported
 
+- id: other_operating_income
+  name: Other Operating Income
+  statement: income
+  unit: currency
+  # Kept only to be read as non-operating income where the filer has no
+  # operating line and tags its interest InterestExpenseOperating: there the
+  # tag is the other-income line below the segment profit, beside that
+  # interest (normalize._other_income_beside_operating_interest).
+  xbrl: [OtherOperatingIncomeExpenseNet]
+  sign: as_reported
+
 - id: operating_expenses
   name: Operating Expenses
   statement: income

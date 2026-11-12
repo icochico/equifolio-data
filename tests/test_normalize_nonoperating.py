@@ -29,3 +29,19 @@ def test_without_a_total_other_income_and_interest_income_are_added():
 
 def test_a_loss_stays_negative():
     assert _nonop(OtherNonoperatingIncomeExpense=-7.0) == -7.0
+
+
+def test_other_income_below_interest_in_operating_costs_is_non_operating():
+    # Coherent, September 2026: no operating-income line, interest tagged
+    # InterestExpenseOperating, and "Other income, net" of $27.2M, below the
+    # segment profit beside that interest, tagged OtherOperatingIncomeExpenseNet.
+    assert _nonop(InterestExpenseOperating=46.3, OtherOperatingIncomeExpenseNet=27.2) == 27.2
+
+
+def test_other_operating_income_stays_operating_beside_an_operating_line():
+    assert _nonop(InterestExpenseOperating=46.3, OtherOperatingIncomeExpenseNet=27.2,
+                  OperatingIncomeLoss=400.0) is None
+
+
+def test_other_operating_income_stays_operating_beside_non_operating_interest():
+    assert _nonop(InterestExpense=46.3, OtherOperatingIncomeExpenseNet=27.2) is None
