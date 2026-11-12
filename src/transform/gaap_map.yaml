@@ -118,6 +118,17 @@
   net_floor: InterestIncomeExpenseNonoperatingNet
   ifrs_tags:
   - InterestExpense
+- field: nonoperating_income
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - NonoperatingIncomeExpense
+  components:
+  - OtherNonoperatingIncomeExpense
+  - InvestmentIncomeInterest
+  components_mode: any
 - field: operating_expenses
   statement: income
   unit: currency
