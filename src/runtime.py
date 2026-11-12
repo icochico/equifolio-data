@@ -1584,7 +1584,12 @@ def unwired_jobs(runners: dict[str, Runner], jobs: dict = JOBS) -> list[str]:
 #: that hold their data in ClickHouse, not here. `SCHEDULER_ISOLATED_JOBS`
 #: (comma-separated, empty for none) replaces the list.
 ISOLATED_JOBS = ("compute:ratings", "compute:market-snapshot",
-                 "derive:business-peers", "derive:named-competitors")
+                 "derive:business-peers", "derive:named-competitors",
+                 # Reads the whole 13F, N-PORT and fails silver. Killed for
+                 # memory in the scheduler's own process, it took the scheduler
+                 # down unrecorded, and the catch-up restarted into it about once
+                 # a minute (75 times on 11 November 2026).
+                 "derive:price-marks")
 
 
 def isolated_jobs() -> list[str]:

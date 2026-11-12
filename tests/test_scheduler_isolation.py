@@ -71,6 +71,13 @@ def test_the_isolated_list_is_configurable(monkeypatch):
     assert runtime.isolate(runners) == runners
 
 
+def test_the_price_marks_build_runs_in_a_process_of_its_own():
+    """Killed for memory in the scheduler's own process, it took the scheduler
+    with it, unrecorded: the catch-up owed its Sunday fire for a week and
+    restarted into it about once a minute (75 times on 11 November 2026)."""
+    assert "derive:price-marks" in runtime.ISOLATED_JOBS
+
+
 def test_every_default_isolated_job_is_a_wired_scheduled_job():
     wired = runtime.default_runners(pg_conn=object(), ch_client=object())
     assert set(runtime.ISOLATED_JOBS) <= set(wired)

@@ -1,6 +1,8 @@
 """Quarter-end price marks derived from 13F filings."""
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from src.api import licensing, queries
@@ -165,6 +167,26 @@ def test_a_fails_to_deliver_price_is_the_prior_trading_days_close():
     assert set(out["source"]) == {SOURCE_FTD}
 
 
+def test_fails_marks_by_symbol_slice_match_the_whole_file():
+    """Sliced by symbol, every slice still dates its monthly window from the
+    whole file's newest mark, not its own."""
+    import polars as pl
+
+    from src.transform.price_marks import ftd_marks, ftd_marks_by_symbol
+    rows = []
+    for i in range(30):
+        for day in ("2023-06-14", "2024-01-10", "2024-01-24", "2025-08-05", "2026-08-05"):
+            if i % 7 == 0 and day == "2026-08-05":
+                continue  # some symbols stop failing before the newest date
+            rows.append({"symbol": f"S{i}", "settlement_date": day, "price": 1.0 + i})
+    df = pl.DataFrame(rows)
+    key = ["symbol", "dt"]
+    whole = ftd_marks(df).sort(key)
+    sliced = ftd_marks_by_symbol(df.lazy(), chunk_rows=20).sort(key)
+    assert sliced.equals(whole)
+    assert "2023-06-13" not in sliced["dt"].cast(pl.Utf8).to_list(), "outside two years"
+
+
 def test_a_silver_partition_with_a_new_column_does_not_stop_the_build(tmp_path):
     """etf_holdings gained asset_cat in October 2026, and the scan over old
     and new partitions failed: no marks were built from 11 October."""
@@ -210,3 +232,54 @@ def test_the_marks_query_reads_each_mark_once():
     one it replaces until a merge, and unmerged both were served."""
     sql, _ = queries.price_marks("aapl")
     assert "FROM price_marks FINAL" in sql
+
+
+def test_marks_by_quarter_match_marks_over_the_whole_frame():
+    """The 13F silver grew to 58M rows, two bulk quarters of ~21M each, and
+    collecting it whole took 6.3 GB: the weekly build was killed by the
+    scheduler's 4 GB limit and took the scheduler down with it. A mark is one
+    symbol at one quarter end, so deriving each quarter on its own changes
+    nothing."""
+    from src.transform.price_marks import marks_by_quarter
+
+    rows = (_holdings("AAPL", "2026-03-31", 253.79, 25)
+            + _holdings("AAPL", "2025-12-31", 250.0, 9)
+            + _holdings("MSFT", "2026-03-31", 380.0, 6)
+            + _holdings("THIN", "2025-12-31", 10.0, 3))
+    whole = derive_marks(pl.DataFrame(rows), min_filers=5)
+    split = marks_by_quarter(pl.DataFrame(rows).lazy(), min_filers=5, source=SOURCE_13F)
+    assert split.equals(whole)
+    assert split["dt"].to_list() == ["2025-12-31", "2026-03-31", "2026-03-31"]
+
+
+def test_marks_by_quarter_of_nothing_is_empty():
+    from src.transform.price_marks import marks_by_quarter
+
+    empty = pl.DataFrame(schema={"symbol": pl.String, "period_end": pl.String,
+                                 "shares": pl.Float64, "value": pl.Float64})
+    assert marks_by_quarter(empty.lazy(), source=SOURCE_13F).height == 0
+
+
+def test_a_large_quarter_is_sliced_by_symbol_without_changing_a_mark():
+    from src.transform.price_marks import marks_by_quarter
+
+    rows = []
+    for i in range(40):
+        rows += _holdings(f"S{i}", "2026-03-31", 10.0 + i, 6)
+    whole = derive_marks(pl.DataFrame(rows), min_filers=5)
+    sliced = marks_by_quarter(pl.DataFrame(rows).lazy(), min_filers=5, chunk_rows=50)
+    assert sliced.height == 40
+    assert sliced.equals(whole)
+
+
+def test_a_given_horizon_sets_the_monthly_window():
+    """A symbol that stopped failing a year ago still gets the file's window."""
+    import polars as pl
+
+    from src.transform.price_marks import ftd_marks
+    df = pl.DataFrame({"symbol": ["OLD"] * 2, "settlement_date": ["2024-06-14", "2025-08-05"],
+                       "price": [5.0, 6.0]})
+    own = ftd_marks(df)["dt"].cast(pl.Utf8).to_list()
+    shared = ftd_marks(df, horizon=date(2026, 8, 4))["dt"].cast(pl.Utf8).to_list()
+    assert "2024-06-13" in own
+    assert "2024-06-13" not in shared and "2025-08-04" in shared
