@@ -145,7 +145,11 @@
   needs_price: false
   unit: x
   valid_range: [-100, 100]
-  period_types: [ttm]
+  # Filed years and trailing years only (strict_periods): a quarter's row
+  # divided net debt by one quarter's EBITDA, about four times the leverage.
+  # Coherent's September 2026 read 4.07x beside 1.31x on the trailing year.
+  period_types: [annual, ttm]
+  strict_periods: true
   ttm_default: true
   definition: "Net debt (borrowings less cash and short-term investments) over trailing
     EBITDA (leverage). Negative when cash exceeds borrowings."

@@ -233,3 +233,15 @@ def test_net_debt_to_ebitda_is_unknown_where_ebitda_is_unknown():
     out = dict(line.split(",") for line in
                str(chdb.query(sql, "CSV")).replace('"', "").split())
     assert out == {"CLSK": "nan", "OK": "2", "SBUX": "\\N"}
+
+
+def test_net_debt_to_ebitda_is_never_struck_on_one_quarter():
+    """A quarter's row divided the balance sheet's net debt by that quarter's
+    EBITDA alone: Coherent's September 2026 read 4.07x beside 1.31x on the
+    trailing year. The ratio is kept for filed years and trailing years."""
+    reg = R.load()
+    sql = compute._insert_metric("debt_to_ebitda", reg, "auto", "2026-11-12")
+    assert "FROM facts_wide AS f WHERE f.period_type IN ('annual')" in sql
+    assert "FROM facts_ttm AS f" in sql
+    # Flow over flow is meaningful for a single quarter: no other metric loses it.
+    assert "WHERE f.period_type IN" not in compute._insert_metric("ebitda", reg, "auto", "2026-11-12")

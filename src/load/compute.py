@@ -894,6 +894,12 @@ def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str,
     elif producer == "auto":
         expr = f"round({C.inline(mid, reg)}, 4) AS {mid}"
         sql = f"SELECT symbol, period_end, period_type, {expr} FROM facts_wide AS f"
+        declared = reg.metrics[mid].raw.get("period_types") or []
+        if reg.metrics[mid].raw.get("strict_periods"):
+            # Only the declared filed periods: a balance over a flow means
+            # nothing on one quarter's flow (debt_to_ebitda).
+            kinds = ", ".join(f"'{p}'" for p in declared if p in ("quarterly", "annual"))
+            sql += f" WHERE f.period_type IN ({kinds})"
         if _is_ttm(reg, mid):
             # Declared TTM: each quarter end also carries the trailing year,
             # as its own `ttm` row. Evaluated each quarter alone, CRDO's free
