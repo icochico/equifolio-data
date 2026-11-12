@@ -481,6 +481,17 @@ def pinned_quarter(tables_list, period_end: date, fld: str, revenue: float,
     return abs(picks[0][0]) if fld == "cost_of_revenue" else picks[0][0]
 
 
+def unbalanced_pins(quarter: dict[str, float], pinned: set[str], rel_tol: float = 0.01) -> set[str]:
+    """The pinned gross-margin lines of a quarter whose revenue less cost is
+    not its gross profit: a release can print cost of sales before a
+    depreciation line that gross profit is after, as North American
+    Construction's does, and that cost is not the 20-F's."""
+    rev, cost, gp = (quarter.get(f) for f in ("revenue", "cost_of_revenue", "gross_profit"))
+    if rev is None or cost is None or gp is None or abs(rev - cost - gp) <= rel_tol * abs(rev):
+        return set()
+    return pinned & {"cost_of_revenue", "gross_profit"}
+
+
 def _month_end(y: int, m: int) -> date:
     return date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1)
 
@@ -662,6 +673,7 @@ def _prove(ch, fx, symbol, docs, parsed, ccy):  # pragma: no cover - db
     after = sorted(q for q in by_q if q > fye)[:4]
     for i, q in enumerate(after):
         k = i + 1
+        pinned: set[str] = set()
         for fld in YEAR_FIELDS:
             ago = next((v[fld] for d, v in proven.items() if fld in v and abs((q - d).days - 365) <= 20), None)
             ytd = sum(proven[p][fld] for p in after[:i] if fld in proven.get(p, {}))
@@ -672,8 +684,11 @@ def _prove(ch, fx, symbol, docs, parsed, ccy):  # pragma: no cover - db
                 v = aligned_quarter(since, q, fld, fye, {d: x[fld] for d, x in proven.items() if fld in x})
             if v is None and fld != "revenue" and "revenue" in proven.get(q, {}):
                 v = pinned_quarter(since, q, fld, proven[q]["revenue"])
+                pinned |= {fld} if v is not None else set()
             if v is not None:
                 keep(q, fld, v, origins(q, fld))
+        for fld in unbalanced_pins(proven.get(q, {}), pinned):
+            del proven[q][fld], source[(q, fld)]
     return proven, source
 
 

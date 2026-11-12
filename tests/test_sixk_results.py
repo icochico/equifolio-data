@@ -559,3 +559,25 @@ def test_a_line_the_statement_does_not_print_pins_nothing():
 
 def test_a_cost_printed_in_brackets_is_a_cost():
     assert S.pinned_quarter([_bitdeer_q3()], date(2026, 9, 30), "cost_of_revenue", 320.75 * M) == 309_896_000
+
+
+def test_a_pinned_cost_that_does_not_leave_the_gross_profit_is_dropped():
+    # North American Construction's release prints cost of sales before
+    # depreciation and gross profit after it: 319.2 - 220.4 is not 42.8.
+    q = {"revenue": 319_219_000, "gross_profit": 42_813_000, "cost_of_revenue": 220_397_000}
+    assert S.unbalanced_pins(q, {"cost_of_revenue"}) == {"cost_of_revenue"}
+
+
+def test_a_pinned_cost_that_leaves_the_gross_profit_stands():
+    q = {"revenue": 100.0 * M, "gross_profit": 40.0 * M, "cost_of_revenue": 60.0 * M}
+    assert S.unbalanced_pins(q, {"cost_of_revenue", "gross_profit"}) == set()
+
+
+def test_an_unbalanced_quarter_drops_only_what_was_pinned():
+    q = {"revenue": 100.0 * M, "gross_profit": 40.0 * M, "cost_of_revenue": 70.0 * M}
+    assert S.unbalanced_pins(q, set()) == set()
+    assert S.unbalanced_pins(q, {"gross_profit"}) == {"gross_profit"}
+
+
+def test_a_pinned_cost_with_nothing_to_balance_against_stands():
+    assert S.unbalanced_pins({"revenue": 320.75 * M, "cost_of_revenue": 309.9 * M}, {"cost_of_revenue"}) == set()
