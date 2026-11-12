@@ -10,7 +10,7 @@ data/
 # Python
 __pycache__/
 *.py[cod]
-.venv/
+.venv
 venv/
 .ruff_cache/
 .pytest_cache/
