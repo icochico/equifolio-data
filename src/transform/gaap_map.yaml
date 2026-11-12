@@ -131,6 +131,13 @@
   - OtherNonoperatingIncomeExpense
   - InvestmentIncomeInterest
   components_mode: any
+- field: other_operating_income
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - OtherOperatingIncomeExpenseNet
 - field: operating_expenses
   statement: income
   unit: currency

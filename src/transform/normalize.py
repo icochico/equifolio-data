@@ -1393,6 +1393,9 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     # After the fourth quarters: one built from the year less its quarters
     # must not mix the net figure with the debt note's.
     _net_interest_over_the_debt_note(best, net_rows)
+    for key, r, src_key in _other_income_beside_operating_interest(best):
+        best[key] = r
+        first[key] = first.get(src_key) or r["filed"]
     for key, r, fy_key in _fourth_quarter_eps(best):
         best[key] = r
         first[key] = first.get(fy_key) or r["filed"]
@@ -1602,6 +1605,33 @@ def _fourth_quarters_from_quarters(best: dict, flows: set[str]) -> list[tuple]:
             out.append((key, {**y, "period_type": "quarterly", "fp": "Q4", "value": float(q4),
                               "tag": f"{y['tag']}-Q1..Q3", "arithmetic": True},
                         (fld, y["period_end"], "annual")))
+    return out
+
+
+def _other_income_beside_operating_interest(best: dict) -> list[tuple]:
+    """Non-operating income as the OtherOperatingIncomeExpenseNet of a period
+    with no operating line, no non-operating income and its interest tagged
+    InterestExpenseOperating.
+
+    Coherent's statement has no operating subtotal: interest expense ($46.3M,
+    September 2026) and "Other income, net" ($27.2M) sit with the costs, and
+    the segment note puts both below segment profit. With the other income
+    tagged as operating, its EBIT (pretax plus interest) kept it in. Elsewhere
+    the tag is an operating line and stays one.
+
+    Returns (key, row, key of the other-operating-income row it came from).
+    """
+    out: list[tuple] = []
+    for (fld, pe, pt), r in best.items():
+        if fld != "other_operating_income":
+            continue
+        if ("operating_income", pe, pt) in best or ("nonoperating_income", pe, pt) in best:
+            continue
+        interest = best.get(("interest_expense", pe, pt))
+        if interest is None or not interest["tag"].startswith("InterestExpenseOperating"):
+            continue
+        out.append((("nonoperating_income", pe, pt), {**r, "field": "nonoperating_income"},
+                    (fld, pe, pt)))
     return out
 
 
