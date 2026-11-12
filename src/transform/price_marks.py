@@ -176,7 +176,8 @@ def derive_marks(df, min_filers: int = MIN_FILERS, max_spread: float = MAX_SPREA
 
 
 def marks_by_quarter(lf, min_filers: int = MIN_FILERS, max_spread: float = MAX_SPREAD,
-                     source: str = SOURCE_13F, chunk_rows: int = CHUNK_ROWS):
+                     source: str = SOURCE_13F, chunk_rows: int = CHUNK_ROWS,
+                     holding: list[str] | None = None, latest: str | None = None):
     """`derive_marks` over a lazy holdings scan, a slice at a time.
 
     The same marks as over the whole frame: each is one symbol at one quarter
@@ -186,6 +187,11 @@ def marks_by_quarter(lf, min_filers: int = MIN_FILERS, max_spread: float = MAX_S
     quarters of ~21M each) took 6.3 GB, and the weekly build was killed by the
     scheduler's 4 GB limit; one 21M-row quarter alone peaked at 3.7 GB in the
     container.
+
+    `holding` names the columns that identify one holding beside the symbol
+    and quarter: each is counted once, at its `latest` filing. Daily and
+    backfill partitions repeat the same rows, 57.9M of them for 13.4M holdings
+    in November 2026, and every filer counted about four times over.
     """
     import polars as pl
 
@@ -199,6 +205,9 @@ def marks_by_quarter(lf, min_filers: int = MIN_FILERS, max_spread: float = MAX_S
         k = -(-n // chunk_rows)
         slices = ([quarter] if k <= 1 else
                   [quarter.filter(pl.col("symbol").hash() % k == i) for i in range(k)])
+        if holding:
+            key = [*holding, "symbol", "period_end"]
+            slices = [(q.sort(latest) if latest else q).unique(key, keep="last") for q in slices]
         parts += [derive_marks(q.collect(engine="streaming"), min_filers, max_spread, source)
                   for q in slices]
     if not parts:
@@ -229,18 +238,21 @@ def build(data_dir: str | None = None, as_of: str | None = None,
         os.path.join(data_dir, "silver", "institutional_holdings", "dt=*", "*.parquet")))
     if holdings:
         frames.append(marks_by_quarter(
-            scan(holdings).select(["symbol", "period_end", "shares", "value"]),
-            min_filers=min_filers, source=SOURCE_13F))
+            scan(holdings).select(["holder_cik", "cusip", "filed", "symbol", "period_end",
+                                   "shares", "value"]),
+            min_filers=min_filers, source=SOURCE_13F,
+            holding=["holder_cik", "cusip"], latest="filed"))
 
     funds = sorted(glob.glob(
         os.path.join(data_dir, "silver", "etf_holdings", "dt=*", "*.parquet")))
     if funds:
         frames.append(marks_by_quarter(
             scan(funds)
-              .select([pl.col("holding_ticker").alias("symbol"), "period_end",
-                       "shares", "value"])
+              .select(["fund_series_id", "holding_cusip", pl.col("holding_ticker").alias("symbol"),
+                       "period_end", "shares", "value"])
               .filter(pl.col("symbol") != ""),
-            min_filers=min_filers, source=SOURCE_NPORT))
+            min_filers=min_filers, source=SOURCE_NPORT,
+            holding=["fund_series_id", "holding_cusip"]))
 
     fails = sorted(glob.glob(os.path.join(data_dir, "silver", "ftd", "dt=*", "*.parquet")))
     if fails:

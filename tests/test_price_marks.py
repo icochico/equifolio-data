@@ -15,8 +15,10 @@ from src.transform.price_marks import SOURCE_13F, SOURCE_NPORT, derive_marks  # 
 
 
 def _holdings(symbol: str, period: str, price: float, n: int, **overrides):
+    # Each row its own holding, as the silver identifies them (13F, N-PORT).
     rows = [{"symbol": symbol, "period_end": period, "shares": 100.0,
-             "value": price * 100.0} for _ in range(n)]
+             "value": price * 100.0, "holder_cik": i, "cusip": symbol, "filed": period,
+             "fund_series_id": f"S{i}", "holding_cusip": symbol} for i in range(n)]
     for k, v in overrides.items():
         rows[0][k] = v
     return rows
@@ -283,3 +285,28 @@ def test_a_given_horizon_sets_the_monthly_window():
     shared = ftd_marks(df, horizon=date(2026, 8, 4))["dt"].cast(pl.Utf8).to_list()
     assert "2024-06-13" in own
     assert "2024-06-13" not in shared and "2025-08-04" in shared
+
+
+def test_a_holding_written_to_several_partitions_is_one_filer():
+    """Daily and backfill partitions repeat the same 13F rows: 57.9M rows held
+    13.4M holdings in November 2026, and three filers counted as twelve."""
+    from src.transform.price_marks import marks_by_quarter
+
+    rows = [{"holder_cik": cik, "cusip": "C1", "symbol": "THIN", "period_end": "2026-03-31",
+             "shares": 100.0, "value": 1000.0, "filed": "2026-05-15"}
+            for cik in (1, 2, 3) for _ in range(4)]
+    lf = pl.DataFrame(rows).lazy()
+    assert marks_by_quarter(lf, min_filers=5)["filers"].to_list() == [12]
+    assert marks_by_quarter(lf, min_filers=3, holding=["holder_cik", "cusip"])["filers"].to_list() == [3]
+    assert marks_by_quarter(lf, min_filers=5, holding=["holder_cik", "cusip"]).is_empty()
+
+
+def test_an_amended_holding_counts_at_its_latest_filing():
+    from src.transform.price_marks import marks_by_quarter
+
+    rows = [{"holder_cik": cik, "cusip": "C1", "symbol": "AMND", "period_end": "2026-03-31",
+             "shares": 100.0, "value": 1000.0, "filed": "2026-05-15"} for cik in range(5)]
+    rows.append({**rows[0], "value": 5000.0, "filed": "2026-05-01"})
+    out = marks_by_quarter(pl.DataFrame(rows).lazy(), min_filers=5,
+                           holding=["holder_cik", "cusip"], latest="filed")
+    assert out["filers"].to_list() == [5] and out["close"].to_list() == [10.0]
