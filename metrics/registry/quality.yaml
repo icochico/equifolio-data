@@ -50,3 +50,118 @@
   pit: "Each signal compares TTM/period-end values with one year prior, all filed <= as_of."
   edge_cases: "Return null (not a partial score) when any prior-year input is missing, or expose a coverage flag."
   difficulty: high
+
+- id: beneish_m_score
+  name: Beneish M-Score
+  category: quality
+  tier: 1
+  needs_price: false
+  unit: score
+  valid_range: [-50, 50]
+  period_types: [ttm]
+  ttm_default: true
+  definition: "Probability-weighted index of earnings manipulation (Beneish 1999, eight variables). Above -1.78 flags a likely manipulator."
+  formula: >
+    -4.84 + 0.920*DSRI + 0.528*GMI + 0.404*AQI + 0.892*SGI + 0.115*DEPI
+    - 0.172*SGAI + 4.679*TATA - 0.327*LVGI, each index this trailing year
+    against the one before: DSRI receivables/revenue; GMI gross margin
+    (prior over current); AQI 1 - (current assets + PP&E)/assets; SGI
+    revenue; DEPI D&A/(D&A + PP&E) (prior over current); SGAI SG&A/revenue;
+    LVGI (current liabilities + long-term debt)/assets; TATA (net income -
+    operating cash flow)/assets.
+  inputs:
+    - {fact: receivables}
+    - {fact: revenue}
+    - {fact: gross_profit}
+    - {fact: current_assets}
+    - {fact: ppe_net}
+    - {fact: total_assets}
+    - {fact: depreciation_amortization}
+    - {fact: selling_general_admin}
+    - {fact: current_liabilities}
+    - {fact: debt_noncurrent}
+    - {fact: net_income}
+    - {fact: operating_cash_flow}
+  pit: "Flows TTM, balances at each year's end; both years filed <= as_of."
+  edge_cases: >
+    Null, never partial, when any index is missing (no SG&A or cost of
+    revenue tag, so banks and insurers have none). An acquisition inflates
+    DSRI, AQI and SGI without any manipulation: read it beside the deals.
+  difficulty: high
+
+- id: altman_z_double_prime
+  name: Altman Z'' (non-manufacturers)
+  category: quality
+  tier: 1
+  needs_price: false
+  unit: score
+  valid_range: [-100, 100]
+  period_types: [annual, ttm]
+  strict_periods: true
+  ttm_default: true
+  definition: "Altman's 1995 bankruptcy-risk model for non-manufacturers, on book equity, so no price is needed. Above 2.6 safe, below 1.1 distress."
+  formula: >
+    6.56*(working_capital/total_assets) + 3.26*(retained_earnings/total_assets)
+    + 6.72*(ebit/total_assets) + 1.05*(stockholders_equity/total_liabilities)
+  inputs:
+    - {metric: working_capital}
+    - {fact: retained_earnings}
+    - {metric: ebit}
+    - {fact: total_assets}
+    - {fact: stockholders_equity}
+    - {fact: total_liabilities}
+  pit: "Balances at period end; EBIT annual or TTM."
+  edge_cases: "Not for banks and insurers (no working capital). The 1968 model on market value is altman_z_score."
+  difficulty: med
+
+- id: tax_burden
+  name: Tax Burden (DuPont)
+  category: quality
+  tier: 1
+  needs_price: false
+  unit: x
+  valid_range: [-10, 10]
+  period_types: [annual, ttm]
+  strict_periods: true
+  ttm_default: true
+  definition: "Net income over pretax income: the share of pretax profit kept after tax. One of the five DuPont factors of return on equity."
+  formula: "if(pretax_income > 0, net_income / pretax_income, nan)"
+  inputs: [{fact: net_income}, {fact: pretax_income}]
+  pit: "Flows annual or TTM."
+  edge_cases: "No value on a pretax loss, where the ratio means nothing."
+  difficulty: low
+
+- id: interest_burden
+  name: Interest Burden (DuPont)
+  category: quality
+  tier: 1
+  needs_price: false
+  unit: x
+  valid_range: [-10, 10]
+  period_types: [annual, ttm]
+  strict_periods: true
+  ttm_default: true
+  definition: "Pretax income over EBIT: the share of operating profit left after interest and other non-operating items."
+  formula: "if(ebit > 0, pretax_income / ebit, nan)"
+  inputs: [{fact: pretax_income}, {metric: ebit}]
+  pit: "Flows annual or TTM."
+  edge_cases: "No value on an operating loss."
+  difficulty: low
+
+- id: equity_multiplier
+  name: Equity Multiplier (DuPont)
+  category: quality
+  tier: 1
+  needs_price: false
+  unit: x
+  valid_range: [0, 1000]
+  period_types: [annual, ttm]
+  strict_periods: true
+  ttm_default: true
+  definition: "Total assets over stockholders' equity: the leverage factor of return on equity."
+  formula: "if(stockholders_equity > 0, total_assets / stockholders_equity, nan)"
+  inputs: [{fact: total_assets}, {fact: stockholders_equity}]
+  pit: "Balances at period end."
+  edge_cases: "No value when equity is zero or negative."
+  difficulty: low
+

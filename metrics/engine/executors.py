@@ -1122,8 +1122,67 @@ def piotroski_f_score() -> str:
     )
 
 
+# --- Beneish M-Score: eight year-over-year indices of manipulation ------------
+#: The yearly flows a Beneish year sums over four quarters, each filed in all
+#: four (alias: source). Named apart from the columns they sum.
+_M_FLOWS = {
+    "rev_y": "revenue",
+    "gp_y": "coalesce(gross_profit, revenue - cost_of_revenue)",
+    "sga_y": "selling_general_admin",
+    "dep_y": "depreciation_amortization",
+    "ni_y": "net_income",
+    "ocf_y": "operating_cash_flow",
+}
+#: Balances read at each year's end.
+_M_BALANCES = ("receivables", "current_assets", "ppe_net", "total_assets",
+               "current_liabilities", "debt_noncurrent")
+
+
+def beneish_m_score() -> str:
+    flows = ",\n".join(f"            if(count({src}) OVER w4 = 4, {ttm(src)}, NULL) AS {a}"
+                        for a, src in _M_FLOWS.items())
+    cols = tuple(_M_FLOWS) + _M_BALANCES
+    lags = ",\n".join(f"            lagInFrame({c}, 4) OVER wsym AS {c}_p" for c in cols)
+    idx = {
+        "dsri": "(receivables / nullIf(rev_y, 0)) / nullIf(receivables_p / nullIf(rev_y_p, 0), 0)",
+        "gmi": "(gp_y_p / nullIf(rev_y_p, 0)) / nullIf(gp_y / nullIf(rev_y, 0), 0)",
+        "aqi": ("(1 - (current_assets + ppe_net) / nullIf(total_assets, 0))"
+                " / nullIf(1 - (current_assets_p + ppe_net_p) / nullIf(total_assets_p, 0), 0)"),
+        "sgi": "rev_y / nullIf(rev_y_p, 0)",
+        "depi": "(dep_y_p / nullIf(dep_y_p + ppe_net_p, 0)) / nullIf(dep_y / nullIf(dep_y + ppe_net, 0), 0)",
+        "sgai": "(sga_y / nullIf(rev_y, 0)) / nullIf(sga_y_p / nullIf(rev_y_p, 0), 0)",
+        "lvgi": ("((current_liabilities + debt_noncurrent) / nullIf(total_assets, 0))"
+                 " / nullIf((current_liabilities_p + debt_noncurrent_p) / nullIf(total_assets_p, 0), 0)"),
+        "tata": "(ni_y - ocf_y) / nullIf(total_assets, 0)",
+    }
+    m = ("-4.84 + 0.920 * dsri + 0.528 * gmi + 0.404 * aqi + 0.892 * sgi + 0.115 * depi"
+         " - 0.172 * sgai + 4.679 * tata - 0.327 * lvgi")
+    return (
+        "-- beneish_m_score: eight indices, this trailing year against the one before\n"
+        # A missing index is no score: a NULL anywhere makes the sum NULL.
+        f"SELECT symbol, period_end, if(isFinite({m}), {m}, NULL) AS beneish_m_score\n"
+        "FROM (\n"
+        "    SELECT symbol, period_end,\n"
+        + ",\n".join(f"        {e} AS {k}" for k, e in idx.items()) + "\n"
+        "    FROM (\n"
+        "        SELECT symbol, period_end, " + ", ".join(cols) + ",\n"
+        + lags + "\n"
+        "        FROM (\n"
+        "            SELECT symbol, period_end,\n"
+        + flows + ",\n"
+        + ",\n".join(f"            {b}" for b in _M_BALANCES) + "\n"
+        f"            FROM financials_q WINDOW w4 AS ({W4})\n"
+        "        )\n"
+        f"        WINDOW wsym AS ({_ORD})\n"
+        "    )\n"
+        ") t\n"
+        "ORDER BY symbol, period_end"
+    )
+
+
 EXECUTORS.update({
     "piotroski_f_score": piotroski_f_score,
+    "beneish_m_score": beneish_m_score,
     "net_insider_shares": net_insider_shares,
     "net_insider_value": net_insider_value,
     "insider_buy_sell_ratio": insider_buy_sell_ratio,
