@@ -48,6 +48,26 @@ def tangible_common(equity, preferred, goodwill, intangibles) -> float | None:
     return tce if tce > 0 else None
 
 
+#: How long a filed preferred-stock figure stands in for a balance sheet that
+#: omits the line.
+PREFERRED_CARRY_DAYS = 400
+
+
+def carry_preferred(bal: dict) -> None:
+    """Give each balance sheet without a preferred-stock line the latest earlier
+    filed figure within PREFERRED_CARRY_DAYS (in place). Bank of America tags
+    its 26.0bn of preferred in the 10-K only; read as zero, every quarter in
+    between counted it as common equity. A filed zero stands: that is a
+    redemption, not a gap."""
+    last = None
+    for pe in sorted(bal):
+        v = bal[pe].get("preferred_stock")
+        if v is not None:
+            last = (pe, v)
+        elif last is not None and (pe - last[0]).days <= PREFERRED_CARRY_DAYS:
+            bal[pe]["preferred_stock"] = last[1]
+
+
 def rote(ni_ttm, tce_now, tce_prior) -> float | None:
     """Trailing income to common over average tangible common equity (the
     latest alone when a year-ago figure is missing)."""
@@ -199,6 +219,7 @@ def assemble(rows: list[dict], sic: dict[str, str], val, as_of: date):
         cohort = cohort_of(sic.get(s))
         if not cohort or s not in price:
             continue
+        carry_preferred(d["bal"])
         dates = sorted(pe for pe, b in d["bal"].items() if b.get("stockholders_equity") is not None)
         if not dates or (as_of - dates[-1]).days > MAX_BALANCE_AGE_DAYS:
             continue

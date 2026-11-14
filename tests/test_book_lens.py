@@ -111,3 +111,24 @@ def test_a_degenerate_cohort_is_not_fitted():
     # Every member with the same ROTE: the slope is unknowable.
     df = _cohort(40).with_columns(pl.lit(0.1).alias("rote"))
     assert B.fit(df).height == 0
+
+
+def test_a_quarter_without_a_preferred_line_carries_the_last_filed_figure():
+    from datetime import date
+    bal = {
+        date(2025, 9, 30): {"stockholders_equity": 300.0},
+        date(2025, 12, 31): {"stockholders_equity": 300.0, "preferred_stock": 26.0},   # the 10-K
+        date(2026, 3, 31): {"stockholders_equity": 301.0},
+        date(2026, 9, 30): {"stockholders_equity": 303.0},
+        date(2027, 3, 31): {"stockholders_equity": 305.0},                              # 455 days on
+    }
+    B.carry_preferred(bal)
+    assert [bal[d].get("preferred_stock") for d in sorted(bal)] == [None, 26.0, 26.0, 26.0, None]
+
+
+def test_a_filed_zero_preferred_is_a_redemption_not_a_gap():
+    from datetime import date
+    bal = {date(2025, 12, 31): {"preferred_stock": 26.0}, date(2026, 3, 31): {"preferred_stock": 0.0},
+           date(2026, 6, 30): {}}
+    B.carry_preferred(bal)
+    assert bal[date(2026, 6, 30)]["preferred_stock"] == 0.0
