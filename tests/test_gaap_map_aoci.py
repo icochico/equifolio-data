@@ -19,3 +19,15 @@ def test_income_to_common_and_preferred_dividends_are_mapped():
     m = _map()
     assert "NetIncomeLossAvailableToCommonStockholdersBasic" in m["net_income_to_common"]["tags"]
     assert "PreferredStockDividendsIncomeStatementImpact" in m["preferred_dividends"]["tags"]
+
+
+def test_preferred_carried_with_its_paid_in_capital_is_preferred_stock():
+    """JPMorgan files its $21.0bn of preferred only as PreferredStockIncluding-
+    AdditionalPaidInCapitalNetOfDiscount since 2009; unmapped, the book lens
+    subtracted no preferred from its tangible common equity."""
+    tags = _map()["preferred_stock"]["tags"]
+    for t in ("PreferredStockIncludingAdditionalPaidInCapitalNetOfDiscount", "PreferredStockIncludingAdditionalPaidInCapital"):
+        assert t in tags
+        # The plain carrying amount wins where a filer tags both; redeemable
+        # preferred in temporary equity stays the last resort.
+        assert tags.index("PreferredStockValue") < tags.index(t) < tags.index("TemporaryEquityCarryingAmountAttributableToParent")

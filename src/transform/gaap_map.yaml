@@ -705,6 +705,8 @@
   tags:
   - PreferredStockValue
   - PreferredStockValueOutstanding
+  - PreferredStockIncludingAdditionalPaidInCapitalNetOfDiscount
+  - PreferredStockIncludingAdditionalPaidInCapital
   - TemporaryEquityCarryingAmountAttributableToParent
 - field: pension_liability
   statement: balance

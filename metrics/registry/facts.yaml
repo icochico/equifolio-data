@@ -792,8 +792,12 @@
   statement: balance
   unit: currency
   # The balance-sheet carrying amount; redeemable preferred sits in temporary
-  # equity, outside stockholders' equity, and is a claim all the same.
+  # equity, outside stockholders' equity, and is a claim all the same. Banks
+  # that issue many series file the carrying amount with its paid-in capital
+  # (JPMorgan's $21.0bn since 2009), and have no PreferredStockValue after.
   xbrl: [PreferredStockValue, PreferredStockValueOutstanding,
+         PreferredStockIncludingAdditionalPaidInCapitalNetOfDiscount,
+         PreferredStockIncludingAdditionalPaidInCapital,
          TemporaryEquityCarryingAmountAttributableToParent]
   sign: as_reported
 
