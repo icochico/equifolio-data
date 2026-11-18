@@ -42,7 +42,9 @@ FS_FIELDS = FLOW_FIELDS + BALANCE_FIELDS + SHARE_FIELDS
 RATIO_METRICS = {"revenue_cagr_3y": 100, "growth_consistency_score": 1,
                  "margin_stability": 1, "cash_conversion": 1, "accrual_ratio": 100,
                  "piotroski_f_score": 1, "share_count_growth": 100,
-                 "total_shareholder_return_payout": 100, "eps_stability": 1}
+                 "total_shareholder_return_payout": 100, "eps_stability": 1,
+                 # Forensic scores (Phase 3 candidates for Quality and Health).
+                 "beneish_m_score": 1, "altman_z_double_prime": 1}
 #: Scores the new ratings must beat (the fit's baselines); not inputs.
 BASELINE_METRICS = ["growth_score", "profitability_score", "financial_health_score", "altman_z_score"]
 RATIO_LAG_DAYS = 75
@@ -483,6 +485,8 @@ def features_at(store: Store, as_of: date, ratio_lag_days: int) -> pl.DataFrame:
         pl.when(pl.col("total_assets") > 0).then(pl.col("gp_t") / pl.col("total_assets")).alias("gp_assets"),
         (pl.col("accrual_ratio") / 100).alias("accrual_ratio"),
         pl.col("piotroski_f_score").alias("piotroski"),
+        pl.col("beneish_m_score").alias("beneish"),
+        pl.col("altman_z_double_prime").alias("altman_zpp"),
         (pl.col("total_shareholder_return_payout") / 100).alias("payout"),
         pl.when(mta > 0).then(pl.col("net_income_t") / mta).alias("nimta"),
         pl.when(mta > 0).then(pl.col("total_liabilities") / mta).alias("tlmta"),
