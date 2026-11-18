@@ -113,13 +113,20 @@ def load(ch, grid: list[date], prices: bool = True):
     # filing of any version. The table keeps a row per filing date, so an
     # ungrouped read returns some periods twice and a "last four quarters"
     # can hold the same quarter twice.
-    fin = ch.query_df(
-        "SELECT symbol, period_type, period_end, field, argMax(value, filed) AS value, "
-        "min(first_filed) AS known FROM financials_std FINAL "
-        "WHERE period_end >= %(lo)s AND field IN %(f)s "
-        "GROUP BY symbol, period_type, period_end, field",
-        parameters={"lo": lo, "f": fields},
-    )
+    # In period-end slices: the key includes period_end, so the slices are
+    # disjoint and together the same rows, and a 2011 start no longer runs
+    # ClickHouse past its memory limit in one aggregation.
+    parts, y0 = [], int(lo[:4])
+    for y in range(y0, date.today().year + 2, 3):
+        a = max(lo, f"{y}-01-01")
+        parts.append(ch.query_df(
+            "SELECT symbol, period_type, period_end, field, argMax(value, filed) AS value, "
+            "min(first_filed) AS known FROM financials_std FINAL "
+            "WHERE period_end >= %(a)s AND period_end < %(b)s AND field IN %(f)s "
+            "GROUP BY symbol, period_type, period_end, field",
+            parameters={"a": a, "b": f"{y + 3}-01-01", "f": fields},
+        ))
+    fin = pd.concat(parts, ignore_index=True)
     fin["period_end"] = pd.to_datetime(fin["period_end"]).dt.date
     fin["known"] = pd.to_datetime(fin["known"]).dt.date
     series: dict = defaultdict(list)  # (symbol, period_type, field) -> [(end, value, known)]
