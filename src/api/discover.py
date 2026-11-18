@@ -277,7 +277,8 @@ def screen(filters: list[tuple[str, str, float]], columns: list[str], order_by: 
     pivot = []
     for i, m in enumerate(metrics):
         params[f"m{i}"] = m
-        pivot.append(f"argMaxIf(value, {queries.LATEST}, metric = {{m{i}:String}}) AS c{i}")
+        # Nullable, as queries.screen: a missing figure is no 0 to pass a filter.
+        pivot.append(f"argMaxIf(toNullable(value), {queries.LATEST}, metric = {{m{i}:String}}) AS c{i}")
     conds = [f"{col['market_cap']} >= {{min_cap:Float64}}"]
     for j, (m, op, val) in enumerate(filters):
         params[f"v{j}"] = val

@@ -70,3 +70,14 @@ def test_a_preferred_line_is_neither_screened_nor_ranked():
     assert not any(r.startswith('"CCCP"') for r in _run(s, sql, p))
     sql, p = queries.rank("roe", limit=10)
     assert not any(r.startswith('"CCCP"') for r in _run(s, sql, p))
+
+
+def test_a_missing_metric_fails_a_filter_zero_would_pass():
+    # DDD has a P/E and no ROE: argMaxIf read its ROE as 0, and 0 <= 30
+    # passed it (banks passed "net debt / EBITDA <= 3" the same way).
+    s = _session()
+    s.query("INSERT INTO metric_values VALUES ('DDD','pe_ratio','2025-12-31','d',9)")
+    sql, p, _ = queries.screen([("roe", "lte", 30.0), ("pe_ratio", "lte", 15.0)], order_by="pe_ratio")
+    rows = _run(s, sql, p)
+    assert not any(r.startswith('"DDD"') for r in rows), rows
+    assert any(r.startswith('"AAA"') for r in rows), rows

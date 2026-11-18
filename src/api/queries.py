@@ -507,7 +507,9 @@ def screen(filters: list[tuple[str, str, float]], order_by: str | None = None,
     select_pivot = []
     for i, m in enumerate(metrics):
         params[f"m{i}"] = m
-        select_pivot.append(f"argMaxIf(value, {LATEST}, metric = {{m{i}:String}}) AS c{i}")
+        # Nullable: with no row for a metric, argMaxIf gives the type's default,
+        # 0, and a missing figure passed every filter that 0 passes.
+        select_pivot.append(f"argMaxIf(toNullable(value), {LATEST}, metric = {{m{i}:String}}) AS c{i}")
 
     conds = []
     for j, (m, op, val) in enumerate(filters):
