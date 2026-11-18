@@ -92,6 +92,14 @@ def test_ratio_metrics_wait_the_lag_and_are_scaled_to_fractions():
     assert live["cash_conversion"] == pytest.approx(1.5)
 
 
+def test_forensic_scores_are_features_after_the_lag():
+    rows = [("X", "mv", "quarterly", date(2026, 6, 30), "beneish_m_score", -1.2, date(2026, 6, 30)),
+            ("X", "mv", "quarterly", date(2026, 6, 30), "altman_z_double_prime", 0.8, date(2026, 6, 30))]
+    late = F.features_at(store(rows), date(2026, 9, 15), ratio_lag_days=75).row(0, named=True)
+    assert late["beneish"] == pytest.approx(-1.2)
+    assert late["altman_zpp"] == pytest.approx(0.8)
+
+
 def _shares(sym, end, n):
     return [(sym, "fs", "quarterly", end, "shares_outstanding", n, end + timedelta(days=30))]
 

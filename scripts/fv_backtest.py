@@ -10,6 +10,7 @@ return in excess of SPY.
     python scripts/fv_backtest.py score  OUT_DIR
     python scripts/fv_backtest.py track-record OUT_DIR
     python scripts/fv_backtest.py rate-gate BASE_DIR CAND_DIR   # macro spec §6.2
+    python scripts/fv_backtest.py method-gate BASE_DIR CAND_DIR # a fair-value method change
 
 `track-record` prints what each verdict went on to deliver over three years,
 relative to the average stock on the same date — the constants
@@ -112,13 +113,20 @@ def load(ch, grid: list[date], prices: bool = True):
     # filing of any version. The table keeps a row per filing date, so an
     # ungrouped read returns some periods twice and a "last four quarters"
     # can hold the same quarter twice.
-    fin = ch.query_df(
-        "SELECT symbol, period_type, period_end, field, argMax(value, filed) AS value, "
-        "min(first_filed) AS known FROM financials_std FINAL "
-        "WHERE period_end >= %(lo)s AND field IN %(f)s "
-        "GROUP BY symbol, period_type, period_end, field",
-        parameters={"lo": lo, "f": fields},
-    )
+    # In period-end slices: the key includes period_end, so the slices are
+    # disjoint and together the same rows, and a 2011 start no longer runs
+    # ClickHouse past its memory limit in one aggregation.
+    parts, y0 = [], int(lo[:4])
+    for y in range(y0, date.today().year + 2, 3):
+        a = max(lo, f"{y}-01-01")
+        parts.append(ch.query_df(
+            "SELECT symbol, period_type, period_end, field, argMax(value, filed) AS value, "
+            "min(first_filed) AS known FROM financials_std FINAL "
+            "WHERE period_end >= %(a)s AND period_end < %(b)s AND field IN %(f)s "
+            "GROUP BY symbol, period_type, period_end, field",
+            parameters={"a": a, "b": f"{y + 3}-01-01", "f": fields},
+        ))
+    fin = pd.concat(parts, ignore_index=True)
     fin["period_end"] = pd.to_datetime(fin["period_end"]).dt.date
     fin["known"] = pd.to_datetime(fin["known"]).dt.date
     series: dict = defaultdict(list)  # (symbol, period_type, field) -> [(end, value, known)]
@@ -743,7 +751,7 @@ def fundamentals_at(series, s, d):
     rev_prior = ttm_prior(series, s, "revenue", d)
     growth = (rev / rev_prior - 1) if (rev and rev_prior and rev_prior > 0) else None
     return dict(rev=rev, ni=ni, ocf=ocf, capex=abs(capex) if capex is not None else None,
-                ebitda=ebitda, gp=gp, shares=sh, shares_end=sh_end, bal=bal, debt=debt,
+                ebitda=ebitda, oi=oi, gp=gp, shares=sh, shares_end=sh_end, bal=bal, debt=debt,
                 net_debt=net_debt, growth=growth)
 
 
@@ -1112,6 +1120,7 @@ def inputs_for(series, s, d, r, rows, by_sic, sic, beta, panel, prior_grid):
         "ttm_capex": r["capex"],
         "ttm_revenue": r["rev"],
         "ttm_ebitda": r["ebitda"],
+        "ttm_operating_income": r.get("oi"),
         "ttm_eps": ttm_eps,
         "fcf_history": fcf_hist,
         "revenue_history": rev_hist,
@@ -1303,6 +1312,55 @@ def rate_gate(base_dir: str, cand_dir: str):
     rep = rate_gate_report(pd.read_parquet(os.path.join(base_dir, "scored.parquet")),
                            pd.read_parquet(os.path.join(cand_dir, "scored.parquet")),
                            track_record_rel(base_dir), track_record_rel(cand_dir))
+    print(json.dumps(rep, indent=1, default=str))
+
+
+# ---------------------------------------------------------------- method gate (Phase 3)
+
+def date_halves(df):
+    """The rows of the earlier and the later half of the distinct dates."""
+    dates = sorted(df.date.unique())
+    cut = dates[len(dates) // 2]
+    return df[df.date < cut], df[df.date >= cut]
+
+
+def _median_ratio(df, col):
+    if col not in df.columns:
+        return None
+    f = df[(df[col] > 0) & (df.price > 0)]
+    return float((f[col] / f.price).median()) if len(f) else None
+
+
+def method_gate_report(base, cand, tr_base: dict, tr_cand: dict) -> dict:
+    """A change to how the fair value is computed ships only if it ranks stocks at least
+    as well as the model it replaces over the whole sample AND in each half of the
+    dates (a gain in one era only is a fitted accident), the median fair value stays
+    as close to the price as before (within 0.03), and each verdict's three-year
+    outcome keeps the order undervalued > fair > expensive."""
+    (b1, b2), (c1, c2) = date_halves(base), date_halves(cand)
+    rep = {"ic_base": _date_ic(base), "ic_cand": _date_ic(cand),
+           "halves_base": [_date_ic(b1), _date_ic(b2)], "halves_cand": [_date_ic(c1), _date_ic(c2)],
+           "dcf_fit_base": _median_ratio(base, "dcf"), "dcf_fit_cand": _median_ratio(cand, "dcf"),
+           "fit_base": _median_ratio(base, "fair_value"), "fit_cand": _median_ratio(cand, "fair_value"),
+           "spreads_base": _spreads(base) if "verdict" in base.columns else None,
+           "spreads_cand": _spreads(cand) if "verdict" in cand.columns else None,
+           "track_base": tr_base, "track_cand": tr_cand}
+    nums = [rep["ic_base"], rep["ic_cand"], *rep["halves_base"], *rep["halves_cand"]]
+    known = all(v is not None for v in nums)
+    rep["ic_ok"] = known and rep["ic_cand"] >= rep["ic_base"]
+    rep["halves_ok"] = known and all(c >= b for b, c in zip(rep["halves_base"], rep["halves_cand"]))
+    fb, fc = rep["fit_base"], rep["fit_cand"]
+    rep["fit_ok"] = fb is None or fc is None or abs(fc - 1) <= abs(fb - 1) + 0.03
+    rep["track_ok"] = bool(tr_cand.get("undervalued", 0) > tr_cand.get("fair", 0) > tr_cand.get("expensive", 0))
+    rep["passes"] = all(rep[k] for k in ("ic_ok", "halves_ok", "fit_ok", "track_ok"))
+    return rep
+
+
+def method_gate(base_dir: str, cand_dir: str):
+    """Both dirs scored (`score`); prints the Phase 3 method gate."""
+    rep = method_gate_report(pd.read_parquet(os.path.join(base_dir, "scored.parquet")),
+                             pd.read_parquet(os.path.join(cand_dir, "scored.parquet")),
+                             track_record_rel(base_dir), track_record_rel(cand_dir))
     print(json.dumps(rep, indent=1, default=str))
 
 
@@ -1644,3 +1702,5 @@ if __name__ == "__main__":
         gate(sys.argv[2], sys.argv[3], sys.argv[4])
     elif cmd == "rate-gate":
         rate_gate(sys.argv[2], sys.argv[3])
+    elif cmd == "method-gate":
+        method_gate(sys.argv[2], sys.argv[3])
