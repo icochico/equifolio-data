@@ -158,3 +158,41 @@ def test_a_part_rewritten_after_it_was_read_loads_again(tmp_path):
     os.utime(path, (1_001, 1_001))     # rewritten after the read
     assert clickhouse.load(client, "financials_std", "2026-10-20", data_dir=str(tmp_path),
                            skip_loaded=True) == 1
+
+
+def test_a_large_part_is_inserted_in_bounded_batches(tmp_path):
+    """A part is read and inserted a batch of rows at a time. The 16 November
+    2026 13F bulk partition is one 4.9-million-row file; read whole and turned
+    into Python rows it filled the scheduler's 4 GB, and the container was
+    killed mid-load and restarted into the same load, about once a minute."""
+    from chdb import session as chs
+
+    sess = chs.Session()
+    sess.query(
+        "CREATE TABLE financials_std (symbol String, cik UInt64, period_end Date, "
+        "period_type String, field String, value Float64, filed Date, "
+        "ingested_at DateTime DEFAULT now()) ENGINE=MergeTree "
+        "ORDER BY (symbol, period_end, field)")
+    part = tmp_path / "silver" / "financials_std" / "dt=2026-11-16"
+    part.mkdir(parents=True)
+    n = 25
+    pl.DataFrame({"symbol": [f"S{i:02d}" for i in range(n)], "period_end": ["2026-06-30"] * n,
+                  "period_type": ["quarterly"] * n, "field": ["revenue"] * n,
+                  "value": [float(i) for i in range(n)], "filed": ["2026-08-01"] * n}
+                 ).write_parquet(part / "data.parquet", row_group_size=n)
+    client = _ChdbClient(sess)
+    sizes: list[int] = []
+    insert = client.insert
+
+    def counting_insert(table, data, column_names, settings=None):
+        sizes.append(len(data))
+        insert(table, data, column_names, settings)
+
+    client.insert = counting_insert
+    assert clickhouse.load(client, "financials_std", "2026-11-16", data_dir=str(tmp_path),
+                           skip_loaded=True, batch_rows=10) == n
+    assert sizes == [10, 10, 5]
+    assert str(sess.query("SELECT count() FROM financials_std", "CSV")).strip() == str(n)
+    # Marked loaded once the whole part is in.
+    assert clickhouse.load(client, "financials_std", "2026-11-16", data_dir=str(tmp_path),
+                           skip_loaded=True, batch_rows=10) == 0

@@ -181,12 +181,19 @@ def loaded_marker(path: str) -> str:
     return f"{path}.loaded"
 
 
+#: Rows read and inserted at once. One part can be universe-scale: the 16
+#: November 2026 13F bulk partition was a single 4.9-million-row file, and
+#: read whole into Python rows it took the scheduler past its 4 GB and into a
+#: restart loop. About 200k rows of a wide table is a few hundred MB.
+LOAD_BATCH_ROWS = 200_000
+
+
 def load(client, dataset: str, date: str, data_dir: str | None = None,
          newer_than: float | None = None, skip_loaded: bool = False,
-         files: list | None = None) -> int:
+         files: list | None = None, batch_rows: int | None = None) -> int:
     """Insert a silver partition into its ClickHouse table. Each Parquet part is
-    read and inserted separately, so memory stays bounded on a universe-scale load.
-    Returns total row count.
+    read and inserted `batch_rows` rows at a time (LOAD_BATCH_ROWS), so memory
+    stays bounded however large one part is. Returns total row count.
 
     `newer_than` (a POSIX time) loads only the parts written since then. A
     poller that adds one part to the day's partition must not reload the
@@ -212,6 +219,7 @@ def load(client, dataset: str, date: str, data_dir: str | None = None,
         files = [f for f in files
                  if not (os.path.exists(loaded_marker(f))
                          and os.path.getmtime(loaded_marker(f)) >= os.path.getmtime(f))]
+    import pyarrow as pa
     import pyarrow.parquet as pq
 
     dest_schema = [(r[0], r[1]) for r in client.query(f"DESCRIBE TABLE {table}").result_rows]
@@ -220,17 +228,19 @@ def load(client, dataset: str, date: str, data_dir: str | None = None,
         # The marker takes the part's time as read: a part rewritten while it
         # loads is then newer than its marker and loads again next time.
         written = os.path.getmtime(path)
-        tbl = pq.read_table(path)
-        if tbl.num_rows == 0:
-            continue
-        names, rows = _prepare(tbl, dest_schema)
-        del tbl
-        # A full-history load spans >100 monthly partitions in one block; raise the
-        # cap (these are controlled bulk loads, not the ad-hoc inserts it guards).
-        client.insert(table, rows, column_names=names,
-                      settings={"max_partitions_per_insert_block": 100_000})
-        total += len(rows)
-        del rows
+        for batch in pq.ParquetFile(path).iter_batches(batch_size=batch_rows or LOAD_BATCH_ROWS):
+            if batch.num_rows == 0:
+                continue
+            names, rows = _prepare(pa.Table.from_batches([batch]), dest_schema)
+            del batch
+            # A full-history load spans >100 monthly partitions in one block; raise the
+            # cap (these are controlled bulk loads, not the ad-hoc inserts it guards).
+            client.insert(table, rows, column_names=names,
+                          settings={"max_partitions_per_insert_block": 100_000})
+            total += len(rows)
+            del rows
+        # Marked only once every batch is in: a part killed half-way loads
+        # again in full (the replacing merge trees absorb the repeated rows).
         with open(loaded_marker(path), "w"):
             pass
         os.utime(loaded_marker(path), (written, written))
