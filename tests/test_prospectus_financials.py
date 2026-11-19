@@ -197,3 +197,42 @@ def test_a_balance_sheet_with_two_dates_over_three_years():
     # Years that do not say which date they sit under stay unread.
     assert columns([["As of December 31,", "As of September 30,"], ["2024", "2026", "2025"]],
                    "balance") is None
+
+
+def test_the_shares_outstanding_after_the_offering():
+    """With no 10-Q there is no cover page: the prospectus's own count after the
+    offering is the share count. Anthropic's statements carried only a
+    pre-IPO weighted average of 2.08B, a sixth of the 13.2B in issue."""
+    from src.transform.prospectus_financials import shares_after_offering
+
+    ant = ("<p>Class A common stock to be outstanding after this offering and the concurrent private "
+           "placement 7,583,103,996 shares (or 7,730,103,996 shares if the underwriters exercise their "
+           "option to purchase additional shares of our Class A common stock in full)</p><p>Class N common "
+           "stock to be outstanding after this offering and the concurrent private placement 5,636,538,278 "
+           "shares</p><p>Class T common stock to be outstanding after this offering and the concurrent "
+           "private placement 1 share</p><p>Class A, Class N, Class T, Class E, and Class F common stock to "
+           "be outstanding after this offering and the concurrent private placement 13,219,642,276 shares "
+           "(or 13,366,642,276 shares if the underwriters exercise their option)</p>")
+    assert shares_after_offering(ant) == 13_219_642_276
+    # Two classes and no total line: the classes add up.
+    dual = ("Class A common stock to be outstanding after this offering 40,000,000 shares. "
+            "Class B common stock to be outstanding after this offering 60,000,000 shares.")
+    assert shares_after_offering(dual) == 100_000_000
+    one = "Common stock to be outstanding after this offering 25,500,000 shares (or 26,000,000 shares if)"
+    assert shares_after_offering(one) == 25_500_000
+    assert shares_after_offering("<p>No offering summary here.</p>") is None
+
+
+def test_counts_that_are_not_the_shares_after_the_offering_are_skipped():
+    from src.transform.prospectus_financials import shares_after_offering
+
+    # The base a summary is "based on", and what it excludes, are other counts.
+    assert shares_after_offering("The number of shares of our Class A and Class B common stock that will be "
+                                 "outstanding after this offering is based on 6,824,641,355 shares") is None
+    assert shares_after_offering("Class A common stock that will be outstanding after this offering "
+                                 "excludes (i) the 3,700,714 shares") is None
+    # A generic label over the classes (Arxis): they add up.
+    assert shares_after_offering(
+        "Common stock to be outstanding immediately after this offering Class A common stock: 63,653,980 "
+        "shares (or 66,153,980 shares if the underwriters exercise their option in full) Class B common "
+        "stock: 367,067,903 shares Use of proceeds") == 63_653_980 + 367_067_903

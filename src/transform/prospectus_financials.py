@@ -603,6 +603,57 @@ def ytd_flows(companyfacts: dict, gaap_map: list[dict], since: date) -> list[dic
     return list(best.values())
 
 
+#: "<classes> common stock to be outstanding after this offering[ and ...] N shares".
+_AFTER_OFFERING = re.compile(
+    r"((?:class\s+[a-z]\b[,\s]*(?:and\s+)?)*)common\s+stock\s+(?:to\s+be\s+|that\s+will\s+be\s+)?"
+    r"outstanding\s+(?:immediately\s+)?after\s+(?:this|the)\s+offering([^0-9]{0,120}?)"
+    r"([\d,]{1,20})\s+shares?\b", re.I)
+#: Words between the label and the number that make it some other count: the
+#: pre-offering base a summary is "based on", what it "excludes".
+_NOT_THE_COUNT = re.compile(r"\b(based|exclud|includ|reflect|assum|held|issuable|reserved)", re.I)
+#: "Class A common stock: 63,653,980 shares" listed under a generic label.
+_CLASS_ITEM = re.compile(r"[\s:;,.-]*class\s+([a-z])\s+common\s+stock\s*:?\s*([\d,]{1,20})\s+shares?\b",
+                         re.I)
+
+
+def shares_after_offering(doc: str) -> float | None:
+    """The shares in issue once the offering closes, from the prospectus
+    summary, before the underwriters' option. A company with no 10-Q has no
+    cover page to give its share count; this is it. Several classes: the line
+    naming them all when there is one, else the classes added up. None when
+    the summary does not say plainly."""
+    import html as _html
+
+    text = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", doc)))
+    by_class: dict[str, float] = {}
+    total = None
+    for m in _AFTER_OFFERING.finditer(text):
+        between = m.group(2)
+        classes = re.findall(r"class\s+([a-z])\b", m.group(1), re.I)
+        if _NOT_THE_COUNT.search(between):
+            continue
+        if not classes and re.search(r"class\s+[a-z]\b", between, re.I):
+            # A generic label over a list of classes: read the list.
+            items, pos = {}, m.start(2)
+            while (it := _CLASS_ITEM.match(text, pos)) is not None:
+                items[it.group(1).upper()] = float(it.group(2).replace(",", ""))
+                pos = it.end()
+                # "(or 66,153,980 shares if the underwriters ...)" before the next class.
+                if (paren := re.match(r"\s*\([^)]{0,300}\)", text[pos:])) is not None:
+                    pos += paren.end()
+            for k, v in items.items():
+                by_class.setdefault(k, v)
+            continue
+        n = float(m.group(3).replace(",", "") or 0)
+        if len(classes) >= 2:
+            total = max(total or 0.0, n)
+        else:
+            by_class.setdefault(classes[0].upper() if classes else "", n)
+    if total:
+        return total
+    return sum(by_class.values()) or None
+
+
 #: A prospectus period's length → the period_type financials_std and the
 #: trailing-year reader know it by.
 def period_type(months: int) -> str:
@@ -619,6 +670,13 @@ def rows_for(symbol: str, cik: int, listing: dict, doc: str, filed: dict,
                     "ipo_date": listing["ipo_date"], "source": "424B4",
                     "period_end": x.end, "months": x.months, "period_type": period_type(x.months),
                     "field": x.field, "value": x.value,
+                    "filed": listing["ipo_date"], "first_filed": listing["ipo_date"]})
+    shares = shares_after_offering(doc)
+    if shares:
+        out.append({"symbol": symbol, "cik": cik, "accession": listing["accession"],
+                    "ipo_date": listing["ipo_date"], "source": "424B4",
+                    "period_end": listing["ipo_date"], "months": 0, "period_type": "instant",
+                    "field": "shares_outstanding", "value": shares,
                     "filed": listing["ipo_date"], "first_filed": listing["ipo_date"]})
     seen = {(r["period_end"], r["months"], r["field"]) for r in out}
     for y in ytd:
