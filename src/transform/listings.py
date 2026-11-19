@@ -56,13 +56,54 @@ def ipo_of(sub: dict, older: list[dict] | None = None) -> dict | None:
     return None
 
 
+#: Forms that register shares for sale. A registrant that filed one within the
+#: year and no annual or quarterly report since is on its way to a listing.
+_REGISTRATION = {"S-1", "S-1/A", "F-1", "F-1/A", "424B1", "424B4"}
+
+#: Live submissions lookups one run may make (each is an SEC request).
+LIVE_LOOKUPS = 300
+
+
+def in_registration(sub: dict, as_of: date) -> bool:
+    """Whether a registrant with no filed statements may have listed since its
+    submissions were archived: a registration within the year, no annual or
+    quarterly report, not a blank check. Its live history then says.
+
+    Anthropic's S-1/As were in the 16 November 2026 bulk archive, its 424B4 of
+    19 November was not, and with no 10-Q it had no statements to put it among
+    the candidates, so the listing went unseen until its first report."""
+    if str(sub.get("sic") or "") == "6770":
+        return False
+    filings = _filings(sub.get("filings", {}).get("recent", {}))
+    if any(form in _PERIODIC for form, *_ in filings):
+        return False
+    return any(form in _REGISTRATION and 0 <= (as_of - date.fromisoformat(filed)).days < IPO_WINDOW_DAYS
+               for form, filed, *_ in filings)
+
+
+def unfiled(universe: list[dict], filed: set[int]) -> dict[int, str]:
+    """{cik: ticker} of the symbol universe's registrants with no filed
+    statements: a company that has just listed, before its first 10-Q."""
+    out: dict[int, str] = {}
+    for row in universe:
+        cik, ticker = int(row.get("cik") or 0), row.get("ticker") or ""
+        if cik and ticker and cik not in filed and cik not in out:
+            out[cik] = ticker
+    return out
+
+
 def newly_listed(ipo_date: date | None, as_of: date) -> bool:
     """Listed by IPO less than a year before `as_of`."""
     return ipo_date is not None and 0 <= (as_of - ipo_date).days < IPO_WINDOW_DAYS
 
 
-def build(ch, as_of: str, data_dir: str | None = None) -> int:  # pragma: no cover - lake + db
-    """Read the newest bulk submissions archive and load `listings`."""
+def build(ch, as_of: str, data_dir: str | None = None,
+          universe: list[dict] | None = None) -> int:  # pragma: no cover - lake + db
+    """Read the newest bulk submissions archive and load `listings`.
+
+    `universe` (the symbol table) adds the registrants with no filed
+    statements yet; one still in registration in the archive is looked up live,
+    since it may have listed after the archive was taken."""
     import glob
     import json
     import os
@@ -71,6 +112,7 @@ def build(ch, as_of: str, data_dir: str | None = None) -> int:  # pragma: no cov
 
     import polars as pl
 
+    from src.ingest import sec
     from src.load import clickhouse
 
     root = data_dir or os.environ.get("DATA_DIR", "./data")
@@ -93,6 +135,20 @@ def build(ch, as_of: str, data_dir: str | None = None) -> int:  # pragma: no cov
             hit = ipo_of(sub, older)
             if hit:
                 rows.append({"symbol": symbol, "cik": int(cik), **hit, "as_of": date.fromisoformat(as_of)})
+        lookups = 0
+        today = date.fromisoformat(as_of)
+        for cik, symbol in unfiled(universe or [], {int(c) for c, _ in ciks}).items():
+            name = f"CIK{cik:010d}.json"
+            sub = json.loads(z.read(name)) if name in names else None
+            hit = ipo_of(sub) if sub else None
+            if not hit and (sub is None or in_registration(sub, today)) and lookups < LIVE_LOOKUPS:
+                lookups += 1
+                try:
+                    hit = ipo_of(sec.submissions(str(cik)))
+                except Exception:  # noqa: BLE001 - one registrant must not stop the run
+                    hit = None
+            if hit:
+                rows.append({"symbol": symbol, "cik": cik, **hit, "as_of": today})
     out = Path(root) / "silver" / "listings" / f"dt={as_of}" / "data.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)
     pl.DataFrame(rows, schema={"symbol": pl.Utf8, "cik": pl.Int64, "ipo_date": pl.Date,

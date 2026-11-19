@@ -45,3 +45,29 @@ def test_newly_listed_means_less_than_a_year_before_the_day_asked():
     assert not newly_listed(ipo, date(2027, 6, 12))
     assert not newly_listed(ipo, date(2026, 6, 11))
     assert not newly_listed(None, date(2026, 10, 21))
+
+
+def test_a_registrant_in_registration_needs_its_live_history():
+    """Anthropic: its S-1/As were in the 16 November bulk archive, its 424B4
+    of 19 November was not, and it had filed no 10-Q to put it in the
+    statements. Its live submissions say whether it has listed since."""
+    from src.transform.listings import in_registration
+
+    today = date(2026, 11, 19)
+    assert in_registration(sub([("S-1/A", "2026-11-10", "a2"), ("S-1", "2026-09-01", "a1")]), today)
+    assert in_registration(sub([("F-1", "2026-10-01", "a1")]), today)
+    # Already reporting: a later prospectus raises money, it does not list.
+    assert not in_registration(sub([("10-Q", "2026-08-04", "a2"), ("S-1", "2026-06-01", "a1")]), today)
+    # A registration abandoned long ago, a blank check, a fund: nothing to look up.
+    assert not in_registration(sub([("S-1", "2024-01-10", "a1")]), today)
+    assert not in_registration(sub([("S-1", "2026-10-01", "a1")], sic="6770"), today)
+    assert not in_registration(sub([("N-CSR", "2026-10-01", "a1")]), today)
+
+
+def test_symbols_without_filed_statements_are_candidates_too():
+    from src.transform.listings import unfiled
+
+    universe = [{"ticker": "ANT", "cik": 2130357}, {"ticker": "NVDA", "cik": 1045810},
+                {"ticker": "BRK-A", "cik": 1067983}, {"ticker": "BRK-B", "cik": 1067983},
+                {"ticker": "", "cik": 5}, {"ticker": "ZZZ", "cik": 0}]
+    assert unfiled(universe, filed={1045810, 1067983}) == {2130357: "ANT"}

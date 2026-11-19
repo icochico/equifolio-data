@@ -234,6 +234,20 @@ def columns(header: list[list[str]], kind: str, title: str = "") -> list[Column]
         if len(dated) == 1 and years:
             out = [_date(dated[0], y) for y in years]
             return [Column(e, 0) for e in out] if all(out) else None
+        if len(dated) == 2 and len(years) > 2:
+            # "As of December 31," over 2024 2025 beside "As of September 30,"
+            # over 2026 (Anthropic): the interim date holds the latest year
+            # alone, on the side the years run towards. Years that are not one
+            # step apart do not say where the split falls.
+            steps = {b - a for a, b in zip(years, years[1:])}
+            if steps == {1}:
+                runs = [years[:-1], years[-1:]]
+            elif steps == {-1}:
+                runs = [years[:1], years[1:]]
+            else:
+                return None
+            out = [_date(m, y) for m, run in zip(dated, runs) for y in run]
+            return [Column(e, 0) for e in out] if all(out) else None
         if not dated and years:
             # "As of December 31," lives in the title: "Balance Sheets as of
             # December 31, 2025 and 2024".

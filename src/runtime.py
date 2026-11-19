@@ -940,11 +940,17 @@ def _ticker_epochs(ch_client, as_of: str) -> int:
     return ticker_epochs.build(ch_client, as_of)
 
 
-def _listings(ch_client, as_of: str) -> int:
-    """Companies that listed by IPO, from the bulk submissions archive."""
+def _listings(ch_client, as_of: str, pg_conn=None) -> int:
+    """Companies that listed by IPO, from the bulk submissions archive, and
+    the symbol table's registrants that have listed before filing a report."""
     from src.transform import listings
 
-    return listings.build(ch_client, as_of)
+    universe = None
+    if pg_conn is not None:
+        from src.db import pg
+
+        universe = pg.all_symbols(pg_conn)
+    return listings.build(ch_client, as_of, universe=universe)
 
 
 def _prospectus_financials(ch_client, as_of: str) -> int:
@@ -1528,7 +1534,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["derive:business-peers"] = lambda: _business_peers(ch_client, as_of())
         runners["derive:named-competitors"] = lambda: _named_competitors(ch_client, as_of())
         runners["derive:ticker-epochs"] = lambda: _ticker_epochs(ch_client, as_of())
-        runners["derive:listings"] = lambda: _listings(ch_client, as_of())
+        runners["derive:listings"] = lambda: _listings(ch_client, as_of(), pg_conn)
         runners["derive:prospectus-financials"] = lambda: _prospectus_financials(ch_client, as_of())
         runners["derive:segment-financials"] = lambda: _segment_financials(ch_client, as_of())
         runners["repair:13f-units"] = lambda: _repair_13f_units(ch_client)

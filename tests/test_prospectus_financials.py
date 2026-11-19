@@ -184,3 +184,16 @@ def test_rows_carry_the_prospectus_date_as_when_they_were_known():
     q = next(r for r in rows if r["source"] == "10-Q")
     assert (q["period_type"], q["first_filed"]) == ("ytd6", date(2026, 8, 4))
     assert {r["period_type"] for r in rows} == {"annual", "quarterly", "instant", "ytd6"}
+
+
+def test_a_balance_sheet_with_two_dates_over_three_years():
+    """Anthropic's 424B4: "As of December 31," over 2024 and 2025 beside "As
+    of September 30," over 2026. The interim date takes the latest year."""
+    cols = columns([["As of December 31,", "As of September 30,"], ["2024", "2025", "2026"],
+                    ["(unaudited)"]], "balance")
+    assert [c.end for c in cols] == [date(2024, 12, 31), date(2025, 12, 31), date(2026, 9, 30)]
+    cols = columns([["As of September 30,", "As of December 31,"], ["2026", "2025", "2024"]], "balance")
+    assert [c.end for c in cols] == [date(2026, 9, 30), date(2025, 12, 31), date(2024, 12, 31)]
+    # Years that do not say which date they sit under stay unread.
+    assert columns([["As of December 31,", "As of September 30,"], ["2024", "2026", "2025"]],
+                   "balance") is None
