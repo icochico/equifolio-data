@@ -393,10 +393,15 @@ LINES: dict[str, list[tuple[str, str]]] = {
         ("total_assets", r"^total\s+assets$"),
         ("current_liabilities", r"^total\s+current\s+liabilities$"),
         ("total_liabilities", r"^total\s+liabilities$"),
+        ("short_term_investments", r"^short[\s-]term\s+investments$|^marketable\s+securities(?:,\s*current)?$"),
         ("debt_current", r"^(?:current\s+portion\s+of\s+(?:long[\s-]term\s+)?debt|short[\s-]term\s+(?:debt|borrowings)"
-                         r"|debt(?:\s+and\s+finance\s+leases)?,\s*current)"),
+                         r"|debt(?:\s+and\s+finance\s+leases)?,\s*current)"
+                         r"|^convertible\s+(?:senior\s+)?notes(?:\s+payable)?(?:,\s*net)?,\s*current$"),
         ("debt_noncurrent", r"^(?:long[\s-]term\s+debt(?:,\s*net)?(?:\s+of\s+current\s+portion)?"
-                            r"|debt(?:\s+and\s+finance\s+leases)?,\s*net\s+of\s+current(?:\s+portion)?)"),
+                            r"|debt(?:\s+and\s+finance\s+leases)?,\s*net\s+of\s+current(?:\s+portion)?)"
+                            # Anthropic's $130.5B of notes, $109.7B of which outlive the IPO.
+                            r"|^convertible\s+(?:senior\s+)?notes(?:\s+payable)?(?:,\s*net)?"
+                            r"(?:,\s*(?:non-?\s*current|net\s+of\s+current\s+portion))?$"),
         ("stockholders_equity", r"^total\s+(?:stockholders|shareholders)'\s+(?:equity|\(deficit\)\s*equity|"
                                 r"equity\s*\(deficit\)|deficit)$"),
     ],
@@ -654,6 +659,89 @@ def shares_after_offering(doc: str) -> float | None:
     return sum(by_class.values()) or None
 
 
+#: "Cash, cash equivalents, and short-term investments": one line for two fields.
+_CASH_AND_INVESTMENTS = re.compile(r"^cash,?\s+cash\s+equivalents,?\s+and\s+(?:short[\s-]term\s+investments"
+                                   r"|marketable\s+securities)$", re.I)
+
+
+def _units(items: list[tuple[str, float, float]], last: dict[str, float], stated: float | None) -> float | None:
+    """The multiplier an as-adjusted table is in, checked against its own
+    "Actual" column, which is the latest statement balance: a summary table
+    titled without units was read a thousandfold small. The stated units when
+    nothing overlaps; None when nothing says, or the overlap disagrees."""
+    pairs = []
+    for field, actual, _ in items:
+        if field == "_combined":
+            cash, inv = last.get("cash_and_equivalents"), last.get("short_term_investments")
+            ref = cash + inv if cash is not None and inv is not None else None
+        else:
+            ref = last.get(field)
+        if ref and actual:
+            pairs.append((actual, ref))
+    if not pairs:
+        return stated
+    for k in (stated or 1.0, 1.0, 1e3, 1e6, 1e9):
+        if sum(abs(a * k - r) <= 0.02 * abs(r) for a, r in pairs) * 2 >= len(pairs) + 1 or \
+                (len(pairs) == 1 and abs(pairs[0][0] * k - pairs[0][1]) <= 0.02 * abs(pairs[0][1])):
+            return k
+    return None
+
+
+def as_adjusted(doc: str, last: dict[str, float]) -> dict[str, float]:
+    """The balance sheet once the offering closes: the "as adjusted" column of
+    the prospectus's capitalization and balance-sheet summary tables. The
+    statements stop at the quarter before the IPO, with the notes and
+    preferred that convert at listing and none of the proceeds: Anthropic's
+    September balance had -$149.9B of equity, $130.5B of notes and $131.8B of
+    cash and investments, and after the offering $128.9B, $109.7B and $232.4B.
+
+    `last` is the latest statement balance. It checks each table's units, and
+    splits a combined cash-and-investments line: the proceeds go to cash, the
+    investments stay as they were. Empty when no table has the column."""
+    out: dict[str, float] = {}
+    combined = None
+    for t in tables(doc):
+        head = [[_clean_cell(c) for c in r] for r in t["rows"][:3]]
+        flat = [c for r in head for c in r]
+        col_text = [re.sub(r"\s+", "", c).lower() for c in flat]
+        if not any("asadjusted" in c for c in col_text) or not any(c == "actual" for c in col_text):
+            continue
+        items: list[tuple[str, float, float]] = []
+        for row in t["rows"]:
+            if not row or not row[0].strip():
+                continue
+            vals = _values(row)
+            if len(vals) < 2:
+                continue
+            label = _clean(row[0])
+            if _CASH_AND_INVESTMENTS.match(label):
+                items.append(("_combined", vals[0], vals[-1]))   # the as-adjusted column is the last
+                continue
+            for field, pat in _COMPILED["balance"]:
+                if pat.search(label):
+                    items.append((field, vals[0], vals[-1]))
+                    break
+        text = t["before"][-300:] + " " + " ".join(flat)
+        stated = scale(text)
+        k = _units(items, last, stated if (stated != 1.0 or re.search(r"in\s+dollars", text, re.I)) else None)
+        if k is None:
+            continue
+        for field, actual, adjusted in items:
+            if field == "_combined":
+                combined = combined or (actual * k, adjusted * k)
+            elif field not in out:
+                out[field] = adjusted * k
+    if combined is not None and "cash_and_equivalents" not in out:
+        actual, adjusted = combined
+        cash, inv = last.get("cash_and_equivalents"), last.get("short_term_investments")
+        if cash is not None and inv is not None and abs(cash + inv - actual) <= 0.005 * abs(actual):
+            out["cash_and_equivalents"] = cash + adjusted - actual
+            out["short_term_investments"] = inv
+        elif inv is None:
+            out["cash_and_equivalents"] = adjusted
+    return out
+
+
 #: A prospectus period's length → the period_type financials_std and the
 #: trailing-year reader know it by.
 def period_type(months: int) -> str:
@@ -665,12 +753,25 @@ def rows_for(symbol: str, cik: int, listing: dict, doc: str, filed: dict,
     """The table's rows for one company: its prospectus's validated statements,
     then its 10-Qs' year-to-date flows."""
     out = []
-    for x in validate(facts(doc), filed):
+    found = validate(facts(doc), filed)
+    for x in found:
         out.append({"symbol": symbol, "cik": cik, "accession": listing["accession"],
                     "ipo_date": listing["ipo_date"], "source": "424B4",
                     "period_end": x.end, "months": x.months, "period_type": period_type(x.months),
                     "field": x.field, "value": x.value,
                     "filed": listing["ipo_date"], "first_filed": listing["ipo_date"]})
+    # The balance once the offering closes, dated the IPO: after the last
+    # statement balance, so it is the one a trailing read takes.
+    instants = [x for x in found if x.months == 0]
+    latest = max((x.end for x in instants), default=None)
+    if latest is None or latest < listing["ipo_date"]:
+        last = {x.field: x.value for x in instants if x.end == latest}
+        for field, value in as_adjusted(doc, last).items():
+            out.append({"symbol": symbol, "cik": cik, "accession": listing["accession"],
+                        "ipo_date": listing["ipo_date"], "source": "424B4 as adjusted",
+                        "period_end": listing["ipo_date"], "months": 0, "period_type": "instant",
+                        "field": field, "value": value,
+                        "filed": listing["ipo_date"], "first_filed": listing["ipo_date"]})
     shares = shares_after_offering(doc)
     if shares:
         out.append({"symbol": symbol, "cik": cik, "accession": listing["accession"],

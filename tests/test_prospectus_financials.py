@@ -236,3 +236,65 @@ def test_counts_that_are_not_the_shares_after_the_offering_are_skipped():
         "Common stock to be outstanding immediately after this offering Class A common stock: 63,653,980 "
         "shares (or 66,153,980 shares if the underwriters exercise their option in full) Class B common "
         "stock: 367,067,903 shares Use of proceeds") == 63_653_980 + 367_067_903
+
+
+def _table(title, rows):
+    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+    return f"<p>{title}</p><table>{body}</table>"
+
+
+def test_the_balance_as_adjusted_for_the_offering():
+    """Anthropic: $130.5B of convertible notes, $109.7B of which stay after the
+    IPO, and $104.8B of proceeds. The September balance sheet alone gave the
+    model neither; the capitalization table's as-adjusted column gives both."""
+    from src.transform.prospectus_financials import as_adjusted
+
+    cap = _table("Capitalization", [
+        ["", "As of September 30, 2026", "", ""],
+        ["", "Actual", "ProForma", "ProForma AsAdjusted"],
+        ["(in millions, except share and per share amounts)", "", "", ""],
+        ["Cash, cash equivalents, and short-term investments", "$131,845", "$131,845", "$232,351"],
+        ["Convertible notes payable", "$130,502", "$109,742", "$109,742"],
+        ["Total stockholders’ equity (deficit)", "(149,873)", "24,116", "128,887"],
+        ["Total capitalization", "$138,139", "$133,858", "$238,629"],
+    ])
+    summary = _table("Consolidated Balance Sheet Data", [
+        ["", "As of September 30, 2026", "", ""],
+        ["(in millions)", "Actual", "Pro Forma(1)", "Pro Forma As Adjusted(2)"],
+        ["Total assets", "$154,320", "$154,320", "$254,800"],
+        ["Total liabilities", "$146,683", "$130,204", "$125,913"],
+    ])
+    # The September statement split the combined line: cash 95,562, investments 36,283.
+    last = {"cash_and_equivalents": 95_562e6, "short_term_investments": 36_283e6}
+    got = as_adjusted(cap + summary, last)
+    assert got == {"cash_and_equivalents": 196_068e6, "short_term_investments": 36_283e6,
+                   "debt_noncurrent": 109_742e6, "stockholders_equity": 128_887e6,
+                   "total_assets": 254_800e6, "total_liabilities": 125_913e6}
+    # No as-adjusted column, nothing.
+    assert as_adjusted(_table("Balance", [["", "Actual"], ["Total assets", "$1"]]), last) == {}
+
+
+def test_investments_and_convertible_notes_are_balance_lines():
+    from src.transform.prospectus_financials import LINES
+
+    import re
+    bal = dict((f, re.compile(p, re.I)) for f, p in LINES["balance"])
+    assert bal["short_term_investments"].search("short-term investments")
+    assert bal["debt_noncurrent"].search("convertible notes payable")
+    assert bal["debt_current"].search("convertible notes payable, current")
+
+
+def test_an_as_adjusted_table_is_checked_against_its_actual_column():
+    """A summary titled without units, in thousands: its Actual column against
+    the statement says so. Read as dollars it made $1.8B of assets $2M."""
+    from src.transform.prospectus_financials import as_adjusted
+
+    t = _table("Balance Sheet Data", [
+        ["", "Actual", "As Adjusted"],
+        ["Total assets", "1,844,000", "2,100,000"],
+        ["Total stockholders' equity", "900,000", "1,156,000"],
+    ])
+    last = {"total_assets": 1_844e6, "stockholders_equity": 900e6}
+    assert as_adjusted(t, last) == {"total_assets": 2_100e6, "stockholders_equity": 1_156e6}
+    # Nothing to check it by and no units stated: not read.
+    assert as_adjusted(t, {}) == {}
