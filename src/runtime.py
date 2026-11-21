@@ -449,6 +449,24 @@ def _ingest_crypto(as_of: str) -> int:
     return pq.read_metadata(silver).num_rows
 
 
+def _company_profiles(pg_conn, ch_client, as_of: str, full: bool = False) -> int:
+    """Sector, industry, name and exchange from each company's SEC
+    submissions, for the symbols that have none (nightly: a new listing is
+    searchable the next day) or for all of them (weekly: a renamed company or
+    a changed exchange). Loaded at once, not left to the next load:all."""
+    from src.db import pg
+    from src.ingest.company_profile import CompanyProfileScraper, to_profile
+    from src.load import clickhouse
+
+    have = set() if full else {r[0] for r in ch_client.query(
+        "SELECT DISTINCT symbol FROM company_profiles").result_rows}
+    todo = to_profile(pg.all_symbols(pg_conn), have, full)
+    if not todo:
+        return 0
+    CompanyProfileScraper(todo).run(as_of)
+    return clickhouse.load(ch_client, "company_profiles", as_of, skip_loaded=True)
+
+
 def _ingest_fx(as_of: str) -> int:
     """ECB reference rates, then the central banks the ECB does not cover
     (ARS, PEN, COP, CLP, KZT). Without the second half those currencies were
@@ -1535,6 +1553,9 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["derive:named-competitors"] = lambda: _named_competitors(ch_client, as_of())
         runners["derive:ticker-epochs"] = lambda: _ticker_epochs(ch_client, as_of())
         runners["derive:listings"] = lambda: _listings(ch_client, as_of(), pg_conn)
+        if pg_conn is not None:
+            runners["ingest:profiles"] = lambda: _company_profiles(pg_conn, ch_client, as_of())
+            runners["ingest:profiles-all"] = lambda: _company_profiles(pg_conn, ch_client, as_of(), full=True)
         runners["derive:prospectus-financials"] = lambda: _prospectus_financials(ch_client, as_of())
         runners["derive:segment-financials"] = lambda: _segment_financials(ch_client, as_of())
         runners["repair:13f-units"] = lambda: _repair_13f_units(ch_client)

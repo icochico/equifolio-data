@@ -172,6 +172,11 @@ JOBS: dict[str, Schedule] = {
     # the prospectus job: a listing priced midweek (Anthropic, 19 November
     # 2026) otherwise waited for Saturday.
     "derive:listings": Schedule(hour=19, minute=30),
+    # Profiles are the symbol list the dashboard searches. Nightly for the
+    # symbols with none, after the symbol master; the whole universe weekly
+    # (~11k SEC requests), on Sunday after the bulk jobs.
+    "ingest:profiles": Schedule(hour=19, minute=15),
+    "ingest:profiles-all": Schedule(hour=22, minute=0, weekdays=frozenset({6})),
     # A new listing's prospectus once, then its 10-Qs' year-to-date flows as
     # they come: ~100 companies, a companyfacts request each. Daily, so a 10-Q
     # reaches its trailing year the day after it is filed.

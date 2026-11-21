@@ -161,6 +161,19 @@ def parse_submission(doc: dict, symbol: str = "") -> Profile | None:
     )
 
 
+def to_profile(universe: list[dict], have: set[str], full: bool = False) -> dict[str, int]:
+    """{ticker: cik} of the symbol master to fetch: those with no profile yet,
+    or every one on a full refresh. Profiles were built by hand and last
+    refreshed on 18 September 2026; every company listed since had none, and
+    the symbol list the dashboard searches is drawn from them."""
+    out: dict[str, int] = {}
+    for r in universe:
+        t, c = (r.get("ticker") or "").upper(), int(r.get("cik") or 0)
+        if t and c and (full or t not in have):
+            out[t] = c
+    return out
+
+
 class CompanyProfileScraper(BaseScraper):
     """One submissions document per CIK -> one profile row per symbol."""
 

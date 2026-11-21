@@ -176,3 +176,16 @@ def test_profile_reads_the_ceo_name_forward(monkeypatch):
     out = route.profile("watt", plan=None, client=None)
     assert out["ceo"] == "Mallorie Sara Burak"
     assert out["ceo_title"] == "CEO & CFO"
+
+
+def test_a_new_listing_without_a_profile_is_profiled():
+    """Profiles were built by hand and last refreshed on 18 September 2026;
+    every company listed since (Anthropic, 19 November) had none, and the
+    symbol list the dashboard searches is drawn from profiles, so it could
+    not be found at all."""
+    from src.ingest.company_profile import to_profile
+
+    universe = [{"ticker": "ANT", "cik": 2130357}, {"ticker": "aapl", "cik": 320193},
+                {"ticker": "", "cik": 5}, {"ticker": "ZZZ", "cik": 0}]
+    assert to_profile(universe, have={"AAPL"}) == {"ANT": 2130357}
+    assert to_profile(universe, have={"AAPL"}, full=True) == {"ANT": 2130357, "AAPL": 320193}

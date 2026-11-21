@@ -184,6 +184,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "derive:price-marks", "ingest:form4-bulk",
                             "ingest:narrative", "ingest:adr-ratios", "ingest:class-shares", "ingest:splits", "ingest:guidance", "ingest:8k", "ingest:13f",
                             "ingest:earnings-due", "ingest:earnings-bulk", "derive:business-peers", "derive:named-competitors", "derive:ticker-epochs", "derive:listings", "derive:prospectus-financials", "derive:segment-financials", "repair:13f-units",
+                            "ingest:profiles", "ingest:profiles-all",
                             "ingest:company-guidance", "ingest:company-guidance-all", "ingest:deals",
                             "ingest:organic-growth", "ingest:organic-growth-all",
                             "classify:8k", "news:filings", "news:filings-sweep",
