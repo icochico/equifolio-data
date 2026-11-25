@@ -153,3 +153,86 @@ def test_the_catalog_is_still_read_while_it_answers(monkeypatch):
     listing = [{"feed": "TOPS", "link": "https://x/y.pcap.gz", "size": "5"}]
     monkeypatch.setattr(iex_hist.httpx, "get", lambda url, headers=None, **kw: _Resp(200, listing))
     assert iex_hist.list_files("2026-11-10") == listing
+
+
+class _DroppingStream:
+    """httpx.stream stand-in: serves `data` from the requested offset, `step`
+    bytes at a time, and drops the connection after each piece."""
+    calls = 0
+
+    def __init__(self, data, step):
+        self.data, self.step = data, step
+
+    def __call__(self, method, url, headers=None, **kw):
+        import httpx
+        start = int(headers["Range"][6:-1]) if headers else 0
+        data, step, outer = self.data, self.step, self
+        outer.calls += 1
+
+        class R:
+            status_code = 206 if headers else 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def raise_for_status(self):
+                pass
+
+            def iter_bytes(self, chunk_size=None):
+                piece = data[start:start + step]
+                if piece:
+                    yield piece
+                if start + step < len(data):
+                    raise httpx.RemoteProtocolError("peer closed connection")
+        return R()
+
+
+def test_a_download_that_keeps_moving_is_resumed_as_often_as_it_drops(monkeypatch):
+    """On 25 November 2026 the bucket cut the stream every 10-30 MB; five
+    resumes in all failed every 13-24 GB session while each one progressed."""
+    data = b"x" * 90
+    fake = _DroppingStream(data, 10)          # nine pieces, eight drops
+    monkeypatch.setattr(iex_hist.httpx, "stream", fake)
+    monkeypatch.setattr(iex_hist, "_bin", lambda: "cat")
+    monkeypatch.setattr(iex_hist.time, "sleep", lambda s: None)
+    assert iex_hist.stream_bars("https://x/f.pcap.gz", len(data)) == "x" * 90
+    assert fake.calls == 9
+
+
+def test_a_download_that_stops_moving_still_fails(monkeypatch):
+    import httpx
+    import pytest
+    fake = _DroppingStream(b"x" * 90, 0)      # every attempt drops with nothing
+    monkeypatch.setattr(iex_hist.httpx, "stream", fake)
+    monkeypatch.setattr(iex_hist, "_bin", lambda: "cat")
+    monkeypatch.setattr(iex_hist.time, "sleep", lambda s: None)
+    with pytest.raises(httpx.RemoteProtocolError):
+        iex_hist.stream_bars("https://x/f.pcap.gz", 90)
+    assert fake.calls == iex_hist.RESUME_ATTEMPTS + 1
+
+
+def test_a_stream_that_ends_short_without_moving_is_refused(monkeypatch):
+    import pytest
+
+    class Short:
+        status_code = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_bytes(self, chunk_size=None):
+            return iter(())
+
+    monkeypatch.setattr(iex_hist.httpx, "stream", lambda *a, **k: Short())
+    monkeypatch.setattr(iex_hist, "_bin", lambda: "cat")
+    with pytest.raises(RuntimeError, match="incomplete"):
+        iex_hist.stream_bars("https://x/f.pcap.gz", 90)

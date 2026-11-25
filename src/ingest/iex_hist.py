@@ -34,6 +34,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -115,7 +116,10 @@ def parse_bars(csv_text: str, day: str) -> list[dict]:
     return rows
 
 
-#: How many times an interrupted download is resumed before the day fails.
+#: How many resumes in a row may fail to move the download before the day
+#: fails. A resume that received bytes resets the count: on 25 November 2026
+#: the bucket cut the stream every 10-30 MB, and five resumes in all failed
+#: every 13-24 GB session although each one progressed.
 RESUME_ATTEMPTS = 5
 
 
@@ -134,8 +138,10 @@ def stream_bars(link: str, size: int | None, stderr_path: str | None = None) -> 
                             stderr=err_file)
     received = 0
     try:
-        for attempt in range(RESUME_ATTEMPTS + 1):
+        stalls = 0
+        while True:
             headers = {"Range": f"bytes={received}-"} if received else {}
+            before = received
             try:
                 with httpx.stream("GET", link, headers=headers, follow_redirects=True,
                                   timeout=httpx.Timeout(300, connect=30)) as r:
@@ -147,9 +153,17 @@ def stream_bars(link: str, size: int | None, stderr_path: str | None = None) -> 
                         received += len(chunk)
                 if size is None or received >= size:
                     break
+                # Ended cleanly but short: resumed like a drop, and a stream
+                # that stops moving ends the loop for the size check below.
+                stalls = 0 if received > before else stalls + 1
+                if stalls > RESUME_ATTEMPTS:
+                    break
             except (httpx.TransportError, httpx.RemoteProtocolError) as e:
-                if attempt == RESUME_ATTEMPTS:
+                stalls = 0 if received > before else stalls + 1
+                if stalls > RESUME_ATTEMPTS:
                     raise
+                if stalls:
+                    time.sleep(min(60, 2 ** stalls))
                 print(f"[iex] download dropped at {received} bytes ({e}); resuming",
                       file=sys.stderr, flush=True)
         proc.stdin.close()
