@@ -122,3 +122,13 @@ def test_the_prune_reads_every_part_of_a_partition(tmp_path, monkeypatch, capsys
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     main("redate", apply=False)
     assert "2 row(s) superseded in 2 part(s)" in capsys.readouterr().out
+
+
+def test_a_fourth_quarter_and_its_year_are_superseded_apart():
+    """Both end on 31 December. A re-read that keeps the year but no longer
+    reads the quarter drops the quarter; keyed on the date alone it was kept."""
+    def rows(*scopes):
+        return pl.DataFrame([{"accession": "A1", "metric": "revenue", "basis": "", "scope": s,
+                              "period_end": "2026-12-31"} for s in scopes])
+    drop = superseded(rows("quarter", "year"), rows("year"), reread={"A1"})
+    assert drop["scope"].to_list() == ["quarter"]

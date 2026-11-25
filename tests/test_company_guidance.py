@@ -482,3 +482,34 @@ def test_revenue_within_a_range_under_a_quarter_heading():
     got = rows(text, "2026-08-04")
     assert [(r["metric"], r["fiscal_quarter"], r["low"], r["high"]) for r in got] == [
         ("revenue", 3, 540e6, 560e6)]
+
+
+# Vertiv's third-quarter 2026 release (8-K 0001628280-26-067707), abridged:
+# a fourth quarter and a full year that both end on 31 December.
+VERTIV_Q3 = (
+    "Fourth Quarter 2026 Guidance • Expects fourth quarter 2026 net sales of $4,413 million and "
+    "organic sales growth of 50%, each at the midpoint of guidance, compared to fourth quarter "
+    "2025. Full Year 2026 Guidance • Expects full year 2026 net sales of $14,650 million and "
+    "organic sales growth of 38%, each at the midpoint of guidance, compared to full year 2025. "
+    "Fourth Quarter 2026 Guidance Net sales $4,313M - $4,513M Organic net sales growth (2) 49% - "
+    "51% Adjusted operating margin (2) 25.3% - 26.3% Full Year 2026 Guidance Net sales $14,450M - "
+    "$14,850M Organic net sales growth (2) 37% - 39% Adjusted free cash flow (2) $2,600M - $2,800M"
+)
+
+
+def test_a_fourth_quarter_and_its_year_are_both_kept():
+    """Both end on 31 December; keyed on the period end alone, the year's
+    outlook was taken for a restatement of the quarter's and dropped."""
+    got, _ = extract(VERTIV_Q3, filed=date(2026, 10, 28), fye="1231",
+                     last_quarter_revenue=4_312_800_000)
+    revenue = {(r["scope"], r["low"], r["high"]) for r in got if r["metric"] == "revenue"}
+    assert revenue == {("quarter", 4_313_000_000, 4_513_000_000),
+                       ("year", 14_450_000_000, 14_850_000_000)}
+
+
+def test_a_stated_range_replaces_its_own_midpoint():
+    """The bullets give the midpoint, the table the range around it."""
+    got, _ = extract(VERTIV_Q3, filed=date(2026, 10, 28), fye="1231",
+                     last_quarter_revenue=4_312_800_000)
+    q4 = [r for r in got if r["metric"] == "revenue" and r["scope"] == "quarter"]
+    assert len(q4) == 1 and "$4,313M - $4,513M" in q4[0]["evidence"]

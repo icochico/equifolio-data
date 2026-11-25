@@ -84,9 +84,9 @@ def main(as_of: str, apply: bool) -> None:  # pragma: no cover - operator tool
                     raise SystemExit(f"{q / f.name} already exists; refusing to overwrite")
                 q.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, q / f.name)
-                old.join(drop.select("accession", "metric", "basis", "period_end"),
-                         on=["accession", "metric", "basis", "period_end"], how="anti"
-                         ).write_parquet(f)
+                key = [c for c in ("accession", "metric", "basis", "scope", "period_end")
+                       if c in old.columns]
+                old.join(drop.select(key), on=key, how="anti").write_parquet(f)
     print(f"{total} row(s) superseded in {len(changed)} part(s); {len(reread)} filings re-read")
     eightk = root / "silver" / "company_guidance_8k"
     eightk_parts = sorted(p for p in eightk.glob("dt=*") if any(p.glob("*.parquet")))

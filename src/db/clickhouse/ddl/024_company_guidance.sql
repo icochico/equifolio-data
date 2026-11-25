@@ -31,4 +31,6 @@ CREATE TABLE IF NOT EXISTS company_guidance (
     url             String,
     ingested_at     DateTime DEFAULT now()
 ) ENGINE = ReplacingMergeTree(ingested_at)
-ORDER BY (symbol, metric, basis, period_end, filed, accession);
+-- scope is in the key: a December filer's fourth quarter and its year both end
+-- on 31 December (scripts/rekey_company_guidance.py rebuilds an older table).
+ORDER BY (symbol, metric, basis, scope, period_end, filed, accession);
