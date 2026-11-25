@@ -57,11 +57,40 @@ def _bin() -> str:
 
 
 def list_files(day: str) -> list[dict]:
-    """IEX's file listing for one session; empty for a day IEX did not trade."""
+    """IEX's file listing for one session; empty for a day IEX did not trade.
+
+    The catalog has answered a bare nginx 403 since 14 November 2026 while the
+    files it linked stay public in IEX's storage bucket, so a forbidden catalog
+    falls back to the session's TOPS file at its stored address."""
     r = httpx.get(LIST_URL.format(yyyymmdd=day.replace("-", "")), timeout=30)
+    if r.status_code == 403:
+        return _stored_file(day)
     r.raise_for_status()
     body = r.json()
     return body if isinstance(body, list) else []
+
+
+STORED_URL = "https://storage.googleapis.com/iex/data/feeds/{d}/{d}_IEXTP1_TOPS1.6.pcap.gz"
+
+
+def _stored_file(day: str) -> list[dict]:
+    """The listing entry for `day`'s TOPS 1.6 file, sized by a one-byte read;
+    empty when the bucket has no file for the day.
+
+    The bucket cannot be listed, so a missing object answers 403 like a
+    forbidden one: a weekend, a holiday, a session not yet published, or one
+    older than the week or so the bucket keeps (on 24 November 2026 it held
+    the 17th to the 23rd). `missing_sessions` asks daily for the last week, so
+    a session is fetched while it is still there."""
+    d = day.replace("-", "")
+    link = STORED_URL.format(d=d)
+    r = httpx.get(link, headers={"Range": "bytes=0-0"}, timeout=30, follow_redirects=True)
+    if r.status_code in (403, 404):
+        return []
+    r.raise_for_status()
+    size = int(r.headers["content-range"].rsplit("/", 1)[1])
+    return [{"feed": FEED, "version": "1.6", "protocol": "IEXTP1", "date": d,
+             "link": link, "size": size, "source": "direct"}]
 
 
 def our_symbol(iex_symbol: str) -> str:

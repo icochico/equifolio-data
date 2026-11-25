@@ -98,3 +98,58 @@ def test_a_day_written_but_not_loaded_is_loaded_on_the_next_run(tmp_path, monkey
                         lambda client, ds, day, data_dir=None, **kw: calls.append((day, kw)) or 1)
     n = iex_hist.load_unloaded(date(2026, 10, 16), client=object(), data_dir=str(tmp_path))
     assert n == 1 and calls == [("2026-10-14", {"skip_loaded": True})]
+
+
+class _Resp:
+    def __init__(self, status, body=None, headers=None):
+        self.status_code, self._body, self.headers = status, body, headers or {}
+
+    def json(self):
+        return self._body
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import httpx
+            raise httpx.HTTPStatusError(str(self.status_code), request=None, response=None)
+
+
+def test_a_forbidden_catalog_falls_back_to_the_stored_file(monkeypatch):
+    """IEX's catalog has answered 403 since 14 November 2026 while the files it
+    linked stay public, so no session after the 11th was fetched."""
+    asked = []
+
+    def get(url, headers=None, **kw):
+        asked.append((url, headers))
+        if "api/1.0/hist" in url:
+            return _Resp(403)
+        return _Resp(206, headers={"content-range": "bytes 0-0/23644266015"})
+
+    monkeypatch.setattr(iex_hist.httpx, "get", get)
+    files = iex_hist.list_files("2026-11-20")
+    assert files == [{
+        "feed": "TOPS", "version": "1.6", "protocol": "IEXTP1", "date": "20261120",
+        "link": "https://storage.googleapis.com/iex/data/feeds/20261120/20261120_IEXTP1_TOPS1.6.pcap.gz",
+        "size": 23644266015, "source": "direct",
+    }]
+    assert asked[1][1] == {"Range": "bytes=0-0"}
+
+
+def test_no_stored_file_is_a_day_without_trading(monkeypatch):
+    """The bucket cannot be listed, so a missing object answers 403, not 404:
+    weekends, holidays, sessions not yet published and those past the week or
+    so the bucket keeps all look alike."""
+    import pytest
+    for missing in (403, 404):
+        monkeypatch.setattr(iex_hist.httpx, "get",
+                            lambda url, headers=None, m=missing, **kw: _Resp(403 if "api/1.0" in url else m))
+        assert iex_hist.list_files("2026-11-26") == []
+    monkeypatch.setattr(iex_hist.httpx, "get",
+                        lambda url, headers=None, **kw: _Resp(403 if "api/1.0" in url else 500))
+    with pytest.raises(Exception):
+        iex_hist.list_files("2026-11-26")
+
+
+def test_the_catalog_is_still_read_while_it_answers(monkeypatch):
+    listing = [{"feed": "TOPS", "link": "https://x/y.pcap.gz", "size": "5"}]
+    monkeypatch.setattr(iex_hist.httpx, "get", lambda url, headers=None, **kw: _Resp(200, listing))
+    assert iex_hist.list_files("2026-11-10") == listing
