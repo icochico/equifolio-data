@@ -2739,7 +2739,8 @@ def _zero_revenue_beside_its_cost(best: dict) -> None:
         if cost is None or cost["value"] <= 0:
             continue
         gp = best.get(("gross_profit", pe, pt))
-        if gp is not None and abs(gp["value"] + cost["value"]) <= _IDENTITY_TOLERANCE * cost["value"]:
+        if gp is not None and abs(gp["value"] + cost["value"]) <= (
+                _IDENTITY_TOLERANCE * cost["value"]):
             continue
         del best[(field, pe, pt)]
 
