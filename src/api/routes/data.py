@@ -1126,9 +1126,13 @@ def guidance(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depend
 
     # Revisions: each statement against the one before it for the same period.
     # Rows are newest first, so the previous statement is the next one down.
+    # A December filer's fourth quarter and its year both end on 31 December:
+    # without the scope they were one series, so only one of them was current
+    # and the quarter's outlook was "revised" against the year's (Vertiv's
+    # fourth-quarter sales read as a 68% cut).
     by_key: dict[tuple, list[dict]] = {}
     for f in figures:
-        by_key.setdefault((f["metric"], f["basis"], f["period_end"]), []).append(f)
+        by_key.setdefault((f["metric"], f["basis"], f["scope"], f["period_end"]), []).append(f)
     for series in by_key.values():
         for newer, older in zip(series, [*series[1:], None], strict=True):
             ref = (older["mid"] if older else

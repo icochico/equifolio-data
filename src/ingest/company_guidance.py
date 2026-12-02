@@ -791,6 +791,7 @@ def extract(text: str, *, filed: date, fye: str, fy_offset: int = 0,
     seen: set[tuple] = set()
     stated_at: dict[tuple, int] = {}
     stated_row: list[bool] = []
+    key_at: dict[tuple, int] = {}
     for r in parse_release(text):
         if r["periods"] and r["periods"][0].scope == "half":
             refused["half_year"] += 1
@@ -819,8 +820,22 @@ def extract(text: str, *, filed: date, fye: str, fy_offset: int = 0,
         if not _verbatim(row):
             refused["not_verbatim"] += 1
             continue
-        key = (row["metric"], row["basis"], row["period_end"])
+        # The scope is part of the key: a December filer's fourth quarter and
+        # its year both end on 31 December, and keyed on the date alone the
+        # second of the two was dropped as a restatement of the first (Vertiv's
+        # third-quarter 2026 release lost its full-year sales outlook).
+        key = (row["metric"], row["basis"], row["scope"], row["period_end"])
         figure = ("fig", row["metric"], row["low"], row["high"])
+        held = key_at.get(key)
+        if (held is not None and rows[held]["low"] == rows[held]["high"]
+                and row["low"] < row["high"] and row["low"] <= rows[held]["low"] <= row["high"]):
+            # A midpoint stated first ("net sales of $4,413 million ... at the
+            # midpoint of guidance") and the range around it in the table
+            # below: the range is the outlook.
+            seen.add(figure)
+            stated_at[figure] = held
+            rows[held] = row
+            continue
         if key in seen or figure in seen:
             # The same outlook, restated in the CFO commentary exhibit. When
             # the restatement names its year end ("for the fiscal year ending
@@ -829,12 +844,15 @@ def extract(text: str, *, filed: date, fye: str, fy_offset: int = 0,
             at = stated_at.get(figure)
             if (p.stated is not None and at is not None and not stated_row[at]
                     and rows[at]["scope"] == "year" and rows[at]["fiscal_year"] == label):
-                seen.discard((rows[at]["metric"], rows[at]["basis"], rows[at]["period_end"]))
+                seen.discard((rows[at]["metric"], rows[at]["basis"], rows[at]["scope"], rows[at]["period_end"]))
+                key_at.pop((rows[at]["metric"], rows[at]["basis"], rows[at]["scope"], rows[at]["period_end"]), None)
                 rows[at] = row
+                key_at[key] = at
                 stated_row[at] = True
                 seen.add(key)
             continue
         seen.update((key, figure))
+        key_at[key] = len(rows)
         stated_at[figure] = len(rows)
         stated_row.append(p.stated is not None)
         rows.append(row)
@@ -990,7 +1008,7 @@ def fiscal_calendars(ch, symbols: list[str] | None = None
     return out
 
 
-_ROW_KEY = ("accession", "metric", "basis", "period_end")
+_ROW_KEY = ("accession", "metric", "basis", "scope", "period_end")
 
 
 def reads_path(root, dataset: str, as_of: str):
