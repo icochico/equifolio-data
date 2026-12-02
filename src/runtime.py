@@ -520,6 +520,31 @@ def _ownership_filings(forms: set[str], as_of: str) -> list[dict]:
 #: run; accessions already ingested are skipped, so the overlap costs no SEC
 #: requests.
 FORM4_LOOKBACK_DAYS = int(os.environ.get("FORM4_LOOKBACK_DAYS", "5"))
+
+#: The longest a window widens to catch up (see `catch_up_days`).
+CATCH_UP_CAP_DAYS = 45
+
+
+def catch_up_days(default: int, last_ok, today, cap: int = CATCH_UP_CAP_DAYS) -> int:
+    """Days a dated window reads back from `today`: its usual `default`, or back
+    to the day before the job last succeeded, whichever is longer, up to `cap`.
+
+    Form 4, 13F, activist and load:all each read a fixed few days back. The Mac
+    slept from 23 to 27 November 2026, the 2 December runs read from 27
+    November, and what was filed or written from 24 to 26 November was read by
+    no run (1,031 Form 4s; 1.77M silver rows never loaded)."""
+    if last_ok is None:
+        return default
+    return min(cap, max(default, (today - last_ok.date()).days + 1))
+
+
+def _days_back(pg_conn, job: str, today, default: int) -> int:
+    """`catch_up_days` for `job` from job_runs; the default without Postgres."""
+    if pg_conn is None:
+        return default
+    from src.db import pg
+
+    return catch_up_days(default, pg.last_success_map(pg_conn).get(job), today)
 #: Filings fetched per silver part, so a long backfill writes as it goes.
 FORM4_CHUNK = 500
 
@@ -587,7 +612,7 @@ def ingest_form4_window(start, end, as_of: str) -> int:
     return rows
 
 
-def _ingest_form4(as_of: str) -> int:
+def _ingest_form4(as_of: str, pg_conn=None) -> int:
     from datetime import date, timedelta
 
     from src.ingest.form4 import ingest_insider
@@ -595,7 +620,8 @@ def _ingest_form4(as_of: str) -> int:
     if override := _env_ciks("FORM4_CIKS"):
         return ingest_insider(override, as_of=as_of)
     end = date.fromisoformat(as_of)
-    return ingest_form4_window(end - timedelta(days=FORM4_LOOKBACK_DAYS), end, as_of)
+    back = _days_back(pg_conn, "ingest:form4", end, FORM4_LOOKBACK_DAYS)
+    return ingest_form4_window(end - timedelta(days=back), end, as_of)
 
 
 #: Days of the EDGAR daily index each 13F run reads. Reading only the run
@@ -663,8 +689,8 @@ def _ingest_13f(pg_conn, as_of: str, ch_client=None) -> int:
         end = date.fromisoformat(as_of)
     except ValueError:
         return ingest_institutional(_DEFAULT_13F_CIKS, cusip_map=cmap, as_of=as_of)
-    return ingest_13f_window(end - timedelta(days=THIRTEENF_LOOKBACK_DAYS), end, as_of, cmap,
-                             ch=ch_client)
+    back = _days_back(pg_conn, "ingest:13f", end, THIRTEENF_LOOKBACK_DAYS)
+    return ingest_13f_window(end - timedelta(days=back), end, as_of, cmap, ch=ch_client)
 
 
 #: Days of the EDGAR daily index each activist run reads. The run date's own
@@ -688,7 +714,7 @@ def _ingest_activist(pg_conn, as_of: str) -> int:
         return ingest_activist(override, cusip_map=cmap, as_of=as_of, cik_tickers=cik_tickers)
     day = date.fromisoformat(as_of)
     filings: list[dict] = []
-    for back in range(1, ACTIVIST_LOOKBACK_DAYS + 1):
+    for back in range(1, _days_back(pg_conn, "ingest:activist", day, ACTIVIST_LOOKBACK_DAYS) + 1):
         filings += _ownership_filings(set(SCHEDULE_FORMS), (day - timedelta(days=back)).isoformat())
     return ingest_activist_filings(filings, cusip_map=cmap, as_of=as_of, cik_tickers=cik_tickers)
 
@@ -836,7 +862,7 @@ def _compute_metrics(ch_client, pg_conn=None) -> int:
 LOAD_LOOKBACK_DAYS = 7
 
 
-def _load_all(ch_client, as_of: str) -> int:
+def _load_all(ch_client, as_of: str, pg_conn=None) -> int:
     """Load every silver partition from the last few days, not just today's."""
     from datetime import date, timedelta
 
@@ -844,7 +870,8 @@ def _load_all(ch_client, as_of: str) -> int:
 
     migrate.apply(ch_client)
     anchor = date.fromisoformat(as_of)
-    dates = [(anchor - timedelta(days=n)).isoformat() for n in range(LOAD_LOOKBACK_DAYS)]
+    back = _days_back(pg_conn, "load:all", anchor, LOAD_LOOKBACK_DAYS)
+    dates = [(anchor - timedelta(days=n)).isoformat() for n in range(back)]
 
     total = 0
     for dataset in clickhouse.DATASET_TABLE:
@@ -1536,6 +1563,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:realtime"] = lambda: _ingest_realtime(pg_conn, as_of(), ch_client)
         runners["ops:health"] = lambda: _check_health(pg_conn)
         runners["ingest:13f"] = lambda: _ingest_13f(pg_conn, as_of(), ch_client)
+        runners["ingest:form4"] = lambda: _ingest_form4(as_of(), pg_conn)
         if ch_client is not None:
             # Earnings releases, minutes after they are filed; and a morning
             # sweep for any the poll missed. See ingest/earnings_flash.py.
@@ -1567,7 +1595,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:organic-growth-all"] = lambda: _organic_growth(ch_client, as_of(), recent_days=None)
         runners["ingest:earnings-due"] = lambda: _ingest_earnings(ch_client, as_of(), bulk=False)
         runners["ingest:earnings-bulk"] = lambda: _ingest_earnings(ch_client, as_of(), bulk=True)
-        runners["load:all"] = lambda: _load_all(ch_client, as_of())
+        runners["load:all"] = lambda: _load_all(ch_client, as_of(), pg_conn)
         runners["compute:metrics"] = lambda: _compute_metrics(ch_client, pg_conn)
         runners["compute:price-analytics"] = lambda: _compute_price_analytics(ch_client)
         runners["compute:ratings"] = lambda: _compute_ratings(ch_client)

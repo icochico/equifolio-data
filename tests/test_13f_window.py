@@ -25,6 +25,7 @@ def test_the_13f_run_reads_back_over_days_already_published(monkeypatch):
     monkeypatch.setattr(runtime, "filings_between", between)
     monkeypatch.setattr(pg, "connect", connect)
     monkeypatch.setattr(pg, "cusip_map", lambda conn: {})
+    monkeypatch.setattr(pg, "last_success_map", lambda conn: {})
     monkeypatch.setattr(pg, "seen_among", lambda conn, accs: {"old"})
     monkeypatch.setattr(pg, "mark_seen", lambda conn, fs: marked.extend(fs))
     def ingest(fs, done=None, **k):

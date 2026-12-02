@@ -510,3 +510,51 @@ def test_a_short_nightly_valuation_refresh_fails_the_run_and_names_what_is_missi
     with pytest.raises(RuntimeError, match="pe_ratio"):
         runtime._compute_metrics(_CH())
     assert calls == [["AAPL"], "valuation"]
+
+
+def test_a_window_reaches_back_to_the_last_successful_run():
+    """Form 4, 13F, activist and load:all read a fixed few days back from the
+    run date. The Mac slept from 23 to 27 November 2026; the 2 December runs
+    read 27 November on, and the filings of 24 to 26 November (1,031 Form 4s,
+    1.77M silver rows never loaded) were read by no run at all."""
+    from datetime import UTC, date, datetime
+
+    from src.runtime import catch_up_days
+
+    today = date(2026, 12, 2)
+    assert catch_up_days(5, datetime(2026, 11, 23, 20, 34, tzinfo=UTC), today) == 10
+    assert catch_up_days(5, datetime(2026, 12, 1, 20, 0, tzinfo=UTC), today) == 5
+    assert catch_up_days(5, None, today) == 5
+    assert catch_up_days(5, datetime(2026, 1, 1, tzinfo=UTC), today, cap=45) == 45
+
+
+def test_the_form4_window_starts_at_the_last_successful_run(monkeypatch):
+    from datetime import UTC, date, datetime
+
+    from src import runtime
+    from src.db import pg
+
+    seen = {}
+    monkeypatch.setattr(runtime, "ingest_form4_window",
+                        lambda start, end, as_of: seen.update(start=start) or 0)
+    monkeypatch.setattr(pg, "last_success_map",
+                        lambda conn: {"ingest:form4": datetime(2026, 11, 23, 20, 34, tzinfo=UTC)})
+    runtime._ingest_form4("2026-12-02", pg_conn=object())
+    assert seen["start"] == date(2026, 11, 22)
+
+
+def test_load_all_reads_back_to_its_last_successful_run(monkeypatch):
+    from datetime import UTC, datetime
+
+    from src import runtime
+    from src.db import pg
+    from src.load import clickhouse, migrate
+
+    dates = set()
+    monkeypatch.setattr(migrate, "apply", lambda ch: None)
+    monkeypatch.setattr(clickhouse, "load",
+                        lambda ch, dataset, dt, skip_loaded=True: dates.add(dt) or 0)
+    monkeypatch.setattr(pg, "last_success_map",
+                        lambda conn: {"load:all": datetime(2026, 11, 23, 19, 32, tzinfo=UTC)})
+    runtime._load_all(None, "2026-12-02", pg_conn=object())
+    assert "2026-11-23" in dates and "2026-11-25" in dates
