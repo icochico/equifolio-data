@@ -476,10 +476,13 @@ class ScreenResponse(BaseModel):
 def screen(filter: list[str] = Query(default=[]), order_by: str | None = None,
            desc: bool = True, columns: str = "", min_cap: float = Query(0, ge=0),
            sector: str | None = None, limit: int = Query(50, ge=1, le=500),
-           offset: int = Query(0, ge=0),
+           offset: int = Query(0, ge=0), resellable: bool = Query(False),
            plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     """Companies passing every `metric:op:value` filter, one row per company,
-    current filers only. Every metric is computed from SEC filings."""
+    current filers only. Every metric is computed from SEC filings.
+
+    `resellable=true` answers as a customer key would: the sellable edition
+    calls with the app's internal key, as `news.market_news` documents."""
     from src.api.routes.data import _parse_filters
 
     filters = _parse_filters(filter)
@@ -493,7 +496,7 @@ def screen(filter: list[str] = Query(default=[]), order_by: str | None = None,
             raise HTTPException(400, f"unknown or non-screenable metric '{m}'")
     if len(cols) > 12:
         raise HTTPException(400, "at most 12 columns")
-    no_daily = licensing.daily_grid_withheld(plan)
+    no_daily = licensing.daily_grid_withheld(None if resellable else plan)
 
     def producer():
         sql, params, metrics = dq.screen(filters, cols, order, desc, min_cap, sector or None,
