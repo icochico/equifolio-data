@@ -1346,6 +1346,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     _pretax_under_an_ebit_name(best, raw, usgaap)
     _pretax_that_is_net_income(best, usgaap)
     _tax_signed_by_its_statement(best)
+    _zero_revenue_beside_its_cost(best)
 
     year_tag = {(f, pe): r["tag"] for (f, pe, pt), r in best.items() if pt == "annual"}
     for r in sorted(_validated_derived(best, derived_rows, verify_fields),
@@ -2663,6 +2664,34 @@ def _prefer_primary_concept(best: dict, raw: list[dict], fields: dict[str, set[s
                        or (other and r["value"] != cur["value"]))]
         if better:
             best[key] = {**min(better, key=lambda r: r["tag_rank"]), "primary": True}
+
+
+def _zero_revenue_beside_its_cost(best: dict) -> None:
+    """Drop a revenue of zero where the same period has a cost of revenue.
+
+    CleanSpark's FY2026 10-K tags `Revenues` 0 for the year while its statement
+    reads "Bitcoin mining revenue, net $576,534" (thousands) beside $342.3M of
+    cost of revenues. Served, the zero was the year's revenue; worse, as a
+    reported figure it contradicted `CostsAndExpenses + OperatingIncomeLoss`
+    and so discarded that identity for every quarter it had recovered. Without
+    the zero, the identity is checked on the other periods and fills the year.
+
+    A zero stands beside no cost of revenue (a pre-revenue company's figure),
+    and where the filer's gross profit is minus that cost: a gross loss equal
+    to the cost is the filer's own statement that it sold nothing (Clearone,
+    Lomond and others, quarters of cost with no sales). Hammer's July 2024
+    quarter is the other case: $0 of revenue beside $2.4M of cost and $0.9M of
+    gross profit."""
+    for (field, pe, pt), r in list(best.items()):
+        if field != "revenue" or r["value"] != 0:
+            continue
+        cost = best.get(("cost_of_revenue", pe, pt))
+        if cost is None or cost["value"] <= 0:
+            continue
+        gp = best.get(("gross_profit", pe, pt))
+        if gp is not None and abs(gp["value"] + cost["value"]) <= _IDENTITY_TOLERANCE * cost["value"]:
+            continue
+        del best[(field, pe, pt)]
 
 
 def _validated_derived(best: dict, derived_rows: list[dict],
