@@ -190,7 +190,7 @@ class _DroppingStream:
         return R()
 
 
-def test_a_download_that_keeps_moving_is_resumed_as_often_as_it_drops(monkeypatch):
+def test_a_download_that_keeps_moving_is_resumed_as_often_as_it_drops(monkeypatch, tmp_path):
     """On 25 November 2026 the bucket cut the stream every 10-30 MB; five
     resumes in all failed every 13-24 GB session while each one progressed."""
     data = b"x" * 90
@@ -198,23 +198,25 @@ def test_a_download_that_keeps_moving_is_resumed_as_often_as_it_drops(monkeypatc
     monkeypatch.setattr(iex_hist.httpx, "stream", fake)
     monkeypatch.setattr(iex_hist, "_bin", lambda: "cat")
     monkeypatch.setattr(iex_hist.time, "sleep", lambda s: None)
+    monkeypatch.setenv("IEX_DOWNLOAD_DIR", str(tmp_path))
     assert iex_hist.stream_bars("https://x/f.pcap.gz", len(data)) == "x" * 90
     assert fake.calls == 9
 
 
-def test_a_download_that_stops_moving_still_fails(monkeypatch):
+def test_a_download_that_stops_moving_still_fails(monkeypatch, tmp_path):
     import httpx
     import pytest
     fake = _DroppingStream(b"x" * 90, 0)      # every attempt drops with nothing
     monkeypatch.setattr(iex_hist.httpx, "stream", fake)
     monkeypatch.setattr(iex_hist, "_bin", lambda: "cat")
     monkeypatch.setattr(iex_hist.time, "sleep", lambda s: None)
+    monkeypatch.setenv("IEX_DOWNLOAD_DIR", str(tmp_path))
     with pytest.raises(httpx.RemoteProtocolError):
         iex_hist.stream_bars("https://x/f.pcap.gz", 90)
     assert fake.calls == iex_hist.RESUME_ATTEMPTS + 1
 
 
-def test_a_stream_that_ends_short_without_moving_is_refused(monkeypatch):
+def test_a_stream_that_ends_short_without_moving_is_refused(monkeypatch, tmp_path):
     import pytest
 
     class Short:
@@ -234,5 +236,24 @@ def test_a_stream_that_ends_short_without_moving_is_refused(monkeypatch):
 
     monkeypatch.setattr(iex_hist.httpx, "stream", lambda *a, **k: Short())
     monkeypatch.setattr(iex_hist, "_bin", lambda: "cat")
+    monkeypatch.setattr(iex_hist.time, "sleep", lambda s: None)
+    monkeypatch.setenv("IEX_DOWNLOAD_DIR", str(tmp_path))
     with pytest.raises(RuntimeError, match="incomplete"):
         iex_hist.stream_bars("https://x/f.pcap.gz", 90)
+
+
+def test_a_download_left_by_an_earlier_run_is_resumed_and_then_removed(monkeypatch, tmp_path):
+    """The bar builder reads more slowly than the bucket sends; streamed into
+    it, the connection idled and was cut every few megabytes, and the eight
+    megabytes in flight were lost each time. The file is fetched to disk first,
+    resuming whatever an earlier run (a restart, a laptop asleep) left there."""
+    data = b"abcdefghij" * 9
+    monkeypatch.setenv("IEX_DOWNLOAD_DIR", str(tmp_path))
+    part = iex_hist.download_path("https://x/feeds/20261119/f.pcap.gz")
+    part.parent.mkdir(parents=True, exist_ok=True)
+    part.write_bytes(data[:40])
+    fake = _DroppingStream(data, 100)
+    monkeypatch.setattr(iex_hist.httpx, "stream", fake)
+    monkeypatch.setattr(iex_hist, "_bin", lambda: "cat")
+    assert iex_hist.stream_bars("https://x/feeds/20261119/f.pcap.gz", len(data)) == data.decode()
+    assert fake.calls == 1 and not part.exists()

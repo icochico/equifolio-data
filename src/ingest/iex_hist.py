@@ -123,64 +123,83 @@ def parse_bars(csv_text: str, day: str) -> list[dict]:
 RESUME_ATTEMPTS = 5
 
 
-def stream_bars(link: str, size: int | None, stderr_path: str | None = None) -> str:
-    """Download one TOPS file and run it through the bar builder as it arrives.
+def download_path(link: str) -> Path:
+    """Where `link` is fetched to: one file per session, so a run that stops
+    (a restart, a laptop asleep) leaves a part the next run resumes."""
+    root = os.environ.get("IEX_DOWNLOAD_DIR") or os.path.join(
+        os.environ.get("DATA_DIR", "./data"), "tmp", "iex")
+    return Path(root) / link.rsplit("/", 1)[-1].split("?", 1)[0]
 
-    A dropped connection is resumed with an HTTP range request from the byte
-    where it stopped, feeding the same process, so the gzip stream continues
-    unbroken: the first full-day test lost its last minutes to a drop 35
-    minutes in. A download that still ends early is refused, not stored: the
-    tool exits 2 on a truncated stream, and the byte count is checked against
-    IEX's listing.
-    """
-    err_file = open(stderr_path, "w") if stderr_path else subprocess.PIPE
-    proc = subprocess.Popen([_bin()], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=err_file)
-    received = 0
-    try:
-        stalls = 0
+
+def download(link: str, size: int | None, path: Path) -> int:
+    """Fetch `link` to `path`, resuming from the bytes already there. Returns
+    the file's size.
+
+    Only resumes that receive nothing count against RESUME_ATTEMPTS (in a
+    row): on 25 November 2026 the bucket cut the stream every 10-30 MB, and a
+    fixed number of resumes failed every 13-24 GB session although each one
+    progressed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stalls = 0
+    with open(path, "ab") as out:
         while True:
-            headers = {"Range": f"bytes={received}-"} if received else {}
-            before = received
+            have = out.tell()
+            if size is not None and have >= size:
+                return have
+            headers = {"Range": f"bytes={have}-"} if have else {}
             try:
                 with httpx.stream("GET", link, headers=headers, follow_redirects=True,
                                   timeout=httpx.Timeout(300, connect=30)) as r:
                     r.raise_for_status()
-                    if received and r.status_code != 206:
+                    if have and r.status_code != 206:
                         raise RuntimeError("server ignored the resume range request")
-                    for chunk in r.iter_bytes(chunk_size=8 << 20):
-                        proc.stdin.write(chunk)
-                        received += len(chunk)
-                if size is None or received >= size:
-                    break
-                # Ended cleanly but short: resumed like a drop, and a stream
-                # that stops moving ends the loop for the size check below.
-                stalls = 0 if received > before else stalls + 1
+                    for chunk in r.iter_bytes(chunk_size=1 << 20):
+                        out.write(chunk)
+                out.flush()
+                if size is None:
+                    return out.tell()
+                if out.tell() >= size:
+                    continue
+                # Ended cleanly but short: resumed like a drop.
+                stalls = 0 if out.tell() > have else stalls + 1
                 if stalls > RESUME_ATTEMPTS:
-                    break
+                    return out.tell()
             except (httpx.TransportError, httpx.RemoteProtocolError) as e:
-                stalls = 0 if received > before else stalls + 1
+                out.flush()
+                stalls = 0 if out.tell() > have else stalls + 1
                 if stalls > RESUME_ATTEMPTS:
                     raise
                 if stalls:
                     time.sleep(min(60, 2 ** stalls))
-                print(f"[iex] download dropped at {received} bytes ({e}); resuming",
+                print(f"[iex] download dropped at {out.tell()} bytes ({e}); resuming",
                       file=sys.stderr, flush=True)
-        proc.stdin.close()
-        out = proc.stdout.read().decode()
-        code = proc.wait()
-        err = "" if stderr_path else proc.stderr.read().decode()
-    except BaseException:
-        proc.kill()
-        raise
+
+
+def stream_bars(link: str, size: int | None, stderr_path: str | None = None) -> str:
+    """Download one TOPS file and run it through the bar builder.
+
+    The file is fetched to disk first (`download`): streamed straight into the
+    builder, which reads more slowly than the bucket sends, the connection
+    idled and was cut every few megabytes. A download that still ends short is
+    refused, not stored, and the builder exits 2 on a truncated stream. The
+    file is removed once its bars are built."""
+    path = download_path(link)
+    received = download(link, size, path)
+    if size and received != size:
+        raise RuntimeError(f"TOPS download incomplete: {received} of {size} bytes")
+    err_file = open(stderr_path, "w") if stderr_path else subprocess.PIPE
+    try:
+        with open(path, "rb") as src:
+            proc = subprocess.run([_bin()], stdin=src, stdout=subprocess.PIPE,
+                                  stderr=err_file, check=False)
     finally:
         if stderr_path:
             err_file.close()
-    if code != 0:
-        raise RuntimeError(f"iex-hist-bars exited {code}: {err.strip()[:500]}")
-    if size and received != size:
-        raise RuntimeError(f"TOPS download incomplete: {received} of {size} bytes")
-    return out
+    if proc.returncode != 0:
+        err = "" if stderr_path else proc.stderr.decode()
+        raise RuntimeError(f"iex-hist-bars exited {proc.returncode}: {err.strip()[:500]}")
+    path.unlink()
+    return proc.stdout.decode()
 
 
 def ingest_day(day: str, data_dir: str | None = None) -> int:
