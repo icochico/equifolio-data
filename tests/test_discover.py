@@ -145,6 +145,51 @@ def test_the_screen_route_serves_the_cik(monkeypatch):
     assert row["cik"] == 34088 and row["values"]["market_cap"] == 4.6e11
 
 
+def _screen_sql(monkeypatch, params, plan="internal"):
+    """The SQL the screen route sent, for `plan`'s key and query `params`."""
+    import pytest
+
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from src.api import auth, deps, keys, licensing
+    from src.api.main import app
+    from src.api.routes import discover as route
+
+    sent = []
+
+    class _Res:
+        result_rows = []
+
+    class _CH:
+        def query(self, sql, parameters=None):
+            sent.append(sql)
+            return _Res()
+
+    monkeypatch.setattr(route, "_cached", lambda key, producer, **kw: producer())
+    monkeypatch.setattr(licensing, "price_data_is_redistributable", lambda: False)
+    app.dependency_overrides[deps.get_client] = lambda: _CH()
+    try:
+        key, h = auth.mint_key()
+        keys.store(h, plan, f"{plan}@example.com")
+        r = TestClient(app).get("/v1/discover/screen", params=params,
+                                headers={"X-API-Key": key})
+    finally:
+        app.dependency_overrides.pop(deps.get_client, None)
+    assert r.status_code == 200, r.text
+    return sent[0]
+
+
+def test_a_resellable_screen_leaves_out_the_vendor_priced_daily_grid(monkeypatch):
+    """The sellable edition calls with the app's internal key and
+    `resellable=true`; it must get what a customer key would, as news does."""
+    from src.api.queries import NO_DAILY
+
+    base = {"filter": "pe_ratio:lt:20"}
+    assert NO_DAILY not in _screen_sql(monkeypatch, base)
+    assert NO_DAILY in _screen_sql(monkeypatch, {**base, "resellable": "true"})
+
+
 def test_screens_never_use_metrics_computed_from_vendor_prices():
     """Every metric the price executors compute (from vendor EOD bars) is in a
     category the screener refuses, and nothing else is."""
