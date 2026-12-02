@@ -304,3 +304,28 @@ def test_a_zero_revenue_its_gross_loss_confirms_stands():
     rev = {(r["period_end"], r["period_type"]): r["value"]
            for r in standardize_company(cf) if r["field"] == "revenue"}
     assert rev[("2026-09-30", "annual")] == 0
+
+
+def test_a_segment_total_tagged_as_the_year_gives_way_to_the_years_own_total():
+    """NetApp's FY2026 10-K tags its Hybrid Cloud segment's $6,237M as
+    `Revenues` (the segment note: "Net revenues 6,237 / 688 / 6,925") beside
+    the statement's $6,925M under the ASC 606 tag. `Revenues` ranks first, so
+    the segment was served as the year, $688M short of its own four quarters."""
+    def p(start, end, val, fp, form="10-Q", filed="2026-06-05"):
+        return {"start": start, "end": end, "val": val, "fy": 2026, "fp": fp, "form": form,
+                "filed": filed}
+    k = {"form": "10-K", "filed": "2026-06-05"}
+    cf = _facts({
+        "Revenues": _usd([p("2025-04-26", "2026-04-24", 6_237, "FY", **k)]),
+        "RevenueFromContractWithCustomerExcludingAssessedTax": _usd([
+            p("2025-04-26", "2025-07-25", 1_559, "Q1", filed="2025-09-02"),
+            p("2025-07-26", "2025-10-24", 1_705, "Q2", filed="2025-12-01"),
+            p("2025-04-26", "2025-10-24", 3_264, "Q2", filed="2025-12-01"),
+            p("2025-10-25", "2026-01-23", 1_713, "Q3", filed="2026-02-26"),
+            p("2025-04-26", "2026-01-23", 4_977, "Q3", filed="2026-02-26"),
+            p("2025-04-26", "2026-04-24", 6_925, "FY", **k)]),
+    })
+    rev = {(r["period_end"], r["period_type"]): r["value"]
+           for r in standardize_company(cf) if r["field"] == "revenue"}
+    assert rev[("2026-04-24", "quarterly")] == 1_948
+    assert rev[("2026-04-24", "annual")] == 6_925

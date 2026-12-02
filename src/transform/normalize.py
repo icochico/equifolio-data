@@ -1360,6 +1360,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         best.setdefault((r["field"], r["period_end"], r["period_type"]), r)
     # Again for the quarters differenced from it.
     _pretax_under_an_ebit_name(best, raw, usgaap)
+    _year_its_quarters_add_to(best, raw)
 
     balance = {f["field"] for f in gmap if f.get("statement") == "balance"}
     _align_instants(best, balance,
@@ -1555,6 +1556,55 @@ _NON_NEGATIVE = frozenset({"revenue", "cost_of_revenue", "capex", "sbc", "divide
                            # Stored as absolute values (`sign: abs`), so never negative.
                            "acquisitions", "capitalized_software", "debt_issued", "debt_repaid",
                            "preferred_dividends", "preferred_issued", "claims_incurred_net"})
+
+
+#: Fields whose year is checked against its four quarters (see
+#: `_year_its_quarters_add_to`).
+_YEAR_FROM_QUARTERS = frozenset({"revenue"})
+
+
+def _year_its_quarters_add_to(best: dict, raw: list[dict]) -> None:
+    """Serve the year the same filing tags under another concept when that one,
+    and not the first-ranked tag, is the sum of the year's four quarters.
+
+    NetApp's FY2026 10-K tags its Hybrid Cloud segment's $6,237M as `Revenues`
+    in the segment note, beside the statement's $6,925M under the ASC 606 tag.
+    `Revenues` ranks first, so the segment was served as the year, $688M short
+    of the four quarters. Only an alternative filed in the same report and
+    agreeing with all four quarters replaces the year; four quarters that do
+    not add to any tagged year leave it as it is."""
+    for (fld, end_s, pt), cur in list(best.items()):
+        if pt != "annual" or fld not in _YEAR_FROM_QUARTERS:
+            continue
+        try:
+            end = date.fromisoformat(end_s)
+        except ValueError:
+            continue
+        quarters = sorted(
+            (date.fromisoformat(pe), r["value"]) for (f, pe, t), r in best.items()
+            if f == fld and t == "quarterly" and _iso(pe)
+            and -10 <= (end - date.fromisoformat(pe)).days <= 300)
+        if len(quarters) != 4:
+            continue
+        gaps = [(b[0] - a[0]).days for a, b in zip(quarters, quarters[1:], strict=False)]
+        if not all(60 <= g <= 120 for g in gaps):
+            continue
+        total = sum(v for _, v in quarters)
+        if _same_figure(cur["value"], total):
+            continue
+        alt = [r for r in raw if r["field"] == fld and r["period_type"] == "annual"
+               and r["period_end"] == end_s and r["filed"] == cur["filed"]
+               and r["tag"] != cur["tag"] and _same_figure(r["value"], total)]
+        if alt:
+            best[(fld, end_s, pt)] = min(alt, key=lambda r: r.get("tag_rank", 0))
+
+
+def _iso(s: str) -> bool:
+    try:
+        date.fromisoformat(s)
+    except ValueError:
+        return False
+    return True
 
 
 def _fourth_quarters_from_quarters(best: dict, flows: set[str]) -> list[tuple]:
