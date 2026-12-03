@@ -784,9 +784,214 @@ def shares_after_offering(doc: str) -> float | None:
     return sum(by_class.values()) or None
 
 
+#: A capitalization table's line for one class of common stock, which states
+#: its share counts: "Class A common stock, par value $0.00001 per share: ...".
+_CLASS_ROW = re.compile(r"^(?:class\s+([a-z])\s+)?common\s+stock\b", re.I)
+#: "7,583,103,996 shares issued and outstanding", "4,789,697,318 shares
+#: outstanding", "1 share issued and outstanding", "no shares issued and outstanding".
+_OUTSTANDING = re.compile(
+    r"\b(\d[\d,]*|no|one)\s+(?:shares?\s+)?(?:issued,?\s+and\s+)?outstanding\b", re.I)
+
+
+def accounting_shares(doc: str) -> float | None:
+    """The shares outstanding for accounting once the offering closes: the
+    capitalization table's "as adjusted" count of each class, added up. Where
+    a class gives both, the outstanding count, not the issued one: Anthropic
+    issued 846.8M Class N shares to its own subsidiary, which count as legally
+    outstanding on the cover but not in its accounts, as treasury stock would
+    not. None when a class line in the table cannot be read, since a total
+    short of a class is worse than the cover's."""
+    for t in tables(doc):
+        counts: dict[str, float] = {}
+        for row in t["rows"]:
+            label = _clean_cell(row[0]) if row else ""
+            m = _CLASS_ROW.match(label)
+            if m is None or not re.search(r"par\s+value|authori[sz]ed", label, re.I):
+                continue
+            # "...; and N shares authorized, M shares issued and outstanding,
+            # pro forma as adjusted".
+            clause = next((c for c in label.split(";")
+                           if re.search(r"\bas\s+adjusted\b", c, re.I)), "")
+            hits = _OUTSTANDING.findall(clause)
+            if not hits:
+                counts = {}
+                break
+            # "X, Y and Z shares ... actual, pro forma and as adjusted, respectively": the last.
+            n = hits[-1].lower()
+            value = 0.0 if n == "no" else 1.0 if n == "one" else float(n.replace(",", ""))
+            counts.setdefault((m.group(1) or "").upper(), value)
+        if counts:
+            return sum(counts.values())
+    return None
+
+
+def share_count(doc: str) -> tuple[float, str] | None:
+    """The share count once the offering closes and the `source` that names
+    its basis: the capitalization table's accounting count when it reads, or
+    the cover's legal total. A count above the legal total, or at half of it
+    or less, is a misread table, not shares held in the group."""
+    import logging
+
+    log = logging.getLogger(__name__)
+    cover = shares_after_offering(doc)
+    acct = accounting_shares(doc)
+    if acct and (cover is None or 0.5 * cover <= acct <= cover):
+        log.info("prospectus-financials: shares from the capitalization table, %s (cover %s)",
+                 f"{acct:,.0f}", f"{cover:,.0f}" if cover else "none")
+        return acct, "424B4 capitalization"
+    if acct:
+        log.warning("prospectus-financials: capitalization count %s against the cover's %s, "
+                    "the cover is used", f"{acct:,.0f}", f"{cover:,.0f}")
+    return (cover, "424B4") if cover else None
+
+
+def _plain(doc: str) -> str:
+    import html as _html
+
+    return re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", doc))).strip()
+
+
+#: A sentence about an option that may yet be exercised, or never was. "May"
+#: followed by a day is the month.
+_NOT_EXERCISED = re.compile(
+    r"\b(?:grant\w*|may(?!\s+\d)|might|if|would|unless|not|expire\w*)\b", re.I)
+_FULL_EXERCISE = re.compile(
+    r"exercis\w*\s+in\s+full|in\s+full\s+by\s+the\s+underwriters|full\s+exercise"
+    r"|exercised\s+(?:their|its|the)\s+option[^.]{0,80}?\s+in\s+full", re.I)
+_SHARES_N = r"(\d{1,3}(?:,\d{3})+)\s+(?:additional\s+)?shares\b"
+_OPTION_THEN_N = re.compile(r"\boption\b[^.]{0,200}?\b" + _SHARES_N, re.I)
+_UNDERWRITERS_OPTION = re.compile(
+    r"\bunderwriters?(?:[’']s?)?\s+(?:of\s+their\s+)?option\b", re.I)
+
+
+def underwriters_option(doc: str) -> tuple[float, bool] | None:
+    """(shares, in full) the underwriters bought under their option, from the
+    8-K that reports the offering closed: Anthropic's "includes the exercise
+    in full by the underwriters of their option to purchase from the Company
+    an additional 147,000,000 shares". None when it reports no exercise; an
+    option granted but not yet exercised is no shares."""
+    for s in re.split(r"(?<=[.!?])\s+(?=[A-Z“\"(])", _plain(doc)):
+        if not re.search(r"underwriter", s, re.I) or not re.search(r"\bexercis", s, re.I) \
+                or _NOT_EXERCISED.search(s):
+            continue
+        m = _OPTION_THEN_N.search(s)
+        n = m.group(1) if m else None
+        if n is None and (opt := _UNDERWRITERS_OPTION.search(s)) is not None:
+            # "including 600,000 shares sold pursuant to the partial exercise
+            # of the underwriters' option": the count nearest before it, not
+            # the offering's.
+            before = re.findall(_SHARES_N, s[:opt.start()], re.I)
+            n = before[-1] if before else None
+        if n is not None:
+            return float(n.replace(",", "")), bool(_FULL_EXERCISE.search(s))
+    return None
+
+
+#: "If the underwriters' option ... were exercised in full, <items> would be
+#: <values>, respectively".
+_IF_FULL = re.compile(
+    r"if\s+the\s+underwriters[’']?\s+option\b[^.]{0,200}?\bexercised\s+in\s+full,\s*"
+    r"(?P<items>[^.]{0,800}?)\s+would\s+(?:have\s+)?be(?:en)?\s+(?P<vals>.{0,600}?)"
+    r",?\s+respectively", re.I)
+_AMOUNT = re.compile(r"\$\s*(\()?\s*(\d[\d,]*(?:\.\d+)?)\s*\)?\s*(billion|million|thousand)?"
+                     r"|(\d[\d,]*)\s+shares\b", re.I)
+_CASH_AND_INVESTMENTS_PAT = (r"cash,?\s+cash\s+equivalents,?\s+and\s+"
+                             r"(?:short[\s-]term\s+investments|marketable\s+securities)")
+_OPTION_ITEMS = (("_combined", _CASH_AND_INVESTMENTS_PAT),
+                 ("cash_and_equivalents", r"cash\s+and\s+cash\s+equivalents"),
+                 ("total_assets", r"total\s+assets"),
+                 ("stockholders_equity",
+                  r"total\s+(?:stockholders|shareholders)[’']?\s+equity(?:\s+\(deficit\))?"))
+
+
+def _option_figures(doc: str) -> dict[str, float]:
+    """The prospectus's own figures for a full exercise of the underwriters'
+    option, by the name it gives each: "pro forma as adjusted cash, cash
+    equivalents, and short-term investments; ...; total stockholders' equity
+    (deficit); ... would be $244.6 billion, ..., $141.1 billion, ...". Items
+    and values are paired by position only once the counts agree; items not
+    mapped (paid-in capital, capitalization, shares) are left out."""
+    out: dict[str, float] = {}
+    for m in _IF_FULL.finditer(_plain(doc)):
+        parts = _option_items(m.group("items"))
+        values = [_option_amount(v) for v in _AMOUNT.finditer(m.group("vals"))]
+        if len(values) != len(parts):
+            continue
+        for part, value in zip(parts, values, strict=True):
+            name = re.sub(r"^\s*(?:and\s+)?(?:(?:pro\s+forma\s+)?as\s+adjusted\s+|pro\s+forma\s+)?",
+                          "", part)
+            name = re.sub(r"\s+as\s+of\s+.*$", "", name).strip()
+            for name_of, pat in _OPTION_ITEMS:
+                if value is not None and re.fullmatch(pat, name, re.I):
+                    out.setdefault(name_of, value)
+                    break
+    return out
+
+
+def _option_items(items: str) -> list[str]:
+    """The item names of an "if exercised in full" sentence, in order. Split
+    on semicolons when it uses them; otherwise on commas and "and", keeping
+    whole the cash lines whose names hold both."""
+    if ";" in items:
+        return items.split(";")
+    keep: list[str] = []
+
+    def hold(x: re.Match) -> str:
+        keep.append(x.group(0))
+        return f"\x00{len(keep) - 1}\x00"
+
+    held = re.sub(rf"{_CASH_AND_INVESTMENTS_PAT}|cash\s+and\s+cash\s+equivalents", hold, items,
+                  flags=re.I)
+    return [re.sub(r"\x00(\d+)\x00", lambda x: keep[int(x.group(1))], p)
+            for p in re.split(r",\s*(?:and\s+)?|\s+and\s+", held)]
+
+
+def _option_amount(v: re.Match) -> float | None:
+    """A dollar amount of the sentence in dollars; None for a share count or
+    an amount whose units it does not state."""
+    if v.group(4):
+        return None
+    mult = {"billion": 1e9, "million": 1e6, "thousand": 1e3}.get((v.group(3) or "").lower())
+    if mult is None:
+        return None
+    amount = float(v.group(2).replace(",", ""))
+    # Whole dollars: $244.6 billion is not 244,599,999,999.99997.
+    return float(round((-amount if v.group(1) else amount) * mult))
+
+
+def as_adjusted_with_option(doc: str, base: dict[str, float]) -> dict[str, float] | None:
+    """The as-adjusted balance (`base`, from `as_adjusted`) once the
+    underwriters' option is exercised in full, from the figures the prospectus
+    gives for that case. The proceeds are cash: the investments stay as they
+    were, total assets rise by the cash, liabilities and debt do not move.
+    None when the prospectus gives no cash figure for a full exercise."""
+    given = _option_figures(doc)
+    cash, inv = base.get("cash_and_equivalents"), base.get("short_term_investments")
+    if cash is None:
+        return None
+    if "_combined" in given and inv is not None:
+        new_cash = given["_combined"] - inv
+    elif "cash_and_equivalents" in given:
+        new_cash = given["cash_and_equivalents"]
+    else:
+        return None
+    delta = new_cash - cash
+    if delta < 0:                       # an option adds cash; less is a misread
+        return None
+    out = dict(base, cash_and_equivalents=new_cash)
+    if "total_assets" in given:
+        out["total_assets"] = given["total_assets"]
+    elif "total_assets" in base:
+        out["total_assets"] = base["total_assets"] + delta
+    if "stockholders_equity" in given:
+        out["stockholders_equity"] = given["stockholders_equity"]
+    elif "stockholders_equity" in base:
+        out["stockholders_equity"] = base["stockholders_equity"] + delta
+    return out
+
+
 #: "Cash, cash equivalents, and short-term investments": one line for two fields.
-_CASH_AND_INVESTMENTS = re.compile(r"^cash,?\s+cash\s+equivalents,?\s+and\s+(?:short[\s-]term\s+investments"
-                                   r"|marketable\s+securities)$", re.I)
+_CASH_AND_INVESTMENTS = re.compile(rf"^{_CASH_AND_INVESTMENTS_PAT}$", re.I)
 
 
 def _units(items: list[tuple[str, float, float]], last: dict[str, float], stated: float | None) -> float | None:
@@ -874,9 +1079,17 @@ def period_type(months: int) -> str:
 
 
 def rows_for(symbol: str, cik: int, listing: dict, doc: str, filed: dict,
-             ytd: list[dict]) -> list[dict]:
+             ytd: list[dict], closing_8k: str | None = None) -> list[dict]:
     """The table's rows for one company: its prospectus's validated statements,
-    then its 10-Qs' year-to-date flows."""
+    then its 10-Qs' year-to-date flows. `closing_8k` is the 8-K that reported
+    the offering closed, once there is one: the shares the underwriters bought
+    under their option are added to the count, and a full exercise takes the
+    prospectus's balance for that case. Until it is filed the rows are the
+    prospectus's base case."""
+    import logging
+
+    log = logging.getLogger(__name__)
+    option = underwriters_option(closing_8k) if closing_8k else None
     out = []
     found = validate(facts(doc), filed)
     for x in found:
@@ -891,16 +1104,32 @@ def rows_for(symbol: str, cik: int, listing: dict, doc: str, filed: dict,
     latest = max((x.end for x in instants), default=None)
     if latest is None or latest < listing["ipo_date"]:
         last = {x.field: x.value for x in instants if x.end == latest}
-        for field, value in as_adjusted(doc, last).items():
+        adjusted, source = as_adjusted(doc, last), "424B4 as adjusted"
+        if adjusted and option is not None:
+            full = as_adjusted_with_option(doc, adjusted) if option[1] else None
+            if full is not None:
+                adjusted, source = full, "424B4 as adjusted + 8-K option"
+            else:
+                # The prospectus gives a balance only for a full exercise.
+                how = ("exercised in full but no balance for it" if option[1]
+                       else "exercised in part")
+                log.info("prospectus-financials: %s option of %s shares %s; the base as-adjusted "
+                         "balance is kept", symbol, f"{option[0]:,.0f}", how)
+        for field, value in adjusted.items():
             out.append({"symbol": symbol, "cik": cik, "accession": listing["accession"],
-                        "ipo_date": listing["ipo_date"], "source": "424B4 as adjusted",
+                        "ipo_date": listing["ipo_date"], "source": source,
                         "period_end": listing["ipo_date"], "months": 0, "period_type": "instant",
                         "field": field, "value": value,
                         "filed": listing["ipo_date"], "first_filed": listing["ipo_date"]})
-    shares = shares_after_offering(doc)
-    if shares:
+    counted = share_count(doc)
+    if counted:
+        shares, source = counted
+        if option is not None:
+            shares, source = shares + option[0], source + " + 8-K option"
+        log.info("prospectus-financials: %s shares_outstanding %s from %s",
+                 symbol, f"{shares:,.0f}", source)
         out.append({"symbol": symbol, "cik": cik, "accession": listing["accession"],
-                    "ipo_date": listing["ipo_date"], "source": "424B4",
+                    "ipo_date": listing["ipo_date"], "source": source,
                     "period_end": listing["ipo_date"], "months": 0, "period_type": "instant",
                     "field": "shares_outstanding", "value": shares,
                     "filed": listing["ipo_date"], "first_filed": listing["ipo_date"]})
@@ -948,20 +1177,53 @@ def _filed_overlaps(ch, symbol: str) -> dict[tuple[date, int, str], float]:
     return out
 
 
-def _prospectus(root: str, cik: int, accession: str, doc: str) -> str:  # pragma: no cover - network
-    """The prospectus HTML, from the bronze cache or EDGAR."""
+def _prospectus(root: str, cik: int, accession: str, doc: str | None,
+                index_url: str | None = None) -> str:
+    """A filing's main document, from the bronze cache or EDGAR: the
+    prospectus, or with `doc` None the document an 8-K's index page names
+    (`index_url`). An index naming no 8-K document is kept as an empty one,
+    so it is not asked again."""
     import gzip
     from pathlib import Path
 
-    from src.ingest import sec
+    from src.ingest import deals, sec
 
     path = Path(root) / "bronze" / "sec" / "prospectus" / f"{cik}_{accession}.htm.gz"
     if path.exists():
         return gzip.decompress(path.read_bytes()).decode("utf-8", errors="replace")
-    html = sec.get_text(sec.doc_url(str(cik), accession, doc))
+    if doc is not None:
+        html = sec.get_text(sec.doc_url(str(cik), accession, doc))
+    else:
+        url = deals._main_document(index_url) if index_url else None
+        html = sec.get_text(url) if url else ""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(gzip.compress(html.encode("utf-8")))
     return html
+
+
+#: The IPO-closing 8-K is filed within this many days of the listing.
+CLOSING_8K_DAYS = 30
+
+
+def _closing_8k(ch, root: str, cik: int, ipo_date: date) -> str | None:
+    """The 8-K that reports the offering closed and what the underwriters
+    bought, or None before it is filed: the company's 8-Ks in the month after
+    its IPO (eightk_events), read oldest first until one reports an exercise.
+    Each is fetched once and kept in bronze beside the prospectus, so the
+    daily build reads them from disk."""
+    from datetime import timedelta
+
+    events = ch.query(
+        "SELECT accession, min(filed), any(url) FROM eightk_events FINAL "
+        "WHERE cik = %(c)s AND filed >= %(a)s AND filed <= %(b)s "
+        "GROUP BY accession ORDER BY min(filed), accession",
+        parameters={"c": cik, "a": ipo_date,
+                    "b": ipo_date + timedelta(days=CLOSING_8K_DAYS)}).result_rows
+    for accession, _filed, url in events:
+        html = _prospectus(root, cik, accession, None, index_url=url)
+        if html and underwriters_option(html) is not None:
+            return html
+    return None
 
 
 def build(ch, as_of: str, data_dir: str | None = None, since: str | None = None) -> int:  # pragma: no cover
@@ -997,8 +1259,13 @@ def build(ch, as_of: str, data_dir: str | None = None, since: str | None = None)
             failed += 1
             log.warning("prospectus-financials: %s (%s) not fetched", symbol, accession, exc_info=True)
             continue
+        try:
+            closing = _closing_8k(ch, root, int(cik), ipo_date)
+        except Exception:  # noqa: BLE001 - the prospectus's base case still stands
+            closing = None
+            log.warning("prospectus-financials: %s closing 8-K not read", symbol, exc_info=True)
         rows += rows_for(symbol, int(cik), listing, html, _filed_overlaps(ch, symbol),
-                         ytd_flows(cf, gmap, ipo_date))
+                         ytd_flows(cf, gmap, ipo_date), closing_8k=closing)
     log.info("prospectus-financials: %d listings, %d rows, %d not fetched", len(listings), len(rows), failed)
     for r in rows:
         r["as_of"] = date.fromisoformat(as_of)

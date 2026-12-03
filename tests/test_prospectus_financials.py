@@ -480,3 +480,182 @@ def test_a_header_with_year_columns_is_not_read_as_quarters():
                    ["", "March 31, 2025", "June 30, 2025", "December 31, 2024"]],
                   [["Revenue", "1", "2", "9"]])
     assert quarterly_of(mixed) == {}
+
+
+# ── the share count and balance once the offering closes ───────────────────
+
+ANT_CAPITALIZATION = Path(__file__).parent / "fixtures" / "ant_capitalization.html"
+ANT_CLOSING_8K = Path(__file__).parent / "fixtures" / "ant_closing_8k.html"
+#: The offering summary's legal totals, which count the Class N shares the
+#: company's own subsidiary holds.
+ANT_COVER = ("<p>Class A, Class N, Class T, Class E, and Class F common stock to be outstanding "
+             "after this offering and the concurrent private placement 13,219,642,276 shares (or "
+             "13,366,642,276 shares if the underwriters exercise their option)</p>")
+#: The September balance sheet on the F-pages, and the summary's as-adjusted column.
+ANT_BALANCE = (
+    table("F-3 Anthropic, PBC Consolidated Balance Sheets (in millions)",
+          [["", "December 31, 2025", "September 30, 2026"]],
+          [["Cash and cash equivalents", "$20,000", "$95,562"],
+           ["Short-term investments", "5,000", "36,283"],
+           ["Total assets", "40,000", "154,320"],
+           ["Total liabilities", "30,000", "146,683"],
+           ["Total stockholders’ equity (deficit)", "(50,000)", "(149,873)"]])
+    + _table("Consolidated Balance Sheet Data", [
+        ["", "As of September 30, 2026", "", ""],
+        ["(in millions)", "Actual", "Pro Forma(1)", "Pro Forma As Adjusted(2)"],
+        ["Total assets", "$154,320", "$154,320", "$254,800"],
+        ["Total liabilities", "$146,683", "$130,204", "$125,913"]]))
+
+
+def ant_doc() -> str:
+    return ANT_COVER + ANT_CAPITALIZATION.read_text() + ANT_BALANCE
+
+
+def closing_rows(closing_8k: str | None, doc: str | None = None) -> dict[tuple[str, str], float]:
+    """(field, source) -> value of the rows dated the IPO."""
+    rows = rows_for("ANT", 2130357, ANT_LISTING, doc or ant_doc(), {}, [], closing_8k=closing_8k)
+    return {(r["field"], r["source"]): r["value"] for r in rows
+            if r["period_end"] == ANT_LISTING["ipo_date"]}
+
+
+def test_the_accounting_share_count_comes_from_the_capitalization_table():
+    """The cover's 13.2B counts 846.8M Class N shares Anthropic's own
+    subsidiary holds; the capitalization table counts them out. Class N gives
+    both, issued and outstanding: outstanding is the count."""
+    from src.transform.prospectus_financials import accounting_shares
+
+    assert accounting_shares(ANT_CAPITALIZATION.read_text()) == (
+        7_583_103_996 + 4_789_697_318 + 1 + 1)
+    # A single class, "actual; as adjusted".
+    one = _table("Capitalization", [
+        ["", "Actual", "As Adjusted"],
+        ["Common stock, $0.001 par value; 500,000,000 shares authorized; 20,000,000 shares "
+         "issued and outstanding, actual; 25,000,000 shares issued and outstanding, as adjusted",
+         "20", "25"]])
+    assert accounting_shares(one) == 25_000_000
+    # A class whose as-adjusted count cannot be read leaves no count at all.
+    bad = _table("Capitalization", [
+        ["", "Actual", "As Adjusted"],
+        ["Class A common stock, par value $0.0001: 9,000 shares issued and outstanding, "
+         "as adjusted", "", ""],
+        ["Class B common stock, par value $0.0001: see note 4", "", ""]])
+    assert accounting_shares(bad) is None
+    assert accounting_shares("<p>No capitalization table.</p>") is None
+
+
+def test_the_underwriters_option_from_the_closing_8k():
+    from src.transform.prospectus_financials import underwriters_option
+
+    assert underwriters_option(ANT_CLOSING_8K.read_text()) == (147_000_000, True)
+    partial = ("<p>On May 2, 2026, the underwriters partially exercised their option to purchase "
+               "additional shares and purchased an additional 1,250,000 shares of common stock "
+               "from the Company.</p>")
+    assert underwriters_option(partial) == (1_250_000, False)
+    before = ("<p>The Company closed its IPO of 10,000,000 shares, including 600,000 shares sold "
+              "pursuant to the partial exercise of the underwriters' option to purchase additional "
+              "shares.</p>")
+    assert underwriters_option(before) == (600_000, False)
+    # An option granted, not yet exercised, is no shares.
+    granted = ("<p>The Company has granted the underwriters a 30-day option to purchase up to an "
+               "additional 1,500,000 shares of common stock.</p>")
+    assert underwriters_option(granted) is None
+    assert underwriters_option("<p>Item 5.02 Departure of Directors.</p>") is None
+
+
+def test_without_the_closing_8k_the_count_is_the_accounting_count():
+    got = closing_rows(None)
+    assert got[("shares_outstanding", "424B4 capitalization")] == 12_372_801_316
+    assert not [k for k in got if k[0] == "shares_outstanding" and k[1] != "424B4 capitalization"]
+    # The as-adjusted balance is the prospectus's base case.
+    assert got[("cash_and_equivalents", "424B4 as adjusted")] == 196_068e6
+    assert got[("stockholders_equity", "424B4 as adjusted")] == 128_887e6
+    assert got[("total_assets", "424B4 as adjusted")] == 254_800e6
+
+
+def test_the_closing_8k_adds_the_option_and_its_proceeds():
+    """Anthropic's underwriters bought all 147M option shares: the count, and
+    the balance the prospectus gave for a full exercise."""
+    got = closing_rows(ANT_CLOSING_8K.read_text())
+    shares = {k[1]: v for k, v in got.items() if k[0] == "shares_outstanding"}
+    assert shares == {"424B4 capitalization + 8-K option": 12_519_801_316}
+    adjusted = {k[0]: v for k, v in got.items() if k[1] == "424B4 as adjusted + 8-K option"}
+    assert adjusted == {"cash_and_equivalents": 208_317e6, "short_term_investments": 36_283e6,
+                        "stockholders_equity": 141_100e6, "total_assets": 267_049e6,
+                        "total_liabilities": 125_913e6, "debt_noncurrent": 109_742e6}
+    assert not [k for k in got if k[1] == "424B4 as adjusted"]
+
+
+def test_a_partial_exercise_adds_only_its_shares():
+    partial = ("<p>On November 24, 2026, the underwriters partially exercised their option to "
+               "purchase additional shares and purchased an additional 50,000,000 shares of "
+               "Class A Common Stock from the Company.</p>")
+    got = closing_rows(partial)
+    count = got[("shares_outstanding", "424B4 capitalization + 8-K option")]
+    assert count == 12_372_801_316 + 50_000_000
+    # The prospectus gives no balance for a part exercise: the base case stays.
+    assert got[("cash_and_equivalents", "424B4 as adjusted")] == 196_068e6
+    assert not [k for k in got if k[1] == "424B4 as adjusted + 8-K option"]
+
+
+def test_a_capitalization_count_far_below_the_cover_is_not_used():
+    """Half the legal total or less is a misread table, not a subsidiary's
+    holding: the cover stands."""
+    doc = ANT_COVER + _table("Capitalization", [
+        ["", "Actual", "As Adjusted"],
+        ["Class A common stock, par value $0.00001: 1,000,000 shares issued and outstanding, "
+         "actual; 2,000,000 shares issued and outstanding, as adjusted", "", ""]])
+    got = closing_rows(None, doc)
+    assert got == {("shares_outstanding", "424B4"): 13_219_642_276}
+    got = closing_rows(ANT_CLOSING_8K.read_text(), doc)
+    assert got == {("shares_outstanding", "424B4 + 8-K option"): 13_219_642_276 + 147_000_000}
+
+
+def test_the_closing_8k_is_found_once_then_read_from_bronze(tmp_path, monkeypatch):
+    """The 8-Ks the company filed in the month after its IPO, read in order
+    until one reports the option. A daily build reads bronze, not EDGAR."""
+    from src.ingest import deals, sec
+    from src.transform import prospectus_financials as pf
+
+    events = [("0001628280-26-075001", date(2026, 11, 21),
+               "https://www.sec.gov/Archives/edgar/data/2130357/000162828026075001/"
+               "0001628280-26-075001-index.htm"),
+              ("0001628280-26-075973", date(2026, 11, 25),
+               "https://www.sec.gov/Archives/edgar/data/2130357/000162828026075973/"
+               "0001628280-26-075973-index.htm")]
+    queries = []
+
+    class Result:
+        result_rows = events
+
+    class CH:
+        def query(self, sql, parameters=None):
+            queries.append((sql, parameters))
+            return Result()
+
+    docs = {"0001628280-26-075001": "<p>Item 5.03 Amendments to Articles of Incorporation.</p>",
+            "0001628280-26-075973": ANT_CLOSING_8K.read_text()}
+    fetched = []
+
+    def main_document(index_url):
+        acc = index_url.rsplit("/", 1)[-1].removesuffix("-index.htm")
+        fetched.append(index_url)
+        return f"https://www.sec.gov/Archives/edgar/data/2130357/{acc.replace('-', '')}/{acc}.htm"
+
+    def get_text(url):
+        fetched.append(url)
+        return docs[url.rsplit("/", 1)[-1].removesuffix(".htm")]
+
+    monkeypatch.setattr(deals, "_main_document", main_document)
+    monkeypatch.setattr(sec, "get_text", get_text)
+    got = pf._closing_8k(CH(), str(tmp_path), 2130357, date(2026, 11, 20))
+    assert pf.underwriters_option(got) == (147_000_000, True)
+    assert len(fetched) == 4
+    assert queries[0][1] == {"c": 2130357, "a": date(2026, 11, 20), "b": date(2026, 12, 20)}
+    bronze = tmp_path / "bronze" / "sec" / "prospectus"
+    assert (bronze / "2130357_0001628280-26-075973.htm.gz").exists()
+    fetched.clear()
+    assert pf._closing_8k(CH(), str(tmp_path), 2130357, date(2026, 11, 20)) == got
+    assert fetched == []
+    # Nothing filed yet: no 8-K.
+    events.clear()
+    assert pf._closing_8k(CH(), str(tmp_path), 2130357, date(2026, 11, 20)) is None
