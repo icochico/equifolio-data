@@ -142,7 +142,7 @@ registries before it is served.
 | When (UTC) | Jobs |
 |---|---|
 | Every few minutes, market hours | `ingest:realtime` (EDGAR current feed), `ingest:earnings-flash` |
-| Daily 02:00–08:00 | `ingest:8k`, `ingest:edgar`, `ingest:form4`, `ingest:13f`, `ingest:short-interest`, `load:all` (07:00), `compute:metrics` (07:30), `compute:price-analytics` |
+| Daily 02:00–08:00 | `ingest:8k`, `ingest:edgar`, `ingest:form4`, `ingest:13f`, `ingest:short-interest`, `ingest:revenue-breakdown`, `load:all` (07:00), `compute:metrics` (07:30), `compute:price-analytics` |
 | Weekdays evening | `ingest:fx`, `ingest:options-sentiment`, `ingest:eod` |
 | Sundays | `ingest:symbols`, `ingest:ftd`, `ingest:13f-bulk`, `ingest:nport`, `ingest:form4-bulk`, `derive:price-marks`, `ingest:narrative`, `derive:business-peers`, `ops:archive-bronze` |
 

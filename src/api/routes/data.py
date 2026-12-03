@@ -481,6 +481,35 @@ def segments(symbols: str = Query(..., description="Comma-separated, at most 60"
     return {"items": items}
 
 
+@router.get("/revenue-breakdown/{symbol}", response_model=models.RevenueBreakdownResponse)
+def revenue_breakdown(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Revenue by segment, product and region, and the customers that make up
+    more than a tenth of it: the latest quarter, year to date and fiscal year,
+    with up to eight quarters of history.
+
+    A split is served only when its parts add up to the revenue the company
+    reports. Growth is measured inside one filing, so a company that redrew its
+    segments is compared on the new ones. See `src/transform/revenue_breakdown.py`.
+    """
+    from src.transform.revenue_breakdown import Filing, Row, summary
+
+    sym = symbol.strip().upper()
+    try:
+        rows = _rows(client, *queries.revenue_breakdown(sym))
+    except Exception as exc:  # noqa: BLE001 - table not built yet
+        if not _table_missing(exc):
+            raise
+        rows = []
+    filings: dict[str, Filing] = {}
+    labels: dict[str, str] = {}
+    for acc, form, filed, label, *fields in rows:  # newest filing first
+        row = Row(*fields)
+        filings.setdefault(acc, Filing(acc, form, filed, [])).rows.append(row)
+        if label:
+            labels.setdefault(row.member, label)
+    return {"symbol": sym, **summary(list(filings.values()), labels)}
+
+
 @router.get("/earnings/{symbol}", response_model=models.EarningsResponse)
 def earnings(symbol: str, limit: int = Query(24, le=60),
              plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):

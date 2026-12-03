@@ -173,7 +173,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "ingest:realtime", "ingest:crypto", "ingest:fx",
                             "ingest:form4", "ingest:ftd", "ingest:short-interest",
                             "derive:price-marks", "ingest:form4-bulk",
-                            "ingest:narrative", "ingest:adr-ratios", "ingest:class-shares", "ingest:splits", "ingest:guidance", "ingest:8k", "ingest:13f",
+                            "ingest:narrative", "ingest:adr-ratios", "ingest:class-shares", "ingest:revenue-breakdown", "ingest:splits", "ingest:guidance", "ingest:8k", "ingest:13f",
                             "ingest:13f-bulk", "ingest:nport", "ingest:activist", "ops:health",
                             "ops:archive-bronze", "ingest:iex-hist"}
 
@@ -182,7 +182,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "ingest:realtime", "ingest:crypto", "ingest:fx",
                             "ingest:form4", "ingest:ftd", "ingest:short-interest",
                             "derive:price-marks", "ingest:form4-bulk",
-                            "ingest:narrative", "ingest:adr-ratios", "ingest:class-shares", "ingest:splits", "ingest:guidance", "ingest:8k", "ingest:13f",
+                            "ingest:narrative", "ingest:adr-ratios", "ingest:class-shares", "ingest:revenue-breakdown", "ingest:splits", "ingest:guidance", "ingest:8k", "ingest:13f",
                             "ingest:earnings-due", "ingest:earnings-bulk", "derive:business-peers", "derive:named-competitors", "derive:ticker-epochs", "derive:listings", "derive:prospectus-financials", "derive:segment-financials", "repair:13f-units",
                             "ingest:profiles", "ingest:profiles-all",
                             "ingest:company-guidance", "ingest:company-guidance-all", "ingest:deals",
@@ -208,7 +208,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                                               "ingest:form4", "ingest:ftd",
                                               "ingest:short-interest",
                                               "derive:price-marks", "ingest:form4-bulk",
-                                              "ingest:narrative", "ingest:adr-ratios", "ingest:class-shares",
+                                              "ingest:narrative", "ingest:adr-ratios", "ingest:class-shares", "ingest:revenue-breakdown",
                                               "ingest:splits", "ingest:guidance", "ingest:8k",
                                               "ops:archive-bronze", "ingest:iex-hist"}
 
