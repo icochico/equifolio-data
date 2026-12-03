@@ -262,7 +262,7 @@ _TURNOVER = re.compile(
 #: A part of the workforce, or other turnover altogether.
 _PART_TURNOVER = re.compile(
     r"inventor|asset|portfolio|tenant|receivable|customer|revenue|industry|average for|manager|"
-    r"involuntary|leadership|executive|hourly|sales|regrett|key |annual turnover|worldwide|global turnover|"
+    r"involuntary|part-time|management turn|leadership|executive|hourly|sales|regrett|key |annual turnover|worldwide|global turnover|"
     r"\btax|fine|less than|contributed|tech services", re.I)
 #: "a 3.9% turnover rate in 2025 compared to 6.8% in 2024": the figure comes first.
 _FIRST = re.compile(r"(\d{1,2}(?:\.\d+)?)\s*(?:%|percent)\s+(?:[a-z]+\s+){0,2}$", re.I)
@@ -370,7 +370,7 @@ class CompanyNarrativeScraper(BaseScraper):
                 "symbol": f.stem, "cik": int(cik), "description": description,
                 "business_text": business_text,
                 "customer_text": extract_customers(body) if form == "10-K" else "",
-                "turnover": extract_turnover(body),
+                "turnover": extract_turnover(business_section(body)),
                 "employees": employees, "accession": accession, "filed": filed,
                 "fetched_at": ts,
             })
