@@ -320,6 +320,18 @@
   - AllocatedShareBasedCompensationExpense
   ifrs_tags:
   - AdjustmentsForSharebasedPayments
+- field: contract_liability_change
+  # The cash-flow statement's change in contract liabilities: positive when
+  # customers paid ahead of service. IREN's FY2026 operating cash flow was
+  # $1,842M of Microsoft's prepayment; the fair value's DCF sets the part
+  # beyond a normal share of revenue aside (equifolio-api fair_value.rs).
+  statement: cashflow
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - IncreaseDecreaseInContractWithCustomerLiability
+  - IncreaseDecreaseInDeferredRevenue
 - field: debt_repaid
   statement: cashflow
   unit: currency
