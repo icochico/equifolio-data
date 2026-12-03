@@ -22,7 +22,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from html.parser import HTMLParser
 from typing import NamedTuple
 
@@ -1282,6 +1282,129 @@ def rows_for(symbol: str, cik: int, listing: dict, doc: str, filed: dict,
     return out
 
 
+# ── into financials_std ──────────────────────────────────────────────────────
+#
+# Every reader but /v1/fundamentals reads financials_std: compute:metrics,
+# ratings, /v1/statements, /v1/ratios, /v1/explain and the API's fair value.
+# Until its first 10-K a new listing had none of them, so its prospectus's
+# periods are copied there too. They only fill: a figure the company's own
+# filings carry is never bridged, and once its 10-K files a period, the later
+# `filed` wins every `argMax(value, filed)` read.
+
+#: financials_std's `tag` for a bridged row: `prospectus:<accession>`, with
+#: `:quarterly` for a quarter from the quarterly results table.
+BRIDGE_TAG = "prospectus:"
+BRIDGE_MAP_VERSION = "prospectus"
+
+
+def _effective_month(d: date) -> int:
+    """The month a period ending on `d` closes: a 52/53-week year or quarter
+    can end in the first days of the next month (4 October for September)."""
+    return (d - timedelta(days=7)).month
+
+
+def _fiscal(end: date, fye_month: int) -> tuple[int, int]:
+    """(fiscal year, quarter) of a period ending `end` in a year that closes in
+    `fye_month`; the year is named for the calendar year it ends in, as the
+    filers' own DocumentFiscalYearFocus mostly is."""
+    eff = end - timedelta(days=7)
+    y = eff.year if eff.month <= fye_month else eff.year + 1
+    months = (y - eff.year) * 12 + fye_month - eff.month
+    return y, 4 - months // 3
+
+
+def _fye_month(rows: list[dict], profile: str | None) -> int:
+    """The month the company's fiscal year closes: its prospectus's own latest
+    year, else its company profile's `fiscal_year_end` ("MMDD"), else December.
+    The prospectus first, because EDGAR's profile is wrong for some filers
+    (company_guidance.fiscal_year_ends)."""
+    years = [r["period_end"] for r in rows if r["months"] == 12 and _bridged_source(r)]
+    if years:
+        return _effective_month(max(years))
+    if profile and len(profile) == 4 and profile.isdigit():
+        try:
+            return _effective_month(date(2000, int(profile[:2]), int(profile[2:])))
+        except ValueError:
+            pass
+    return 12
+
+
+def _bridged_source(r: dict) -> bool:
+    """A row from the prospectus's own statements: its F-pages, its quarterly
+    results table, or its share count. Not the as-adjusted balance (pro forma
+    for the offering, no period) nor a 10-Q's year to date."""
+    s = r["source"]
+    return s.startswith("424B4") and "as adjusted" not in s
+
+
+def bridge_rows(rows: list[dict], filed: set[tuple] | frozenset = frozenset(),
+                fye: dict[str, str] | None = None,
+                statements: dict[str, str] | None = None) -> list[dict]:
+    """financials_std rows for the prospectus rows `rows` (`rows_for`'s):
+    each year and quarter's flows, each balance sheet (annual at the fiscal
+    year end, else quarterly), and the share count as a cover row at the
+    listing, where `cover_shares` and market value read it.
+
+    `filed` holds the (symbol, statement, period_end, period_type, field) the
+    company's own filings already carry, which are left alone. `fye` is each
+    symbol's company-profile fiscal year end ("MMDD"), used where the
+    prospectus has no year of its own. `statements` maps a field to its
+    statement (gaap_map's); a field it lacks is not bridged.
+
+    Six- and nine-month flows are not bridged: financials_std holds quarters
+    and years only. A fourth quarter could be had as the year less nine
+    months, but the quarterly results table already gives it where it is
+    published, and `normalize._ytd_to_quarters` needs each period's start,
+    which a prospectus column does not give."""
+    if statements is None:
+        from src.transform.normalize import load_map
+
+        statements = {f["field"]: f.get("statement", "income") for f in load_map()}
+    fye = fye or {}
+    by_symbol: dict[str, list[dict]] = {}
+    for r in rows:
+        if _bridged_source(r):
+            by_symbol.setdefault(r["symbol"], []).append(r)
+    out = []
+    for symbol, rs in by_symbol.items():
+        month = _fye_month(rs, fye.get(symbol))
+        for r in rs:
+            stmt = statements.get(r["field"])
+            if stmt is None:
+                continue
+            fy, q = _fiscal(r["period_end"], month)
+            tag = BRIDGE_TAG + r["accession"]
+            if r["field"] == "shares_outstanding":
+                if stmt != "dei" or r["months"] != 0:
+                    continue
+                # A cover row of its own date, as a 10-Q's cover count before
+                # it is moved onto a period: `cover_shares` reads every
+                # period_type, and no statement shows a period that holds
+                # only a cover count.
+                ptype, fp = "quarterly", f"Q{q}"
+            elif r["months"] == 0:
+                if stmt != "balance":
+                    continue
+                ptype, fp = ("annual", "FY") if q == 4 else ("quarterly", f"Q{q}")
+            elif r["months"] in (3, 12):
+                if stmt not in ("income", "cashflow"):
+                    continue
+                ptype = "annual" if r["months"] == 12 else "quarterly"
+                fp = "FY" if ptype == "annual" else f"Q{q}"
+                if r["source"] == "424B4 quarterly":
+                    tag += ":quarterly"
+            else:
+                continue
+            if (symbol, stmt, r["period_end"], ptype, r["field"]) in filed:
+                continue
+            out.append({"symbol": symbol, "cik": r["cik"], "statement": stmt,
+                        "period_end": r["period_end"], "period_type": ptype, "fy": fy, "fp": fp,
+                        "field": r["field"], "value": r["value"],
+                        "filed": r["ipo_date"], "first_filed": r["ipo_date"],
+                        "map_version": BRIDGE_MAP_VERSION, "tag": tag})
+    return out
+
+
 # ── build ────────────────────────────────────────────────────────────────────
 
 #: A prospectus is read for listings this recent: the year fair value uses it,
@@ -1290,12 +1413,15 @@ FETCH_WINDOW_DAYS = 400
 
 
 def _filed_overlaps(ch, symbol: str) -> dict[tuple[date, int, str], float]:
-    """(period_end, months, field) -> the XBRL value, months 0 for an instant."""
+    """(period_end, months, field) -> the XBRL value, months 0 for an instant.
+    The bridge's own rows are not filings: checked against them, the
+    prospectus would agree with itself."""
     out: dict[tuple[date, int, str], float] = {}
     for pe, pt, f, st, v in ch.query(
             "SELECT period_end, period_type, field, any(statement), argMax(value, filed) "
-            "FROM financials_std FINAL WHERE symbol = %(s)s GROUP BY period_end, period_type, field",
-            parameters={"s": symbol}).result_rows:
+            "FROM financials_std FINAL WHERE symbol = %(s)s AND NOT startsWith(tag, %(t)s) "
+            "GROUP BY period_end, period_type, field",
+            parameters={"s": symbol, "t": BRIDGE_TAG}).result_rows:
         if st == "balance":
             out.setdefault((pe, 0, f), v)
         else:
@@ -1376,6 +1502,106 @@ def _closing_8ks(root: str, cik: int, ipo_date: date, events: Sequence[tuple]) -
     return out
 
 
+#: A bridged row as compared between runs.
+_BRIDGE_COLUMNS = ("statement", "period_end", "period_type", "field", "cik", "fy", "fp", "value",
+                   "filed", "first_filed", "map_version", "tag")
+#: The key a bridged row is replaced under (financials_std's ORDER BY, less the symbol).
+_BRIDGE_KEY = ("statement", "period_end", "period_type", "field", "filed")
+
+
+def _bridge_state(ch, symbols: Sequence[str]) -> tuple[set[tuple], dict[str, set[tuple]]]:
+    """({(symbol, statement, period_end, period_type, field)} the company's
+    own filings carry, {symbol: its bridged rows as `_BRIDGE_COLUMNS`})."""
+    filed: set[tuple] = set()
+    bridged: dict[str, set[tuple]] = {}
+    cols = ", ".join(_BRIDGE_COLUMNS)
+    for symbol, *row in ch.query(
+            f"SELECT symbol, {cols} FROM financials_std FINAL WHERE symbol IN %(s)s",
+            parameters={"s": list(symbols)}).result_rows:
+        r = dict(zip(_BRIDGE_COLUMNS, row, strict=True))
+        if r["tag"].startswith(BRIDGE_TAG):
+            bridged.setdefault(symbol, set()).add(tuple(row))
+        else:
+            filed.add((symbol, r["statement"], r["period_end"], r["period_type"], r["field"]))
+    return filed, bridged
+
+
+def _profile_year_ends(ch, symbols: Sequence[str]) -> dict[str, str]:
+    """{symbol: fiscal_year_end "MMDD"} from company_profiles."""
+    return {s: f for s, f in ch.query(
+        "SELECT symbol, argMax(fiscal_year_end, ingested_at) FROM company_profiles "
+        "WHERE symbol IN %(s)s GROUP BY symbol", parameters={"s": list(symbols)}).result_rows if f}
+
+
+def _sql_literal(v) -> str:
+    if isinstance(v, date):
+        return f"toDate('{v.isoformat()}')"
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def stale_bridge_sql(symbol: str, keep: list[dict]) -> str:
+    """The lightweight DELETE of `symbol`'s bridged rows other than `keep`'s
+    keys: a figure the bridge no longer gives (its 10-K has filed it, or the
+    prospectus reads differently now) must not linger. Only the bridge's own
+    rows, by tag."""
+    where = (f"symbol = {_sql_literal(symbol)} AND startsWith(tag, {_sql_literal(BRIDGE_TAG)})")
+    if keep:
+        keys = sorted({tuple(r[k] for k in _BRIDGE_KEY) for r in keep})
+        tuples = ", ".join("(" + ", ".join(_sql_literal(v) for v in k) + ")" for k in keys)
+        where += f" AND ({', '.join(_BRIDGE_KEY)}) NOT IN ({tuples})"
+    return f"DELETE FROM financials_std WHERE {where}"
+
+
+def bridge(ch, root: str, rows: list[dict], symbols: Sequence[str]) -> int:
+    """Bridge `rows` (this run's prospectus rows) into financials_std for
+    `symbols`, the listings this run read; returns the rows written.
+
+    A company whose bridged rows are as they stand is not written again, so
+    its metrics are not recomputed each night for nothing. One that changed
+    is written whole: its silver part (`dt=prospectus-<symbol>`, one file,
+    replaced) holds exactly what it should have, so a rebuild from silver
+    brings back no row a later run removed. In ClickHouse the rewritten rows
+    replace their earlier versions under the same key (ReplacingMergeTree on
+    ingested_at), and rows under a key no longer given are deleted."""
+    import logging
+    from pathlib import Path
+
+    import polars as pl
+
+    from src.load import clickhouse
+
+    log = logging.getLogger(__name__)
+    if not symbols:
+        return 0
+    filed, bridged = _bridge_state(ch, symbols)
+    out = bridge_rows([r for r in rows if r["symbol"] in set(symbols)], filed,
+                      _profile_year_ends(ch, symbols))
+    by_symbol: dict[str, list[dict]] = {}
+    for r in out:
+        by_symbol.setdefault(r["symbol"], []).append(r)
+    written = 0
+    for symbol in sorted(set(symbols)):
+        new = by_symbol.get(symbol, [])
+        if {tuple(r[k] for k in _BRIDGE_COLUMNS) for r in new} == bridged.get(symbol, set()):
+            continue
+        part = f"prospectus-{symbol}"
+        path = Path(root) / "silver" / "financials_std" / f"dt={part}" / "data.parquet"
+        if new:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            pl.DataFrame(new, schema={
+                "symbol": pl.Utf8, "cik": pl.Int64, "statement": pl.Utf8, "period_end": pl.Date,
+                "period_type": pl.Utf8, "fy": pl.Int64, "fp": pl.Utf8, "field": pl.Utf8,
+                "value": pl.Float64, "filed": pl.Date, "first_filed": pl.Date,
+                "map_version": pl.Utf8, "tag": pl.Utf8}).write_parquet(path)
+            written += clickhouse.load(ch, "financials_std", part, data_dir=root, files=[path])
+        else:
+            for p in (path, Path(clickhouse.loaded_marker(str(path)))):
+                p.unlink(missing_ok=True)
+        ch.command(stale_bridge_sql(symbol, new))
+        log.info("prospectus-financials: %s bridged into financials_std: %d rows", symbol, len(new))
+    return written
+
+
 def build(ch, as_of: str, data_dir: str | None = None, since: str | None = None) -> int:  # pragma: no cover
     """Read the prospectus of every listing since `since` (default: the last
     FETCH_WINDOW_DAYS) and load `prospectus_financials`. A backfill passes an
@@ -1404,6 +1630,7 @@ def build(ch, as_of: str, data_dir: str | None = None, since: str | None = None)
         eightks = {}
         log.warning("prospectus-financials: eightk_events not read", exc_info=True)
     rows: list[dict] = []
+    read: list[str] = []
     failed = 0
     for symbol, cik, ipo_date, accession, doc in listings:
         listing = {"ipo_date": ipo_date, "accession": accession}
@@ -1417,6 +1644,7 @@ def build(ch, as_of: str, data_dir: str | None = None, since: str | None = None)
         closing = _closing_8ks(root, int(cik), ipo_date, eightks.get(int(cik), []))
         rows += rows_for(symbol, int(cik), listing, html, _filed_overlaps(ch, symbol),
                          ytd_flows(cf, gmap, ipo_date), closing_8ks=closing)
+        read.append(symbol)
     log.info("prospectus-financials: %d listings, %d rows, %d not fetched", len(listings), len(rows), failed)
     for r in rows:
         r["as_of"] = date.fromisoformat(as_of)
@@ -1431,4 +1659,9 @@ def build(ch, as_of: str, data_dir: str | None = None, since: str | None = None)
     # Only the listings rebuilt: a daily run must not delete the backfill.
     clickhouse.replace_older(ch, "prospectus_financials", started, n,
                              sorted({r["symbol"] for r in rows}))
+    # Last, so the scheduler needs no job of its own: the listings read this
+    # run, not those whose prospectus could not be fetched, which keep what
+    # they had.
+    bridged = bridge(ch, root, rows, read)
+    log.info("prospectus-financials: %d rows bridged into financials_std", bridged)
     return n
