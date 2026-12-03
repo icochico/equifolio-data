@@ -81,7 +81,7 @@ def _stored_file(day: str) -> list[dict]:
     The bucket cannot be listed, so a missing object answers 403 like a
     forbidden one: a weekend, a holiday, a session not yet published, or one
     older than the week or so the bucket keeps (on 24 November 2026 it held
-    the 17th to the 23rd). `missing_sessions` asks daily for the last week, so
+    the 17th to the 23rd). `missing_sessions` asks daily for the last ten days, so
     a session is fetched while it is still there."""
     d = day.replace("-", "")
     link = STORED_URL.format(d=d)
@@ -251,7 +251,15 @@ def previous_session(today: date) -> str:
     return d.isoformat()
 
 
-def missing_sessions(today: date, have: set[str], days: int = 7) -> list[str]:
+#: How far back the catch-up looks. IEX's bucket keeps a session for about a
+#: week, but not to the day: on 3 December 2026 it still held 25 November,
+#: which a seven-day window had already passed, so that session was never
+#: fetched. Ten days asks for every session the bucket may still hold; an
+#: older one simply answers 403 and is skipped.
+CATCH_UP_DAYS = 10
+
+
+def missing_sessions(today: date, have: set[str], days: int = CATCH_UP_DAYS) -> list[str]:
     """Weekdays of the last `days` before `today` with no silver partition,
     oldest first. Pure.
 
@@ -267,7 +275,8 @@ def missing_sessions(today: date, have: set[str], days: int = 7) -> list[str]:
     return out
 
 
-def load_unloaded(today: date, client=None, data_dir: str | None = None, days: int = 7) -> int:
+def load_unloaded(today: date, client=None, data_dir: str | None = None,
+                  days: int = CATCH_UP_DAYS) -> int:
     """Load the recent sessions written to silver but never loaded. Returns rows.
 
     A day counts as ingested once its silver is written (`ingested`), so a
