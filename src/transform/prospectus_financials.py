@@ -573,18 +573,26 @@ def validate(found: list[Fact], filed: dict[tuple[date, int, str], float]) -> li
 _QUARTERLY_TITLE = re.compile(
     r"quarterly\s+(?:consolidated\s+|condensed\s+)*"
     r"(?:statements?\s+of\s+operations|results\s+of\s+operations)"
-    r"(?:\s*\((?:unaudited|in\s+(?:thousands|millions)[^()]{0,60})\))*\s*$", re.I)
+    r"(?:\s*\([^()]{0,80}\))*\s*$", re.I)
 _QUARTER_FIELDS = ("revenue", "cost_of_revenue", "gross_profit", "research_and_development",
                    "selling_general_admin", "operating_income", "pretax_income",
-                   "income_tax_expense", "net_income")
+                   "income_tax_expense", "net_income", "net_income_parent")
 _QUARTER_CHECKED = ("revenue", "net_income")
 _QUARTER_TOLERANCE = 0.005
+#: A header column that is not a single quarter.
+_NOT_A_QUARTER = re.compile(
+    r"\b(?:six|nine|twelve|6|9|12)[\s-]+months?|\byears?\s+ended|\bfiscal\s+years?", re.I)
+#: A line of ratios: its cells are percentages, not amounts, and "Gross
+#: margin" would otherwise be read as gross profit.
+_RATIO_LINE = re.compile(r"margin|percent|%", re.I)
 
 
 def _quarterly(table: dict) -> tuple[dict[date, dict[str, float]], float] | None:
     """{quarter_end: {field: value}} and the unit the table is stated in, from a
     table titled as the quarterly statement of operations whose header is a row
-    of "Three Months Ended" dates; None for any other table."""
+    of "Three Months Ended" dates; None for any other table. A header that also
+    holds year or nine-month columns is not read: their dates are not
+    quarters."""
     if not _QUARTERLY_TITLE.search(table["before"].strip()[-300:]):
         return None
     rows = table["rows"]
@@ -594,6 +602,8 @@ def _quarterly(table: dict) -> tuple[dict[date, dict[str, float]], float] | None
     header = [[_clean_cell(c) for c in r] for r in rows[:first]]
     if not any(re.search(r"three\s+months\s+ended", c, re.I) for r in header for c in r):
         return None
+    if any(_NOT_A_QUARTER.search(c) for r in header for c in r):
+        return None
     ends = [d for r in header for c in r for m in _INSTANT.finditer(c)
             if m.group("y1") or m.group("y2") if (d := _date(m))]
     if len(ends) < 2 or len(set(ends)) != len(ends):
@@ -602,7 +612,9 @@ def _quarterly(table: dict) -> tuple[dict[date, dict[str, float]], float] | None
     out: dict[date, dict[str, float]] = {e: {} for e in ends}
     for r in rows[first:]:
         label = _clean(_clean_cell(r[0])) if r else ""
-        vals = _values(r) if label else []
+        if not label or _RATIO_LINE.search(label) or any("%" in c for c in r[1:]):
+            continue
+        vals = _values(r)
         if len(vals) != len(ends):
             continue
         for f, pat in _COMPILED["income"]:
@@ -619,13 +631,21 @@ def _quarter_disagreement(quarters: dict[date, dict[str, float]], mult: float,
     period the F-pages give is the sum of the quarters inside it; a period
     whose quarters are not all in the table is not checked. The tolerance is
     half a percent, or the rounding of the table's own unit, whichever is
-    larger: a sum of rounded quarters is a few units off a rounded year."""
-    for x in sorted(found, key=lambda x: (x.end, x.months, x.field)):
+    larger: a sum of rounded quarters is a few units off a rounded year.
+
+    A quarter belongs to a period when it ends within the period's length
+    (less three weeks) before the period's end, by days, so a 52/53-week year
+    whose quarters end on a Saturday is matched as well as a calendar one.
+    Only the first statement to give a figure is checked, as `periods` reads
+    it: an acquiree's statements come after the registrant's."""
+    first: dict[tuple[date, int, str], Fact] = {}
+    for x in sorted(found, key=lambda x: x.statement):
+        first.setdefault((x.end, x.months, x.field), x)
+    for x in sorted(first.values(), key=lambda x: (x.end, x.months, x.field)):
         if x.months < 6 or x.months % 3 or x.field not in _QUARTER_CHECKED:
             continue
-        top = x.end.year * 12 + x.end.month
-        parts = [q for q in quarters if top - x.months < q.year * 12 + q.month <= top
-                 and (top - (q.year * 12 + q.month)) % 3 == 0]
+        reach = x.months * 30.4 - 21
+        parts = [q for q in quarters if 0 <= (x.end - q).days < reach]
         if len(parts) != x.months // 3 or any(x.field not in quarters[q] for q in parts):
             continue
         total = sum(quarters[q][x.field] for q in parts)
@@ -638,7 +658,11 @@ def _quarter_disagreement(quarters: dict[date, dict[str, float]], mult: float,
 def quarterly_results(doc: str, found: list[Fact]) -> dict[date, dict[str, float]]:
     """The single quarters of the prospectus's quarterly results table, or {}
     when there is none or its sums disagree with the F-pages (`found`). The
-    first table that holds up is the one used."""
+    first table that holds up is the one used.
+
+    Net income is the parent's share when the table gives that line and its
+    quarters sum to the F-pages' net income (financials_std's definition,
+    which `validate` keeps for the F-pages); otherwise the consolidated line."""
     import logging
 
     log = logging.getLogger(__name__)
@@ -647,13 +671,21 @@ def quarterly_results(doc: str, found: list[Fact]) -> dict[date, dict[str, float
         if got is None:
             continue
         quarters, mult = got
-        why = _quarter_disagreement(quarters, mult, found)
-        if why is None and not any("revenue" in q for q in quarters.values()):
-            why = "no revenue line"
-        if why:
-            log.warning("prospectus-financials: quarterly results table dropped: %s", why)
-            continue
-        return quarters
+        # Each reading is the quarters with one net income line under that name.
+        plain = {e: {k: v for k, v in q.items() if k != "net_income_parent"}
+                 for e, q in quarters.items()}
+        readings = [plain]
+        if any("net_income_parent" in q for q in quarters.values()):
+            readings.insert(0, {e: {**{k: v for k, v in q.items() if k != "net_income_parent"},
+                                    **({"net_income": q["net_income_parent"]}
+                                       if "net_income_parent" in q else {})}
+                                for e, q in quarters.items()})
+        why = None if any("revenue" in q for q in quarters.values()) else "no revenue line"
+        for reading in readings if why is None else []:
+            why = _quarter_disagreement(reading, mult, found)
+            if why is None:
+                return reading
+        log.warning("prospectus-financials: quarterly results table dropped: %s", why)
     return {}
 
 

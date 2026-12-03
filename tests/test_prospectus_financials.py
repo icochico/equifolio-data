@@ -380,3 +380,103 @@ def test_the_fpage_three_month_value_wins_over_the_quarterly_table():
     # Beside it the table still gives the quarters the F-pages do not.
     assert by_end[date(2026, 6, 30)]["source"] == "424B4 quarterly"
     assert len(rows) == 7 and len({r["period_end"] for r in rows}) == 7
+
+
+# ── the quarterly table: units, fiscal years, percent rows, parent income ────
+
+def quarter_table(ends, rows, title="Quarterly Results of Operations (unaudited, in thousands)",
+                  header="Three Months Ended"):
+    head = [["", header], [""] + ends]
+    return table(title, head, rows)
+
+
+def fy_table(label, ends_header, rows, title="F-4 Example Corp. Consolidated Statements of Operations "
+                                              "(in thousands)"):
+    return table(title, [["", label], [""] + ends_header], rows)
+
+
+DEC = ["March 31, 2025", "June 30, 2025", "September 30, 2025", "December 31, 2025"]
+
+
+def quarterly_of(doc):
+    return {(r["period_end"], r["field"]): r["value"]
+            for r in rows_for("EX", 1, ANT_LISTING, doc, {}, []) if r["source"] == "424B4 quarterly"}
+
+
+def test_a_table_in_thousands_is_scaled_and_an_unaudited_parenthetical_is_read():
+    doc = quarter_table(DEC, [["Revenue", "$10,000", "12,000", "14,000", "16,000"],
+                              ["Net loss", "(1,000)", "(2,000)", "(3,000)", "(4,000)"]])
+    got = quarterly_of(doc)
+    assert got[(date(2025, 3, 31), "revenue")] == 10_000e3
+    assert got[(date(2025, 12, 31), "net_income")] == -4_000e3
+
+
+def test_a_net_income_sum_that_disagrees_drops_the_table():
+    doc = quarter_table(DEC, [["Revenue", "10,000", "12,000", "14,000", "16,000"],
+                              ["Net loss", "(1,000)", "(2,000)", "(3,000)", "(4,000)"]])
+    year = fy_table("Year Ended December 31,", ["2025", "2024"],
+                    [["Revenue", "52,000", "40,000"], ["Net loss", "(10,000)", "(9,000)"]])
+    assert quarterly_of(doc + year)
+    bad = fy_table("Year Ended December 31,", ["2025", "2024"],
+                   [["Revenue", "52,000", "40,000"], ["Net loss", "(12,000)", "(9,000)"]])
+    assert quarterly_of(doc + bad) == {}
+
+
+def test_a_january_year_end_is_checked_against_its_quarters():
+    ends = ["April 30, 2025", "July 31, 2025", "October 31, 2025", "January 31, 2026"]
+    doc = quarter_table(ends, [["Revenue", "10,000", "12,000", "14,000", "16,000"]])
+    good = fy_table("Year Ended January 31,", ["2026", "2025"], [["Revenue", "52,000", "40,000"]])
+    bad = fy_table("Year Ended January 31,", ["2026", "2025"], [["Revenue", "62,000", "40,000"]])
+    assert quarterly_of(doc + good) and quarterly_of(doc + bad) == {}
+
+
+def test_a_52_week_year_is_checked_against_its_quarters():
+    ends = ["March 29, 2025", "June 28, 2025", "September 27, 2025", "January 3, 2026"]
+    doc = quarter_table(ends, [["Revenue", "10,000", "12,000", "14,000", "16,000"]])
+    bad = fy_table("Fiscal Year Ended January 3,", ["2026"], [["Revenue", "62,000"]])
+    assert quarterly_of(doc + bad) == {}
+    good = fy_table("Fiscal Year Ended January 3,", ["2026"], [["Revenue", "52,000"]])
+    assert quarterly_of(doc + good)
+
+
+def test_percent_rows_are_not_dollar_amounts():
+    doc = quarter_table(DEC, [["Revenue", "10,000", "12,000", "14,000", "16,000"],
+                              ["Gross margin", "72%", "70%", "71%", "73%"],
+                              ["Research and development", "12 %", "11 %", "10 %", "9 %"]])
+    got = quarterly_of(doc)
+    assert ("gross_profit" not in {f for _, f in got}) and "research_and_development" not in {
+        f for _, f in got}
+    assert got[(date(2025, 3, 31), "revenue")] == 10_000e3
+    # A label that says it is a ratio is skipped even when its cells carry no sign.
+    doc = quarter_table(DEC, [["Revenue", "10,000", "12,000", "14,000", "16,000"],
+                              ["Gross margin", "72", "70", "71", "73"]])
+    assert "gross_profit" not in {f for _, f in quarterly_of(doc)}
+
+
+def test_net_income_is_the_parents_share_when_the_fpages_say_so():
+    doc = quarter_table(DEC, [["Revenue", "10,000", "12,000", "14,000", "16,000"],
+                              ["Net loss", "(1,000)", "(2,000)", "(3,000)", "(4,000)"],
+                              ["Net loss attributable to Example Corp.", "(800)", "(1,600)", "(2,400)",
+                               "(3,200)"]])
+    year = fy_table("Year Ended December 31,", ["2025", "2024"],
+                    [["Revenue", "52,000", "40,000"],
+                     ["Net loss attributable to Example Corp.", "(8,000)", "(7,000)"]])
+    got = quarterly_of(doc + year)
+    assert got[(date(2025, 6, 30), "net_income")] == -1_600e3
+    # A year that sums only the consolidated line takes that one.
+    cons = fy_table("Year Ended December 31,", ["2025", "2024"],
+                    [["Revenue", "52,000", "40,000"], ["Net loss", "(10,000)", "(9,000)"]])
+    assert quarterly_of(doc + cons)[(date(2025, 6, 30), "net_income")] == -2_000e3
+
+
+def test_a_header_with_year_columns_is_not_read_as_quarters():
+    head = [["", "Three Months Ended", "", "", "Year Ended"],
+            [""] + ["March 31, 2025", "June 30, 2025", "September 30, 2025", "December 31, 2025"]]
+    doc = table("Quarterly Results of Operations", head,
+                [["Revenue", "1", "2", "3", "4"]])
+    assert quarterly_of(doc) == {}
+    mixed = table("Quarterly Results of Operations",
+                  [["", "Three Months Ended", "Year Ended"],
+                   ["", "March 31, 2025", "June 30, 2025", "December 31, 2024"]],
+                  [["Revenue", "1", "2", "9"]])
+    assert quarterly_of(mixed) == {}
