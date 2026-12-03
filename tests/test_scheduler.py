@@ -94,10 +94,39 @@ def test_catch_up_runs_a_weekly_job_whose_sunday_fire_was_missed_days_ago():
 
 def test_the_minute_pollers_have_a_lane_of_their_own():
     """A long job in the main loop must not hold back the earnings poll."""
-    from src.scheduler import FAST_LANE, JOBS, split_lanes
+    from src.scheduler import FAST_LANE, JOBS, bulk_lane, split_lanes
     slow, fast = split_lanes()
+    bulk = bulk_lane()
     assert set(fast) == {"ingest:earnings-flash", "ingest:realtime"} == set(FAST_LANE)
-    assert not set(slow) & set(fast) and set(slow) | set(fast) == set(JOBS)
+    assert not set(slow) & set(fast) and not set(slow) & set(bulk)
+    assert set(slow) | set(fast) | set(bulk) == set(JOBS)
+
+
+def test_the_iex_download_has_a_lane_of_its_own():
+    """After the Mac slept 23 Nov - 2 Dec 2026 the catch-up reached iex-hist:
+    five sessions of 10-24 GB each, a day on that link, and load:all, the
+    metrics, the 8-Ks and guidance were all queued behind it."""
+    from src.scheduler import bulk_lane, split_lanes
+
+    slow, _ = split_lanes()
+    assert set(bulk_lane()) == {"ingest:iex-hist"}
+    assert "ingest:iex-hist" not in slow and "compute:market-snapshot" in slow
+
+
+def test_a_bulk_run_that_loaded_sessions_prices_the_snapshot_after_it():
+    """In its own lane the download can still be running at the snapshot's
+    13:00; a run that loaded new sessions prices the snapshot itself."""
+    from src.scheduler import chain_snapshot
+
+    calls = []
+    runners = {"ingest:iex-hist": lambda: calls.append("iex") or 9_902,
+               "compute:market-snapshot": lambda: calls.append("snap") or 1}
+    chained = chain_snapshot(runners)
+    assert chained["ingest:iex-hist"]() == 9_902 and calls == ["iex", "snap"]
+    calls.clear()
+    runners["ingest:iex-hist"] = lambda: calls.append("iex") or 0
+    chain_snapshot(runners)["ingest:iex-hist"]()
+    assert calls == ["iex"], "nothing new loaded, nothing to reprice"
 
 
 def test_a_sleep_runs_the_jobs_its_minutes_held_once_each():

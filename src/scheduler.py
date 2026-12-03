@@ -326,10 +326,38 @@ FAST_LANE = frozenset({"ingest:earnings-flash", "ingest:realtime"})
 Lanes = tuple[dict[str, Schedule], dict[str, Schedule]]
 
 
+#: Downloads that can hold a lane for hours. After the Mac slept 23 November -
+#: 2 December 2026 the startup catch-up reached iex-hist: five IEX sessions of
+#: 10-24 GB each, about a day on that link, with load:all, the metrics, the
+#: 8-Ks and guidance queued behind it. They run in a lane of their own.
+BULK_LANE = frozenset({"ingest:iex-hist"})
+
+
 def split_lanes(jobs: dict[str, Schedule] = JOBS) -> Lanes:
-    """(slow lane, fast lane) of the schedule."""
-    return ({k: v for k, v in jobs.items() if k not in FAST_LANE},
+    """(slow lane, fast lane) of the schedule; the bulk lane is `bulk_lane`."""
+    return ({k: v for k, v in jobs.items() if k not in FAST_LANE | BULK_LANE},
             {k: v for k, v in jobs.items() if k in FAST_LANE})
+
+
+def bulk_lane(jobs: dict[str, Schedule] = JOBS) -> dict[str, Schedule]:
+    return {k: v for k, v in jobs.items() if k in BULK_LANE}
+
+
+def chain_snapshot(runners: dict[str, Runner]) -> dict[str, Runner]:
+    """The bulk lane's runners: an iex-hist run that loaded new sessions prices
+    the market snapshot after it. In the slow lane the 13:00 snapshot followed
+    the 12:00 download; in a lane of its own the download can still be running
+    then, and the snapshot would price on the session before."""
+    out = {k: runners[k] for k in BULK_LANE if k in runners}
+    iex, snap = runners.get("ingest:iex-hist"), runners.get("compute:market-snapshot")
+    if iex is not None and snap is not None:
+        def run() -> int:
+            rows = iex()
+            if rows:
+                snap()
+            return rows
+        out["ingest:iex-hist"] = run
+    return out
 
 
 #: A gap between ticks longer than this means minutes went unchecked.
@@ -372,6 +400,23 @@ def _loop(runners: dict[str, Runner], record: Recorder,
             run_jobs(missed + due_now, now, runners, record)
             last = now
         time.sleep(15)
+
+
+def start_bulk_lane(runners: dict[str, Runner], record: Recorder,
+                    last_success: dict[str, datetime | None]) -> None:  # pragma: no cover
+    """The bulk lane: its own startup catch-up, then its own minute loop."""
+    import threading
+
+    jobs = bulk_lane()
+    lane = chain_snapshot(runners)
+
+    def go() -> None:
+        now = datetime.now(UTC).replace(second=0, microsecond=0)
+        missed = catch_up(now, last_success, jobs)
+        run_jobs(missed + [n for n in due(now, jobs) if n not in missed], now, lane, record)
+        _loop(lane, record, jobs, last=now)
+
+    threading.Thread(target=go, name="bulk-lane", daemon=True).start()
 
 
 def start_fast_lane(runners: dict[str, Runner], record: Recorder) -> None:  # pragma: no cover
@@ -441,5 +486,9 @@ if __name__ == "__main__":  # pragma: no cover
         fast_conn = pg.connect()
         fast_runners = default_runners(pg_conn=fast_conn, ch_client=lazy_ch_client())
         start_fast_lane(fast_runners, pg_recorder(fast_conn))
+        # The bulk lane too: a download of hours must not hold the loads.
+        bulk_conn = pg.connect()
+        bulk_runners = isolate(default_runners(pg_conn=bulk_conn, ch_client=lazy_ch_client()))
+        start_bulk_lane(bulk_runners, pg_recorder(bulk_conn), pg.last_success_map(bulk_conn))
         slow, _ = split_lanes()
         run_forever(runners, pg_recorder(conn), last_success=pg.last_success_map(conn), jobs=slow)
