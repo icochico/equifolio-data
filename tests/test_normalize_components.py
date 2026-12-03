@@ -329,3 +329,23 @@ def test_a_segment_total_tagged_as_the_year_gives_way_to_the_years_own_total():
            for r in standardize_company(cf) if r["field"] == "revenue"}
     assert rev[("2026-04-24", "quarterly")] == 1_948
     assert rev[("2026-04-24", "annual")] == 6_925
+
+
+def test_the_increase_in_contract_liabilities_is_a_cash_flow_field():
+    """IREN's FY2026: $1,842M of customer prepayments in operating cash flow,
+    the fair value's DCF has to be able to set aside (2 December 2026)."""
+    year = {"fy": 2026, "fp": "FY", "form": "10-K", "filed": "2026-08-27"}
+    cf = _facts({
+        "IncreaseDecreaseInContractWithCustomerLiability": _usd(
+            [{"start": "2025-07-01", "end": "2026-06-30", "val": 1_842_000_000, **year}]),
+        "NetCashProvidedByUsedInOperatingActivities": _usd(
+            [{"start": "2025-07-01", "end": "2026-06-30", "val": 2_100_000_000, **year}]),
+    })
+    got = {(r["field"], r["period_type"]): r["value"] for r in standardize_company(cf)}
+    assert got[("contract_liability_change", "annual")] == 1_842_000_000
+
+
+def test_the_trailing_year_carries_the_contract_liability_change():
+    from src.api import ttm
+
+    assert "contract_liability_change" in ttm.FLOWS
