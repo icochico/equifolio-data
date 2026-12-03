@@ -47,7 +47,9 @@ _MAGNITUDE = re.compile(r"^\s*(?:million|billion|thousand|bn|mm)\b", re.I)
 #: "$0.53 +/- $0.05" (Marvell), "$1.20 to $1.30", "$1.20 - $1.30",
 #: "$1.20–$1.30", or a single "$1.20".
 _RANGE = (rf"(?P<mid>{_AMOUNT})\s*(?:\+\s*/\s*[-−]|±)\s*(?P<pm>{_AMOUNT})"
-          rf"|(?P<low>{_AMOUNT})\s*(?:to|through|[-–—]|and)\s*(?P<high>{_AMOUNT})|(?P<single>{_AMOUNT})")
+          rf"|(?P<low>{_AMOUNT})\s*(?:to|through|[-–—]|and)\s*"
+          rf"(?P<high>{_AMOUNT}|-?\d[\d,]*\.\d+)"
+          rf"|(?P<single>{_AMOUNT})")
 
 #: The words that make a sentence about earnings per share. "EPS" alone counts;
 #: "earnings per share" must be contiguous so that "earnings" and a separate
@@ -257,6 +259,142 @@ def _scope_of(text: str) -> str | None:
     return None
 
 
+#: How far past an EPS phrase its figure may be: "EPS for the second quarter of
+#: fiscal 2027 is expected to be between $2.28 and $2.48" is 65 characters. A
+#: figure farther off, in a flattened table or a run-on slide, is some other
+#: cell: Marvell's "$1B+" of synergies, Bloom's cost of sales.
+_ANCHOR_REACH = 120
+
+#: The words before an EPS phrase that make it a reconciliation line, not the
+#: guidance: NetApp's "Adjustments of Specific Items to Net Income Per Share:".
+_ADJUSTMENT_LINE = re.compile(r"adjustments?\b[^$]{0,40}$|\bitems\s+to\s*$", re.I)
+
+#: The figure is a result being compared, not a forecast: "Non-GAAP diluted
+#: EPS of $0.47, up $0.32 or 213.3% year-over-year" (Viavi's quarter, in the
+#: same run as "above the high end of our guidance").
+_REPORTED_CHANGE = re.compile(
+    r"^\s*,?\s*(?:up|down|or\s*[+\-−]\s*\d)\b"
+    r"|^[^.;$]{0,30}\b(?:year[-\s]over[-\s]year|YoY)\b", re.I)
+
+
+#: Between an EPS phrase and its figure, a past tense says the figure is a
+#: result: AMD's "diluted earnings per share was $1.46".
+_PAST = re.compile(r"\b(?:was|were|(?:in|de)creased|rose|fell|grew|declined|totall?ed)\b", re.I)
+#: A figure brought in to compare: "versus 2024 Adjusted EPS of $4.49".
+_COMPARED = re.compile(
+    r"\b(?:versus|vs\.?|compared\s+(?:to|with)|than|prior[-\s]year)\b[^$;]{0,30}$", re.I)
+#: A lone figure followed at once by another is a results row's columns:
+#: "Diluted Earnings Per Share $ 1.90 $ 1.19 $ 1.19" (this quarter, last
+#: quarter, a year ago).
+_NEXT_COLUMN = re.compile(rf"^\s*{_AMOUNT}")
+#: How far before a figure the words saying it is expected may be. A run-on
+#: table of thousands of characters always holds an "outlook" somewhere.
+_FORWARD_REACH = 400
+
+
+def _amount_range(m) -> tuple[float, float] | None:
+    if m.group("mid"):
+        mid, pm = _money(m.group("mid")), _money(m.group("pm"))
+        if mid is None or pm is None:
+            return None
+        return round(mid - abs(pm), 4), round(mid + abs(pm), 4)
+    if m.group("single"):
+        v = _money(m.group("single"))
+        return None if v is None else (v, v)
+    low, high = _money(m.group("low")), _money(m.group("high"))
+    return None if low is None or high is None else (low, high)
+
+
+def _anchored(sentence: str, scope: str, *, forward_from_heading: bool) -> list[dict]:
+    """The figure stated for each EPS phrase in `sentence`: the first amount
+    after the phrase, within `_ANCHOR_REACH` and before the next phrase, with
+    the basis the words at that phrase name.
+
+    Read per sentence instead, a figure anywhere in a run-on table counted
+    (Akamai's $0.77, AMD's $1.46, Coherent's $2.37 of revenue), and one basis
+    word labelled every figure: Vertiv's "diluted EPS of $2.08 and adjusted
+    diluted EPS of $2.25" served the GAAP $2.08 as non-GAAP."""
+    anchors = list(_EPS_PHRASE.finditer(sentence))
+    # Each phrase's figure: the range just before a "per diluted share" ("net
+    # income of $1.82 to $2.19 per diluted share"), else the first amount after
+    # it, before the next phrase.
+    picks: list[tuple[int, object] | None] = []
+    for i, a in enumerate(anchors):
+        floor = anchors[i - 1].end() if i else 0
+        back = None
+        if a.group(0).lower().startswith("per"):
+            head = sentence[max(floor, a.start() - 60):a.start()]
+            ends = [m for m in re.finditer(_RANGE, head) if len(head) - m.end() <= 3]
+            if ends:
+                back = (a.start() - len(head) + ends[-1].start(), ends[-1])
+        if back is not None:
+            picks.append(back)
+            continue
+        stop = anchors[i + 1].start() if i + 1 < len(anchors) else len(sentence)
+        window = sentence[a.end():min(stop, a.end() + _ANCHOR_REACH)]
+        found = list(re.finditer(_RANGE, window))
+        two_ended = [m for m in found if not m.group("single")]
+        if _UPDATE.search(window) and len(two_ended) > 1:
+            found = two_ended[-1:]   # an update: the range it changes to
+        picks.append((a.end() + found[0].start(), found[0]) if found else None)
+    labels = []
+    for i, a in enumerate(anchors):
+        # The words since the last phrase that had a figure: "Adjusted Diluted
+        # Earnings per Share (EPS) of $2.90" names its basis before the first of
+        # its two phrases, and the figure follows the second.
+        floor = max((anchors[j].end() for j in range(i) if picks[j] is not None), default=0)
+        pick = picks[i]
+        lo = min(a.start(), pick[0]) if pick else a.start()
+        hi = max(a.end(), pick[0]) if pick else a.end()
+        ctx = sentence[max(floor, lo - 60):hi]
+        labels.append("non-gaap" if _NON_GAAP.search(ctx)
+                      else "gaap" if _GAAP.search(ctx) else None)
+    out: list[dict] = []
+    for i, a in enumerate(anchors):
+        if picks[i] is None:
+            continue
+        if _ADJUSTMENT_LINE.search(sentence[max(0, a.start() - 60):a.start()]):
+            continue
+        if _COMPARED.search(sentence[max(0, a.start() - 40):a.start()]):
+            continue
+        basis = labels[i]
+        if basis is None:
+            if any(lab == "non-gaap" for j, lab in enumerate(labels) if j != i):
+                basis = "gaap"  # the other phrase is the adjusted one
+            else:
+                basis = ("non-gaap" if _NON_GAAP.search(sentence)
+                         else "gaap" if _GAAP.search(sentence) else None)
+        if basis is None:
+            continue  # a release states which; a guess here is a wrong label
+        at, m = picks[i]
+        window = sentence[at - m.start():]  # so that window[m.start():] is the figure on
+        rng = _amount_range(m)
+        if rng is None:
+            continue
+        low, high = min(rng), max(rng)
+        if not (_MIN_EPS <= low <= _MAX_EPS and _MIN_EPS <= high <= _MAX_EPS):
+            continue
+        after = window[m.end():]
+        if _MAGNITUDE.match(after):
+            continue
+        before = sentence[max(0, at - 60):at]
+        if _COMPONENT.search(before) or _DIVIDEND.search(before) or _COMPARED.search(before):
+            continue
+        if (_REPORTED_CHANGE.search(after) and not forward_from_heading
+                and not _FORWARD.search(sentence[:at])):
+            continue
+        if at > a.end() and _PAST.search(sentence[a.end():at]):
+            continue
+        if m.group("single") and _NEXT_COLUMN.match(after):
+            continue
+        near = sentence[max(0, at - _FORWARD_REACH):at + 80]
+        if not forward_from_heading and not _FORWARD.search(near):
+            continue
+        out.append({"scope": scope, "basis": basis, "eps_low": low, "eps_high": high,
+                    "evidence": sentence[:400]})
+    return out
+
+
 def parse_guidance(text: str) -> list[dict]:
     """Every EPS range a release states as an expectation.
 
@@ -317,56 +455,12 @@ def parse_guidance(text: str) -> list[dict]:
             scope = heading
         if scope is None:
             continue
-        basis = "non-gaap" if _NON_GAAP.search(sentence) else "gaap" if _GAAP.search(sentence) else None
-        if basis is None:
-            continue  # a release states which; a guess here is a wrong label
-
-        matches = list(re.finditer(_RANGE, sentence))
-        # A stated range beats a lone figure in the same sentence: AbbVie's
-        # update ends "...to $13.87 - $14.07, reflecting a change of $0.04",
-        # where the last amount is the size of the change, not the guidance.
-        two_ended = [m for m in matches if not m.group("single")]
-        if two_ended:
-            matches = two_ended
-        # On an update the current guidance is the last range stated, not the
-        # withdrawn one it is being changed from.
-        if _UPDATE.search(sentence) and len(matches) > 1:
-            matches = matches[-1:]
-        # A sentence quoting a dividend gives no lone figure as EPS: the next
-        # amount after one is its annualised rate or another payout, not the
-        # outlook ("$0.2875 per share ($1.15 annualized)").
-        if any(m.group("single") and _DIVIDEND.search(sentence[max(0, m.start() - 80):m.start()])
-               for m in matches):
-            matches = [m for m in matches if not m.group("single")]
-        for m in matches:
-            if m.group("mid"):
-                mid, pm = _money(m.group("mid")), _money(m.group("pm"))
-                if mid is None or pm is None:
-                    continue
-                low, high = round(mid - abs(pm), 4), round(mid + abs(pm), 4)
-            elif m.group("single"):
-                low = high = _money(m.group("single"))
-            else:
-                low, high = _money(m.group("low")), _money(m.group("high"))
-            if low is None or high is None:
-                continue
-            if not (_MIN_EPS <= low <= _MAX_EPS and _MIN_EPS <= high <= _MAX_EPS):
-                continue
-            if _MAGNITUDE.match(sentence[m.end():]):
-                continue
-            if _COMPONENT.search(sentence[max(0, m.start() - 60):m.start()]):
-                continue
-            if _DIVIDEND.search(sentence[max(0, m.start() - 60):m.start()]):
-                continue
-            if low > high:
-                low, high = high, low
-            key = (scope, basis, low, high)
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append({"scope": scope, "basis": basis, "eps_low": low, "eps_high": high,
-                        "evidence": sentence[:400]})
-            break  # the first range in the sentence is the guidance it states
+        from_heading = bool(bullet and heading and outlook)
+        for r in _anchored(sentence, scope, forward_from_heading=from_heading):
+            key = (r["scope"], r["basis"], r["eps_low"], r["eps_high"])
+            if key not in seen:
+                seen.add(key)
+                out.append(r)
     return out
 
 

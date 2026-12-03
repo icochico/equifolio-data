@@ -308,3 +308,111 @@ def test_a_year_heading_run_onto_a_bullet_keeps_its_year():
     # The quarter's heading names a quarter and a fiscal year, which the parser
     # reads as no period: only the year is read, as before.
     assert got == {("year", "non-gaap"): (4.21, 4.51)}
+
+
+# ── Portfolio audit, 2 December 2026: eight of sixteen rows were wrong ───────
+
+def _rows(text):
+    from src.ingest.eps_guidance import parse_guidance
+    return {(r["scope"], r["basis"], r["eps_low"], r["eps_high"]) for r in parse_guidance(text)}
+
+
+def test_each_eps_phrase_carries_its_own_basis():
+    """Vertiv: the first figure is GAAP; "adjusted" belongs to the second."""
+    text = ("Expects fourth quarter 2026 diluted EPS of $2.08 and adjusted diluted EPS of $2.25, "
+            "each at the midpoint of guidance, an increase of 82% and 65%, respectively, "
+            "compared to fourth quarter 2025.")
+    assert _rows(text) == {("quarter", "gaap", 2.08, 2.08), ("quarter", "non-gaap", 2.25, 2.25)}
+
+
+def test_a_gaap_and_a_non_gaap_guidance_heading_each_label_their_range():
+    """NetApp's flattened guidance table: the adjustment rows between the two
+    ranges are components, not guidance."""
+    text = ("Second Quarter Fiscal 2027 GAAP Guidance - Net Income Per Share $1.97 - $2.07 "
+            "Adjustments of Specific Items to Net Income Per Share: Amortization of intangible "
+            "assets $0.03 Stock-based compensation expense $0.58 Income tax effects ($0.04) "
+            "Total Adjustments $0.57 Non-GAAP Guidance - Net Income Per Share $2.54 - $2.64 "
+            "Some items may not add or recalculate due to rounding.")
+    assert _rows(text) == {("quarter", "gaap", 1.97, 2.07), ("quarter", "non-gaap", 2.54, 2.64)}
+
+
+def test_a_reported_result_beside_the_word_guidance_is_not_guidance():
+    """Viavi: the quarter's actual, "up ... year-over-year", in the same run
+    as a sentence about beating guidance."""
+    text = ("Non-GAAP diluted EPS of $0.47, up $0.32 or 213.3% year-over-year \u201cFiscal 2027 "
+            "is off to a strong start with first quarter performance coming in above the high "
+            "end of our guidance.")
+    assert _rows(text) == set()
+
+
+def test_a_figure_far_from_any_eps_phrase_is_not_eps():
+    """Marvell's deal slide: "$1B+" of synergies before "non-GAAP EPS"; AMD's
+    results table run on after "fourth-quarter outlook"."""
+    marvell = ("Line of sight to $1B+ in Revenue $12.6 $5.1 $17.7 run-rate synergies, "
+               "Expected to be accretive to Marvell non-GAAP EPS in year one post-close for "
+               "the fourth quarter.")
+    amd = ("Our fourth-quarter outlook reflects accelerating revenue and earnings growth. "
+           "Non-GAAP EPS reconciles below: Revenue ($M) $13,377 $9,246 Up 45% $11,536 Up 16% "
+           "Gross profit ($M) $7,210 $4,780 Up 51% Non-GAAP diluted earnings per share "
+           "outlook for the fourth quarter is not provided; "
+           "operating expenses ($M) $4,378 $3,510 Up 25% $1.46")
+    assert _rows(marvell) == set()
+    assert not any(r[2] == 1.46 for r in _rows(amd))
+
+
+def test_a_forecast_that_also_states_its_growth_is_still_guidance():
+    text = "For the fourth quarter, the company expects non-GAAP EPS of $1.20 to $1.30, up 10% year-over-year."
+    assert _rows(text) == {("quarter", "non-gaap", 1.2, 1.3)}
+
+
+def test_a_quarter_the_release_reports_is_not_its_guidance():
+    """AMD's results paragraph and its results table, in a release whose
+    outlook gives no EPS at all; Coherent's results table."""
+    prose = ("Third quarter revenue was $13.4 billion, gross margin was 54%, operating income was "
+             "$2.8 billion, net income was $2.4 billion and diluted earnings per share was $1.46. "
+             "For the fourth quarter of 2026, AMD expects revenue to be approximately $14.6 billion.")
+    table = ("Our fourth-quarter outlook reflects accelerating revenue. " + "x " * 250 +
+             "Net income ($M) $2,428 $1,243 Up 95% $2,297 Up 6% Diluted earnings per share $1.46 "
+             "$0.75 Up 95% $1.38 Up 6% Non-GAAP(*) Quarterly Financial Results Q3'26 Q3'25")
+    coherent = ("We expect strong demand into the second quarter. Net Earnings Attributable to "
+                "Coherent Corp. $ 385 $ 241 $ 226 59.9 % 70.2 % Diluted Earnings Per Share "
+                "$ 1.90 $ 1.19 $ 1.19 $ 0.71 $ 0.71 (1)")
+    assert _rows(prose) == set()
+    assert _rows(table) == set()
+    assert _rows(coherent) == set()
+
+
+def test_a_basis_named_after_the_phrase_labels_its_own_range():
+    """"EPS GAAP $0.81 - $0.85 EPS non-GAAP (1) $1.70 - $1.74" (an outlook table)."""
+    text = ("Q2 FY24 Guidance Metrics (ending July 31, 2023) Revenue (in millions) $1,315 - $1,325 "
+            "EPS GAAP $0.81 - $0.85 EPS non-GAAP (1) $1.70 - $1.74")
+    assert _rows(text) == {("quarter", "gaap", 0.81, 0.85), ("quarter", "non-gaap", 1.7, 1.74)}
+
+
+def test_a_range_stated_before_per_share_belongs_to_it():
+    text = ("Guidance for the fourth quarter of 2026 is revenue of $1,150 million to $1,250 million, "
+            "with GAAP net income of $1.82 to $2.19 per diluted share and non-GAAP net income of "
+            "$1.89 to $2.25 per diluted share.")
+    assert _rows(text) == {("quarter", "gaap", 1.82, 2.19), ("quarter", "non-gaap", 1.89, 2.25)}
+
+
+def test_a_comparison_figure_is_not_the_guidance():
+    a = ("For the full year 2025 we expect Adjusted EPS of $3.90 to $4.10, which includes "
+         "approximately $0.45 of tariff impact versus 2024 Adjusted EPS of $4.49.")
+    b = "Provides Fiscal 2027 Outlook; Adjusted EPS $1.93, or +6.6%, for the full year."
+    c = "Fourth quarter Adjusted Diluted EPS increased to $0.13 from $0.12; we expect growth to continue."
+    assert _rows(a) == {("year", "non-gaap", 3.9, 4.1)}
+    assert _rows(b) == set()
+    assert _rows(c) == set()
+
+
+def test_a_phrase_restated_as_an_abbreviation_keeps_its_basis():
+    text = ("The company now expects Net Sales of $4,195 - $4,220 million and Adjusted Diluted "
+            "Earnings per Share (EPS) of $2.90 - $2.95 for the full year 2026.")
+    assert _rows(text) == {("year", "non-gaap", 2.9, 2.95)}
+
+
+def test_a_range_whose_high_end_has_no_dollar_sign_is_whole():
+    text = ("Full year 2026 outlook: Adjusted diluted earnings per share $3.27-3.32, "
+            "adjusted net income $198-201 million.")
+    assert _rows(text) == {("year", "non-gaap", 3.27, 3.32)}
