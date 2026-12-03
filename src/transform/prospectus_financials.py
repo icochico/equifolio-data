@@ -20,9 +20,11 @@ as a string and the periods go out as plain dicts.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from html.parser import HTMLParser
+from typing import NamedTuple
 
 # ── tables ───────────────────────────────────────────────────────────────────
 
@@ -746,17 +748,23 @@ _CLASS_ITEM = re.compile(r"[\s:;,.-]*class\s+([a-z])\s+common\s+stock\s*:?\s*([\
                          re.I)
 
 
-def shares_after_offering(doc: str) -> float | None:
-    """The shares in issue once the offering closes, from the prospectus
-    summary, before the underwriters' option. A company with no 10-Q has no
-    cover page to give its share count; this is it. Several classes: the line
-    naming them all when there is one, else the classes added up. None when
-    the summary does not say plainly."""
-    import html as _html
+#: "(or 13,366,642,276 shares if the underwriters exercise their option ...)"
+#: right after a count: the count once the option is exercised in full.
+_WITH_OPTION = re.compile(r"\s*\(\s*or\s+([\d,]{1,20})\s+shares?\b[^)]{0,200}?underwriter", re.I)
 
-    text = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", doc)))
-    by_class: dict[str, float] = {}
-    total = None
+
+def _offering_counts(doc: str) -> tuple[float | None, float | None]:
+    """(shares after the offering, the same once the underwriters' option is
+    exercised in full) from the prospectus summary; the second None when the
+    summary gives no such alternative."""
+    text = _plain(doc)
+    by_class: dict[str, tuple[float, float | None]] = {}
+    total: tuple[float, float | None] | None = None
+
+    def alt(pos: int) -> float | None:
+        w = _WITH_OPTION.match(text, pos)
+        return float(w.group(1).replace(",", "")) if w else None
+
     for m in _AFTER_OFFERING.finditer(text):
         between = m.group(2)
         classes = re.findall(r"class\s+([a-z])\b", m.group(1), re.I)
@@ -766,8 +774,8 @@ def shares_after_offering(doc: str) -> float | None:
             # A generic label over a list of classes: read the list.
             items, pos = {}, m.start(2)
             while (it := _CLASS_ITEM.match(text, pos)) is not None:
-                items[it.group(1).upper()] = float(it.group(2).replace(",", ""))
                 pos = it.end()
+                items[it.group(1).upper()] = (float(it.group(2).replace(",", "")), alt(pos))
                 # "(or 66,153,980 shares if the underwriters ...)" before the next class.
                 if (paren := re.match(r"\s*\([^)]{0,300}\)", text[pos:])) is not None:
                     pos += paren.end()
@@ -776,21 +784,51 @@ def shares_after_offering(doc: str) -> float | None:
             continue
         n = float(m.group(3).replace(",", "") or 0)
         if len(classes) >= 2:
-            total = max(total or 0.0, n)
+            if total is None or n > total[0]:
+                total = (n, alt(m.end()))
         else:
-            by_class.setdefault(classes[0].upper() if classes else "", n)
-    if total:
+            by_class.setdefault(classes[0].upper() if classes else "", (n, alt(m.end())))
+    if total and total[0]:
         return total
-    return sum(by_class.values()) or None
+    if not by_class or not sum(n for n, _ in by_class.values()):
+        return None, None
+    with_option = [w for _, w in by_class.values() if w is not None]
+    return (sum(n for n, _ in by_class.values()),
+            sum(w if w is not None else n for n, w in by_class.values()) if with_option else None)
+
+
+def shares_after_offering(doc: str) -> float | None:
+    """The shares in issue once the offering closes, from the prospectus
+    summary, before the underwriters' option. A company with no 10-Q has no
+    cover page to give its share count; this is it. Several classes: the line
+    naming them all when there is one, else the classes added up. None when
+    the summary does not say plainly."""
+    return _offering_counts(doc)[0]
+
+
+def option_room(doc: str) -> float | None:
+    """The shares a full exercise of the underwriters' option adds, by the
+    prospectus summary's own "(or N shares if the underwriters exercise their
+    option)": Anthropic's 147,000,000. An option the selling stockholders sell
+    adds none, and the summary gives no alternative for it. None when the
+    summary gives none."""
+    count, with_option = _offering_counts(doc)
+    return with_option - count if count is not None and with_option is not None else None
 
 
 #: A capitalization table's line for one class of common stock, which states
 #: its share counts: "Class A common stock, par value $0.00001 per share: ...".
 _CLASS_ROW = re.compile(r"^(?:class\s+([a-z])\s+)?common\s+stock\b", re.I)
+#: Any line naming common stock before its first comma, colon or semicolon,
+#: and stating a par value: "Class B convertible common stock, $0.0001 par
+#: value; ...", "Non-voting common stock, ...".
+_ANY_COMMON_ROW = re.compile(r"^[^,:;]{0,80}\bcommon\s+stock\b", re.I)
 #: "7,583,103,996 shares issued and outstanding", "4,789,697,318 shares
-#: outstanding", "1 share issued and outstanding", "no shares issued and outstanding".
+#: outstanding", "1 share issued and outstanding", "no shares authorized,
+#: issued and outstanding".
 _OUTSTANDING = re.compile(
-    r"\b(\d[\d,]*|no|one)\s+(?:shares?\s+)?(?:issued,?\s+and\s+)?outstanding\b", re.I)
+    r"\b(\d[\d,]*|no|one)\s+(?:shares?\s+)?(?:authori[sz]ed,?\s+)?(?:issued,?\s+and\s+)?"
+    r"outstanding\b", re.I)
 
 
 def accounting_shares(doc: str) -> float | None:
@@ -799,20 +837,27 @@ def accounting_shares(doc: str) -> float | None:
     a class gives both, the outstanding count, not the issued one: Anthropic
     issued 846.8M Class N shares to its own subsidiary, which count as legally
     outstanding on the cover but not in its accounts, as treasury stock would
-    not. None when a class line in the table cannot be read, since a total
-    short of a class is worse than the cover's."""
+    not. None when a common-stock line in the table cannot be read, or is of
+    a class this does not know, since a total short of a class is worse than
+    the cover's."""
     for t in tables(doc):
         counts: dict[str, float] = {}
         for row in t["rows"]:
             label = _clean_cell(row[0]) if row else ""
-            m = _CLASS_ROW.match(label)
-            if m is None or not re.search(r"par\s+value|authori[sz]ed", label, re.I):
+            if not re.search(r"par\s+value|authori[sz]ed", label, re.I):
                 continue
-            # "...; and N shares authorized, M shares issued and outstanding,
-            # pro forma as adjusted".
-            clause = next((c for c in label.split(";")
-                           if re.search(r"\bas\s+adjusted\b", c, re.I)), "")
-            hits = _OUTSTANDING.findall(clause)
+            m = _CLASS_ROW.match(label)
+            if m is None:
+                if _ANY_COMMON_ROW.match(label):
+                    counts = {}             # a common-stock class not read: no total
+                    break
+                continue
+            # The last clause that says "as adjusted" and holds a count: "...;
+            # N shares authorized, actual, pro forma and pro forma as adjusted;
+            # ...; M shares issued and outstanding, pro forma as adjusted".
+            hits = next((h for c in reversed(label.split(";"))
+                         if re.search(r"\bas\s+adjusted\b", c, re.I)
+                         and (h := _OUTSTANDING.findall(c))), None)
             if not hits:
                 counts = {}
                 break
@@ -851,40 +896,121 @@ def _plain(doc: str) -> str:
     return re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", doc))).strip()
 
 
+#: An exercise that happened: "exercised", "exercise in full", "full exercise",
+#: "partial exercise", "exercise in part".
+_EXERCISED = re.compile(
+    r"\bexercised\b|\bexercise\s+in\s+(?:full|part)\b|\b(?:full|partial)\s+exercise\b", re.I)
 #: A sentence about an option that may yet be exercised, or never was. "May"
 #: followed by a day is the month.
 _NOT_EXERCISED = re.compile(
-    r"\b(?:grant\w*|may(?!\s+\d)|might|if|would|unless|not|expire\w*)\b", re.I)
+    r"\b(?:grant\w*|may(?!\s+\d)|might|if|would|unless|not|expire\w*|exercisable)\b"
+    r"|\bto\s+exercise\b|\bhave\s+\d+\s+days\b", re.I)
 _FULL_EXERCISE = re.compile(
     r"exercis\w*\s+in\s+full|in\s+full\s+by\s+the\s+underwriters|full\s+exercise"
     r"|exercised\s+(?:their|its|the)\s+option[^.]{0,80}?\s+in\s+full", re.I)
 _SHARES_N = r"(\d{1,3}(?:,\d{3})+)\s+(?:additional\s+)?shares\b"
+#: "option to purchase from the Company an additional 147,000,000 shares".
 _OPTION_THEN_N = re.compile(r"\boption\b[^.]{0,200}?\b" + _SHARES_N, re.I)
-_UNDERWRITERS_OPTION = re.compile(
-    r"\bunderwriters?(?:[’']s?)?\s+(?:of\s+their\s+)?option\b", re.I)
+#: "1,500,000 shares issued pursuant to the exercise in full", "600,000 shares
+#: sold pursuant to the partial exercise", "1,500,000 shares pursuant to the
+#: underwriters' exercise": a count tied to the exercise itself.
+_N_BY_EXERCISE = re.compile(
+    _SHARES_N + r"(?:\s+(?:sold|issued|purchased))?\s+"
+    r"(?:pursuant\s+to|upon|from|in\s+connection\s+with|as\s+a\s+result\s+of)\s+(?:the\s+)?(?:underwriters?[’']?s?\s+)?(?:full\s+|partial\s+)?exercise",
+    re.I)
+_SELLING = re.compile(r"\bselling\s+(?:stock|share)holders?\b", re.I)
+_FROM_COMPANY = r"(?:from|by)\s+(?:the\s+company|us)\b(?!\s+and\s+(?:the\s+|certain\s+)?selling)"
+#: "147,000,000 shares from the Company": the company's part of a mixed option.
+_COMPANY_PART = re.compile(r"(\d{1,3}(?:,\d{3})+)\s+(?:additional\s+)?shares\s+"
+                           r"(?:of\s+[\w\s]{0,30}?stock\s+)?(?:were\s+)?(?:sold\s+|issued\s+|purchased\s+)?"
+                           + _FROM_COMPANY, re.I)
 
 
-def underwriters_option(doc: str) -> tuple[float, bool] | None:
-    """(shares, in full) the underwriters bought under their option, from the
-    8-K that reports the offering closed: Anthropic's "includes the exercise
-    in full by the underwriters of their option to purchase from the Company
-    an additional 147,000,000 shares". None when it reports no exercise; an
-    option granted but not yet exercised is no shares."""
+class Exercise(NamedTuple):
+    """An exercise of the underwriters' option an 8-K reports. `shares` is
+    None when it gives no count; `by` is who sold the shares: "company",
+    "selling" (stockholders, so no new shares), or "mixed" when both and the
+    company's part is not stated."""
+    shares: float | None
+    full: bool
+    by: str
+
+
+def underwriters_option(doc: str) -> Exercise | None:
+    """The exercise of the underwriters' option the 8-K that reports the
+    offering closed gives: Anthropic's "includes the exercise in full by the
+    underwriters of their option to purchase from the Company an additional
+    147,000,000 shares". None when it reports none: an option granted, still
+    exercisable, or not exercised is no shares. The count is the one after
+    "option" or the one tied to the exercise, never the offering's."""
     for s in re.split(r"(?<=[.!?])\s+(?=[A-Z“\"(])", _plain(doc)):
-        if not re.search(r"underwriter", s, re.I) or not re.search(r"\bexercis", s, re.I) \
-                or _NOT_EXERCISED.search(s):
+        if not re.search(r"underwriter", s, re.I) or not re.search(r"\boption\b", s, re.I):
             continue
-        m = _OPTION_THEN_N.search(s)
-        n = m.group(1) if m else None
-        if n is None and (opt := _UNDERWRITERS_OPTION.search(s)) is not None:
-            # "including 600,000 shares sold pursuant to the partial exercise
-            # of the underwriters' option": the count nearest before it, not
-            # the offering's.
-            before = re.findall(_SHARES_N, s[:opt.start()], re.I)
-            n = before[-1] if before else None
-        if n is not None:
-            return float(n.replace(",", "")), bool(_FULL_EXERCISE.search(s))
+        full = bool(_FULL_EXERCISE.search(s))
+        if not _EXERCISED.search(s) or _NOT_EXERCISED.search(s) \
+                or (re.search(r"\bup\s+to\b", s, re.I) and not full):
+            continue
+        m = _OPTION_THEN_N.search(s) or _N_BY_EXERCISE.search(s)
+        shares = float(m.group(1).replace(",", "")) if m else None
+        # Who sold is read from the exercise on: the offering before it may
+        # name the selling stockholders of the base shares.
+        at = _EXERCISED.search(s).start()
+        scope = s[min(m.start(), at) if m else at:]
+        by = "company"
+        if _SELLING.search(scope):
+            part = _COMPANY_PART.search(scope)
+            if part is not None:
+                shares = float(part.group(1).replace(",", ""))
+            elif re.search(r"(?:from|by)\s+(?:the\s+company|us)\b", scope, re.I):
+                by = "mixed"
+            else:
+                by = "selling"
+        return Exercise(shares, full, by)
     return None
+
+
+def option_shares(doc: str, closing_8ks: Sequence[str]) -> tuple[float, bool] | None:
+    """(new shares, in full) from the underwriters' option, by the 8-Ks that
+    report its exercise, checked against the prospectus's own room for it
+    (`option_room`). Only shares the company sold count: those the selling
+    stockholders sold were in issue already. A full exercise is the room; part
+    exercises add up, and reaching the room makes them full. None, logged,
+    when nothing is exercised, the company's part of a mixed option is not
+    stated, or the counts disagree with the room."""
+    import logging
+
+    log = logging.getLogger(__name__)
+    room = option_room(doc)
+    company = []
+    for e in (underwriters_option(t) for t in closing_8ks):
+        if e is None:
+            continue
+        if e.by != "company":
+            log.info("prospectus-financials: option exercise by %s not counted (%s shares)",
+                     "the selling stockholders" if e.by == "selling" else "a mix, the company's "
+                     "part not stated,", f"{e.shares:,.0f}" if e.shares else "?")
+            continue
+        company.append(e)
+    if not company:
+        return None
+    if any(e.full for e in company):
+        stated = {e.shares for e in company if e.full and e.shares is not None}
+        if room is not None and (not stated or stated == {room}):
+            return room, True
+        if room is None and len(stated) == 1:
+            return stated.pop(), True
+        log.warning("prospectus-financials: full option exercise of %s shares against a room "
+                    "of %s, not counted", sorted(stated), room)
+        return None
+    if any(e.shares is None for e in company):
+        log.warning("prospectus-financials: a part exercise with no count, not counted")
+        return None
+    total = sum(e.shares for e in company if e.shares is not None)
+    if room is not None and total > room:
+        log.warning("prospectus-financials: option exercises of %s shares beyond a room of %s, "
+                    "not counted", f"{total:,.0f}", f"{room:,.0f}")
+        return None
+    return total, room is not None and total == room
 
 
 #: "If the underwriters' option ... were exercised in full, <items> would be
@@ -1079,17 +1205,17 @@ def period_type(months: int) -> str:
 
 
 def rows_for(symbol: str, cik: int, listing: dict, doc: str, filed: dict,
-             ytd: list[dict], closing_8k: str | None = None) -> list[dict]:
+             ytd: list[dict], closing_8ks: Sequence[str] = ()) -> list[dict]:
     """The table's rows for one company: its prospectus's validated statements,
-    then its 10-Qs' year-to-date flows. `closing_8k` is the 8-K that reported
-    the offering closed, once there is one: the shares the underwriters bought
-    under their option are added to the count, and a full exercise takes the
-    prospectus's balance for that case. Until it is filed the rows are the
-    prospectus's base case."""
+    then its 10-Qs' year-to-date flows. `closing_8ks` are the 8-Ks after the
+    IPO that report the underwriters' option exercised, once there are any:
+    the shares the company sold under it are added to the count
+    (`option_shares`), and a full exercise takes the prospectus's balance for
+    that case. Until then the rows are the prospectus's base case."""
     import logging
 
     log = logging.getLogger(__name__)
-    option = underwriters_option(closing_8k) if closing_8k else None
+    option = option_shares(doc, closing_8ks) if closing_8ks else None
     out = []
     found = validate(facts(doc), filed)
     for x in found:
@@ -1182,11 +1308,11 @@ def _prospectus(root: str, cik: int, accession: str, doc: str | None,
     """A filing's main document, from the bronze cache or EDGAR: the
     prospectus, or with `doc` None the document an 8-K's index page names
     (`index_url`). An index naming no 8-K document is kept as an empty one,
-    so it is not asked again."""
+    so it is not asked again; a fetch that fails is not kept."""
     import gzip
     from pathlib import Path
 
-    from src.ingest import deals, sec
+    from src.ingest import sec
 
     path = Path(root) / "bronze" / "sec" / "prospectus" / f"{cik}_{accession}.htm.gz"
     if path.exists():
@@ -1194,36 +1320,60 @@ def _prospectus(root: str, cik: int, accession: str, doc: str | None,
     if doc is not None:
         html = sec.get_text(sec.doc_url(str(cik), accession, doc))
     else:
-        url = deals._main_document(index_url) if index_url else None
+        url = sec.main_document(index_url) if index_url else None
         html = sec.get_text(url) if url else ""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(gzip.compress(html.encode("utf-8")))
     return html
 
 
-#: The IPO-closing 8-K is filed within this many days of the listing.
-CLOSING_8K_DAYS = 30
+#: The 8-Ks that report the underwriters' option are filed within this many
+#: days of the listing: the option runs 30 days from the prospectus, and its
+#: 8-K follows within four business days.
+CLOSING_8K_DAYS = 35
 
 
-def _closing_8k(ch, root: str, cik: int, ipo_date: date) -> str | None:
-    """The 8-K that reports the offering closed and what the underwriters
-    bought, or None before it is filed: the company's 8-Ks in the month after
-    its IPO (eightk_events), read oldest first until one reports an exercise.
-    Each is fetched once and kept in bronze beside the prospectus, so the
-    daily build reads them from disk."""
+def closing_8k_events(ch, listings: Sequence[tuple[int, date]]) -> dict[int, list[tuple]]:
+    """cik -> [(accession, filed, index url)] oldest first: the 8-Ks
+    (eightk_events) each listing's company filed since the earliest IPO
+    among them, in one query for the whole run."""
+    if not listings:
+        return {}
+    out: dict[int, list[tuple]] = {}
+    for cik, accession, filed, url in ch.query(
+            "SELECT cik, accession, min(filed), any(url) FROM eightk_events FINAL "
+            "WHERE cik IN %(c)s AND filed >= %(a)s GROUP BY cik, accession",
+            parameters={"c": [c for c, _ in listings],
+                        "a": min(d for _, d in listings)}).result_rows:
+        out.setdefault(int(cik), []).append((accession, filed, url))
+    for events in out.values():
+        events.sort(key=lambda e: (e[1], e[0]))
+    return out
+
+
+def _closing_8ks(root: str, cik: int, ipo_date: date, events: Sequence[tuple]) -> list[str]:
+    """The 8-Ks among `events` (`closing_8k_events`) filed within
+    CLOSING_8K_DAYS of the IPO that report an exercise of the underwriters'
+    option, oldest first. Each is fetched once and kept in bronze beside the
+    prospectus, so the daily build reads them from disk; one that cannot be
+    fetched is skipped this run and asked again the next."""
+    import logging
     from datetime import timedelta
 
-    events = ch.query(
-        "SELECT accession, min(filed), any(url) FROM eightk_events FINAL "
-        "WHERE cik = %(c)s AND filed >= %(a)s AND filed <= %(b)s "
-        "GROUP BY accession ORDER BY min(filed), accession",
-        parameters={"c": cik, "a": ipo_date,
-                    "b": ipo_date + timedelta(days=CLOSING_8K_DAYS)}).result_rows
-    for accession, _filed, url in events:
-        html = _prospectus(root, cik, accession, None, index_url=url)
+    log = logging.getLogger(__name__)
+    out = []
+    until = ipo_date + timedelta(days=CLOSING_8K_DAYS)
+    for accession, filed, url in events:
+        if not ipo_date <= filed <= until:
+            continue
+        try:
+            html = _prospectus(root, cik, accession, None, index_url=url)
+        except Exception:  # noqa: BLE001 - one 8-K must not hide the next
+            log.warning("prospectus-financials: 8-K %s not fetched", accession, exc_info=True)
+            continue
         if html and underwriters_option(html) is not None:
-            return html
-    return None
+            out.append(html)
+    return out
 
 
 def build(ch, as_of: str, data_dir: str | None = None, since: str | None = None) -> int:  # pragma: no cover
@@ -1248,6 +1398,11 @@ def build(ch, as_of: str, data_dir: str | None = None, since: str | None = None)
                         "argMax(primary_doc, as_of) FROM listings GROUP BY symbol, cik "
                         "HAVING argMax(ipo_date, as_of) >= %(d)s", parameters={"d": start}).result_rows
     gmap = load_map()
+    try:
+        eightks = closing_8k_events(ch, [(int(cik), d) for _, cik, d, _, _ in listings])
+    except Exception:  # noqa: BLE001 - the prospectuses' base case still stands
+        eightks = {}
+        log.warning("prospectus-financials: eightk_events not read", exc_info=True)
     rows: list[dict] = []
     failed = 0
     for symbol, cik, ipo_date, accession, doc in listings:
@@ -1259,13 +1414,9 @@ def build(ch, as_of: str, data_dir: str | None = None, since: str | None = None)
             failed += 1
             log.warning("prospectus-financials: %s (%s) not fetched", symbol, accession, exc_info=True)
             continue
-        try:
-            closing = _closing_8k(ch, root, int(cik), ipo_date)
-        except Exception:  # noqa: BLE001 - the prospectus's base case still stands
-            closing = None
-            log.warning("prospectus-financials: %s closing 8-K not read", symbol, exc_info=True)
+        closing = _closing_8ks(root, int(cik), ipo_date, eightks.get(int(cik), []))
         rows += rows_for(symbol, int(cik), listing, html, _filed_overlaps(ch, symbol),
-                         ytd_flows(cf, gmap, ipo_date), closing_8k=closing)
+                         ytd_flows(cf, gmap, ipo_date), closing_8ks=closing)
     log.info("prospectus-financials: %d listings, %d rows, %d not fetched", len(listings), len(rows), failed)
     for r in rows:
         r["as_of"] = date.fromisoformat(as_of)

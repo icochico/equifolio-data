@@ -253,6 +253,21 @@ def get_text(url: str) -> str:
     return _get(url).decode("utf-8", errors="replace")
 
 
+def main_document(index_url: str) -> str | None:
+    """The URL of a filing's 8-K itself (not its exhibits), from the filing's
+    index page; None when the index names no 8-K document."""
+    import re
+
+    idx = get_text(index_url)
+    for row in re.finditer(r"<tr[^>]*>(.*?)</tr>", idx, re.S | re.I):
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", row.group(1), re.S | re.I)
+        if len(cells) >= 4 and re.sub(r"<[^>]+>", "", cells[3]).strip() in ("8-K", "8-K/A"):
+            href = re.search(r'href="([^"]+)"', cells[2])
+            if href:
+                return "https://www.sec.gov" + href.group(1).replace("/ix?doc=", "")
+    return None
+
+
 def full_submission(cik: str, accession: str) -> str:
     """The complete SGML submission (`{accession}.txt`) for a filing — one request
     that carries every document, so accession-driven ingest needs no submissions.json
