@@ -237,3 +237,14 @@ def test_market_value_is_struck_on_the_bridged_count(ch, tmp_path):
     # Not before the listing: the count is known from the IPO.
     assert got == {"2026-12-01": 150.0 * SHARES}
 
+
+def test_a_listing_with_only_bridged_rows_is_still_unfiled(ch, tmp_path):
+    # listings looks a company with filed statements up in the weekly bulk
+    # archive alone, and one without them live. Anthropic's 424B4 was not in
+    # the archive of 16 November: counted as filed by its bridged rows, it
+    # would drop out of listings until the next archive.
+    from src.transform.listings import FILED_CIKS_SQL
+    pf.bridge(ch, str(tmp_path), ANT, ["ANT"])
+    assert _one(ch, FILED_CIKS_SQL) == []
+    _xbrl(ch, "2026-12-31", "annual", "revenue", 50e9, "2027-02-25")
+    assert _one(ch, FILED_CIKS_SQL) == [(CIK, "ANT")]
