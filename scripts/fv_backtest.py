@@ -65,7 +65,8 @@ HORIZON = 365
 
 FLOW_Q = ["revenue", "gross_profit", "cost_of_revenue", "operating_income", "net_income",
           "income_tax_expense", "pretax_income", "interest_expense",
-          "operating_cash_flow", "capex", "sbc", "depreciation_amortization"]
+          "operating_cash_flow", "capex", "sbc", "depreciation_amortization",
+          "contract_liability_change"]
 FLOW_A = ["revenue", "operating_cash_flow", "capex", "sbc", "interest_expense",
           "income_tax_expense", "pretax_income"]
 #: The book lens's flows (transform/book_lens.py), quarterly and annual.
@@ -737,6 +738,7 @@ def fundamentals_at(series, s, d):
     capex = ttm(series, s, "capex", d)
     oi = ttm(series, s, "operating_income", d)
     da = ttm(series, s, "depreciation_amortization", d)
+    clc = ttm(series, s, "contract_liability_change", d)
     gp = ttm(series, s, "gross_profit", d)
     if gp is None:
         cor = ttm(series, s, "cost_of_revenue", d)
@@ -752,7 +754,7 @@ def fundamentals_at(series, s, d):
     growth = (rev / rev_prior - 1) if (rev and rev_prior and rev_prior > 0) else None
     return dict(rev=rev, ni=ni, ocf=ocf, capex=abs(capex) if capex is not None else None,
                 ebitda=ebitda, oi=oi, gp=gp, shares=sh, shares_end=sh_end, bal=bal, debt=debt,
-                net_debt=net_debt, growth=growth)
+                net_debt=net_debt, growth=growth, clc=clc)
 
 
 def build(out_dir: str):
@@ -1117,6 +1119,7 @@ def inputs_for(series, s, d, r, rows, by_sic, sic, beta, panel, prior_grid):
         "shares_diluted": shares,
         "ttm_fcf": ttm_fcf,
         "ttm_operating_cf": ttm_ocf,
+        "ttm_contract_liability_change": r.get("clc"),
         "ttm_capex": r["capex"],
         "ttm_revenue": r["rev"],
         "ttm_ebitda": r["ebitda"],
