@@ -564,6 +564,99 @@ def validate(found: list[Fact], filed: dict[tuple[date, int, str], float]) -> li
     return keep
 
 
+# ── the quarterly results table ──────────────────────────────────────────────
+
+#: "Quarterly Consolidated Statements of Operations" or "Quarterly Results of
+#: Operations", with nothing after it but units. The anchor keeps out the
+#: sibling tables of the same section ("... as a Percentage of Revenue",
+#: "Quarterly Adjusted Net Income (Loss)").
+_QUARTERLY_TITLE = re.compile(
+    r"quarterly\s+(?:consolidated\s+|condensed\s+)*"
+    r"(?:statements?\s+of\s+operations|results\s+of\s+operations)"
+    r"(?:\s*\((?:unaudited|in\s+(?:thousands|millions)[^()]{0,60})\))*\s*$", re.I)
+_QUARTER_FIELDS = ("revenue", "cost_of_revenue", "gross_profit", "research_and_development",
+                   "selling_general_admin", "operating_income", "pretax_income",
+                   "income_tax_expense", "net_income")
+_QUARTER_CHECKED = ("revenue", "net_income")
+_QUARTER_TOLERANCE = 0.005
+
+
+def _quarterly(table: dict) -> tuple[dict[date, dict[str, float]], float] | None:
+    """{quarter_end: {field: value}} and the unit the table is stated in, from a
+    table titled as the quarterly statement of operations whose header is a row
+    of "Three Months Ended" dates; None for any other table."""
+    if not _QUARTERLY_TITLE.search(table["before"].strip()[-300:]):
+        return None
+    rows = table["rows"]
+    first = next((i for i, r in enumerate(rows) if r and _clean_cell(r[0]) and _values(r)), None)
+    if first is None:
+        return None
+    header = [[_clean_cell(c) for c in r] for r in rows[:first]]
+    if not any(re.search(r"three\s+months\s+ended", c, re.I) for r in header for c in r):
+        return None
+    ends = [d for r in header for c in r for m in _INSTANT.finditer(c)
+            if m.group("y1") or m.group("y2") if (d := _date(m))]
+    if len(ends) < 2 or len(set(ends)) != len(ends):
+        return None
+    mult = scale(table["before"][-400:] + " " + " ".join(c for r in header for c in r))
+    out: dict[date, dict[str, float]] = {e: {} for e in ends}
+    for r in rows[first:]:
+        label = _clean(_clean_cell(r[0])) if r else ""
+        vals = _values(r) if label else []
+        if len(vals) != len(ends):
+            continue
+        for f, pat in _COMPILED["income"]:
+            if f in _QUARTER_FIELDS and pat.search(label):
+                for e, v in zip(ends, vals, strict=True):
+                    out[e].setdefault(f, v * mult)
+                break
+    return (out, mult) if any(out.values()) else None
+
+
+def _quarter_disagreement(quarters: dict[date, dict[str, float]], mult: float,
+                          found: list[Fact]) -> str | None:
+    """Why the table cannot be trusted, or None. Each year and year-to-date
+    period the F-pages give is the sum of the quarters inside it; a period
+    whose quarters are not all in the table is not checked. The tolerance is
+    half a percent, or the rounding of the table's own unit, whichever is
+    larger: a sum of rounded quarters is a few units off a rounded year."""
+    for x in sorted(found, key=lambda x: (x.end, x.months, x.field)):
+        if x.months < 6 or x.months % 3 or x.field not in _QUARTER_CHECKED:
+            continue
+        top = x.end.year * 12 + x.end.month
+        parts = [q for q in quarters if top - x.months < q.year * 12 + q.month <= top
+                 and (top - (q.year * 12 + q.month)) % 3 == 0]
+        if len(parts) != x.months // 3 or any(x.field not in quarters[q] for q in parts):
+            continue
+        total = sum(quarters[q][x.field] for q in parts)
+        if abs(total - x.value) > max(_QUARTER_TOLERANCE * abs(x.value), mult * len(parts)):
+            return (f"{x.field} for the {x.months} months to {x.end} is {x.value:,.0f} in the "
+                    f"statements but its quarters sum to {total:,.0f}")
+    return None
+
+
+def quarterly_results(doc: str, found: list[Fact]) -> dict[date, dict[str, float]]:
+    """The single quarters of the prospectus's quarterly results table, or {}
+    when there is none or its sums disagree with the F-pages (`found`). The
+    first table that holds up is the one used."""
+    import logging
+
+    log = logging.getLogger(__name__)
+    for t in tables(doc):
+        got = _quarterly(t)
+        if got is None:
+            continue
+        quarters, mult = got
+        why = _quarter_disagreement(quarters, mult, found)
+        if why is None and not any("revenue" in q for q in quarters.values()):
+            why = "no revenue line"
+        if why:
+            log.warning("prospectus-financials: quarterly results table dropped: %s", why)
+            continue
+        return quarters
+    return {}
+
+
 # ── year to date from the 10-Qs ──────────────────────────────────────────────
 
 #: Flows a trailing year is formed for (src/api/ttm.py's).
@@ -779,6 +872,17 @@ def rows_for(symbol: str, cik: int, listing: dict, doc: str, filed: dict,
                     "period_end": listing["ipo_date"], "months": 0, "period_type": "instant",
                     "field": "shares_outstanding", "value": shares,
                     "filed": listing["ipo_date"], "first_filed": listing["ipo_date"]})
+    # The quarters the F-pages do not give. An F-page's own 3-month value wins.
+    have = {(x.end, x.field) for x in found if x.months == 3}
+    for end, vals in sorted(quarterly_results(doc, found).items()):
+        for field, value in vals.items():
+            if (end, field) in have:
+                continue
+            out.append({"symbol": symbol, "cik": cik, "accession": listing["accession"],
+                        "ipo_date": listing["ipo_date"], "source": "424B4 quarterly",
+                        "period_end": end, "months": 3, "period_type": period_type(3),
+                        "field": field, "value": value,
+                        "filed": listing["ipo_date"], "first_filed": listing["ipo_date"]})
     seen = {(r["period_end"], r["months"], r["field"]) for r in out}
     for y in ytd:
         if (y["end"], y["months"], y["field"]) in seen:

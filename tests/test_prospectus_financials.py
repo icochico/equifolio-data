@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 
 from src.transform.prospectus_financials import (
     Fact, columns, facts, periods, rows_for, scale, statement_kind, validate, ytd_flows,
@@ -298,3 +299,84 @@ def test_an_as_adjusted_table_is_checked_against_its_actual_column():
     assert as_adjusted(t, last) == {"total_assets": 2_100e6, "stockholders_equity": 1_156e6}
     # Nothing to check it by and no units stated: not read.
     assert as_adjusted(t, {}) == {}
+
+
+# ── the quarterly results table in the MD&A ──────────────────────────────────
+
+ANT_QUARTERS = Path(__file__).parent / "fixtures" / "ant_quarterly_results.html"
+ANT_LISTING = {"ipo_date": date(2026, 11, 20), "accession": "0001628280-26-074944"}
+ANT_REVENUE = {date(2025, 3, 31): 376, date(2025, 6, 30): 787, date(2025, 9, 30): 1382,
+               date(2025, 12, 31): 2040, date(2026, 3, 31): 4731, date(2026, 6, 30): 11555,
+               date(2026, 9, 30): 16956}
+ANT_OPERATING = {date(2025, 3, 31): -935, date(2025, 6, 30): -1200, date(2025, 9, 30): -3089,
+                 date(2025, 12, 31): -2836, date(2026, 3, 31): -1667, date(2026, 6, 30): 974,
+                 date(2026, 9, 30): -567}
+
+
+def ant_fpages(fy_revenue="4,585", nine_2025="2,545", nine_2026="33,242"):
+    """The F-pages' figures for the years and nine-month periods, as filed."""
+    return (table("F-4 Anthropic, PBC Consolidated Statements of Operations (in millions)",
+                  [["", "Year Ended December 31,"], ["", "2025", "2024"]],
+                  [["Revenue", fy_revenue, "386"], ["Net loss", "$(41,965)", "$(8,309)"]])
+            + table("F-60 Anthropic, PBC Consolidated Statements of Operations (in millions) "
+                  "(unaudited)",
+                    [["", "Nine Months Ended September 30,"], ["", "2026", "2025"]],
+                    [["Revenue", nine_2026, nine_2025], ["Net loss", "$(104,039)", "$(25,107)"]]))
+
+
+def ant_rows(fpages):
+    doc = ANT_QUARTERS.read_text() + fpages
+    return [r for r in rows_for("ANT", 2130357, ANT_LISTING, doc, {}, [])
+            if r["source"] == "424B4 quarterly"]
+
+
+def test_the_quarterly_table_gives_single_quarters():
+    """Anthropic's F-pages give years and nine months, never a quarter. The
+    MD&A's quarterly table gives seven, and a trailing year needs four."""
+    rows = ant_rows(ant_fpages())
+    rev = {r["period_end"]: r["value"] for r in rows if r["field"] == "revenue"}
+    assert rev == {k: v * 1e6 for k, v in ANT_REVENUE.items()}
+    op = {r["period_end"]: r["value"] for r in rows if r["field"] == "operating_income"}
+    assert op == {k: v * 1e6 for k, v in ANT_OPERATING.items()}
+    r = next(r for r in rows if r["field"] == "revenue")
+    assert (r["months"], r["period_type"]) == (3, "quarterly")
+    assert r["accession"] == ANT_LISTING["accession"]
+    assert r["filed"] == r["first_filed"] == ANT_LISTING["ipo_date"]
+    q1 = {x["field"]: x["value"] for x in rows if x["period_end"] == date(2025, 3, 31)}
+    assert q1["net_income"] == -6_592e6 and q1["pretax_income"] == -6_585e6
+    assert q1["income_tax_expense"] == 7e6
+    # The percentage-of-revenue and adjusted tables are not statements.
+    assert len(rows) == 7 * 5
+
+
+def test_a_quarterly_table_that_does_not_sum_to_the_year_is_dropped(caplog):
+    """The prospectus's year says 4,585; four quarters of 4,585 plus 100 are
+    not that year, so no quarter of the table is trusted."""
+    import logging
+
+    with caplog.at_level(logging.WARNING):
+        assert ant_rows(ant_fpages(fy_revenue="4,685")) == []
+    assert "quarterly" in caplog.text and "2025-12-31" in caplog.text
+    # The nine months of 2026 are as checked as a year is.
+    assert ant_rows(ant_fpages(nine_2026="33,942")) == []
+    # A year inside half a percent is rounding.
+    assert ant_rows(ant_fpages(fy_revenue="4,600"))
+
+
+def test_without_an_fpage_counterpart_the_table_is_kept():
+    """A year with no F-page of its own is not checked."""
+    assert len(ant_rows("")) == 7 * 5
+
+
+def test_the_fpage_three_month_value_wins_over_the_quarterly_table():
+    f = table("F-64 Anthropic, PBC Consolidated Statements of Operations (in millions) (unaudited)",
+              [["", "Three Months Ended March 31,"], ["", "2026", "2025"]],
+              [["Revenue", "$4,700", "$376"]])
+    rows = [r for r in rows_for("ANT", 2130357, ANT_LISTING, ANT_QUARTERS.read_text() + f, {}, [])
+            if r["field"] == "revenue" and r["months"] == 3]
+    by_end = {r["period_end"]: r for r in rows}
+    q1 = by_end[date(2026, 3, 31)]
+    assert q1["value"] == 4_700e6 and q1["source"] == "424B4"
+    # Beside it the table still gives the quarters the F-pages do not.
+    assert by_end[date(2026, 6, 30)]["source"] == "424B4 quarterly"
+    assert len(rows) == 7 and len({r["period_end"] for r in rows}) == 7
