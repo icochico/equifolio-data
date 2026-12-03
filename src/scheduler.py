@@ -384,7 +384,18 @@ def missed_between(prev: datetime, now: datetime,
             if name not in out:
                 out.append(name)
         t += timedelta(minutes=1)
-    return out
+    # A weekly job is owed its fire for a week, as `catch_up` owes it after a
+    # restart. The day's window alone dropped every Sunday job whenever the Mac
+    # slept through Sunday and woke on Monday afternoon: ops:archive-bronze and
+    # ingest:symbols went two weeks without a run (22 Nov and 29 Nov 2026).
+    owed = []
+    for name, sched in jobs.items():
+        if name in out or not _weekly(sched):
+            continue
+        fire = sched.previous_fire(now - timedelta(minutes=1))
+        if fire is not None and fire > prev and now - fire <= WEEKLY_LOOKBACK:
+            owed.append((fire, name))
+    return [name for _, name in sorted(owed)] + out
 
 
 def _loop(runners: dict[str, Runner], record: Recorder,

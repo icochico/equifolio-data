@@ -159,6 +159,41 @@ def test_a_gap_is_filled_no_further_back_than_a_day():
     assert missed_between(prev, now, jobs) == ["old"]  # once, for the last day
 
 
+def test_a_sleep_through_sunday_still_owes_the_weekly_jobs():
+    """22-23 Nov and 29 Nov-2 Dec 2026: the Mac slept through Sunday and woke
+    more than a day later. The 24-hour gap fill dropped every Sunday job, so
+    ops:archive-bronze, ingest:symbols and the weekly bulk loads went two
+    weeks without running, though a restart would have caught them up."""
+    from src.scheduler import missed_between
+
+    weekly = frozenset({6})
+    jobs = {
+        "symbols": Schedule(hour=6, minute=0, weekdays=weekly),
+        "archive": Schedule(hour=14, minute=0, weekdays=weekly),
+        "daily": Schedule(hour=19, minute=0),
+    }
+    prev = datetime(2026, 11, 21, 15, 30, tzinfo=UTC)  # Saturday
+    now = datetime(2026, 11, 23, 22, 0, tzinfo=UTC)    # Monday, 32 h after
+    got = missed_between(prev, now, jobs)
+    # The weekly jobs first, in the order they were due, then the last day's.
+    assert got == ["symbols", "archive", "daily"]
+
+
+def test_a_weekly_job_is_owed_only_a_fire_inside_the_gap_and_the_week():
+    from src.scheduler import missed_between
+
+    jobs = {"archive": Schedule(hour=14, minute=0, weekdays=frozenset({6}))}
+    # Ran on Sunday before the sleep began: nothing owed.
+    assert missed_between(datetime(2026, 11, 22, 14, 5, tzinfo=UTC),
+                          datetime(2026, 11, 24, 9, 0, tzinfo=UTC), jobs) == []
+    # Asleep since well before a Sunday more than a week ago: that fire is
+    # past the window, and the latest Sunday is still owed once.
+    assert missed_between(datetime(2026, 11, 1, 0, 0, tzinfo=UTC),
+                          datetime(2026, 11, 24, 9, 0, tzinfo=UTC), jobs) == ["archive"]
+    assert missed_between(datetime(2026, 11, 1, 0, 0, tzinfo=UTC),
+                          datetime(2026, 12, 1, 9, 0, tzinfo=UTC), jobs) == ["archive"]
+
+
 def test_market_fear_greed_runs_after_the_load_on_the_mornings_after_a_session():
     from src.api.health import SLA_MINUTES
     from src.scheduler import JOBS
