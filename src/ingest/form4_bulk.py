@@ -29,7 +29,7 @@ from src.ingest.thirteenf_bulk import parse_sec_date
 BASE = "https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets"
 
 COLUMNS = ("symbol", "insider_name", "insider_role", "txn_date", "code",
-           "shares", "price", "value", "filed")
+           "shares", "price", "value", "filed", "ownership", "accession")
 
 #: What issuers without a listed security put in ISSUERTRADINGSYMBOL. A private
 #: company's officers still file Section 16 reports, and "NONE" is not a ticker —
@@ -121,6 +121,10 @@ def transactions_frame(submission, owners, trans):
             pl.col("TRANS_CODE").str.strip_chars().alias("code"),
             pl.col("TRANS_SHARES").cast(pl.Float64, strict=False).abs().alias("shares"),
             pl.col("TRANS_PRICEPERSHARE").cast(pl.Float64, strict=False).alias("price"),
+            # D or I. Older data sets may lack the column; blank then.
+            (pl.col("DIRECT_INDIRECT_OWNERSHIP").str.strip_chars().str.to_uppercase()
+             if "DIRECT_INDIRECT_OWNERSHIP" in trans.columns else pl.lit(""))
+            .fill_null("").alias("ownership"),
         )
         .filter((pl.col("txn_date") != "") & (pl.col("shares") > 0))
         .join(issuers, on="accession", how="inner")

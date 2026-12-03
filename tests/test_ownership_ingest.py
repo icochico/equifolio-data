@@ -54,7 +54,8 @@ def test_insider_rows_shape_matches_the_table():
     assert "acquired_disposed" not in r        # dropped for the table
     assert r["filed"] == "2024-05-03"          # PIT stamp added
     assert set(r) == {"symbol", "insider_name", "insider_role", "txn_date",
-                      "code", "shares", "price", "value", "filed"}
+                      "code", "shares", "price", "value", "filed", "ownership",
+                      "accession"}
 
 
 def test_13f_infotable_strips_namespace():
