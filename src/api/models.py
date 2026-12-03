@@ -994,6 +994,8 @@ class ProfileResponse(BaseModel):
     #: disclosure. Both are prose in the filing, so both can be absent.
     description: str = ""
     employees: int | None = None
+    #: Share of employees who left in the year, where the 10-K states it.
+    employee_turnover: float | None = None
     #: The 10-K the two above were read from.
     description_source: str = ""
     #: Ordinary shares per traded share. Share counts and EPS here are per
@@ -1065,6 +1067,13 @@ class SegmentsResponse(BaseModel):
     """A new listing's reportable segments and each one's peers."""
 
     items: list[SegmentsItem]
+
+
+class CustomerTextResponse(BaseModel):
+    symbol: str
+    text: str
+    accession: str
+    filed: date | None = None
 
 
 class RevenuePart(BaseModel):

@@ -1486,9 +1486,15 @@ def company_ceo(symbol: str) -> tuple[str, dict]:
     return sql, {"symbol": symbol.upper()}
 
 
+def customer_text(symbol: str) -> tuple[str, dict]:
+    """What the latest 10-K says of customers and competitors."""
+    return ("SELECT customer_text, accession, filed FROM company_narrative FINAL "
+            "WHERE symbol = {symbol:String} ORDER BY filed DESC LIMIT 1"), {"symbol": symbol.upper()}
+
+
 def company_narrative(symbol: str) -> tuple[str, dict]:
-    """Business description and headcount extracted from the latest 10-K."""
-    return ("SELECT description, employees, accession, filed "
+    """Business description, headcount and turnover extracted from the latest 10-K."""
+    return ("SELECT description, employees, accession, filed, turnover "
             "FROM company_narrative FINAL WHERE symbol = {symbol:String} "
             "ORDER BY filed DESC LIMIT 1"), {"symbol": symbol.upper()}
 

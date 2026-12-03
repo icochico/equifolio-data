@@ -162,3 +162,28 @@ def test_peer_matching_reads_past_the_opening_pitch(tmp_path):
     assert len(row["description"]) <= cn.MAX_DESCRIPTION
     assert "wafer-scale" not in row["description"]
     assert "wafer-scale" in row["business_text"]
+
+
+def test_customer_passages_keep_room_for_competitors():
+    from src.ingest.company_narrative import extract_customers
+
+    sells = "Our customers include cloud providers and public agencies in many countries. "
+    rivals = "We compete with Advanced Micro Devices and with large cloud companies. "
+    law = "A lawsuit by a customer over privacy could lead to damages and other relief. "
+    other = "The weather in the valley was pleasant during most of the fiscal year too. "
+    text = "Item 1. Business " + other + law + sells * 200 + rivals + " Item 1A. Risk Factors"
+    got = extract_customers(text)
+    assert got.startswith("Our customers include") and got.endswith("large cloud companies.")
+    assert "lawsuit" not in got and "weather" not in got and len(got) < 9_100
+
+
+def test_turnover_is_the_workforces():
+    from src.ingest.company_narrative import extract_turnover
+
+    assert extract_turnover("In fiscal year 2026, our turnover rate was 3.7 percent.") == 0.037
+    assert extract_turnover("Our voluntary attrition was approximately 8%.") == 0.08
+    assert extract_turnover("Inventory turnover was 12% higher.") is None
+    assert extract_turnover("Portfolio turnover of 30%.") is None
+    assert extract_turnover("We experienced a 3.9% turnover rate in 2025 compared to 6.8% in 2024.") == 0.039
+    assert extract_turnover("fines of up to 2% of our total worldwide annual turnover or 4% of it") is None
+    assert extract_turnover("turnover among our leadership group was 10% in the year") is None

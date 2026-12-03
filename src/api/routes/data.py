@@ -510,6 +510,16 @@ def revenue_breakdown(symbol: str, plan: auth.Plan = Depends(require_plan), clie
     return {"symbol": sym, **summary(list(filings.values()), labels)}
 
 
+@router.get("/customer-text/{symbol}", response_model=models.CustomerTextResponse)
+def customer_text(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """The sentences of the latest 10-K's business section about customers and
+    competitors, verbatim: what a summary of who buys, and why, is written from."""
+    sym = symbol.strip().upper()
+    rows = _rows(client, *queries.customer_text(sym))
+    text, accession, filed = rows[0] if rows else ("", "", None)
+    return {"symbol": sym, "text": text, "accession": accession, "filed": filed}
+
+
 @router.get("/earnings/{symbol}", response_model=models.EarningsResponse)
 def earnings(symbol: str, limit: int = Query(24, le=60),
              plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
@@ -1835,11 +1845,11 @@ def profile(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends
 
         # Description and headcount are extracted from prose, so a company
         # whose 10-K did not parse simply has neither.
-        description = employees = None
+        description = employees = turnover = None
         source = ""
         narrative = _rows(client, *queries.company_narrative(sym))
         if narrative:
-            description, employees, accession, _filed = narrative[0]
+            description, employees, accession, _filed, turnover = narrative[0]
             source = f"10-K {accession}"
 
         adr_ratio, adr_source = 1.0, ""
@@ -1857,7 +1867,7 @@ def profile(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends
             hq_city=hq_city, hq_state=hq_state, hq_street=hq_street,
             hq_zip=hq_zip, phone=phone, state_of_incorporation=incorp,
             entity_type=entity, ceo=ceo, ceo_title=ceo_title,
-            description=description or "", employees=employees,
+            description=description or "", employees=employees, employee_turnover=turnover,
             description_source=source,
             adr_ratio=adr_ratio, adr_ratio_source=adr_source,
         ).model_dump()
