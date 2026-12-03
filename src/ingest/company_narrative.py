@@ -236,6 +236,13 @@ _CUSTOMERS = re.compile(r"\bcustomers?\b|\bclients?\b|\bcompet|\bend[- ]markets?
 #: Law and risk, not the business.
 _NOT_CUSTOMERS = re.compile(r"\bhsr\b|lawsuit|antitrust|privacy|regulat|compensation|talent|hiring|"
                             r"annual report|forward-looking|table of contents", re.I)
+#: Sentences that say who the customers are or why they choose the company, as
+#: against those that only mention them.
+_TELLING = re.compile(
+    r"our (?:\w+ )?(?:customers|clients|members|tenants)\b|customers (?:include|are|choose|rely|value|benefit|depend)|"
+    r"customer base|competitive (?:advantage|strength|factor|position)|we (?:primarily )?compete|competitors include|"
+    r"differentiat|loyal|renewal|retention|installed base|switching|trusted|lower (?:cost|price)|ecosystem|"
+    r"million (?:\w+ ){0,2}(?:developers|members|customers|users|clients|subscribers|households)", re.I)
 #: Room for what it says of customers, and of competitors, which come last in
 #: Item 1 and would never fit behind a long product list.
 CUSTOMER_TEXT_CHARS, COMPETITOR_TEXT_CHARS = 6_500, 2_500
@@ -245,16 +252,16 @@ def extract_customers(text: str) -> str:
     """The sentences of Item 1 about customers and competitors, in order: what a
     summary of who buys, and why, is written from."""
     body = skip_corporate_preamble(business_section(text))
-    out: list[str] = []
+    found = [(n, s.strip()) for n, s in enumerate(re.split(r"(?<=[.!?])\s+(?=[A-Z•])", body))
+             if 40 <= len(s) <= 900 and _CUSTOMERS.search(s) and not _NOT_CUSTOMERS.search(s)]
+    out: list[tuple[int, str]] = []
     room = {False: CUSTOMER_TEXT_CHARS, True: COMPETITOR_TEXT_CHARS}
-    for s in re.split(r"(?<=[.!?])\s+(?=[A-Z•])", body):
-        if not 40 <= len(s) <= 900 or not _CUSTOMERS.search(s) or _NOT_CUSTOMERS.search(s):
-            continue
+    for n, s in sorted(found, key=lambda x: (not _TELLING.search(x[1]), x[0])):
         rival = re.search(r"\bcompet", s, re.I) is not None
         if len(s) <= room[rival]:
-            out.append(s.strip())
+            out.append((n, s))
             room[rival] -= len(s) + 1
-    return " ".join(out)
+    return " ".join(s for _, s in sorted(out))
 
 
 _TURNOVER = re.compile(
