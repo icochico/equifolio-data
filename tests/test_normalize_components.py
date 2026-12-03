@@ -250,3 +250,82 @@ def test_preferred_stock_proceeds_have_a_field():
     got = _cash_flow("preferred_issued", {
         "ProceedsFromIssuanceOfPreferredStockAndPreferenceStock": [_q(val=2000e6, **q1)]})
     assert got == {"2026-05-02": 2000e6}
+
+
+def _clsk_fy2026(cost_of_revenue: int | None) -> dict:
+    """CleanSpark's FY2026 10-K: `Revenues` tagged 0 for the year beside
+    $1,460.0M of costs and a $883.5M operating loss; the statement itself
+    reads "Bitcoin mining revenue, net $576,534" (thousands). The prior year
+    was tagged as filed, so the identity has its proof there."""
+    year = {"fy": 2026, "fp": "FY", "form": "10-K", "filed": "2026-11-24"}
+    prior = {"fy": 2025, "fp": "FY", "form": "10-K", "filed": "2025-11-25"}
+    tags = {
+        "Revenues": _usd([{"start": "2024-10-01", "end": "2025-09-30", "val": 766_314, **prior},
+                          {"start": "2025-10-01", "end": "2026-09-30", "val": 0, **year}]),
+        "CostsAndExpenses": _usd([
+            {"start": "2024-10-01", "end": "2025-09-30", "val": 447_365, **prior},
+            {"start": "2025-10-01", "end": "2026-09-30", "val": 1_460_015, **year}]),
+        "OperatingIncomeLoss": _usd([
+            {"start": "2024-10-01", "end": "2025-09-30", "val": 318_949, **prior},
+            {"start": "2025-10-01", "end": "2026-09-30", "val": -883_481, **year}]),
+    }
+    if cost_of_revenue is not None:
+        tags["CostOfRevenue"] = _usd([
+            {"start": "2024-10-01", "end": "2025-09-30", "val": 343_101, **prior},
+            {"start": "2025-10-01", "end": "2026-09-30", "val": cost_of_revenue, **year}])
+    return _facts(tags)
+
+
+def test_a_zero_revenue_beside_a_cost_of_revenue_gives_way_to_the_identity():
+    """A company with a cost of revenue had revenue: the tagged zero is not the
+    figure, and it must not disprove the identity for every other period."""
+    rev = {(r["period_end"], r["period_type"]): r["value"]
+           for r in standardize_company(_clsk_fy2026(342_307)) if r["field"] == "revenue"}
+    assert rev[("2026-09-30", "annual")] == 576_534
+    assert rev[("2025-09-30", "annual")] == 766_314
+
+
+def test_a_zero_revenue_with_no_cost_of_revenue_stands():
+    """Without a cost of revenue there is no proof the company sold anything:
+    a pre-revenue company's operating loss can differ from its costs (grants,
+    gains), and its zero is its figure."""
+    rev = {(r["period_end"], r["period_type"]): r["value"]
+           for r in standardize_company(_clsk_fy2026(None)) if r["field"] == "revenue"}
+    assert rev[("2026-09-30", "annual")] == 0
+
+
+def test_a_zero_revenue_its_gross_loss_confirms_stands():
+    """Gross profit equal to minus the cost of revenue is the filer saying it
+    sold nothing (Clearone-style quarters: $27K of cost, a $27K gross loss)."""
+    cf = _clsk_fy2026(342_307)
+    year = {"fy": 2026, "fp": "FY", "form": "10-K", "filed": "2026-11-24"}
+    cf["facts"]["us-gaap"]["GrossProfit"] = _usd(
+        [{"start": "2025-10-01", "end": "2026-09-30", "val": -342_307, **year}])
+    rev = {(r["period_end"], r["period_type"]): r["value"]
+           for r in standardize_company(cf) if r["field"] == "revenue"}
+    assert rev[("2026-09-30", "annual")] == 0
+
+
+def test_a_segment_total_tagged_as_the_year_gives_way_to_the_years_own_total():
+    """NetApp's FY2026 10-K tags its Hybrid Cloud segment's $6,237M as
+    `Revenues` (the segment note: "Net revenues 6,237 / 688 / 6,925") beside
+    the statement's $6,925M under the ASC 606 tag. `Revenues` ranks first, so
+    the segment was served as the year, $688M short of its own four quarters."""
+    def p(start, end, val, fp, form="10-Q", filed="2026-06-05"):
+        return {"start": start, "end": end, "val": val, "fy": 2026, "fp": fp, "form": form,
+                "filed": filed}
+    k = {"form": "10-K", "filed": "2026-06-05"}
+    cf = _facts({
+        "Revenues": _usd([p("2025-04-26", "2026-04-24", 6_237, "FY", **k)]),
+        "RevenueFromContractWithCustomerExcludingAssessedTax": _usd([
+            p("2025-04-26", "2025-07-25", 1_559, "Q1", filed="2025-09-02"),
+            p("2025-07-26", "2025-10-24", 1_705, "Q2", filed="2025-12-01"),
+            p("2025-04-26", "2025-10-24", 3_264, "Q2", filed="2025-12-01"),
+            p("2025-10-25", "2026-01-23", 1_713, "Q3", filed="2026-02-26"),
+            p("2025-04-26", "2026-01-23", 4_977, "Q3", filed="2026-02-26"),
+            p("2025-04-26", "2026-04-24", 6_925, "FY", **k)]),
+    })
+    rev = {(r["period_end"], r["period_type"]): r["value"]
+           for r in standardize_company(cf) if r["field"] == "revenue"}
+    assert rev[("2026-04-24", "quarterly")] == 1_948
+    assert rev[("2026-04-24", "annual")] == 6_925
