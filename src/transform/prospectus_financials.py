@@ -14,8 +14,15 @@ interim) into periods of known length, and rolls them forward with the
 
     TTM(p) = FY + YTD(p) - YTD(p a year earlier)
 
-which needs no quarter the company never published. Pure: the HTML comes in
-as a string and the periods go out as plain dicts.
+which needs no quarter the company never published. It also reads the
+prospectus's quarterly results table (single quarters, checked against the
+F-pages), its capitalization table (the accounting share count, and the
+balance as adjusted for the offering), and the 8-Ks after the IPO that report
+the underwriters' option.
+
+The readers are pure: the HTML comes in as a string and the periods go out
+as plain dicts. `build` loads them into prospectus_financials and, last,
+bridges the recent listings' statements into financials_std (`bridge`).
 """
 from __future__ import annotations
 

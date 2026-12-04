@@ -3,7 +3,11 @@
 -- checked against the 10-Qs where they overlap, and the 10-Qs' six- and
 -- nine-month flows, which financials_std cannot split into quarters.
 -- period_type: annual | quarterly | ytd6 | ytd9 | instant. Read by
--- /v1/fundamentals for a year after ipo_date, below financials_std.
+-- /v1/fundamentals for a year after ipo_date, below financials_std. Its
+-- years, quarters, balance sheets and share count are also bridged into
+-- financials_std (prospectus_financials.bridge), and its as-adjusted balance
+-- is a new listing's valuation snapshot row (compute._ipo_balance_sql) and
+-- its ratings balance (ratings/features.fs_facts_sql).
 -- See src/transform/prospectus_financials.py.
 CREATE TABLE IF NOT EXISTS prospectus_financials (
     symbol       LowCardinality(String),

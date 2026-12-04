@@ -182,3 +182,11 @@ def test_only_recent_listings_that_gave_rows_are_bridged():
     # The window is FETCH_WINDOW_DAYS, the daily run's own.
     assert bridge_listings([("EDGE", date(2025, 10, 29), 5)], "2026-12-03") == ["EDGE"]
     assert bridge_listings([("PAST", date(2025, 10, 28), 5)], "2026-12-03") == []
+
+
+def test_a_quarter_of_cash_flow_is_bridged_where_the_prospectus_gives_one():
+    # Anthropic's cash flow statements give years and nine months only, so it
+    # has none; a prospectus with a three-month column does.
+    rows = [_row("424B4", date(2026, 9, 30), 3, "operating_cash_flow", 7e9, symbol="CF")]
+    r = _by(bridge_rows(rows))[("cashflow", date(2026, 9, 30), "quarterly", "operating_cash_flow")]
+    assert (r["value"], r["fp"], r["tag"]) == (7e9, "Q3", f"prospectus:{ACC}")

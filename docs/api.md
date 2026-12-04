@@ -334,8 +334,13 @@ sets. `limit` defaults to 100 (≤ 1000).
 { "symbol": "NVDA", "transactions": [
   { "txn_date": "2026-03-20", "insider_name": "Kress Colette",
     "insider_role": "EVP & Chief Financial Officer", "code": "S",
-    "shares": 18020, "price": 175.78, "value": 3167555.6, "filed": "2026-03-24" } ] }
+    "shares": 18020, "price": 175.78, "value": 3167555.6, "filed": "2026-03-24",
+    "ownership": "D" } ] }
 ```
+
+`ownership` is D (direct) or I (indirect); blank for rows loaded before
+December 2026. Two trades of the same day, code, shares and price held one
+directly and one indirectly are two rows.
 
 `code` is the Section 16 transaction code — P purchase, S sale, A grant, M
 option exercise, F tax withholding, G gift. Only P and S are decisions; the rest
