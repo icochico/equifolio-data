@@ -1,4 +1,4 @@
-"""insider_transactions' key (ddl/003, 057) and the standing supersede, on chdb."""
+"""insider_transactions' key (ddl/003, 059) and the standing supersede, on chdb."""
 from __future__ import annotations
 
 import types
@@ -72,7 +72,7 @@ def _table_003(ch):
 
 
 def _alter(ch):
-    for s in _stmts("057_insider_ownership_key.sql"):
+    for s in _stmts("059_insider_ownership_key.sql"):
         ch.command(s)
 
 
@@ -88,7 +88,7 @@ def _put(ch, shares, ownership, accession, *, symbol="ANT"):
 
 
 def test_the_ddl_is_one_alter_with_no_default_and_nothing_destructive():
-    stmts = _stmts("057_insider_ownership_key.sql")
+    stmts = _stmts("059_insider_ownership_key.sql")
     assert len(stmts) == 1 and stmts[0].startswith("ALTER TABLE insider_transactions")
     assert "DEFAULT" not in stmts[0].upper()
     assert "DROP" not in stmts[0].upper().replace("MODIFY", "")

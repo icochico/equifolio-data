@@ -28,7 +28,7 @@ ORDER BY (symbol, settlement_date);
 -- Form 4, and without it in the key the two rows were one. The accession is a
 -- plain column, not part of the key: a 4/A restates a Form 4's trades under
 -- another accession and must merge with them. A database built before this
--- is altered in place by 057, which this table already matches.
+-- is altered in place by 059, which this table already matches.
 CREATE TABLE IF NOT EXISTS insider_transactions (
     symbol LowCardinality(String), insider_name String,
     insider_role LowCardinality(String),

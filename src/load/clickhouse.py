@@ -225,7 +225,7 @@ def supersede_insider(client, symbols: list[str] | None = None) -> int:
     a different key, so both stay and every insider metric counts it twice. This
     runs after every load into the table and at the end of a rebuild. A legacy
     row with no twin is kept: its filing may have no bronze to re-derive it from.
-    Returns the rows removed. A table without the ownership column (DDL 057 not
+    Returns the rows removed. A table without the ownership column (DDL 059 not
     yet applied) is left alone."""
     cols = {r[0] for r in client.query("DESCRIBE TABLE insider_transactions").result_rows}
     if "ownership" not in cols or "accession" not in cols:
