@@ -60,7 +60,12 @@ def build_explanation(symbol: str, metric: str, value_row, fact_rows) -> dict:
     """
     entry = _registry().get(metric, {})
 
-    def _url(cik) -> str:
+    def _url(cik, tag=None) -> str:
+        # A prospectus's figure (prospectus_financials.bridge) links to the
+        # prospectus itself: the 10-K and 10-Q list below does not hold it.
+        if cik and tag and tag.startswith("prospectus:"):
+            acc = tag.split(":")[1].replace("-", "")
+            return f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc}/"
         # The filer's CIK, which a successor or a second listing of the
         # issuer cannot be confused with; the ticker where none is recorded.
         who = int(cik) if cik else symbol.upper()
@@ -69,7 +74,7 @@ def build_explanation(symbol: str, metric: str, value_row, fact_rows) -> dict:
 
     sources = [
         {"fact": f, "value": v, "period_end": str(pe), "filed": str(fd),
-         "source_tag": tag or None, "filing_url": _url(rest[0] if rest else None)}
+         "source_tag": tag or None, "filing_url": _url(rest[0] if rest else None, tag)}
         for f, v, pe, fd, tag, *rest in fact_rows
     ]
     filed_dates = [s["filed"] for s in sources if s["filed"]]

@@ -129,7 +129,8 @@ def table_plan(data_dir: str) -> dict[str, list[Load]]:
 def _load_kept(client, dataset: str, dt: str, path: str, keep: set[str] | None,
                data_dir: str) -> int:  # pragma: no cover - needs CH
     if keep is None:
-        return clickhouse.load(client, dataset, dt, data_dir, files=[path])
+        return clickhouse.load(client, dataset, dt, data_dir, files=[path],
+                               supersede=False)
     import tempfile
 
     import pyarrow as pa
@@ -141,7 +142,8 @@ def _load_kept(client, dataset: str, dt: str, path: str, keep: set[str] | None,
     with tempfile.TemporaryDirectory() as tmp:
         sub = os.path.join(tmp, "kept.parquet")
         pq.write_table(tbl, sub)
-        return clickhouse.load(client, dataset, dt, data_dir, files=[sub])
+        return clickhouse.load(client, dataset, dt, data_dir, files=[sub],
+                               supersede=False)
 
 
 def rebuild(client, data_dir: str | None = None) -> int:  # pragma: no cover - needs CH
@@ -154,4 +156,8 @@ def rebuild(client, data_dir: str | None = None) -> int:  # pragma: no cover - n
     for plan in table_plan(data_dir).values():
         for dataset, dt, path, keep in plan:
             total += _load_kept(client, dataset, dt, path, keep, data_dir)
+    # Silver still holds legacy insider rows (old bulk files, crawl parts kept
+    # because bronze could not re-derive them) beside the same trades with an
+    # ownership; each load skipped the supersede, so it runs once, here.
+    clickhouse.supersede_insider(client)
     return total

@@ -94,13 +94,43 @@ def _frame(ch, sql: str, params: dict | None = None) -> pl.DataFrame:  # pragma:
     return pl.from_arrow(ch.query_arrow(sql, parameters=params or {}))
 
 
-def _fs_facts(ch, since: date, fields: list[str]) -> pl.DataFrame:  # pragma: no cover - db
-    return _frame(ch,
+def fs_facts_sql() -> str:
+    """Statement figures from their first filing, and a new listing's balance
+    after its offering.
+
+    A listing's statements stop at the quarter before its IPO, and its market
+    value counts the shares it sold: Anthropic's Health rating priced
+    book-to-market on -$149.9bn of equity (the convertible preferred sits
+    outside it) and counted $131.8bn of cash and investments, against $141.1bn
+    and $244.6bn once the offering closed. The prospectus's as-adjusted
+    balance (prospectus_financials) is read as balance observations at the
+    IPO, known from it, so `_latest` takes them over September's and a later
+    10-Q or 10-K takes over by date. Only for listings whose prospectus is
+    bridged into financials_std, the scope compute._ipo_balance_sql uses: a
+    backfilled past IPO keeps its filed history."""
+    return (
         "SELECT symbol, 'fs' AS source, period_type, period_end AS dt, field AS metric, "
         "argMax(value, filed) AS val, min(first_filed) AS known FROM financials_std FINAL "
         "WHERE period_end >= {s:Date} AND field IN {f:Array(String)} "
-        "GROUP BY symbol, period_type, period_end, field",
-        {"s": since, "f": fields})
+        "GROUP BY symbol, period_type, period_end, field\n"
+        "UNION ALL\n"
+        # Filtered before 'fs' AS source is selected: the alias would shadow
+        # the table's own `source` in the WHERE.
+        "SELECT symbol, 'fs' AS source, 'instant' AS period_type, ipo AS dt, field AS metric, "
+        "val, ipo AS known FROM (\n"
+        "  SELECT symbol, period_end AS ipo, field, argMax(value, as_of) AS val "
+        "FROM prospectus_financials FINAL\n"
+        "  WHERE period_type = 'instant' AND period_end = ipo_date "
+        "AND startsWith(source, '424B4 as adjusted')\n"
+        "    AND period_end >= {s:Date} AND field IN {f:Array(String)}\n"
+        "    AND symbol IN (SELECT symbol FROM financials_std "
+        "WHERE startsWith(tag, 'prospectus:'))\n"
+        "  GROUP BY symbol, period_end, field)"
+    )
+
+
+def _fs_facts(ch, since: date, fields: list[str]) -> pl.DataFrame:  # pragma: no cover - db
+    return _frame(ch, fs_facts_sql(), {"s": since, "f": fields})
 
 
 def _facts(frames: list[pl.DataFrame]) -> pl.DataFrame:

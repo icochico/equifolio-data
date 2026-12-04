@@ -26,6 +26,15 @@ from datetime import date
 IPO_WINDOW_DAYS = 365
 
 _PERIODIC = {"10-K", "10-K405", "10-KT", "10-Q", "20-F", "40-F"}
+
+#: The registrants with filed statements, and each one's ticker. Not a
+#: prospectus's rows bridged into financials_std (prospectus_financials.bridge):
+#: a company with only those has filed nothing, and is looked up live until it
+#: does. Counted as filed, it was read from the weekly bulk archive alone, and
+#: a listing the archive predates dropped out of `listings` until the next one.
+FILED_CIKS_SQL = ("SELECT cik, argMax(symbol, filed) FROM financials_std WHERE cik > 0 "
+                  "AND NOT startsWith(tag, 'prospectus:') GROUP BY cik")
+
 _SPAC_NAME = re.compile(r"\bacquisition\b|\bmerger\b|\bspac\b|\bblank\s+check\b", re.I)
 
 
@@ -120,8 +129,7 @@ def build(ch, as_of: str, data_dir: str | None = None,
     if not archives:
         raise FileNotFoundError("no bulk submissions archive under bronze/sec/submissions")
     started = ch.query("SELECT now()").result_rows[0][0]
-    ciks = ch.query("SELECT cik, argMax(symbol, filed) FROM financials_std WHERE cik > 0 "
-                    "GROUP BY cik").result_rows
+    ciks = ch.query(FILED_CIKS_SQL).result_rows
     rows = []
     with zipfile.ZipFile(archives[-1]) as z:
         names = set(z.namelist())

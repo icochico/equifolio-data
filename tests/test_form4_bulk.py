@@ -114,3 +114,25 @@ def test_the_most_expensive_real_listing_survives():
 
 def test_a_zero_share_line_is_not_a_transaction():
     assert len(transactions_frame(*_tables([_trans(TRANS_SHARES="0")]))) == 0
+
+
+def test_bulk_keeps_ownership_and_accession():
+    """The data set's DIRECT_INDIRECT_OWNERSHIP column and the accession reach
+    silver, so a direct and an indirect trade of the same size stay apart."""
+    out = transactions_frame(*_tables([
+        _trans(TRANS_SHARES="18072", TRANS_PRICEPERSHARE="83", DIRECT_INDIRECT_OWNERSHIP="D"),
+        _trans(TRANS_SHARES="18072", TRANS_PRICEPERSHARE="83", DIRECT_INDIRECT_OWNERSHIP="I"),
+    ]))
+    assert out["ownership"].to_list() == ["D", "I"]
+    assert out["accession"].to_list() == ["A1", "A1"]
+
+
+def test_bulk_without_the_ownership_column_leaves_it_blank():
+    out = transactions_frame(*_tables([_trans()]))
+    assert out["ownership"].to_list() == [""]
+
+
+def test_a_data_set_without_the_ownership_column_is_logged(caplog):
+    with caplog.at_level("WARNING"):
+        transactions_frame(*_tables([_trans()]))
+    assert "DIRECT_INDIRECT_OWNERSHIP" in caplog.text

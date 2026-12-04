@@ -390,20 +390,6 @@ _DEAL_ITEMS = ("Completion of Acquisition", "Material Definitive Agreement",
 MIN_MARKET_CAP = 300e6
 
 
-def _main_document(index_url: str) -> str | None:  # pragma: no cover - network
-    """The 8-K itself (not its exhibits), from the filing's index page."""
-    from src.ingest import sec
-
-    idx = sec.get_text(index_url)
-    for row in re.finditer(r"<tr[^>]*>(.*?)</tr>", idx, re.S | re.I):
-        cells = re.findall(r"<td[^>]*>(.*?)</td>", row.group(1), re.S | re.I)
-        if len(cells) >= 4 and re.sub(r"<[^>]+>", "", cells[3]).strip() in ("8-K", "8-K/A"):
-            href = re.search(r'href="([^"]+)"', cells[2])
-            if href:
-                return "https://www.sec.gov" + href.group(1).replace("/ix?doc=", "")
-    return None
-
-
 def filing_text(index_url: str, accession: str, cache_dir) -> str:  # pragma: no cover - network
     """An 8-K's text, kept in bronze: a filing never changes."""
     from pathlib import Path
@@ -414,7 +400,7 @@ def filing_text(index_url: str, accession: str, cache_dir) -> str:  # pragma: no
     path = Path(cache_dir) / f"{accession}.txt"
     if path.exists():
         return path.read_text()
-    url = _main_document(index_url)
+    url = sec.main_document(index_url)
     text = strip_html(sec.get_text(url)) if url else ""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)

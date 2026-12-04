@@ -69,6 +69,12 @@ def parse_form4(xml: str) -> list[dict]:
             "acquired_disposed": (
                 t.findtext("./transactionAmounts/transactionAcquiredDisposedCode/value") or ""
             ).strip(),
+            # D (held directly) or I (through a spouse, trust or entity). Left
+            # blank when the filing omits it: guessing D would claim a
+            # direct holding the filer never stated.
+            "ownership": (
+                t.findtext("./ownershipNature/directOrIndirectOwnership/value") or ""
+            ).strip().upper(),
         })
     return rows
 
@@ -80,9 +86,14 @@ def issuer_cik(xml: str) -> str:
 
 
 def insider_rows(xml: str, filed: str,
-                 aliases: dict[str, list[str]] | None = None) -> list[dict]:
+                 aliases: dict[str, list[str]] | None = None,
+                 accession: str = "") -> list[dict]:
     """Form 4 XML + filing date -> insider_transactions rows (pure). Drops the
-    parser's acquired_disposed and stamps the PIT `filed` date.
+    parser's acquired_disposed and stamps the PIT `filed` date and the accession.
+
+    Ownership and accession are part of the table's key: a director who buys
+    18,072 shares at $83 directly and another 18,072 at $83 through a spouse
+    made two trades, and without them the second replaced the first.
 
     `aliases` maps an issuer CIK (unpadded) to every ticker it lists. A Form 4
     names one trading symbol, and Alphabet's name GOOGL: GOOG, the same company,
@@ -101,13 +112,15 @@ def insider_rows(xml: str, filed: str,
                 "insider_role": r["insider_role"], "txn_date": r["txn_date"],
                 "code": r["code"], "shares": r["shares"], "price": r["price"],
                 "value": r["value"], "filed": filed,
+                "ownership": r["ownership"], "accession": accession,
             })
     return out
 
 
 _SCHEMA = {"symbol": "Utf8", "insider_name": "Utf8", "insider_role": "Utf8",
            "txn_date": "Utf8", "code": "Utf8", "shares": "Float64",
-           "price": "Float64", "value": "Float64", "filed": "Utf8"}
+           "price": "Float64", "value": "Float64", "filed": "Utf8",
+           "ownership": "Utf8", "accession": "Utf8"}
 
 
 def _write_silver(rows: list[dict], root: Path, as_of: str) -> int:
@@ -150,7 +163,8 @@ def ingest_insider(ciks: list[str], as_of: str | None = None, data_dir=None,
             try:
                 xml = sec.get_text(sec.doc_url(cik, f["accession"], doc))
                 (bronze / f"{cik}__{f['accession']}.xml").write_text(xml)
-                rows += insider_rows(xml, f["filing_date"])
+                rows += insider_rows(xml, f["filing_date"],
+                                    accession=f["accession"])
             except (ET.ParseError, OSError):
                 continue
     return _write_silver(rows, root, as_of)
@@ -183,7 +197,7 @@ def ingest_insider_filings(filings: list[dict], as_of: str | None = None, data_d
             if not xml:
                 continue
             (bronze / f"{cik}__{acc}.xml").write_text(xml)
-            rows += insider_rows(xml, f.get("filed", ""), aliases)
+            rows += insider_rows(xml, f.get("filed", ""), aliases, accession=acc)
         except (ET.ParseError, OSError):
             continue
         if done is not None:

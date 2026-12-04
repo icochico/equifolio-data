@@ -18,6 +18,7 @@ CLI:  python -m src.ingest.form4_bulk 2026q1
 """
 from __future__ import annotations
 
+import logging
 import os
 import urllib.error
 import urllib.request
@@ -26,10 +27,12 @@ from pathlib import Path
 from src.ingest.base import BaseScraper
 from src.ingest.thirteenf_bulk import parse_sec_date
 
+log = logging.getLogger(__name__)
+
 BASE = "https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets"
 
 COLUMNS = ("symbol", "insider_name", "insider_role", "txn_date", "code",
-           "shares", "price", "value", "filed")
+           "shares", "price", "value", "filed", "ownership", "accession")
 
 #: What issuers without a listed security put in ISSUERTRADINGSYMBOL. A private
 #: company's officers still file Section 16 reports, and "NONE" is not a ticker —
@@ -77,6 +80,12 @@ def transactions_frame(submission, owners, trans):
     """Join the three tables into `insider_transactions` rows. Pure."""
     import polars as pl
 
+    if "DIRECT_INDIRECT_OWNERSHIP" not in trans.columns:
+        # Every data set since 2006 has the column. Without it each row is blank
+        # and would sit beside the same trade the crawl stored as D or I.
+        log.warning("NONDERIV_TRANS has no DIRECT_INDIRECT_OWNERSHIP column; "
+                    "ownership is left blank for %d rows", len(trans))
+
     issuers = (
         submission
         # Form 4 reports transactions; Form 3 is an initial holdings statement
@@ -121,6 +130,10 @@ def transactions_frame(submission, owners, trans):
             pl.col("TRANS_CODE").str.strip_chars().alias("code"),
             pl.col("TRANS_SHARES").cast(pl.Float64, strict=False).abs().alias("shares"),
             pl.col("TRANS_PRICEPERSHARE").cast(pl.Float64, strict=False).alias("price"),
+            # D or I. Older data sets may lack the column; blank then.
+            (pl.col("DIRECT_INDIRECT_OWNERSHIP").str.strip_chars().str.to_uppercase()
+             if "DIRECT_INDIRECT_OWNERSHIP" in trans.columns else pl.lit(""))
+            .fill_null("").alias("ownership"),
         )
         .filter((pl.col("txn_date") != "") & (pl.col("shares") > 0))
         .join(issuers, on="accession", how="inner")

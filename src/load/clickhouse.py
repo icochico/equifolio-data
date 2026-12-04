@@ -189,9 +189,58 @@ def loaded_marker(path: str) -> str:
 LOAD_BATCH_ROWS = 200_000
 
 
+#: The sort key before ownership joined it. A trade stored under it has
+#: ownership '' and accession ''.
+_INSIDER_OLD_KEY = "symbol, txn_date, insider_name, code, price, shares"
+#: Above this many symbols a supersede scans the whole table instead of
+#: listing them.
+_SUPERSEDE_SYMBOL_LIMIT = 2000
+
+
+def _legacy_where(symbols: list[str] | None) -> str:
+    """Legacy rows (ownership '' and accession '') whose trade is also stored
+    with an ownership. The accession test keeps a row the current code wrote
+    for a filing that named no ownership, which is not a legacy row."""
+    scope = ""
+    if symbols is not None and len(symbols) <= _SUPERSEDE_SYMBOL_LIMIT:
+        lit = ", ".join("'" + sym.replace("\\", "\\\\").replace("'", "\\'") + "'"
+                        for sym in sorted(set(symbols)))
+        scope = f" AND symbol IN ({lit})"
+    return (f"ownership = '' AND accession = ''{scope} AND ({_INSIDER_OLD_KEY}) IN "
+            f"(SELECT {_INSIDER_OLD_KEY} FROM insider_transactions WHERE ownership != ''{scope})")
+
+
+def legacy_twins(client, symbols: list[str] | None = None) -> int:
+    """How many stored legacy insider rows have a twin carrying an ownership."""
+    return int(client.query(
+        f"SELECT count() FROM insider_transactions FINAL WHERE {_legacy_where(symbols)}"
+    ).result_rows[0][0])
+
+
+def supersede_insider(client, symbols: list[str] | None = None) -> int:
+    """Delete legacy insider rows whose trade is now stored with an ownership.
+
+    Rows written before ownership joined the key sit under (…, '', ''), and the
+    same trade arriving later, from a bulk reload, the backfill or a rebuild, is
+    a different key, so both stay and every insider metric counts it twice. This
+    runs after every load into the table and at the end of a rebuild. A legacy
+    row with no twin is kept: its filing may have no bronze to re-derive it from.
+    Returns the rows removed. A table without the ownership column (DDL 059 not
+    yet applied) is left alone."""
+    cols = {r[0] for r in client.query("DESCRIBE TABLE insider_transactions").result_rows}
+    if "ownership" not in cols or "accession" not in cols:
+        return 0
+    n = legacy_twins(client, symbols)
+    if n:
+        client.command(f"ALTER TABLE insider_transactions DELETE WHERE {_legacy_where(symbols)} "
+                       "SETTINGS mutations_sync = 1")
+    return n
+
+
 def load(client, dataset: str, date: str, data_dir: str | None = None,
          newer_than: float | None = None, skip_loaded: bool = False,
-         files: list | None = None, batch_rows: int | None = None) -> int:
+         files: list | None = None, batch_rows: int | None = None,
+         supersede: bool = True) -> int:
     """Insert a silver partition into its ClickHouse table. Each Parquet part is
     read and inserted `batch_rows` rows at a time (LOAD_BATCH_ROWS), so memory
     stays bounded however large one part is. Returns total row count.
@@ -225,6 +274,7 @@ def load(client, dataset: str, date: str, data_dir: str | None = None,
 
     dest_schema = [(r[0], r[1]) for r in client.query(f"DESCRIBE TABLE {table}").result_rows]
     total = 0
+    loaded_symbols: set[str] = set()
     for path in files:
         # The marker takes the part's time as read: a part rewritten while it
         # loads is then newer than its marker and loads again next time.
@@ -239,12 +289,22 @@ def load(client, dataset: str, date: str, data_dir: str | None = None,
             client.insert(table, rows, column_names=names,
                           settings={"max_partitions_per_insert_block": 100_000})
             total += len(rows)
+            if table == "insider_transactions" and "symbol" in names:
+                loaded_symbols.update(r[names.index("symbol")] for r in rows)
             del rows
         # Marked only once every batch is in: a part killed half-way loads
         # again in full (the replacing merge trees absorb the repeated rows).
         with open(loaded_marker(path), "w"):
             pass
         os.utime(loaded_marker(path), (written, written))
+    if table == "insider_transactions" and supersede and loaded_symbols:
+        # The rows are in and marked loaded: a failed supersede must not fail
+        # the load (the poller would retry rows it already has). The next load
+        # into the table supersedes again, and `--supersede-only` repairs by hand.
+        try:
+            supersede_insider(client, sorted(loaded_symbols))
+        except Exception as exc:  # noqa: BLE001 - logged; the load itself succeeded
+            print(f"[load] insider_transactions supersede failed: {str(exc)[:200]}", flush=True)
     return total
 
 

@@ -1095,7 +1095,7 @@ def insider_transactions(symbol: str, limit: int = 100,
         floor = " AND txn_date >= {since:Date}"
         params["since"] = since
     sql = ("SELECT txn_date, insider_name, insider_role, code, shares, price, "
-           "       value, filed "
+           "       value, filed, ownership "
            "FROM insider_transactions FINAL WHERE symbol = {symbol:String}"
            f"{floor} ORDER BY txn_date DESC, value DESC LIMIT {{lim:UInt32}}")
     return sql, params

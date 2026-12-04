@@ -18,6 +18,10 @@ AS_OF = date(2026, 10, 14)
 D = lambda n: (AS_OF - timedelta(days=n)).isoformat()  # noqa: E731
 
 _DDL = [
+    # The as-adjusted balances of new listings (042), read by the snapshot.
+    "CREATE TABLE prospectus_financials (symbol String, source String, period_end Date, "
+    "period_type String, field String, value Float64, ipo_date Date, as_of Date) "
+    "ENGINE=ReplacingMergeTree(as_of) ORDER BY (symbol, field, period_type, period_end)",
     "CREATE TABLE eod_bars_iex (symbol String, dt Date, open Float64, high Float64, low Float64, "
     "close Float64, volume UInt64, adj_close Float64, source String DEFAULT 'iex', "
     "ingested_at DateTime DEFAULT now()) ENGINE=ReplacingMergeTree(ingested_at) ORDER BY (symbol, dt)",

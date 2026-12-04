@@ -475,6 +475,9 @@ class InsiderTransaction(BaseModel):
     price: float | None = None
     value: float | None = None
     filed: str = ""
+    #: D when the shares are held directly, I through a spouse, trust or entity;
+    #: blank for rows loaded before the filing's ownership was kept.
+    ownership: str = ""
 
 
 class InsiderTransactionsResponse(BaseModel):

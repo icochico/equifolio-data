@@ -32,6 +32,10 @@ class _Client:
 
 
 _DDL = [
+    # The as-adjusted balances of new listings (042), read by the snapshot.
+    "CREATE TABLE prospectus_financials (symbol String, source String, period_end Date, "
+    "period_type String, field String, value Float64, ipo_date Date, as_of Date) "
+    "ENGINE=ReplacingMergeTree(as_of) ORDER BY (symbol, field, period_type, period_end)",
     "CREATE TABLE financials_std (symbol String, period_end Date, period_type String, "
     "field String, value Float64, filed Date, first_filed Date DEFAULT filed, tag String DEFAULT '') "
     "ENGINE=MergeTree ORDER BY (symbol, period_end, field, filed)",

@@ -48,9 +48,17 @@ def test_the_nightly_job_is_scheduled():
 
 def test_every_missed_session_of_the_week_is_fetched_oldest_first():
     # 14 October 2026 was skipped when the scheduler restarted on the 16th.
-    have = {"2026-10-09", "2026-10-12", "2026-10-13", "2026-10-15"}
+    have = {"2026-10-07", "2026-10-08", "2026-10-09", "2026-10-12", "2026-10-13", "2026-10-15"}
     assert iex_hist.missing_sessions(date(2026, 10, 17), have) == ["2026-10-14", "2026-10-16"]
     assert iex_hist.missing_sessions(date(2026, 10, 17), have | {"2026-10-14", "2026-10-16"}) == []
+
+
+def test_a_session_the_bucket_still_holds_after_a_week_is_fetched():
+    # On 3 December 2026 the 25 November file was still in IEX's bucket, but
+    # the seven-day window had already passed it, so it was never fetched.
+    # Thanksgiving (the 26th) has no file and is asked for, cheaply, each day.
+    have = {"2026-11-23", "2026-11-24", "2026-11-27", "2026-11-30", "2026-12-01", "2026-12-02"}
+    assert iex_hist.missing_sessions(date(2026, 12, 3), have) == ["2026-11-25", "2026-11-26"]
 
 
 def test_one_failing_day_does_not_stop_the_catch_up(monkeypatch):

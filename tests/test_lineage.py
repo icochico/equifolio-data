@@ -126,3 +126,13 @@ def test_a_source_links_to_the_filer_by_cik():
     out = lineage.build_explanation("MRVL", "net_margin", ("2026-08-01", 11.2, "quarterly"),
                                     [("revenue", 2739.3e6, "2026-08-01", "2026-08-28", "Revenues", 1835632)])
     assert "CIK=1835632&" in out["sources"][0]["filing_url"]
+
+
+def test_a_prospectus_fact_links_to_the_prospectus():
+    # EDGAR's 10-K and 10-Q list does not hold a 424B4.
+    out = lineage.build_explanation(
+        "ANT", "net_margin", ("2026-09-30", -10.0, "quarterly"),
+        [("revenue", 16_956e6, "2026-09-30", "2026-11-19",
+          "prospectus:0001628280-26-074944:quarterly", 2130357)])
+    assert out["sources"][0]["filing_url"] == (
+        "https://www.sec.gov/Archives/edgar/data/2130357/000162828026074944/")

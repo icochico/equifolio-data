@@ -76,7 +76,7 @@ deployment (Caddy, TLS, backups) is covered in [docs/deploy.md](docs/deploy.md).
 
 | Dataset | Source | Resellable |
 |---|---|---|
-| `financials_std` — income, balance sheet, cash flow | SEC XBRL (10-K, 10-Q, 20-F) | yes |
+| `financials_std` — income, balance sheet, cash flow | SEC XBRL (10-K, 10-Q, 20-F); IPO prospectus (424B4) for listings of the last 400 days, until their filings cover the periods (`tag` `prospectus:<accession>`) | yes |
 | `metric_values` — ~110 ratios, growth, scores, valuation multiples | computed from the above + filing-derived prices | yes |
 | `institutional_holdings`, `institutional_option_positions` | SEC 13F | yes |
 | `insider_transactions` | SEC Forms 3/4/5 | yes |
@@ -148,7 +148,9 @@ registries before it is served.
 
 Jobs hold a renewed Redis lease so two processes never run the same job, and a missed run is
 caught up when the scheduler wakes. Run any job once with `python -m src.run_job <name>`.
-After changing code, rebuild the container: `docker compose build api scheduler && docker compose up -d`.
+After changing code, rebuild the images, apply any new DDL, then recreate the services:
+`docker compose build migrate api scheduler && docker compose run --rm migrate && docker compose up -d --no-build --force-recreate api scheduler`.
+Building only `api scheduler` leaves the `migrate` image stale, and a new DDL file is never applied.
 
 The GitHub Actions `cron-*` workflows duplicate this schedule and are disabled on purpose.
 
