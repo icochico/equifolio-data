@@ -520,6 +520,16 @@ def customer_text(symbol: str, plan: auth.Plan = Depends(require_plan), client=D
     return {"symbol": sym, "text": text, "accession": accession, "filed": filed}
 
 
+@router.get("/moat-text/{symbol}", response_model=models.CustomerTextResponse)
+def moat_text(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """The sentences of the latest 10-K on what keeps rivals out (its business
+    section), then on what could let them in (its risk factors), verbatim."""
+    sym = symbol.strip().upper()
+    rows = _rows(client, *queries.moat_text(sym))
+    text, accession, filed = rows[0] if rows else ("", "", None)
+    return {"symbol": sym, "text": text, "accession": accession, "filed": filed}
+
+
 @router.get("/earnings/{symbol}", response_model=models.EarningsResponse)
 def earnings(symbol: str, limit: int = Query(24, le=60),
              plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):

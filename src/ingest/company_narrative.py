@@ -110,6 +110,22 @@ _ITEM_HEADING = re.compile(rf"\b{_ITEM}\s*\d+[A-C]?\s*\.", re.I)
 _MENTION = re.compile(r"[\"“‘'(]\s*$|\b(?:see|refer to|under|in|and|of|with|our|part i,?)\s*$", re.I)
 
 
+_ITEM_1B = re.compile(rf"{_ITEM}\s*(?:1 ?B|1 ?C|2)\.?\s*[-–—:]?\s*"
+                      r"(?:Unresolved|Cybersecurity|Properties)", re.I)
+
+
+def risk_section(text: str) -> str:
+    """Item 1A of a 10-K, whole. "" when absent."""
+    for m in _ITEM_1A.finditer(text):
+        if _MENTION.search(text[max(0, m.start() - 24):m.start()]):
+            continue
+        stop = next((e.start() for e in _ITEM_1B.finditer(text, m.end())), len(text))
+        # A contents entry is followed at once by the next item's.
+        if stop - m.end() >= MIN_SECTION:
+            return text[m.end():stop].strip()
+    return ""
+
+
 def business_section(text: str) -> str:
     """Item 1 of a 10-K, whole. "" when absent.
 
@@ -269,6 +285,44 @@ def extract_customers(text: str) -> str:
     return " ".join(s for _, s in sorted(out))
 
 
+#: What keeps a company's rivals out, in its own words...
+_GUARDS = re.compile(
+    r"\bpatents?\b|proprietary|trade ?marks?\b|\bbrands?\b|ecosystem|installed base|network effect|switching|"
+    r"long-term (?:contract|agreement|relationship)|recurring|economies of scale|our (?:\w+ )?scale\b|\band scale\b|lowest[- ]cost|low-cost|"
+    r"(?:largest|leading|only) (?:\w+ ){0,4}(?:provider|producer|manufacturer|network|supplier|operator|retailer|company)|"
+    r"barriers? to entry|competitive (?:advantage|strength|position)|differentiat|exclusiv|irreplaceable|"
+    r"research and development|retention rate|renewal rate|licen[sc]es? (?:from|to operate)|years of (?:experience|data)", re.I)
+#: ...and what could let them in.
+_ERODES = re.compile(
+    r"\bcompetit(?:ors?|ion|ive)\b|new entrants?|alternative (?:products|technolog|solutions)|substitut|"
+    r"(?:design|develop|build|make)(?:ing)? their own|in-house|insourc|lower[- ]priced|price pressure|pricing pressure|"
+    r"commoditi[sz]|obsole|patents? (?:\w+ ){0,4}expir|expiration of|loss of exclusivity|generic|biosimilar|"
+    r"concentrat|limited number of customers|export control|disintermediat|market share", re.I)
+_BOILERPLATE = re.compile(r"annual report|forward-looking|table of contents|stock price|stockholders|"
+                          r"indemnif|lawsuit|key personnel|qualified personnel|hire|talent|takeover", re.I)
+GUARD_TEXT_CHARS, ERODE_TEXT_CHARS = 5_500, 4_500
+
+
+def _sentences(body: str, wanted, room: int) -> str:
+    """The sentences of `body` that say the most `wanted` things, in their own
+    order, within `room`."""
+    found = [(n, s.strip()) for n, s in enumerate(re.split(r"(?<=[.!?])\s+(?=[A-Z•])", body))
+             if 60 <= len(s) <= 700 and wanted.search(s) and not _BOILERPLATE.search(s)]
+    out = []
+    for n, s in sorted(found, key=lambda x: (-len({m.lower() for m in wanted.findall(x[1])}), x[0])):
+        if len(s) <= room:
+            out.append((n, s))
+            room -= len(s) + 1
+    return " ".join(s for _, s in sorted(out))
+
+
+def extract_moat(text: str) -> str:
+    """What a 10-K says keeps rivals out, then what could let them in: the
+    source of the Moat tab's summary."""
+    return (_sentences(skip_corporate_preamble(business_section(text)), _GUARDS, GUARD_TEXT_CHARS)
+            + "\n\n" + _sentences(risk_section(text), _ERODES, ERODE_TEXT_CHARS)).strip()
+
+
 _TURNOVER = re.compile(
     r"\b(?:turnover|attrition)(?:\s+rate)?\b[^.%]{0,90}?\b(\d{1,2}(?:\.\d+)?)\s*(?:%|percent)", re.I)
 #: A part of the workforce, or other turnover altogether.
@@ -382,13 +436,14 @@ class CompanyNarrativeScraper(BaseScraper):
                 "symbol": f.stem, "cik": int(cik), "description": description,
                 "business_text": business_text,
                 "customer_text": extract_customers(body) if form == "10-K" else "",
+                "moat_text": extract_moat(body) if form == "10-K" else "",
                 "turnover": extract_turnover(business_section(body)),
                 "employees": employees, "accession": accession, "filed": filed,
                 "fetched_at": ts,
             })
         schema = {"symbol": pl.Utf8, "cik": pl.Int64, "description": pl.Utf8,
                   "business_text": pl.Utf8,
-                  "customer_text": pl.Utf8, "turnover": pl.Float64,
+                  "customer_text": pl.Utf8, "moat_text": pl.Utf8, "turnover": pl.Float64,
                   "employees": pl.Int64, "accession": pl.Utf8, "filed": pl.Utf8,
                   "fetched_at": pl.Utf8}
         return pl.DataFrame(rows, schema=schema) if rows else pl.DataFrame(schema=schema)

@@ -38,3 +38,12 @@ def test_registry_still_valid_with_weights() -> None:
     import registry as R
 
     assert R.validate(R.load()) == []
+
+
+def test_a_component_counts_once_and_a_missing_one_is_the_quarter_before() -> None:
+    sql = S.render_score("moat_score")
+    # Quarter, trailing year and fiscal year of one metric are one component.
+    assert "argMin(value, multiIf(period_type = 'ttm', 0" in sql
+    assert "GROUP BY symbol, metric, dt" in sql
+    # An earnings release without cash flow has no ROIC until the 10-Q.
+    assert "seen < newest AND seen >= newest - 100 AND isFinite(last)" in sql

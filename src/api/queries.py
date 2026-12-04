@@ -1492,6 +1492,12 @@ def customer_text(symbol: str) -> tuple[str, dict]:
             "WHERE symbol = {symbol:String} ORDER BY filed DESC LIMIT 1"), {"symbol": symbol.upper()}
 
 
+def moat_text(symbol: str) -> tuple[str, dict]:
+    """What the latest 10-K says keeps rivals out, and what could let them in."""
+    return ("SELECT moat_text, accession, filed FROM company_narrative FINAL "
+            "WHERE symbol = {symbol:String} ORDER BY filed DESC LIMIT 1"), {"symbol": symbol.upper()}
+
+
 def company_narrative(symbol: str) -> tuple[str, dict]:
     """Business description, headcount and turnover extracted from the latest 10-K."""
     return ("SELECT description, employees, accession, filed, turnover "

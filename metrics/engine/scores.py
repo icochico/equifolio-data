@@ -9,7 +9,9 @@ Two kinds (declared in metrics/registry/scores.yaml):
   companies sharing its exact date), oriented by weight sign (negative weight => 1 - percentile,
   i.e. the factor is bad), then combined with ABS weights. Present weights are
   renormalized so a company missing a component isn't unfairly penalized. Reads
-  the long `metric_values(symbol, metric, dt, value)` store.
+  the long `metric_values(symbol, metric, dt, period_type, value)` store: one
+  value a metric and date, and at a company's newest date the prior quarter's
+  for a component its earnings release does not give.
 - avg: a weighted average of other scores (already 0..100), read from a
   `scores_wide(symbol, dt, <score columns>)` relation. A second pass.
 
@@ -41,12 +43,48 @@ def _multiif_orient(weights: dict[str, float]) -> str:
     return f"multiIf(metric IN ({_quote_list(neg)}), 1 - pctile, pctile)"
 
 
+#: A metric is stored on up to three grids at one date (a fiscal year end has
+#: its quarter, its trailing year and its year). Each was ranked and weighed, so
+#: margins counted up to three times against a metric kept on one grid, as ROIC is.
+_GRID = "multiIf(period_type = 'ttm', 0, period_type = 'annual', 1, 2)"
+
+
+def _components(metrics: list[str], source: str) -> str:
+    """CTE `one`: each component's value, once a symbol and date."""
+    ids = _quote_list(metrics)
+    return (
+        f"held AS (\n"
+        f"    SELECT symbol, metric, dt, argMin(value, {_GRID}) AS v\n"
+        # isFinite, not IS NOT NULL: a not-meaningful period is stored as NaN
+        # (compute._insert_metric) and must not take a rank.
+        f"    FROM {source} WHERE isFinite(value) AND metric IN ({ids})\n"
+        f"    GROUP BY symbol, metric, dt\n"
+        f"),\n"
+        # An earnings release has no cash flow and often no debt, so until the
+        # 10-Q its quarter lacks ROIC: NVIDIA's moat fell from 80.7 to 75.5 on a
+        # record quarter. The quarter before stands in. A component stored as
+        # NaN is known not to mean anything, and nothing stands in for it.
+        f"one AS (\n"
+        f"    SELECT symbol, metric, dt, v AS value FROM held\n"
+        f"    UNION ALL\n"
+        f"    SELECT symbol, metric, newest AS dt, last AS value\n"
+        f"    FROM (\n"
+        f"        SELECT symbol, metric, max(dt) AS seen, argMax(value, (dt, -{_GRID})) AS last\n"
+        f"        FROM {source} WHERE metric IN ({ids}) GROUP BY symbol, metric\n"
+        f"    ) AS l\n"
+        f"    INNER JOIN (SELECT symbol, max(dt) AS newest FROM held GROUP BY symbol) AS n USING symbol\n"
+        f"    WHERE seen < newest AND seen >= newest - 100 AND isFinite(last)\n"
+        f"),\n"
+    )
+
+
 def _percentile_score(score_id: str, weights: dict[str, float],
                       source: str = "metric_values") -> str:
     metrics = list(weights)
     return (
         f"-- {score_id}: cross-sectional percentile blend (0..100)\n"
-        f"WITH ranked AS (\n"
+        f"WITH {_components(metrics, source)}"
+        f"ranked AS (\n"
         f"    SELECT symbol, dt, metric, value,\n"
         f"        toStartOfQuarter(dt + INTERVAL 45 DAY) AS bucket,\n"
         # Ranked within a QUARTER BUCKET, not an exact date.
@@ -65,10 +103,7 @@ def _percentile_score(score_id: str, weights: dict[str, float],
         # the 30 June cohort, and 25 January joins 31 December.
         f"        (rank() OVER (PARTITION BY metric, bucket ORDER BY value ASC) - 1)\n"
         f"          / nullIf(count() OVER (PARTITION BY metric, bucket) - 1, 0) AS pctile\n"
-        f"    FROM {source}\n"
-        # isFinite, not IS NOT NULL: a not-meaningful period is stored as NaN
-        # (compute._insert_metric) and must not take a rank.
-        f"    WHERE isFinite(value) AND metric IN ({_quote_list(metrics)})\n"
+        f"    FROM one\n"
         f")\n"
         f"SELECT symbol, dt,\n"
         f"    round(100 * sum(w * p) / nullIf(sum(w), 0), 1) AS {score_id}\n"
