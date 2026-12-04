@@ -1384,8 +1384,9 @@ def insider_transactions(symbol: str, limit: int = Query(100, le=1000),
     return {"symbol": sym,
             "transactions": [
                 {"txn_date": str(d), "insider_name": n, "insider_role": r,
-                 "code": c, "shares": sh, "price": p, "value": v, "filed": str(f)}
-                for d, n, r, c, sh, p, v, f in rows]}
+                 "code": c, "shares": sh, "price": p, "value": v, "filed": str(f),
+                 "ownership": o}
+                for d, n, r, c, sh, p, v, f, o in rows]}
 
 
 @router.get("/insider-activity/{symbol}",
