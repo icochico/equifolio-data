@@ -418,6 +418,13 @@ enough of them agree.
 backwards through later splits, so they sit correctly beside the share counts and
 earnings reported for the same quarter.
 
+### `GET /management/{symbol}` — who runs the company
+The officers named in its insider filings (with a freely licensed photo and its
+credit where Wikimedia Commons has one), a year of insider trades, revenue
+against the company's own forecasts, the cash it returned, employee turnover and
+the latest filings on changes of leadership. A photo's `credit` and `license`
+must be shown with it.
+
 ### `GET /revenue-breakdown/{symbol}` — what revenue is made of
 
 Revenue by `segment`, `product` and `geography`, and the single customers above

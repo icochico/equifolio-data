@@ -14,6 +14,7 @@ sources whose ToS forbid it (e.g. Yahoo Finance) in the paid product.
 | SEC company_tickers.json | Ticker → CIK for operating companies | Public domain | on demand | The other half. Retires Alpha Vantage's listing feed, which permits no resale. |
 | SEC Form 13F data sets | Whole-universe institutional holdings; **quarter-end price marks** | Public domain | quarterly ZIPs (~95 MB) | Every 13F-HR in a filing window. 9,247 filers vs the daily-index crawl's 342. Value÷shares also yields the closing price — see below. |
 | FINRA | Consolidated equity short interest (exchange-listed + OTC) | ❌ **non-commercial only** | API, 5,000 rows/page | Free to obtain, not to resell — see below. Attribution required. |
+| Wikidata, Wikimedia Commons | Photos of companies' officers (`officer_photos`) | ✅ free licenses only, with credit | one query a tie, ~100 calls a week | Wikidata is CC0; each photo keeps its own license (CC BY, CC BY-SA, CC0 or public domain) and author, served with it. |
 | Stooq | EOD OHLCV (US equities/ETFs) | ⚠️ verify terms | polite | Symbol universe from a static list first |
 | ECB | FX reference rates | Free | daily | Daily fix |
 | Crypto exchanges (CCXT) | OHLCV | per-exchange | per-exchange | Binance/Coinbase/Kraken |

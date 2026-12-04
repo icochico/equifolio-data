@@ -37,6 +37,12 @@ def test_importance_takes_the_highest_item():
     assert filings.importance("Entry into a Material Definitive Agreement · Other Events") == 2
 
 
+def test_a_change_of_leadership_is_known_by_the_wording_the_sec_serves():
+    served = ("Departure of Directors or Certain Officers; Election of Directors; Appointment of Certain "
+              "Officers: Compensatory Arrangements of Certain Officers")
+    assert filings.codes(served) == ["5.02"] and filings.importance(served) == 2
+
+
 def test_results_8k_becomes_an_earnings_item_with_sec_wording():
     it = _item()
     assert (it.kind, it.author, it.title) == ("earnings", "sec", RESULTS)

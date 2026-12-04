@@ -1309,6 +1309,13 @@ def _ingest_revenue_breakdown(as_of: str, data_dir: str | None = None) -> int:
                                     as_of, data_dir=data_dir)
 
 
+def _ingest_officer_photos(as_of: str, data_dir: str | None = None) -> int:
+    """Freely licensed photos of companies' officers, from Wikimedia. Weekly."""
+    from src.ingest import officer_photos
+
+    return officer_photos.ingest(as_of, data_dir=data_dir)
+
+
 def _ingest_adr_ratios(as_of: str, data_dir: str | None = None) -> int:
     """Ordinary shares per ADS, from each foreign filer's latest 20-F / 40-F.
 
@@ -1557,6 +1564,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         "ingest:form4-bulk": lambda: _ingest_form4_bulk(as_of()),
         "ingest:narrative": lambda: _ingest_narrative(as_of()),
         "ingest:adr-ratios": lambda: _ingest_adr_ratios(as_of()),
+        "ingest:officer-photos": lambda: _ingest_officer_photos(as_of()),
         "ingest:class-shares": lambda: _ingest_class_shares(pg_conn, as_of()),
         "ingest:revenue-breakdown": lambda: _ingest_revenue_breakdown(as_of()),
         "ingest:splits": lambda: _ingest_splits(as_of(), ch=ch_client),
@@ -1616,7 +1624,9 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["compute:market-snapshot"] = lambda: _compute_market_snapshot(ch_client)
         runners["compute:market-fear-greed"] = lambda: _compute_market_fear_greed(ch_client)
         runners["news:filings"] = lambda: _news_filings_live(ch_client)
-        runners["news:filings-sweep"] = lambda: _news_filings(ch_client, 4)
+        # Two weeks: a Mac asleep longer than the window lost what was filed in it (18-27 November 2026,
+        # 1,200 filings). Those already stored are skipped, so a wide window costs one query.
+        runners["news:filings-sweep"] = lambda: _news_filings(ch_client, 14)
         runners["news:macro"] = lambda: _news_macro(ch_client)
         runners["news:macro-calendar"] = lambda: _news_macro_calendar(ch_client)
         runners["ingest:treasury-curve"] = lambda: _macro("treasury", ch_client)

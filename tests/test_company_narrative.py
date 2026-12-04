@@ -177,6 +177,22 @@ def test_customer_passages_keep_room_for_competitors():
     assert "lawsuit" not in got and "weather" not in got and len(got) < 9_100
 
 
+def test_moat_text_is_strengths_then_threats():
+    from src.ingest.company_narrative import extract_moat
+
+    filler = "The weather in the valley was pleasant during most of the fiscal year too. "
+    guard = "Our proprietary software and installed base of developers set our platform apart. "
+    threat = "Some large customers may develop their own chips and stop purchasing from us. "
+    holders = "Our stock price may fall if competitors announce better quarterly results first. "
+    text = ("Item 1A. Risk Factors 12 Item 1B. Unresolved Staff Comments 30 "
+            "Item 1. Business " + guard + filler * 30 +
+            "Item 1A. Risk Factors " + threat.replace("develop their", "design their") + holders + filler * 30 +
+            "Item 1B. Unresolved Staff Comments None.")
+    strengths, threats = extract_moat(text).split("\n\n")
+    assert strengths.startswith("Our proprietary software") and "weather" not in strengths
+    assert "design their own chips" in threats and "stock price" not in threats
+
+
 def test_turnover_is_the_workforces():
     from src.ingest.company_narrative import extract_turnover
 

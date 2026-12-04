@@ -1079,6 +1079,69 @@ class CustomerTextResponse(BaseModel):
     filed: date | None = None
 
 
+class OfficerPhoto(BaseModel):
+    url: str
+    page: str
+    credit: str
+    license: str
+
+
+class Officer(BaseModel):
+    name: str
+    title: str
+    #: ceo, chair, cfo, coo, legal, accounting, or none of them.
+    office: str | None = None
+    #: Open-market sales and purchases over a year, in dollars.
+    sold: float
+    bought: float
+    last_filed: date
+    photo: OfficerPhoto | None = None
+
+
+class LeadershipFiling(BaseModel):
+    filed: date
+    url: str
+    #: The news item its summary is written under.
+    item: str | None = None
+    summary: str | None = None
+
+
+class ForecastRow(BaseModel):
+    period_end: date
+    fiscal_year: int
+    fiscal_quarter: int | None = None
+    low: float
+    high: float
+    actual: float
+
+
+class Forecasts(BaseModel):
+    scope: str
+    rows: list[ForecastRow]
+
+
+class CashReturned(BaseModel):
+    period_end: date
+    free_cash_flow: float
+    buybacks: float
+    dividends: float
+
+
+class ManagementResponse(BaseModel):
+    symbol: str
+    officers: list[Officer]
+    #: All insiders, directors among them, over a year.
+    insiders_sold: float
+    insiders_bought: float
+    filings: list[LeadershipFiling]
+    forecasts: Forecasts | None = None
+    cash: CashReturned | None = None
+    #: A year's change in the share count, in percent.
+    share_count_growth: float | None = None
+    employees: int | None = None
+    turnover: float | None = None
+
+
 class RevenuePart(BaseModel):
     name: str
     #: The filing's own tag for it, stable between reports.
