@@ -107,13 +107,18 @@ def strip_html(raw: str) -> str:
 _ITEM_HEADING = re.compile(rf"\b{_ITEM}\s*\d+[A-C]?\s*\.", re.I)
 
 
-def extract_business(text: str, limit: int = MAX_DESCRIPTION) -> str:
-    """The opening of Item 1, trimmed to `limit` characters. "" when absent.
+_MENTION = re.compile(r"[\"“‘'(]\s*$|\b(?:see|refer to|under|in|and|of|with|our|part i,?)\s*$", re.I)
+
+
+def business_section(text: str) -> str:
+    """Item 1 of a 10-K, whole. "" when absent.
 
     Takes the *last* "Item 1. Business" heading: the first is the table of
     contents entry, and starting there yields a list of page numbers.
     """
-    ends = [m.start() for m in _ITEM_1A.finditer(text)]
+    # A mention ("Refer to “Item 1A. Risk Factors”") does not end the section.
+    ends = [m.start() for m in _ITEM_1A.finditer(text)
+            if not _MENTION.search(text[max(0, m.start() - 24):m.start()])]
 
     def first_substantial(pattern) -> str:
         """The first Item 1 heading with a real section under it.
@@ -142,11 +147,15 @@ def extract_business(text: str, limit: int = MAX_DESCRIPTION) -> str:
                 return body
         return ""
 
-    body = first_substantial(_ITEM_1) or first_substantial(_ITEM_1_BARE)
+    return re.sub(r"^\W+", "", first_substantial(_ITEM_1) or first_substantial(_ITEM_1_BARE))
+
+
+def extract_business(text: str, limit: int = MAX_DESCRIPTION) -> str:
+    """The opening of Item 1, trimmed to `limit` characters. "" when absent."""
+    body = business_section(text)
     if not body:
         return ""
     # Filings open the section with boilerplate before the business itself.
-    body = re.sub(r"^\W+", "", body)
     return _trim_at_sentence(skip_corporate_preamble(body), limit)
 
 
@@ -223,6 +232,64 @@ def _trim_at_sentence(text: str, limit: int) -> str:
     cut = text[:limit]
     stop = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
     return (cut[:stop + 1] if stop > limit // 3 else cut).strip()
+
+
+#: What a company says of its buyers and of those who would take them.
+_CUSTOMERS = re.compile(r"\bcustomers?\b|\bclients?\b|\bcompet|\bend[- ]markets?\b|\bdevelopers\b|"
+                        r"\bconsumers?\b|\bguests\b|\bpatients\b|\bmembers\b|\bdistributors\b|"
+                        r"\bsubscribers\b|\bborrowers\b|\btenants\b", re.I)
+#: Law and risk, not the business.
+_NOT_CUSTOMERS = re.compile(r"\bhsr\b|lawsuit|antitrust|privacy|regulat|compensation|talent|hiring|"
+                            r"annual report|forward-looking|table of contents", re.I)
+#: Sentences that say who the customers are or why they choose the company, as
+#: against those that only mention them.
+_TELLING = re.compile(
+    r"our (?:\w+ )?(?:customers|clients|members|tenants)\b|customers (?:include|are|choose|rely|value|benefit|depend)|"
+    r"customer base|competitive (?:advantage|strength|factor|position)|we (?:primarily )?compete|competitors include|"
+    r"differentiat|loyal|renewal|retention|installed base|switching|trusted|lower (?:cost|price)|ecosystem|"
+    r"million (?:\w+ ){0,2}(?:developers|members|customers|users|clients|subscribers|households)", re.I)
+#: Room for what it says of customers, and of competitors, which come last in
+#: Item 1 and would never fit behind a long product list.
+CUSTOMER_TEXT_CHARS, COMPETITOR_TEXT_CHARS = 6_500, 2_500
+
+
+def extract_customers(text: str) -> str:
+    """The sentences of Item 1 about customers and competitors, in order: what a
+    summary of who buys, and why, is written from."""
+    body = skip_corporate_preamble(business_section(text))
+    found = [(n, s.strip()) for n, s in enumerate(re.split(r"(?<=[.!?])\s+(?=[A-Z•])", body))
+             if 40 <= len(s) <= 900 and _CUSTOMERS.search(s) and not _NOT_CUSTOMERS.search(s)]
+    out: list[tuple[int, str]] = []
+    room = {False: CUSTOMER_TEXT_CHARS, True: COMPETITOR_TEXT_CHARS}
+    for n, s in sorted(found, key=lambda x: (not _TELLING.search(x[1]), x[0])):
+        rival = re.search(r"\bcompet", s, re.I) is not None
+        if len(s) <= room[rival]:
+            out.append((n, s))
+            room[rival] -= len(s) + 1
+    return " ".join(s for _, s in sorted(out))
+
+
+_TURNOVER = re.compile(
+    r"\b(?:turnover|attrition)(?:\s+rate)?\b[^.%]{0,90}?\b(\d{1,2}(?:\.\d+)?)\s*(?:%|percent)", re.I)
+#: A part of the workforce, or other turnover altogether.
+_PART_TURNOVER = re.compile(
+    r"inventor|asset|portfolio|tenant|receivable|customer|revenue|industry|average for|manager|"
+    r"involuntary|part-time|management turn|leadership|executive|hourly|sales|regrett|key |annual turnover|worldwide|global turnover|"
+    r"\btax|fine|less than|contributed|tech services", re.I)
+#: "a 3.9% turnover rate in 2025 compared to 6.8% in 2024": the figure comes first.
+_FIRST = re.compile(r"(\d{1,2}(?:\.\d+)?)\s*(?:%|percent)\s+(?:[a-z]+\s+){0,2}$", re.I)
+
+
+def extract_turnover(text: str) -> float | None:
+    """The share of employees who left in the year, where the company states
+    it, as a fraction."""
+    for m in _TURNOVER.finditer(text):
+        before = text[max(0, m.start() - 60):m.start()]
+        first = _FIRST.search(before)
+        pct = float(first.group(1) if first else m.group(1))
+        if not _PART_TURNOVER.search(before + text[m.start():m.end()]) and 0 < pct <= 90:
+            return round(pct / 100, 4)
+    return None
 
 
 def extract_employees(text: str) -> int | None:
@@ -314,11 +381,14 @@ class CompanyNarrativeScraper(BaseScraper):
             rows.append({
                 "symbol": f.stem, "cik": int(cik), "description": description,
                 "business_text": business_text,
+                "customer_text": extract_customers(body) if form == "10-K" else "",
+                "turnover": extract_turnover(business_section(body)),
                 "employees": employees, "accession": accession, "filed": filed,
                 "fetched_at": ts,
             })
         schema = {"symbol": pl.Utf8, "cik": pl.Int64, "description": pl.Utf8,
                   "business_text": pl.Utf8,
+                  "customer_text": pl.Utf8, "turnover": pl.Float64,
                   "employees": pl.Int64, "accession": pl.Utf8, "filed": pl.Utf8,
                   "fetched_at": pl.Utf8}
         return pl.DataFrame(rows, schema=schema) if rows else pl.DataFrame(schema=schema)

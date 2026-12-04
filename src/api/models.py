@@ -997,6 +997,8 @@ class ProfileResponse(BaseModel):
     #: disclosure. Both are prose in the filing, so both can be absent.
     description: str = ""
     employees: int | None = None
+    #: Share of employees who left in the year, where the 10-K states it.
+    employee_turnover: float | None = None
     #: The 10-K the two above were read from.
     description_source: str = ""
     #: Ordinary shares per traded share. Share counts and EPS here are per
@@ -1068,6 +1070,67 @@ class SegmentsResponse(BaseModel):
     """A new listing's reportable segments and each one's peers."""
 
     items: list[SegmentsItem]
+
+
+class CustomerTextResponse(BaseModel):
+    symbol: str
+    text: str
+    accession: str
+    filed: date | None = None
+
+
+class RevenuePart(BaseModel):
+    name: str
+    #: The filing's own tag for it, stable between reports.
+    member: str
+    revenue: float
+    share: float
+    #: Against the same period a year earlier, as the same filing states it.
+    growth: float | None = None
+
+
+class RevenueSplit(BaseModel):
+    items: list[RevenuePart]
+    #: Revenue the parts leave out: below zero for sales between segments.
+    other: float
+
+
+class RevenueCustomer(BaseModel):
+    name: str
+    #: Of the period's revenue.
+    share: float
+
+
+class RevenuePeriod(BaseModel):
+    period_end: date
+    #: 3, 6, 9 or 12.
+    months: int
+    revenue: float
+    currency: str
+    growth: float | None = None
+    #: segment, product and geography, those whose parts add up to revenue.
+    splits: dict[str, RevenueSplit]
+    #: Which of segment and product says more about the business.
+    business: str | None = None
+    #: Single customers above the 10% a company must disclose. One tag may stand
+    #: for several customers of the same size, so read their sum as "at least".
+    customers: list[RevenueCustomer]
+    accession: str
+    form: str
+    filed: date
+
+
+class RevenueBreakdownResponse(BaseModel):
+    """What a company's revenue is made of, from its periodic reports' XBRL."""
+
+    symbol: str
+    quarter: RevenuePeriod | None = None
+    year_to_date: RevenuePeriod | None = None
+    year: RevenuePeriod | None = None
+    #: Newest first.
+    years: list[RevenuePeriod] = []
+    #: Oldest first.
+    quarters: list[RevenuePeriod] = []
 
 
 class FundamentalsResponse(BaseModel):

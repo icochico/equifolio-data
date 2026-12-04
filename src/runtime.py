@@ -1297,6 +1297,18 @@ def _ingest_class_shares(pg_conn, as_of: str, data_dir: str | None = None) -> in
                                data_dir=data_dir, master=master)
 
 
+def _ingest_revenue_breakdown(as_of: str, data_dir: str | None = None) -> int:
+    """Revenue by segment, product, region and customer, from the XBRL of the
+    periodic reports filed over the last four days (four, as class shares)."""
+    from datetime import date, timedelta
+
+    from src.ingest import revenue_breakdown
+
+    end = date.fromisoformat(as_of)
+    return revenue_breakdown.ingest(revenue_breakdown.recent(end - timedelta(days=4), end),
+                                    as_of, data_dir=data_dir)
+
+
 def _ingest_adr_ratios(as_of: str, data_dir: str | None = None) -> int:
     """Ordinary shares per ADS, from each foreign filer's latest 20-F / 40-F.
 
@@ -1546,6 +1558,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         "ingest:narrative": lambda: _ingest_narrative(as_of()),
         "ingest:adr-ratios": lambda: _ingest_adr_ratios(as_of()),
         "ingest:class-shares": lambda: _ingest_class_shares(pg_conn, as_of()),
+        "ingest:revenue-breakdown": lambda: _ingest_revenue_breakdown(as_of()),
         "ingest:splits": lambda: _ingest_splits(as_of(), ch=ch_client),
         "ingest:guidance": lambda: _ingest_guidance(as_of()),
         "ingest:8k": lambda: _ingest_eightk(as_of()),

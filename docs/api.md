@@ -413,6 +413,16 @@ enough of them agree.
 backwards through later splits, so they sit correctly beside the share counts and
 earnings reported for the same quarter.
 
+### `GET /revenue-breakdown/{symbol}` — what revenue is made of
+
+Revenue by `segment`, `product` and `geography`, and the single customers above
+a tenth of it, for the latest `quarter`, `year_to_date` and fiscal `year`, with
+up to eight `quarters`. From each 10-K, 10-Q and 20-F's own XBRL. A split appears
+only when its parts add up to the revenue reported; `other` is what they leave
+out. `business` names the split that says more about the company. Growth is
+measured inside one filing, so redrawn segments compare on the new lines. The
+fiscal fourth quarter is the year less its first nine months.
+
 ### `GET /short-interest/{symbol}` — semi-monthly short interest
 
 Consolidated FINRA short interest for exchange-listed and OTC securities, newest

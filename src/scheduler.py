@@ -64,6 +64,8 @@ JOBS: dict[str, Schedule] = {
     # The per-class share counts on the last four days' 10-Q / 10-K covers,
     # before load:all at 07:00 brings them in for compute:metrics.
     "ingest:class-shares": Schedule(hour=4, minute=30),
+    # What their revenue is made of, from the same reports' XBRL.
+    "ingest:revenue-breakdown": Schedule(hour=4, minute=45),
     # Live EDGAR poller: every 5 min on weekdays, 11:00-01:00 UTC (covers the
     # 07:00-21:00 ET filing window) -> fundamentals minutes after a filing.
     "ingest:realtime": Schedule(hour=11, every_minutes=5, until_hour=24,

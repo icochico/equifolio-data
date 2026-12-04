@@ -733,6 +733,15 @@ def sentiment_components(symbol: str, days: int = 400) -> tuple[str, dict]:
     return sql, {"symbol": symbol.upper(), "days": days}
 
 
+def revenue_breakdown(symbol: str) -> tuple[str, dict]:
+    """A company's revenue splits, newest filing first, each in filing order."""
+    return ("SELECT accession, form, filed, label, kind, member, parent, scope, value, tag, "
+            "period_start, period_end, toInt32(months), currency, step FROM revenue_breakdown FINAL "
+            "WHERE cik IN (SELECT cik FROM company_profiles WHERE symbol = {symbol:String}) "
+            "AND filed >= today() - 1200 ORDER BY filed DESC, accession, seq",
+            {"symbol": symbol})
+
+
 def short_interest(symbol: str, since: str | None = None,
                    limit: int = 60) -> tuple[str, dict]:
     """A symbol's short-interest history, newest settlement first.
@@ -1477,9 +1486,15 @@ def company_ceo(symbol: str) -> tuple[str, dict]:
     return sql, {"symbol": symbol.upper()}
 
 
+def customer_text(symbol: str) -> tuple[str, dict]:
+    """What the latest 10-K says of customers and competitors."""
+    return ("SELECT customer_text, accession, filed FROM company_narrative FINAL "
+            "WHERE symbol = {symbol:String} ORDER BY filed DESC LIMIT 1"), {"symbol": symbol.upper()}
+
+
 def company_narrative(symbol: str) -> tuple[str, dict]:
-    """Business description and headcount extracted from the latest 10-K."""
-    return ("SELECT description, employees, accession, filed "
+    """Business description, headcount and turnover extracted from the latest 10-K."""
+    return ("SELECT description, employees, accession, filed, turnover "
             "FROM company_narrative FINAL WHERE symbol = {symbol:String} "
             "ORDER BY filed DESC LIMIT 1"), {"symbol": symbol.upper()}
 

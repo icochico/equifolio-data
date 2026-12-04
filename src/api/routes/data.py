@@ -481,6 +481,45 @@ def segments(symbols: str = Query(..., description="Comma-separated, at most 60"
     return {"items": items}
 
 
+@router.get("/revenue-breakdown/{symbol}", response_model=models.RevenueBreakdownResponse)
+def revenue_breakdown(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Revenue by segment, product and region, and the customers that make up
+    more than a tenth of it: the latest quarter, year to date and fiscal year,
+    with up to eight quarters of history.
+
+    A split is served only when its parts add up to the revenue the company
+    reports. Growth is measured inside one filing, so a company that redrew its
+    segments is compared on the new ones. See `src/transform/revenue_breakdown.py`.
+    """
+    from src.transform.revenue_breakdown import Filing, Row, summary
+
+    sym = symbol.strip().upper()
+    try:
+        rows = _rows(client, *queries.revenue_breakdown(sym))
+    except Exception as exc:  # noqa: BLE001 - table not built yet
+        if not _table_missing(exc):
+            raise
+        rows = []
+    filings: dict[str, Filing] = {}
+    labels: dict[str, str] = {}
+    for acc, form, filed, label, *fields in rows:  # newest filing first
+        row = Row(*fields)
+        filings.setdefault(acc, Filing(acc, form, filed, [])).rows.append(row)
+        if label:
+            labels.setdefault(row.member, label)
+    return {"symbol": sym, **summary(list(filings.values()), labels)}
+
+
+@router.get("/customer-text/{symbol}", response_model=models.CustomerTextResponse)
+def customer_text(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """The sentences of the latest 10-K's business section about customers and
+    competitors, verbatim: what a summary of who buys, and why, is written from."""
+    sym = symbol.strip().upper()
+    rows = _rows(client, *queries.customer_text(sym))
+    text, accession, filed = rows[0] if rows else ("", "", None)
+    return {"symbol": sym, "text": text, "accession": accession, "filed": filed}
+
+
 @router.get("/earnings/{symbol}", response_model=models.EarningsResponse)
 def earnings(symbol: str, limit: int = Query(24, le=60),
              plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
@@ -1807,11 +1846,11 @@ def profile(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends
 
         # Description and headcount are extracted from prose, so a company
         # whose 10-K did not parse simply has neither.
-        description = employees = None
+        description = employees = turnover = None
         source = ""
         narrative = _rows(client, *queries.company_narrative(sym))
         if narrative:
-            description, employees, accession, _filed = narrative[0]
+            description, employees, accession, _filed, turnover = narrative[0]
             source = f"10-K {accession}"
 
         adr_ratio, adr_source = 1.0, ""
@@ -1829,7 +1868,7 @@ def profile(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends
             hq_city=hq_city, hq_state=hq_state, hq_street=hq_street,
             hq_zip=hq_zip, phone=phone, state_of_incorporation=incorp,
             entity_type=entity, ceo=ceo, ceo_title=ceo_title,
-            description=description or "", employees=employees,
+            description=description or "", employees=employees, employee_turnover=turnover,
             description_source=source,
             adr_ratio=adr_ratio, adr_ratio_source=adr_source,
         ).model_dump()
