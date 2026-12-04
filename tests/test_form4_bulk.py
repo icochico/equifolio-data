@@ -130,3 +130,9 @@ def test_bulk_keeps_ownership_and_accession():
 def test_bulk_without_the_ownership_column_leaves_it_blank():
     out = transactions_frame(*_tables([_trans()]))
     assert out["ownership"].to_list() == [""]
+
+
+def test_a_data_set_without_the_ownership_column_is_logged(caplog):
+    with caplog.at_level("WARNING"):
+        transactions_frame(*_tables([_trans()]))
+    assert "DIRECT_INDIRECT_OWNERSHIP" in caplog.text

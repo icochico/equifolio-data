@@ -18,6 +18,7 @@ CLI:  python -m src.ingest.form4_bulk 2026q1
 """
 from __future__ import annotations
 
+import logging
 import os
 import urllib.error
 import urllib.request
@@ -25,6 +26,8 @@ from pathlib import Path
 
 from src.ingest.base import BaseScraper
 from src.ingest.thirteenf_bulk import parse_sec_date
+
+log = logging.getLogger(__name__)
 
 BASE = "https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets"
 
@@ -76,6 +79,12 @@ def recent_quarters(count: int, today=None) -> list[tuple[int, int]]:
 def transactions_frame(submission, owners, trans):
     """Join the three tables into `insider_transactions` rows. Pure."""
     import polars as pl
+
+    if "DIRECT_INDIRECT_OWNERSHIP" not in trans.columns:
+        # Every data set since 2006 has the column. Without it each row is blank
+        # and would sit beside the same trade the crawl stored as D or I.
+        log.warning("NONDERIV_TRANS has no DIRECT_INDIRECT_OWNERSHIP column; "
+                    "ownership is left blank for %d rows", len(trans))
 
     issuers = (
         submission
