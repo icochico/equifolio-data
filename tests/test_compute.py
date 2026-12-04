@@ -488,7 +488,12 @@ def test_debt_to_equity_is_not_taken_of_a_half_mapped_sheet():
             "both lines": ("100", "300", "NULL", "800"),
             "zero lines": ("0", "0", "NULL", "500"),
             "no line": ("NULL", "NULL", "NULL", "500"),
-            "no balance sheet": ("NULL", "NULL", "NULL", "NULL")}
+            "no balance sheet": ("NULL", "NULL", "NULL", "NULL"),
+            # Anthropic's 30 September, before its IPO: $130.5bn of notes over
+            # -$149.9bn of equity read -0.87x, the least levered in the
+            # universe to a percentile. Its edge_cases say not meaningful.
+            "negative equity": ("NULL", "130.502", "NULL", "-149.873"),
+            "zero equity": ("NULL", "100", "NULL", "0")}
     got = {k: q(f"SELECT {expr} FROM (SELECT CAST({c}, 'Nullable(Float64)') debt_current, "
                 f"CAST({n}, 'Nullable(Float64)') debt_noncurrent, "
                 f"CAST({t}, 'Nullable(Float64)') debt_total, "
@@ -496,7 +501,7 @@ def test_debt_to_equity_is_not_taken_of_a_half_mapped_sheet():
            for k, (c, n, t, e) in rows.items()}
     assert got == {"half-mapped": "nan", "half-mapped + total": "0.5", "long-term only": "0.5",
                    "both lines": "0.5", "zero lines": "0", "no line": "nan",
-                   "no balance sheet": "\\N"}
+                   "no balance sheet": "\\N", "negative equity": "nan", "zero equity": "nan"}
 
 
 class _ClockClient(_RecordingClient):
