@@ -1492,6 +1492,40 @@ def customer_text(symbol: str) -> tuple[str, dict]:
             "WHERE symbol = {symbol:String} ORDER BY filed DESC LIMIT 1"), {"symbol": symbol.upper()}
 
 
+def officer_filers(symbol: str) -> tuple[str, dict]:
+    """Each insider's filings by title, with a year's open-market trades. Two
+    owners on one Form 4 file the same trade, so a filing's line counts once."""
+    return ("SELECT insider_name, insider_role, min(filed), max(filed), "
+            "sumIf(value, code = 'S' AND txn_date >= today() - 365), "
+            "sumIf(value, code = 'P' AND txn_date >= today() - 365) "
+            "FROM insider_transactions FINAL WHERE symbol = {symbol:String} "
+            "GROUP BY insider_name, insider_role"), {"symbol": symbol.upper()}
+
+
+def officer_photos(symbol: str) -> tuple[str, dict]:
+    return ("SELECT person, url, page, credit, license FROM officer_photos FINAL WHERE cik IN "
+            "(SELECT cik FROM company_profiles WHERE symbol = {symbol:String} AND cik > 0)"), {"symbol": symbol.upper()}
+
+
+def leadership_filings(symbol: str, limit: int = 6) -> tuple[str, dict]:
+    """8-Ks of the past year on directors and officers, newest first, with the
+    summary written for each, if any."""
+    return ("SELECT e.day, e.accession, e.url, n.id, n.summary FROM ("
+            "  SELECT max(filed) AS day, accession, any(url) AS url FROM eightk_events "
+            "  WHERE symbol = {symbol:String} AND filed >= today() - 365 "
+            "  AND items LIKE '%Departure of Directors%' GROUP BY accession) AS e "
+            "LEFT JOIN (SELECT id, summary, JSONExtractString(meta, 'accession') AS accession FROM news_items FINAL "
+            "  WHERE source = 'sec' AND has(symbols, {symbol:String})) AS n ON n.accession = e.accession "
+            "ORDER BY e.day DESC LIMIT {lim:UInt32}"), {"symbol": symbol.upper(), "lim": limit}
+
+
+def cash_flows(symbol: str) -> tuple[str, dict]:
+    return ("SELECT period_type, period_end, field, argMax(value, filed) FROM financials_std FINAL "
+            "WHERE symbol = {symbol:String} AND statement = 'cashflow' AND period_end >= today() - 900 "
+            "AND field IN ('operating_cash_flow', 'capex', 'buybacks', 'dividends_paid') "
+            "AND period_type IN ('quarterly', 'annual') GROUP BY period_type, period_end, field"), {"symbol": symbol.upper()}
+
+
 def moat_text(symbol: str) -> tuple[str, dict]:
     """What the latest 10-K says keeps rivals out, and what could let them in."""
     return ("SELECT moat_text, accession, filed FROM company_narrative FINAL "

@@ -520,6 +520,42 @@ def customer_text(symbol: str, plan: auth.Plan = Depends(require_plan), client=D
     return {"symbol": sym, "text": text, "accession": accession, "filed": filed}
 
 
+@router.get("/management/{symbol}", response_model=models.ManagementResponse)
+def management(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Who runs the company and how they have done: the officers named in its
+    insider filings, its revenue against its own forecasts, what it did with its
+    cash, and the filings on changes of leadership. See `src/transform/management.py`."""
+    from src.transform import management as m
+
+    sym = symbol.strip().upper()
+
+    def producer():
+        filers = [m.Filer(*r) for r in _rows(client, *queries.officer_filers(sym))]
+        photos = [m.Photo(*r) for r in _rows(client, *queries.officer_photos(sym))]
+        guided = [(r[2], int(r[3]), int(r[4]), r[5], r[7], r[8], r[11])
+                  for r in _rows(client, *queries.company_guidance(sym, limit=2000))
+                  if r[0] == "revenue" and r[6] == "usd"]
+        # A bank's operating cash flow moves with its loans and deposits.
+        sic = _rows(client, "SELECT sic FROM company_profiles FINAL WHERE symbol = {symbol:String} LIMIT 1", {"symbol": sym})
+        lender = bool(sic) and "6000" <= (sic[0][0] or "") < "6500"
+        shares = _rows(client, "SELECT argMax(value, dt), max(dt) FROM metric_values WHERE symbol = {symbol:String} "
+                               "AND metric = 'share_count_growth' AND isFinite(value) HAVING max(dt) >= today() - 400",
+                       {"symbol": sym})
+        narrative = _rows(client, *queries.company_narrative(sym))
+        return models.ManagementResponse(
+            symbol=sym, officers=m.officers(filers, photos, date.today()),
+            insiders_sold=sum(f.sold for f in filers), insiders_bought=sum(f.bought for f in filers),
+            filings=[{"filed": f, "url": u, "item": i or None, "summary": s or None}
+                     for f, _, u, i, s in _rows(client, *queries.leadership_filings(sym))],
+            forecasts=m.forecasts(guided, _rows(client, *queries.revenue_actuals(sym)), date.today()),
+            cash=None if lender else m.cash(_rows(client, *queries.cash_flows(sym))),
+            share_count_growth=shares[0][0] if shares else None,
+            employees=narrative[0][1] if narrative else None, turnover=narrative[0][4] if narrative else None,
+        ).model_dump(mode="json")
+
+    return _cached(["management", sym], producer)
+
+
 @router.get("/moat-text/{symbol}", response_model=models.CustomerTextResponse)
 def moat_text(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     """The sentences of the latest 10-K on what keeps rivals out (its business

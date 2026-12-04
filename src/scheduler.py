@@ -126,7 +126,7 @@ JOBS: dict[str, Schedule] = {
     # News feed: an item per 8-K, summarised from the filing text. The live job reads EDGAR's
     # current 8-K feed (the daily index behind eightk_events is two days late) and records a
     # mark why-it-moved relies on. The sweep, once load:all has brought in the night's
-    # eightk_events, re-covers four days: 8-Ks the feed scrolled past and summaries the model failed.
+    # eightk_events, re-covers two weeks: 8-Ks the feed scrolled past and summaries the model failed.
     "news:filings": Schedule(hour=10, every_minutes=10, until_hour=24, weekdays=WEEKDAYS),
     "news:filings-sweep": Schedule(hour=7, minute=30),
     # Macro releases: the releases land at 8:30-14:00 ET (12:30-19:00 UTC), auctions at
@@ -219,6 +219,7 @@ JOBS: dict[str, Schedule] = {
     # One 20-F per foreign filer (~700), before Monday's load:all + compute so
     # the week's valuations use the current ratios.
     "ingest:adr-ratios": Schedule(hour=15, minute=0, weekdays=frozenset({6})),
+    "ingest:officer-photos": Schedule(hour=15, minute=30, weekdays=frozenset({6})),
     # Reads the same bulk archive as the fundamentals ingest, after it has run.
     "ingest:splits": Schedule(hour=16, minute=0, weekdays=frozenset({6})),
     # A press release per company per quarter: heavy, and it only changes when

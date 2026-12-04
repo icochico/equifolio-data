@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from datetime import date, datetime, time, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -67,11 +68,15 @@ RESULTS_ITEM = "2.02"
 EXCERPT_CHARS = 6000
 MAX_SUMMARY_CHARS = 160
 _ET = ZoneInfo("America/New_York")
-_BY_LOWER = {k.lower(): v for k, v in ITEM_CODES.items()}
 
 
 def _norm(s: str) -> str:
-    return s.replace("’", "'").strip().lower()
+    """Letters only: the SEC's feed writes "Certain Officers: Compensatory" where its form has a
+    semicolon, so no change of leadership was ever recognised."""
+    return re.sub(r"[^a-z0-9]+", " ", s.replace("’", "").replace("'", "").lower()).strip()
+
+
+_BY_LOWER = {_norm(k): v for k, v in ITEM_CODES.items()}
 
 
 def codes(items_text: str) -> list[str]:
