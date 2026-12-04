@@ -40,9 +40,12 @@ from src.transform import security_lines  # noqa: E402
 
 
 def _in_clause(symbols) -> str:
-    """`symbol IN (...)` filter, or '' for all. Symbols come from our own DB."""
+    """`symbol IN (...)` filter, or '' for all. Symbols come from our own DB,
+    as a list or as a query that returns them (`_ipo_balance_sql`)."""
     if not symbols:
         return ""
+    if isinstance(symbols, str):
+        return f" WHERE symbol IN ({symbols})"
     return " WHERE symbol IN (" + ", ".join(f"'{s}'" for s in symbols) + ")"
 
 
@@ -88,7 +91,7 @@ def _carried_debt_sql(symbols=None, period_type: str | None = None) -> str:
     field, value, filed, first_filed), stamped with the period's own filing
     dates so point-in-time reads see them exactly when the period appeared.
     """
-    syms = ("AND symbol IN (" + ", ".join(f"'{s}'" for s in symbols) + ")") if symbols else ""
+    syms = _and_in(symbols).strip()
     ptype = f"AND period_type = '{period_type}'" if period_type else ""
     # Cumulative net long-term borrowing (issued - repaid) per company, by
     # quarter: the change between two dates is the difference of two reads.
@@ -747,6 +750,76 @@ def _annual_year_sql(capable_sql: str, symbols=None) -> str:
 
 
 def _fundamentals_snapshot_sql(symbols=None) -> str:
+    """The filed snapshot (`_filed_snapshot_sql`), and a new listing's balance
+    after its offering (`_ipo_balance_sql`). `symbols` scopes both."""
+    return f"{_filed_snapshot_sql(symbols)}\nUNION ALL\n{_ipo_balance_sql(symbols)}"
+
+
+#: The as-adjusted lines of a prospectus (prospectus_financials) the listing's
+#: snapshot row takes, as (prospectus field, snapshot column).
+_IPO_BALANCE = (("cash_and_equivalents", "cash"), ("short_term_investments", "sti"),
+                ("stockholders_equity", "equity"), ("total_assets", "assets"),
+                ("total_liabilities", "liabilities"), ("debt_current", "debt_current"),
+                ("debt_noncurrent", "debt_noncurrent"))
+
+
+def _ipo_balance_sql(symbols=None) -> str:
+    """A new listing's snapshot row at its IPO, on the balance as adjusted for
+    the offering.
+
+    Its prospectus statements stop at the quarter before the IPO, and the
+    market value counts the shares it sold: Anthropic's 30 September balance
+    holds neither the ~$113bn the offering raised nor the notes that
+    converted, and the convertible preferred sits outside equity. Its EV read
+    $1,398.7bn against $1,265.1bn and it had no P/B (equity -$149.9bn against
+    $141.1bn after). The prospectus's as-adjusted balance is that balance.
+
+    It is a snapshot row, not a financials_std one: as a period it would
+    stand as the company's 30 September in every statement and period ratio,
+    and dated at the IPO, a balance with no income is no period. The row is
+    the latest filed snapshot row before the IPO with the as-adjusted cash,
+    investments, equity, assets, liabilities and net debt, dated and filed at
+    the IPO; its trailing figures, working capital (no current lines are
+    stated as adjusted) and counts stay. The valuation join takes it from the
+    IPO until a later filing's row.
+
+    Only for listings whose prospectus is bridged (prospectus_financials
+    .bridge_listings, the last FETCH_WINDOW_DAYS), so a backfilled past IPO's
+    filed history is not revalued."""
+    lines = ", ".join(f"anyIfOrNull(value, field = '{f}') AS {c}" for f, c in _IPO_BALANCE)
+    adjusted = (
+        f"SELECT symbol, period_end AS ipo_date, {lines} FROM prospectus_financials FINAL\n"
+        "WHERE period_type = 'instant' AND period_end = ipo_date "
+        "AND startsWith(source, '424B4 as adjusted')\n"
+        "  AND symbol IN (SELECT symbol FROM financials_std WHERE startsWith(tag, 'prospectus:')"
+        f"{_and_in(symbols)})\n"
+        "GROUP BY symbol, period_end ORDER BY ipo_date DESC LIMIT 1 BY symbol"
+    )
+    gross_debt = ("coalesce(a.debt_current + a.debt_noncurrent, a.debt_current, a.debt_noncurrent, "
+                  "s.net_debt + coalesce(s.cash_and_equivalents, 0) "
+                  "+ coalesce(s.short_term_investments, 0))")
+    cash = "coalesce(a.cash, s.cash_and_equivalents)"
+    sti = "coalesce(a.sti, s.short_term_investments)"
+    # Named once: the snapshot below reads only these listings, and written
+    # out at each of its reads, the symbol list of a scoped run would push the
+    # view past ClickHouse's 256 KiB max_query_size.
+    return (
+        f"SELECT * FROM (\nWITH ipo_listings AS ({adjusted})\n"
+        "SELECT s.* REPLACE (a.ipo_date AS period_end, a.ipo_date AS filed,\n"
+        f"    {cash} AS cash_and_equivalents, {sti} AS short_term_investments,\n"
+        "    coalesce(a.equity, s.stockholders_equity) AS stockholders_equity,\n"
+        "    coalesce(a.assets, s.total_assets) AS total_assets,\n"
+        "    coalesce(a.liabilities, s.total_liabilities) AS total_liabilities,\n"
+        f"    {gross_debt} - coalesce({cash}, 0) - coalesce({sti}, 0) AS net_debt)\n"
+        f"FROM ({_filed_snapshot_sql('SELECT symbol FROM ipo_listings')}) AS s\n"
+        "INNER JOIN ipo_listings AS a ON s.symbol = a.symbol\n"
+        # Filed by the IPO: a quarter its first 10-Q files later is its own row.
+        "WHERE s.period_end < a.ipo_date AND s.filed <= a.ipo_date\n"
+        "ORDER BY s.period_end DESC LIMIT 1 BY s.symbol)"
+    )
+
+
+def _filed_snapshot_sql(symbols=None) -> str:
     """Quarterly filers from their four-quarter window; everyone whose quarters
     never yield a TTM, from their filed years. Disjoint by construction.
     `symbols` scopes it to those filers (`_quarterly_snapshot_sql`)."""
@@ -781,8 +854,9 @@ def _price_period_type() -> str:
 
 
 #: The most symbols a run builds the valuation views for (`build_valuation_grid`).
-#: Each adds ~410 bytes to the snapshot view; 200 keep it near 115 KB, under
-#: ClickHouse's default 256 KiB max_query_size. A larger run reads the universe
+#: Each adds ~280 bytes to the snapshot view, over ~84 KB for the view itself
+#: (the new listings' rows, `_ipo_balance_sql`, included); 200 keep it near
+#: 140 KB, under ClickHouse's default 256 KiB max_query_size. A larger run reads the universe
 #: views, as every run did before 9 November 2026.
 SCOPED_GRID_MAX_SYMBOLS = 200
 

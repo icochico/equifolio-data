@@ -23,6 +23,13 @@ SHARES = 12_519_801_316
 
 #: financials_std as deployed (002_gold, 004_lineage, 020_financials_first_filed).
 _DDL = [
+    # 042_prospectus_financials.
+    "CREATE TABLE prospectus_financials (symbol LowCardinality(String), cik UInt64, "
+    "accession String, ipo_date Date, source LowCardinality(String), period_end Date, "
+    "months UInt8, period_type LowCardinality(String), field LowCardinality(String), "
+    "value Float64, filed Date, first_filed Date, as_of Date, "
+    "ingested_at DateTime DEFAULT now()) ENGINE = ReplacingMergeTree(as_of) "
+    "ORDER BY (symbol, field, period_type, period_end)",
     "CREATE TABLE financials_std (symbol LowCardinality(String), cik UInt64, "
     "statement LowCardinality(String), period_end Date, period_type LowCardinality(String), "
     "fy UInt16, fp LowCardinality(String), field LowCardinality(String), value Float64, "
@@ -38,6 +45,7 @@ _DDL = [
     "ingested_at DateTime DEFAULT now()) ENGINE=ReplacingMergeTree(ingested_at) ORDER BY symbol",
     "CREATE TABLE price_marks (symbol String, dt Date, close Float64, filers UInt32, "
     "spread Float64, source String) ENGINE=MergeTree ORDER BY (symbol, dt)",
+    "CREATE TABLE class_shares (symbol String, cik UInt64) ENGINE=MergeTree ORDER BY symbol",
     "CREATE TABLE adr_ratios (symbol String, ratio Float64, ingested_at DateTime DEFAULT now()) "
     "ENGINE=ReplacingMergeTree(ingested_at) ORDER BY symbol",
 ]
@@ -248,3 +256,130 @@ def test_a_listing_with_only_bridged_rows_is_still_unfiled(ch, tmp_path):
     assert _one(ch, FILED_CIKS_SQL) == []
     _xbrl(ch, "2026-12-31", "annual", "revenue", 50e9, "2027-02-25")
     assert _one(ch, FILED_CIKS_SQL) == [(CIK, "ANT")]
+
+
+#: ANT's balance on 30 September 2026 (the F-pages) and as adjusted for the
+#: offering and the full exercise of the option (424B4 + closing 8-K), $bn.
+SEPT = {"cash_and_equivalents": 95.562, "short_term_investments": 36.283,
+        "current_assets": 141.020, "current_liabilities": 11.671, "total_assets": 154.320,
+        "total_liabilities": 146.683, "debt_noncurrent": 130.502, "stockholders_equity": -149.873}
+ADJUSTED = {"cash_and_equivalents": 208.317, "short_term_investments": 36.283,
+            "total_assets": 267.049, "total_liabilities": 125.913, "debt_noncurrent": 109.742,
+            "stockholders_equity": 141.100}
+#: $1.4T on the accounting count.
+PRICE = 111.82
+
+
+def _valued(ch, tmp_path, adjusted: bool = True):
+    """ANT bridged with its September balance and four quarters, its
+    as-adjusted balance in prospectus_financials, marked at PRICE."""
+    rows = [_row("424B4", date(2026, 9, 30), 0, f, v * 1e9) for f, v in SEPT.items()]
+    rows += [_row("424B4 quarterly", date(y, m, d), 3, "revenue", v * 1e9)
+             for (y, m, d), v in (((2025, 12, 31), 2.040), ((2026, 3, 31), 4.731),
+                                  ((2026, 6, 30), 11.555), ((2026, 9, 30), 16.956))]
+    rows.append(_row("424B4 capitalization + 8-K option", IPO, 0, "shares_outstanding", SHARES))
+    if adjusted:
+        rows += [_row("424B4 as adjusted + 8-K option", IPO, 0, f, v * 1e9)
+                 for f, v in ADJUSTED.items()]
+    pf.bridge(ch, str(tmp_path), rows, ["ANT"])
+    if adjusted:
+        ch.command("INSERT INTO prospectus_financials (symbol, cik, accession, ipo_date, source, "
+                   "period_end, months, period_type, field, value, filed, first_filed, as_of) "
+                   "VALUES " + ",".join(
+                       f"('ANT', {CIK}, '{ACC}', '{IPO}', '424B4 as adjusted + 8-K option', "
+                       f"'{IPO}', 0, 'instant', '{f}', {v * 1e9}, '{IPO}', '{IPO}', '2026-12-02')"
+                       for f, v in ADJUSTED.items()))
+    ch.command(f"INSERT INTO price_marks VALUES ('ANT','2026-12-01',{PRICE},10,0,'sec_13f')")
+    ch.command(f"CREATE VIEW prices AS {C._prices_sql(None, years=0)}")
+    ch.command(f"CREATE VIEW fundamentals_snapshot AS {C._fundamentals_snapshot_sql()}")
+    ch.command(f"CREATE VIEW cover_shares AS {C._COVER_SHARES_SQL}")
+
+
+def _metric(ch, mid: str) -> float | None:
+    from executors import EXECUTORS  # compute put metrics/engine on sys.path
+    got = _one(ch, f"SELECT {mid} FROM ({EXECUTORS[mid]()}) WHERE dt = '2026-12-01'")
+    return got[0][0] if got else None
+
+
+def test_enterprise_value_is_on_the_balance_after_the_offering(ch, tmp_path):
+    _valued(ch, tmp_path)
+    assert _metric(ch, "market_cap") == pytest.approx(1_400.0e9, rel=1e-4)
+    # 1,400.0 + 109.742 - 208.317 - 36.283, not the September balance's 1,398.7.
+    assert _metric(ch, "enterprise_value") == pytest.approx(1_265.142e9, rel=1e-4)
+    assert _metric(ch, "price_to_book") == pytest.approx(9.92, abs=0.005)
+    assert _metric(ch, "price_to_sales") == pytest.approx(1_400.0 / 35.282, rel=1e-3)
+
+
+def test_without_an_as_adjusted_balance_the_september_one_stands(ch, tmp_path):
+    _valued(ch, tmp_path, adjusted=False)
+    assert _metric(ch, "enterprise_value") == pytest.approx(1_398.657e9, rel=1e-4)
+    assert _metric(ch, "price_to_book") is None
+
+
+def test_the_as_adjusted_balance_is_a_snapshot_row_only(ch, tmp_path):
+    _valued(ch, tmp_path)
+    snap = _one(ch, "SELECT toString(period_end), toString(filed), toString(count_end), "
+                    "cash_and_equivalents, stockholders_equity, total_assets, working_capital, "
+                    "net_debt, ttm_revenue FROM fundamentals_snapshot WHERE symbol = 'ANT' "
+                    "AND period_end >= '2026-09-30' ORDER BY period_end")
+    sept, ipo = snap
+    # September as filed: its own balance, its own working capital.
+    assert sept[:3] == ("2026-09-30", "2026-11-19", "2026-09-30")
+    assert sept[3:6] == pytest.approx((95.562e9, -149.873e9, 154.320e9))
+    assert sept[6] == pytest.approx((141.020 - 11.671) * 1e9)
+    # The listing: the balance after the offering, the same quarters and
+    # working capital (the prospectus states no current lines as adjusted).
+    assert ipo[:3] == ("2026-11-19", "2026-11-19", "2026-09-30")
+    assert ipo[3:6] == pytest.approx((208.317e9, 141.100e9, 267.049e9))
+    assert ipo[6] == pytest.approx(sept[6])
+    assert ipo[7] == pytest.approx((109.742 - 208.317 - 36.283) * 1e9)
+    assert ipo[8] == sept[8] == pytest.approx(35.282e9)
+    # financials_std and the statements keep September as filed.
+    bal = _statement(ch, "balance", "quarterly")
+    assert bal[("2026-09-30", "cash_and_equivalents")] == pytest.approx(95.562e9)
+    assert bal[("2026-09-30", "current_assets")] == pytest.approx(141.020e9)
+    assert ("2026-11-19", "cash_and_equivalents") not in bal
+    assert _one(ch, "SELECT count() FROM financials_std WHERE period_end = '2026-11-19' "
+                    "AND field != 'shares_outstanding'") == [(0,)]
+
+
+def test_a_filing_after_the_listing_takes_over(ch, tmp_path):
+    _valued(ch, tmp_path)
+    for f, v in (("revenue", 18.0), ("total_assets", 280.0), ("stockholders_equity", 150.0),
+                 ("cash_and_equivalents", 200.0)):
+        stmt = "income" if f == "revenue" else "balance"
+        _xbrl(ch, "2026-12-31", "quarterly", f, v * 1e9, "2027-02-25", statement=stmt)
+    ch.command(f"INSERT INTO price_marks VALUES ('ANT','2027-03-01',{PRICE},10,0,'sec_13f')")
+    from executors import EXECUTORS
+    got = dict(_one(ch, f"SELECT toString(dt), price_to_book FROM "
+                        f"({EXECUTORS['price_to_book']()}) WHERE price_to_book IS NOT NULL"))
+    assert got["2026-12-01"] == pytest.approx(1_400.0 / 141.1, rel=1e-3)
+    assert got["2027-03-01"] == pytest.approx(1_400.0 / 150.0, rel=1e-3)
+
+
+def test_a_listing_never_bridged_gets_no_as_adjusted_row(ch, tmp_path):
+    # A backfilled IPO's prospectus rows are not bridged (bridge_listings),
+    # so its filed history is valued as filed.
+    ch.command("INSERT INTO prospectus_financials (symbol, cik, accession, ipo_date, source, "
+               "period_end, months, period_type, field, value, filed, first_filed, as_of) VALUES "
+               "('OLD', 1, 'a', '2019-05-10', '424B4 as adjusted', '2019-05-10', 0, 'instant', "
+               "'cash_and_equivalents', 9e9, '2019-05-10', '2019-05-10', '2026-12-02')")
+    ch.command("INSERT INTO financials_std (symbol, cik, statement, period_end, period_type, "
+               "fy, fp, field, value, filed, map_version, tag, first_filed) VALUES "
+               "('OLD', 1, 'income', '2019-03-31', 'quarterly', 2019, 'Q1', 'revenue', 1e9, "
+               "'2019-04-20', '', 'Revenues', '2019-04-20'),"
+               "('OLD', 1, 'balance', '2019-03-31', 'quarterly', 2019, 'Q1', "
+               "'cash_and_equivalents', 1e9, '2019-04-20', '', 'Cash', '2019-04-20')")
+    got = _one(ch, f"SELECT toString(period_end), cash_and_equivalents FROM "
+                   f"({C._fundamentals_snapshot_sql()}) WHERE symbol = 'OLD'")
+    assert got == [("2019-03-31", 1e9)]
+
+
+def test_a_scoped_snapshot_holds_the_same_rows(ch, tmp_path):
+    _valued(ch, tmp_path)
+    cols = "toString(period_end), cash_and_equivalents, net_debt, stockholders_equity"
+    full = _one(ch, f"SELECT {cols} FROM ({C._fundamentals_snapshot_sql()}) "
+                    "WHERE symbol = 'ANT' ORDER BY period_end")
+    scoped = _one(ch, f"SELECT {cols} FROM ({C._fundamentals_snapshot_sql(['ANT', 'X'])}) "
+                      "ORDER BY period_end")
+    assert scoped == full and full[-1][0] == "2026-11-19"
