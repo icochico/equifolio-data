@@ -187,3 +187,11 @@ def test_turnover_is_the_workforces():
     assert extract_turnover("We experienced a 3.9% turnover rate in 2025 compared to 6.8% in 2024.") == 0.039
     assert extract_turnover("fines of up to 2% of our total worldwide annual turnover or 4% of it") is None
     assert extract_turnover("turnover among our leadership group was 10% in the year") is None
+
+
+def test_a_mention_of_the_risk_factors_does_not_end_the_business():
+    from src.ingest.company_narrative import business_section
+
+    body = "We make chips for data centers and sell them to cloud companies. " * 30
+    text = f"Item 1. Business {body} Refer to “Item 1A. Risk Factors” for more. Our turnover rate was 4%. Item 1A. Risk Factors"
+    assert business_section(text).endswith("Our turnover rate was 4%.")

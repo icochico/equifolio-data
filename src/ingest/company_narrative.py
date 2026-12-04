@@ -107,13 +107,18 @@ def strip_html(raw: str) -> str:
 _ITEM_HEADING = re.compile(rf"\b{_ITEM}\s*\d+[A-C]?\s*\.", re.I)
 
 
+_MENTION = re.compile(r"[\"“‘'(]\s*$|\b(?:see|refer to|under|in|and|of|with|our|part i,?)\s*$", re.I)
+
+
 def business_section(text: str) -> str:
     """Item 1 of a 10-K, whole. "" when absent.
 
     Takes the *last* "Item 1. Business" heading: the first is the table of
     contents entry, and starting there yields a list of page numbers.
     """
-    ends = [m.start() for m in _ITEM_1A.finditer(text)]
+    # A mention ("Refer to “Item 1A. Risk Factors”") does not end the section.
+    ends = [m.start() for m in _ITEM_1A.finditer(text)
+            if not _MENTION.search(text[max(0, m.start() - 24):m.start()])]
 
     def first_substantial(pattern) -> str:
         """The first Item 1 heading with a real section under it.
