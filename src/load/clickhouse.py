@@ -297,7 +297,13 @@ def load(client, dataset: str, date: str, data_dir: str | None = None,
             pass
         os.utime(loaded_marker(path), (written, written))
     if table == "insider_transactions" and supersede and loaded_symbols:
-        supersede_insider(client, sorted(loaded_symbols))
+        # The rows are in and marked loaded: a failed supersede must not fail
+        # the load (the poller would retry rows it already has). The next load
+        # into the table supersedes again, and `--supersede-only` repairs by hand.
+        try:
+            supersede_insider(client, sorted(loaded_symbols))
+        except Exception as exc:  # noqa: BLE001 - logged; the load itself succeeded
+            print(f"[load] insider_transactions supersede failed: {str(exc)[:200]}", flush=True)
     return total
 
 

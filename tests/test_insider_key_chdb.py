@@ -213,3 +213,25 @@ def test_every_load_into_the_table_supersedes_its_twins(tmp_path):
     }]).write_parquet(part / "data.parquet")
     assert clickhouse.load(ch, "insider_transactions", "2026-12-06", str(tmp_path)) == 1
     assert ch.query("SELECT ownership FROM insider_transactions FINAL").result_rows == [("D",)]
+
+
+def test_a_failed_supersede_does_not_fail_the_load(tmp_path, monkeypatch, capsys):
+    """The rows are in and marked loaded before the supersede runs; a mutation
+    that fails (a busy server, a timeout) must not fail the poller's load and
+    have it retried. The next load into the table supersedes again."""
+    ch = _session("ik_fail")
+    _table_003(ch)
+    part = tmp_path / "silver/insider_transactions/dt=2026-12-06"
+    part.mkdir(parents=True)
+    pl.DataFrame([{
+        "symbol": "ANT", "insider_name": "Liddell Christopher", "insider_role": "Director",
+        "txn_date": "2026-11-20", "code": "P", "shares": 18072.0, "price": 83.0,
+        "value": 1499976.0, "filed": "2026-11-23", "ownership": "D", "accession": ACC,
+    }]).write_parquet(part / "data.parquet")
+
+    def boom(*a, **k):
+        raise RuntimeError("mutation timed out")
+
+    monkeypatch.setattr(clickhouse, "supersede_insider", boom)
+    assert clickhouse.load(ch, "insider_transactions", "2026-12-06", str(tmp_path)) == 1
+    assert "supersede" in capsys.readouterr().out
