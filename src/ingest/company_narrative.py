@@ -291,6 +291,7 @@ _GUARDS = re.compile(
     r"long-term (?:contract|agreement|relationship)|recurring|economies of scale|our (?:\w+ )?scale\b|\band scale\b|lowest[- ]cost|low-cost|"
     r"(?:largest|leading|only) (?:\w+ ){0,4}(?:provider|producer|manufacturer|network|supplier|operator|retailer|company)|"
     r"barriers? to entry|competitive (?:advantage|strength|position)|differentiat|exclusiv|irreplaceable|"
+    r"million (?:\w+ ){0,2}(?:developers|members|customers|users|subscribers|households)|"
     r"research and development|retention rate|renewal rate|licen[sc]es? (?:from|to operate)|years of (?:experience|data)", re.I)
 #: ...and what could let them in.
 _ERODES = re.compile(
