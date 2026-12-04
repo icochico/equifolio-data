@@ -1361,6 +1361,10 @@ def bridge_rows(rows: list[dict], filed: set[tuple] | frozenset = frozenset(),
 
         statements = {f["field"]: f.get("statement", "income") for f in load_map()}
     fye = fye or {}
+    # A balance the filings carry is filled whatever its period_type: a
+    # 10-Q's comparative year-end balance is labelled quarterly where the
+    # bridge would write it annual.
+    balances = {(k[0], k[2], k[4]) for k in filed if k[1] == "balance"}
     by_symbol: dict[str, list[dict]] = {}
     for r in rows:
         if _bridged_source(r):
@@ -1385,7 +1389,11 @@ def bridge_rows(rows: list[dict], filed: set[tuple] | frozenset = frozenset(),
             elif r["months"] == 0:
                 if stmt != "balance":
                     continue
-                ptype, fp = ("annual", "FY") if q == 4 else ("quarterly", f"Q{q}")
+                # The year end itself, not any date in the fourth quarter.
+                at_year_end = q == 4 and _effective_month(r["period_end"]) == month
+                ptype, fp = ("annual", "FY") if at_year_end else ("quarterly", f"Q{q}")
+                if (symbol, r["period_end"], r["field"]) in balances:
+                    continue
             elif r["months"] in (3, 12):
                 if stmt not in ("income", "cashflow"):
                     continue
@@ -1552,6 +1560,21 @@ def stale_bridge_sql(symbol: str, keep: list[dict]) -> str:
     return f"DELETE FROM financials_std WHERE {where}"
 
 
+def bridge_listings(read: Sequence[tuple[str, date, int]], as_of: str) -> list[str]:
+    """The symbols to bridge among the listings `build` read, as (symbol,
+    ipo_date, rows it gave): those that gave rows, listed within
+    FETCH_WINDOW_DAYS of `as_of`.
+
+    The window is the daily run's, whatever `since` is: a backfill for the
+    backtest reads every IPO since 2015, and bridged, each would gain the
+    prospectus periods its XBRL lacks in the table everything reads, rows no
+    daily run reads again to replace or remove. A listing that gave no rows
+    tonight (a parse that broke) keeps what it had, as its
+    prospectus_financials rows do."""
+    since = date.fromisoformat(as_of) - timedelta(days=FETCH_WINDOW_DAYS)
+    return [s for s, ipo_date, n in read if n > 0 and ipo_date >= since]
+
+
 def bridge(ch, root: str, rows: list[dict], symbols: Sequence[str]) -> int:
     """Bridge `rows` (this run's prospectus rows) into financials_std for
     `symbols`, the listings this run read; returns the rows written.
@@ -1630,7 +1653,7 @@ def build(ch, as_of: str, data_dir: str | None = None, since: str | None = None)
         eightks = {}
         log.warning("prospectus-financials: eightk_events not read", exc_info=True)
     rows: list[dict] = []
-    read: list[str] = []
+    read: list[tuple[str, date, int]] = []
     failed = 0
     for symbol, cik, ipo_date, accession, doc in listings:
         listing = {"ipo_date": ipo_date, "accession": accession}
@@ -1642,9 +1665,10 @@ def build(ch, as_of: str, data_dir: str | None = None, since: str | None = None)
             log.warning("prospectus-financials: %s (%s) not fetched", symbol, accession, exc_info=True)
             continue
         closing = _closing_8ks(root, int(cik), ipo_date, eightks.get(int(cik), []))
-        rows += rows_for(symbol, int(cik), listing, html, _filed_overlaps(ch, symbol),
-                         ytd_flows(cf, gmap, ipo_date), closing_8ks=closing)
-        read.append(symbol)
+        got = rows_for(symbol, int(cik), listing, html, _filed_overlaps(ch, symbol),
+                       ytd_flows(cf, gmap, ipo_date), closing_8ks=closing)
+        rows += got
+        read.append((symbol, ipo_date, len(got)))
     log.info("prospectus-financials: %d listings, %d rows, %d not fetched", len(listings), len(rows), failed)
     for r in rows:
         r["as_of"] = date.fromisoformat(as_of)
@@ -1659,9 +1683,9 @@ def build(ch, as_of: str, data_dir: str | None = None, since: str | None = None)
     # Only the listings rebuilt: a daily run must not delete the backfill.
     clickhouse.replace_older(ch, "prospectus_financials", started, n,
                              sorted({r["symbol"] for r in rows}))
-    # Last, so the scheduler needs no job of its own: the listings read this
-    # run, not those whose prospectus could not be fetched, which keep what
-    # they had.
-    bridged = bridge(ch, root, rows, read)
+    # Last, so the scheduler needs no job of its own: the recent listings read
+    # this run (`bridge_listings`), not those whose prospectus could not be
+    # fetched, which keep what they had.
+    bridged = bridge(ch, root, rows, bridge_listings(read, as_of))
     log.info("prospectus-financials: %d rows bridged into financials_std", bridged)
     return n

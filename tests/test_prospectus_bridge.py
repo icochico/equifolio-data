@@ -151,3 +151,34 @@ def test_a_52_53_week_year_end_early_in_the_month():
     assert out[("balance", date(2025, 10, 4), "annual", "total_assets")]["fy"] == 2025
     q = out[("balance", date(2026, 1, 3), "quarterly", "total_assets")]
     assert (q["fy"], q["fp"]) == (2026, "Q1")
+
+
+def test_a_balance_late_in_the_fourth_quarter_is_not_the_year():
+    # A January retailer with no year column and no profile defaults to
+    # December; its 31 October balance is still not a year end.
+    rows = [_row("424B4", date(2026, 10, 31), 0, "total_assets", 500.0, symbol="OCT")]
+    out = _by(bridge_rows(rows))
+    assert ("balance", date(2026, 10, 31), "annual", "total_assets") not in out
+    q = out[("balance", date(2026, 10, 31), "quarterly", "total_assets")]
+    assert (q["fy"], q["fp"]) == (2026, "Q4")
+
+
+def test_a_balance_the_filings_carry_under_either_period_type_is_left_alone():
+    # A 10-Q's comparative year-end balance is labelled quarterly.
+    filed = {("ANT", "balance", date(2025, 12, 31), "quarterly", "total_assets")}
+    out = _by(bridge_rows(ANT, filed=filed))
+    assert ("balance", date(2025, 12, 31), "annual", "total_assets") not in out
+    assert ("balance", date(2026, 9, 30), "quarterly", "total_assets") in out
+
+
+def test_only_recent_listings_that_gave_rows_are_bridged():
+    from src.transform.prospectus_financials import bridge_listings
+    read = [("ANT", IPO, 111),
+            # A backfill (`since`) reads IPOs long past: never bridged.
+            ("OLD", date(2019, 5, 10), 40),
+            # Read, but its prospectus gave nothing tonight: it keeps what it had.
+            ("NIL", date(2026, 10, 1), 0)]
+    assert bridge_listings(read, "2026-12-03") == ["ANT"]
+    # The window is FETCH_WINDOW_DAYS, the daily run's own.
+    assert bridge_listings([("EDGE", date(2025, 10, 29), 5)], "2026-12-03") == ["EDGE"]
+    assert bridge_listings([("PAST", date(2025, 10, 28), 5)], "2026-12-03") == []
