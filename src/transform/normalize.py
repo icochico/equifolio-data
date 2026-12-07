@@ -1349,7 +1349,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     _zero_revenue_beside_its_cost(best)
 
     year_tag = {(f, pe): r["tag"] for (f, pe, pt), r in best.items() if pt == "annual"}
-    for r in sorted(_validated_derived(best, derived_rows, verify_fields),
+    validated = _validated_derived(best, derived_rows, verify_fields)
+    for r in sorted(validated,
                     key=lambda x: (not x.get("arithmetic"),
                                    year_tag.get((x["field"], x["period_end"])) != x["tag"],
                                    x.get("tag_rank", 0), x["filed"])):
@@ -1363,6 +1364,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     _year_its_quarters_add_to(best, raw)
     # After the quarters are differenced, so every quarter has its income.
     _eps_against_its_own_income(best, raw)
+    _equity_statement_sbc_last(best, raw, validated)
 
     balance = {f["field"] for f in gmap if f.get("statement") == "balance"}
     _align_instants(best, balance,
@@ -2170,6 +2172,37 @@ _MIN_EPS_FOR_SCALE = 0.05
 _IMPLAUSIBLE_SHARE_COUNT = 20e9
 
 
+#: The equity statement's lines for stock pay (see sbc in facts.yaml).
+_EQUITY_STATEMENT_SBC = frozenset({
+    "AdjustmentsToAdditionalPaidInCapitalSharebasedCompensationRequisiteServicePeriodRecognitionValue",
+    "AdjustmentsToAdditionalPaidInCapitalShareBasedCompensationStockOptionsRequisiteServicePeriodRecognition",
+})
+
+
+def _equity_statement_sbc_last(best: dict, raw: list[dict], derived_rows: list[dict]) -> None:
+    """Serve stock pay from the equity statement only where the cash flow has
+    no figure for the period, filed or differenced.
+
+    The equity statement's line is the same charge to a first approximation,
+    not exactly (capitalised stock pay, liability awards). A filer tagging the
+    cash-flow line only year-to-date would otherwise have its Q2 and Q3 served
+    from the equity statement beside a cash-flow Q1 and year, mixing the two in
+    one trailing twelve months.
+    """
+    for key in [k for k in best if k[0] == "sbc"]:
+        if best[key].get("tag") not in _EQUITY_STATEMENT_SBC:
+            continue
+        same = [x for x in raw if (x["field"], x["period_end"], x["period_type"]) == key
+                and x.get("tag") not in _EQUITY_STATEMENT_SBC]
+        if not same:
+            same = [x for x in derived_rows
+                    if (x["field"], x["period_end"], x["period_type"]) == key
+                    and x.get("tag") not in _EQUITY_STATEMENT_SBC
+                    and not (x.get("arithmetic") and x["value"] < 0)]
+        if same:
+            best[key] = max(same, key=lambda x: x["filed"])
+
+
 #: An EPS further than this from its period's income over its share count, in
 #: either direction, is not the period's EPS. Wide on purpose: income to common
 #: against net income, basic against diluted counts and a cent of rounding all
@@ -2178,6 +2211,10 @@ _EPS_CONTRADICTION = 50.0
 #: An EPS is dropped, rather than left as filed, only against at least this
 #: much income: below it the income is as likely to be the broken figure.
 _EPS_DROP_MIN_INCOME = 1_000_000.0
+#: How far a period's income may sit from the median of its other periods and
+#: still referee its EPS. A loss year beside thin profits is within it; a figure
+#: filed in thousands is not.
+_INCOME_SCALE_SPREAD = 100.0
 
 
 def _eps_against_its_own_income(best: dict, raw: list[dict]) -> None:
@@ -2198,6 +2235,22 @@ def _eps_against_its_own_income(best: dict, raw: list[dict]) -> None:
     the period that agrees is kept; else a whole power of a thousand that brings
     it within 25%; else the figure is dropped, because no EPS beats a wrong one.
     """
+    incomes: dict[tuple, list[tuple[str, float]]] = {}
+    for (fld, end, pt), r in best.items():
+        if fld in ("net_income", "net_income_to_common") and r["value"]:
+            incomes.setdefault((fld, pt), []).append((end, abs(r["value"])))
+
+    def income_in_scale(fld: str, end: str, pt: str, value: float) -> bool:
+        """The income sits within 100x of the median of its other periods.
+        The arithmetic below trusts it, and income can be the slipped figure:
+        Landmark Bancorp's 2025 10-K has $18.8M of net income as 18,775."""
+        others = sorted(v for e, v in incomes.get((fld, pt), []) if e != end)
+        if len(others) < 2:
+            return False
+        mid = len(others) // 2
+        median = others[mid] if len(others) % 2 else (others[mid - 1] + others[mid]) / 2
+        return 1 / _INCOME_SCALE_SPREAD <= abs(value) / median <= _INCOME_SCALE_SPREAD
+
     covers: list[tuple[date, float]] = []
     for (fld, end, _pt), r in best.items():
         if fld == "shares_outstanding" and r["value"] > 0:
@@ -2224,6 +2277,8 @@ def _eps_against_its_own_income(best: dict, raw: list[dict]) -> None:
             continue
         near = [v for d, v in covers if abs((d - when).days) <= _SHARE_SCALE_WINDOW_DAYS]
         if not any(1 / 3 <= sh_row["value"] / v <= 3 for v in near):
+            continue
+        if not income_in_scale(ni_row["field"], end, pt, ni_row["value"]):
             continue
         agreeing = [x for x in raw
                     if x["field"] == fld and x["period_end"] == end and x["period_type"] == pt

@@ -2892,14 +2892,26 @@ def test_pretax_equal_to_net_income_without_tax_stands():
 
 
 def _eps_cf(eps_points, ni=-14_632_000.0, shares=227_957_000.0, cover=229_000_000.0,
-            start="2024-07-01", end="2024-09-30", cover_end="2024-10-25"):
+            start="2024-07-01", end="2024-09-30", cover_end="2024-10-25",
+            history=(-56_000_000.0, -61_000_000.0)):
     """One quarter of a filer: net income, a diluted count, a cover count and
-    each (EPS, filed) pair given, every one a separate filing of the quarter."""
-    def q(val, filed):
-        return {"start": start, "end": end, "val": val, "fy": 2024, "fp": "Q3",
+    each (EPS, filed) pair given, every one a separate filing of the quarter.
+    `history` is the net income of the two quarters before it, which vouches
+    for the scale of the quarter's own."""
+    def q(val, filed, s=start, e=end):
+        return {"start": s, "end": e, "val": val, "fy": 2024, "fp": "Q3",
                 "form": "10-Q", "filed": filed}
+    y, m = int(start[:4]), int(start[5:7])
+    earlier = []
+    for i, v in enumerate(history, 1):
+        mm, yy = m - 3 * i, y
+        while mm < 1:
+            mm, yy = mm + 12, yy - 1
+        s0 = f"{yy}-{mm:02d}-01"
+        e0 = (date(yy + (mm + 2) // 12, (mm + 2) % 12 + 1, 1) - timedelta(days=1)).isoformat()
+        earlier.append(q(v, eps_points[0][1], s0, e0))
     us = {
-        "NetIncomeLoss": {"units": {"USD": [q(ni, eps_points[0][1])]}},
+        "NetIncomeLoss": {"units": {"USD": [q(ni, eps_points[0][1])] + earlier}},
         "WeightedAverageNumberOfDilutedSharesOutstanding": {
             "units": {"shares": [q(shares, eps_points[0][1])]}},
         "EarningsPerShareDiluted": {"units": {"USD/shares": [q(v, f) for v, f in eps_points]}},
@@ -3001,3 +3013,40 @@ def test_an_eps_beside_an_immaterial_income_is_left_as_filed():
     r = _eps(_eps_cf([(0.78, "2022-05-01")], ni=0.78, shares=730_900_000.0, cover=730_000_000.0,
                      start="2022-01-01", end="2022-03-31", cover_end="2022-04-25"))
     assert r["value"] == 0.78
+
+
+
+def test_an_eps_beside_an_income_filed_in_thousands_is_left_alone():
+    """Landmark Bancorp's 2025 10-K: $18.8M of net income tagged 18,775 beside
+    a correct EPS of 3.07 on 6.1M shares. Income over shares says 0.003, but it
+    is the income that slipped: its other quarters run ~$4-5M."""
+    r = _eps(_eps_cf([(3.07, "2026-02-27")], ni=18_775.0, shares=6_100_000.0,
+                     cover=5_500_000.0, start="2025-10-01", end="2025-12-31",
+                     cover_end="2026-02-20", history=(4_600_000.0, 4_900_000.0)))
+    assert r["value"] == 3.07
+
+
+def test_without_other_periods_to_vouch_for_the_income_the_eps_stands():
+    r = _eps(_eps_cf([(-60.0, "2025-10-28")], history=()))
+    assert r["value"] == -60.0
+
+
+def test_the_cash_flow_quarter_beats_an_equity_statement_quarter():
+    """A filer tagging ShareBasedCompensation only year-to-date has Q2 from the
+    difference; the equity statement's discrete Q2 must not replace it."""
+    requisite = ("AdjustmentsToAdditionalPaidInCapitalSharebased"
+                 "CompensationRequisiteServicePeriodRecognitionValue")
+
+    def p(s, e, v, fp):
+        return {"start": s, "end": e, "val": v, "fy": 2026, "fp": fp, "form": "10-Q",
+                "filed": "2026-08-01" if fp == "Q2" else "2026-05-01"}
+    cf = {"cik": 1, "facts": {"us-gaap": {
+        "ShareBasedCompensation": {"units": {"USD": [
+            p("2026-01-01", "2026-03-31", 40_000_000, "Q1"),
+            p("2026-01-01", "2026-06-30", 90_000_000, "Q2")]}},
+        requisite: {"units": {"USD": [p("2026-04-01", "2026-06-30", 44_000_000, "Q2")]}},
+    }}}
+    q2 = [r for r in norm.standardize_company(cf)
+          if r["field"] == "sbc" and r["period_type"] == "quarterly"
+          and r["period_end"] == "2026-06-30"]
+    assert q2 and q2[0]["value"] == 50_000_000

@@ -107,8 +107,10 @@ def expected_for(period_end: str, prior: list[Quarter]) -> float | None:
         sizes = sorted(abs(c) for c in changes)
         mid = len(sizes) // 2
         median = sizes[mid] if len(sizes) % 2 else (sizes[mid - 1] + sizes[mid]) / 2
-        if median > 0:
-            changes = [c for c in changes if abs(c) <= OUTLIER_CHANGE * median]
+        # Floored at a cent: a shell filing -0.01 every quarter has a median
+        # change of zero, and one slipped -10 among them is still an outlier.
+        floor = max(median, 0.01)
+        changes = [c for c in changes if abs(c) <= OUTLIER_CHANGE * floor]
     if not changes:
         return round(base, 4)
     return round(base + sum(changes) / len(changes), 4)

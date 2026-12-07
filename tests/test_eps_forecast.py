@@ -98,3 +98,14 @@ def test_a_steady_drift_is_unchanged_by_the_outlier_rule():
     prior = [Quarter(period_end=k, eps=v) for k, v in eps.items()]
     # changes 0.2, 0.3, 0.1, 0.3 -> mean 0.225 on the 2025-03-31 base of 1.2
     assert expected_for("2026-03-31", prior) == round(1.2 + 0.225, 4)
+
+
+
+def test_a_slipped_quarter_among_flat_ones_is_still_an_outlier():
+    """A shell filing -0.01 every quarter has a median change of zero; one
+    quarter slipped to -10 must not carry the drift."""
+    from src.transform.eps_forecast import Quarter, expected_for
+    eps = {"2024-03-31": -0.01, "2024-06-30": -0.01, "2024-09-30": -0.01, "2024-12-31": -0.01,
+           "2025-03-31": -0.01, "2025-06-30": -0.01, "2025-09-30": -10.0, "2025-12-31": -0.01}
+    prior = [Quarter(period_end=k, eps=v) for k, v in eps.items()]
+    assert expected_for("2026-03-31", prior) == -0.01
