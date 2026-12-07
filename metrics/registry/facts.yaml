@@ -368,7 +368,13 @@
   name: Stock-Based Compensation
   statement: cashflow
   unit: currency
-  xbrl: [ShareBasedCompensation, AllocatedShareBasedCompensationExpense]
+  # The two APIC adjustments are the equity statement's line for the same
+  # charge, last in rank: 68 filers tag stock pay nowhere else (Bloom Energy,
+  # Ally, International Paper, Corteva, EMCOR). Unread, their DCF subtracted
+  # nothing; Bloom's base cash flow ran 83% high ($436.7M against $238.9M).
+  xbrl: [ShareBasedCompensation, AllocatedShareBasedCompensationExpense,
+         AdjustmentsToAdditionalPaidInCapitalSharebasedCompensationRequisiteServicePeriodRecognitionValue,
+         AdjustmentsToAdditionalPaidInCapitalShareBasedCompensationStockOptionsRequisiteServicePeriodRecognition]
   ifrs: [AdjustmentsForSharebasedPayments]
   sign: abs
   # The fallback is often a footnote slice (Sonic Foundry: $4K against $150K).

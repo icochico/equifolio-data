@@ -316,6 +316,8 @@
   tags:
   - ShareBasedCompensation
   - AllocatedShareBasedCompensationExpense
+  - AdjustmentsToAdditionalPaidInCapitalSharebasedCompensationRequisiteServicePeriodRecognitionValue
+  - AdjustmentsToAdditionalPaidInCapitalShareBasedCompensationStockOptionsRequisiteServicePeriodRecognition
   primary_concept:
   - AllocatedShareBasedCompensationExpense
   ifrs_tags:

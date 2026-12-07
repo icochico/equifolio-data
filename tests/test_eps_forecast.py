@@ -75,3 +75,26 @@ def test_expectations_are_point_in_time():
     got = expectations(h)
     assert set(got) == {"2025-03-31"}
     assert got["2025-03-31"] == 1.0  # the year-ago quarter; no drift available yet
+
+
+def test_one_corrupt_quarter_does_not_carry_the_drift():
+    """Bloom Energy's Q3 2024 was stored at -60 a share (a filer's thousand-fold
+    slip; -0.06 filed). Its year-on-year change of +59.9 sat in the mean drift
+    and the model expected $19.95 for a quarter that earned $0.23. A change ten
+    times the median of its neighbours is left out of the drift."""
+    from src.transform.eps_forecast import Quarter, expected_for
+    eps = {"2023-12-31": 0.02, "2024-03-31": -0.25, "2024-06-30": -0.27, "2024-09-30": -60.0,
+           "2024-12-31": 0.47, "2025-03-31": -0.10, "2025-06-30": -0.18, "2025-09-30": -0.10,
+           "2025-12-31": 0.01}
+    prior = [Quarter(period_end=k, eps=v) for k, v in eps.items()]
+    got = expected_for("2026-03-31", prior)
+    assert got is not None and abs(got) < 1.0, got
+
+
+def test_a_steady_drift_is_unchanged_by_the_outlier_rule():
+    from src.transform.eps_forecast import Quarter, expected_for
+    eps = {"2024-03-31": 1.0, "2024-06-30": 1.1, "2024-09-30": 1.2, "2024-12-31": 1.3,
+           "2025-03-31": 1.2, "2025-06-30": 1.4, "2025-09-30": 1.3, "2025-12-31": 1.6}
+    prior = [Quarter(period_end=k, eps=v) for k, v in eps.items()]
+    # changes 0.2, 0.3, 0.1, 0.3 -> mean 0.225 on the 2025-03-31 base of 1.2
+    assert expected_for("2026-03-31", prior) == round(1.2 + 0.225, 4)

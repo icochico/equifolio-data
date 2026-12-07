@@ -102,7 +102,10 @@
   period_types: [quarterly, annual]
   ttm_default: false
   definition: "Cash and short-term investments over current liabilities."
-  formula: "(cash_and_equivalents + short_term_investments) / current_liabilities"
+  # As net_debt: a filer with no short-term investments line has none to add.
+  # As a bare term it made the ratio NULL for 4,951 of 6,345 filers, and
+  # readers served an old one as current: Bloom Energy's was from 2019.
+  formula: "(cash_and_equivalents + coalesce(short_term_investments, 0)) / current_liabilities"
   inputs: [{fact: cash_and_equivalents}, {fact: short_term_investments}, {fact: current_liabilities}]
   pit: "Period-end."
   edge_cases: "Null when current_liabilities <= 0."

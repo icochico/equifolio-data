@@ -50,6 +50,10 @@ def _date(iso: str):
 #: 53-week year by a whole week.
 YEAR_TOLERANCE_DAYS = 45
 
+#: A year-on-year change more than this many times the median change of its
+#: window is a broken quarter, not drift (see `expected_for`).
+OUTLIER_CHANGE = 10.0
+
 
 def _year_before(period_end: str, by_end: dict[str, float]) -> float | None:
     """The EPS of the quarter a year before `period_end`, by date.
@@ -95,6 +99,16 @@ def expected_for(period_end: str, prior: list[Quarter]) -> float | None:
         for end in recent
         if (prev := _year_before(end, by_end)) is not None
     ]
+    # One corrupt quarter must not carry the drift. Bloom Energy's Q3 2024 was
+    # stored at -60 a share (a thousand-fold tagging slip of -0.06); its change
+    # of +59.9 in the mean had the model expect $19.95 of a $0.23 quarter. With
+    # three or more changes, one over ten times their median size is left out.
+    if len(changes) >= 3:
+        sizes = sorted(abs(c) for c in changes)
+        mid = len(sizes) // 2
+        median = sizes[mid] if len(sizes) % 2 else (sizes[mid - 1] + sizes[mid]) / 2
+        if median > 0:
+            changes = [c for c in changes if abs(c) <= OUTLIER_CHANGE * median]
     if not changes:
         return round(base, 4)
     return round(base + sum(changes) / len(changes), 4)

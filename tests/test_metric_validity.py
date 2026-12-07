@@ -75,6 +75,14 @@ def test_net_debt_survives_a_missing_short_term_investments_line():
     assert "coalesce(f.short_term_investments, 0)" in sql
 
 
+def test_cash_ratio_survives_a_missing_short_term_investments_line():
+    """Bloom Energy's newest cash ratio was from 2019: no short-term investments
+    line, so the bare sum was NULL, as net debt's was before."""
+    import compile_sql as CS
+    sql = CS.inline("cash_ratio", R.load())
+    assert "coalesce(f.short_term_investments, 0)" in sql
+
+
 def test_warrants_rights_and_units_get_no_valuation():
     """GMBLZ's dividend yield read 2,403%: a warrant's price over its issuer's
     per-share figures. Valuation metrics leave such tickers out; a metric

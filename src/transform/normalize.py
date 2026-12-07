@@ -1361,6 +1361,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     # Again for the quarters differenced from it.
     _pretax_under_an_ebit_name(best, raw, usgaap)
     _year_its_quarters_add_to(best, raw)
+    # After the quarters are differenced, so every quarter has its income.
+    _eps_against_its_own_income(best, raw)
 
     balance = {f["field"] for f in gmap if f.get("statement") == "balance"}
     _align_instants(best, balance,
@@ -2166,6 +2168,87 @@ _MIN_EPS_FOR_SCALE = 0.05
 #: A diluted share count above this is judged by the filer's neighbouring
 #: periods when no other referee can (see `_rescale_share_counts`).
 _IMPLAUSIBLE_SHARE_COUNT = 20e9
+
+
+#: An EPS further than this from its period's income over its share count, in
+#: either direction, is not the period's EPS. Wide on purpose: income to common
+#: against net income, basic against diluted counts and a cent of rounding all
+#: stay well inside it; a slip of a thousand does not.
+_EPS_CONTRADICTION = 50.0
+#: An EPS is dropped, rather than left as filed, only against at least this
+#: much income: below it the income is as likely to be the broken figure.
+_EPS_DROP_MIN_INCOME = 1_000_000.0
+
+
+def _eps_against_its_own_income(best: dict, raw: list[dict]) -> None:
+    """Repair or drop a per-share figure its own period contradicts.
+
+    EPS referees the share counts (`_rescale_share_counts`), but nothing
+    referees the EPS. Bloom Energy's Q3 2025 10-Q re-tagged its Q3 2024
+    comparative as -60 a share (the original 10-Q: -0.06) beside a $14.6M loss
+    on 228 million shares, and as the latest filing it won. Our EPS forecast
+    added that quarter's change to the drift and expected $20 a share for each
+    of the next three quarters, which the Overview showed as 96-99% misses.
+    LYCA's only Q3 2026 filing carries -3,740 for -3.74.
+
+    Judged against income over the period's own count, and only where a cover
+    count within the share window vouches for that count's scale: a count filed
+    in thousands also makes a correct EPS look a thousand times off, and that
+    one belongs to the count rescale. In order: an earlier filing's figure for
+    the period that agrees is kept; else a whole power of a thousand that brings
+    it within 25%; else the figure is dropped, because no EPS beats a wrong one.
+    """
+    covers: list[tuple[date, float]] = []
+    for (fld, end, _pt), r in best.items():
+        if fld == "shares_outstanding" and r["value"] > 0:
+            try:
+                covers.append((date.fromisoformat(end), r["value"]))
+            except ValueError:
+                continue
+    for key in [k for k in best if k[0] in _EPS_SHARES]:
+        fld, end, pt = key
+        r = best[key]
+        eps = r["value"]
+        ni_row = best.get(("net_income_to_common", end, pt)) or best.get(("net_income", end, pt))
+        sh_row = best.get((_EPS_SHARES[fld], end, pt))
+        if not eps or not ni_row or not sh_row or not ni_row["value"] or not sh_row["value"] > 0:
+            continue
+        implied = ni_row["value"] / sh_row["value"]
+        # Magnitude only: a small loss to common beside a small profit (after
+        # preferred dividends) is a sign apart and still the period's EPS.
+        if 1 / _EPS_CONTRADICTION <= abs(eps / implied) <= _EPS_CONTRADICTION:
+            continue
+        try:
+            when = date.fromisoformat(end)
+        except ValueError:
+            continue
+        near = [v for d, v in covers if abs((d - when).days) <= _SHARE_SCALE_WINDOW_DAYS]
+        if not any(1 / 3 <= sh_row["value"] / v <= 3 for v in near):
+            continue
+        agreeing = [x for x in raw
+                    if x["field"] == fld and x["period_end"] == end and x["period_type"] == pt
+                    and x["value"] and 0.5 <= abs(x["value"] / implied) <= 2.0]
+        if agreeing:
+            keep = max(agreeing, key=lambda x: x["filed"])
+            # Stamped with the contradicted filing's date: the stored row is
+            # keyed by it, and only a row of the same key replaces it. When the
+            # figure first became public is `first_filed`, set from every version.
+            note = f"earlier filing {keep['filed']}; {r['filed']} off"
+            best[key] = {**keep, "filed": r["filed"], "tag": f"{keep.get('tag', '')} ({note})"}
+            continue
+        # No power of a thousand repairs a sign.
+        fixed = (_power_of_thousand_fix(eps, implied, _EPS_SCALE_TOLERANCE)
+                 if eps / implied > 0 else None)
+        if fixed is not None:
+            power = round(math.log10(eps / fixed) / 3)
+            scale = f"/{1000 ** power:g}" if power > 0 else f"x{1000 ** -power:g}"
+            best[key] = {**r, "value": round(fixed, 4),
+                         "tag": f"{r.get('tag', '')} (rescaled {scale})"}
+        elif abs(ni_row["value"]) >= _EPS_DROP_MIN_INCOME:
+            del best[key]
+        # An immaterial income leaves the EPS as filed: it is more often the
+        # income that is broken (CIK 1755672 tags its EPS, 0.78, as net income
+        # too, and "income over shares" reads 0.000).
 
 
 def _power_of_thousand_fix(value: float, target: float, tolerance: float) -> float | None:

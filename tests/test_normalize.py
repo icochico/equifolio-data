@@ -2889,3 +2889,115 @@ def test_pretax_equal_to_net_income_without_tax_stands():
         "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest": -5e6,
         "NetIncomeLoss": -5e6, "IncomeTaxExpenseBenefit": 0})
     assert _q3(cf, "pretax_income") == -5e6
+
+
+def _eps_cf(eps_points, ni=-14_632_000.0, shares=227_957_000.0, cover=229_000_000.0,
+            start="2024-07-01", end="2024-09-30", cover_end="2024-10-25"):
+    """One quarter of a filer: net income, a diluted count, a cover count and
+    each (EPS, filed) pair given, every one a separate filing of the quarter."""
+    def q(val, filed):
+        return {"start": start, "end": end, "val": val, "fy": 2024, "fp": "Q3",
+                "form": "10-Q", "filed": filed}
+    us = {
+        "NetIncomeLoss": {"units": {"USD": [q(ni, eps_points[0][1])]}},
+        "WeightedAverageNumberOfDilutedSharesOutstanding": {
+            "units": {"shares": [q(shares, eps_points[0][1])]}},
+        "EarningsPerShareDiluted": {"units": {"USD/shares": [q(v, f) for v, f in eps_points]}},
+    }
+    dei = {"EntityCommonStockSharesOutstanding": {"units": {"shares": [
+        {"end": cover_end, "val": cover, "fy": 2024, "fp": "Q3", "form": "10-Q",
+         "filed": eps_points[0][1]},
+    ]}}} if cover else {}
+    return {"cik": 1664703, "facts": {"us-gaap": us, "dei": dei}}
+
+
+def _eps(cf):
+    rows = [r for r in norm.standardize_company(cf)
+            if r["field"] == "eps_diluted" and r["period_type"] == "quarterly"]
+    return rows[0] if rows else None
+
+
+def test_a_comparative_eps_off_by_a_thousand_keeps_the_original_filing():
+    """Bloom Energy's Q3 2025 10-Q re-tagged its Q3 2024 comparative EPS as -60
+    (the original 10-Q: -0.06) beside a -$14.6M loss on 228M shares. The later
+    filing usually wins; one that contradicts the quarter's own income by a
+    thousand times does not, and the forecast built on it expected $20 a share."""
+    r = _eps(_eps_cf([(-0.06, "2024-11-07"), (-60.0, "2025-10-28")]))
+    assert r["value"] == -0.06
+    assert "earlier filing" in r["tag"]
+    # Keyed like the stored -60 row, so loading it replaces that row.
+    assert r["filed"] == "2025-10-28"
+    assert r["first_filed"] == "2024-11-07"
+
+
+def test_an_eps_off_by_a_thousand_with_no_other_filing_is_rescaled():
+    """LYCA's only Q3 2026 filing: -3,740 against -$215.8M over 57.7M shares."""
+    r = _eps(_eps_cf([(-3740.0, "2026-11-10")], ni=-215_800_000.0, shares=57_703_731.0,
+                     cover=57_703_731.0, start="2026-07-01", end="2026-09-30",
+                     cover_end="2026-11-05"))
+    assert r["value"] == pytest.approx(-3.74)
+    assert "rescaled /1000" in r["tag"]
+
+
+def test_an_eps_its_income_contradicts_beyond_any_rescale_is_dropped():
+    """A positive $4,106 a share beside a loss: no power of a thousand repairs
+    a sign, and no number is better than that one."""
+    assert _eps(_eps_cf([(4106.0, "2025-03-01")])) is None
+
+
+def test_an_eps_beside_a_count_filed_in_thousands_is_left_for_the_count_fix():
+    """Nutanix's count is the one off (292,183 against a 270.6M cover). The EPS
+    is right; the count rescale (which trusts the EPS) repairs the shares."""
+    r = _eps(_eps_cf([(0.20, "2026-08-01")], ni=58_436_600.0, shares=292_183.0,
+                     cover=270_570_179.0, start="2026-04-01", end="2026-06-30",
+                     cover_end="2026-08-03"))
+    assert r["value"] == 0.20
+
+
+def test_a_consistent_restatement_still_wins():
+    """A later filing that restates the EPS within reason is the company's
+    current statement of the quarter, as everywhere else."""
+    assert _eps(_eps_cf([(-0.06, "2024-11-07"), (-0.07, "2025-10-28")]))["value"] == -0.07
+
+
+def _sbc_cf(**tags):
+    def q(val):
+        return {"start": "2026-07-01", "end": "2026-09-30", "val": val, "fy": 2026, "fp": "Q3",
+                "form": "10-Q", "filed": "2026-10-22"}
+    us = {t: {"units": {"USD": [q(v)]}} for t, v in tags.items()}
+    return {"cik": 1664703, "facts": {"us-gaap": us}}
+
+
+def _sbc(cf):
+    rows = [r for r in norm.standardize_company(cf)
+            if r["field"] == "sbc" and r["period_type"] == "quarterly"]
+    return rows[0] if rows else None
+
+
+def test_stock_pay_tagged_only_in_the_equity_statement_is_read():
+    """Bloom Energy tags its stock-based pay only as the APIC adjustment
+    ($56.3M in Q3 2026); with neither cash-flow tag read, the DCF subtracted
+    nothing and its base cash flow ran 83% high. 68 filers tag it this way."""
+    stock_options = ("AdjustmentsToAdditionalPaidInCapitalShareBased"
+                     "CompensationStockOptionsRequisiteServicePeriodRecognition")
+    requisite = ("AdjustmentsToAdditionalPaidInCapitalSharebased"
+                 "CompensationRequisiteServicePeriodRecognitionValue")
+    r = _sbc(_sbc_cf(**{stock_options: 56_300_000}))
+    assert r["value"] == 56_300_000
+    r = _sbc(_sbc_cf(**{requisite: 12_000_000}))
+    assert r["value"] == 12_000_000
+
+
+def test_the_cash_flow_line_still_beats_the_equity_statement():
+    requisite = ("AdjustmentsToAdditionalPaidInCapitalSharebased"
+                 "CompensationRequisiteServicePeriodRecognitionValue")
+    r = _sbc(_sbc_cf(**{"ShareBasedCompensation": 50_000_000, requisite: 52_000_000}))
+    assert r["value"] == 50_000_000
+
+
+def test_an_eps_beside_an_immaterial_income_is_left_as_filed():
+    """CIK 1755672 tags its EPS, 0.78, as net income too: income over shares
+    reads 0.000. It is the income that is broken, so the EPS stays."""
+    r = _eps(_eps_cf([(0.78, "2022-05-01")], ni=0.78, shares=730_900_000.0, cover=730_000_000.0,
+                     start="2022-01-01", end="2022-03-31", cover_end="2022-04-25"))
+    assert r["value"] == 0.78
