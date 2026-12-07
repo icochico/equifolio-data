@@ -746,6 +746,108 @@ def test_a_share_count_off_by_a_thousand_is_judged_by_its_neighbours():
     assert got["2025-09-30"] == 305_679_079
 
 
+def _q_row(end, v, field="shares_diluted", pt="quarterly"):
+    return {"field": field, "period_end": end, "period_type": pt, "value": v, "tag": "T"}
+
+
+def test_a_count_stands_once_its_misfiled_cover_is_put_right():
+    """Hecla Q1 2024: 616.2M weighted shares, a -$0.01 loss per share (-$5.9M
+    over 616M is -0.0096) and a cover filed at 626,290,204,000. The cover won
+    and the count became 616 billion."""
+    rows = [_q_row("2024-03-31", 616_199_000),
+            _cover("2023-11-01", 620_000_000), _cover("2024-02-15", 625_117_775),
+            _cover("2024-05-09", 626_290_204_000), _cover("2024-08-07", 629_715_867_000),
+            _cover("2024-11-07", 637_015_436), _cover("2025-02-14", 640_000_000),
+            _q_row("2024-03-31", -5_891_000, "net_income_to_common"),
+            _q_row("2024-03-31", -0.01, "eps_diluted")]
+    # The covers are put right first, so the cover check agrees with the count.
+    out = norm._rescale_share_counts(norm._rescale_cover_counts(rows))
+    assert next(r for r in out if r["field"] == "shares_diluted")["value"] == 616_199_000
+
+
+def test_counts_stand_beside_covers_filed_a_million_times_over():
+    """ON Semiconductor 2012: covers filed a million times over, counts right,
+    EPS of two and three cents that confirm the neighbours."""
+    rows = [_q_row("2012-03-30", 460_600_000), _q_row("2012-03-30", 28_200_000, "net_income"),
+            _q_row("2012-03-30", 0.06, "eps_diluted"),
+            _q_row("2012-06-29", 457_500_000), _q_row("2012-06-29", 6_900_000, "net_income"),
+            _q_row("2012-06-29", 0.02, "eps_diluted"),
+            _q_row("2012-09-28", 456_200_000), _q_row("2012-09-28", 12_500_000, "net_income"),
+            _q_row("2012-09-28", 0.03, "eps_diluted"),
+            _cover("2012-05-04", 454_082_151), _cover("2012-08-03", 455_571_966_000_000),
+            _cover("2012-11-02", 448_293_513_000_000), _cover("2013-02-15", 449_000_000),
+            _cover("2011-11-01", 450_000_000)]
+    got = {r["period_end"]: r["value"]
+           for r in norm._rescale_share_counts(norm._rescale_cover_counts(rows))
+           if r["field"] == "shares_diluted"}
+    assert got == {"2012-03-30": 460_600_000, "2012-06-29": 457_500_000, "2012-09-28": 456_200_000}
+
+
+def test_neighbours_their_own_eps_confirm_overrule_a_corrupt_eps():
+    """Taboola's Q3 2026 10-Q re-files Q3 2025 at 305,679,079,000 shares and
+    $20.00 a share (the original: 305.7M and $0.02). The EPS "confirmed" a
+    count of 262 thousand; the quarters around it, each confirmed by its own
+    EPS, say ~340 million."""
+    rows = []
+    for end, n, ni, eps in [("2024-06-30", 342_566_112, -4_291_000, -0.01),
+                            ("2024-09-30", 342_886_216, -6_454_000, -0.02),
+                            ("2025-03-31", 341_960_999, -8_750_000, -0.03),
+                            ("2025-09-30", 305_679_079_000, 5_244_000, 20.0)]:
+        rows += [_q_row(end, n), _q_row(end, ni, "net_income"), _q_row(end, eps, "eps_diluted")]
+    got = {r["period_end"]: r["value"] for r in norm._rescale_share_counts(rows)
+           if r["field"] == "shares_diluted"}
+    assert got["2025-09-30"] == 305_679_079
+    assert got["2024-09-30"] == 342_886_216
+
+
+def test_a_coarse_eps_rescales_a_lone_count_that_it_matches_to_the_cent():
+    """Yum China's first 10-K: 363,758,219,000 shares for 2014, a $7M loss and
+    -$0.02 a share; no cover, no neighbours. 363.8M gives -0.019."""
+    rows = [_q_row("2014-12-31", 363_758_219_000, pt="annual"),
+            _q_row("2014-12-31", -7_000_000, "net_income", "annual"),
+            _q_row("2014-12-31", -0.02, "eps_diluted", "annual")]
+    out = norm._rescale_share_counts(rows)
+    assert next(r for r in out if r["field"] == "shares_diluted")["value"] == 363_758_219
+
+
+def test_a_bad_cover_between_a_bad_and_a_good_neighbour_takes_the_consensus():
+    """Hecla's May and August 2024 covers are both filed a thousand times
+    over; judged against its two nearest covers (one of them the other bad
+    one) the May cover was never fixed."""
+    rows = [_cover("2023-11-01", 620_000_000), _cover("2024-02-15", 625_117_775),
+            _cover("2024-05-09", 626_290_204_000), _cover("2024-08-07", 629_715_867_000),
+            _cover("2024-11-07", 637_015_436), _cover("2025-02-14", 640_000_000)]
+    out = norm._rescale_cover_counts(rows)
+    assert [r["value"] for r in out] == [620_000_000, 625_117_775, 626_290_204, 629_715_867,
+                                         637_015_436, 640_000_000]
+
+
+def test_a_corrupt_eps_is_rejudged_once_its_count_is_rescaled():
+    """Taboola Q3 2025, as above: once the count is back at 305.7M the EPS of
+    20 is a thousand times its income over shares, and the original 10-Q's
+    0.02 for the quarter comes back, stamped with the bad filing's date."""
+    best = {("eps_diluted", "2025-09-30", "quarterly"): {
+                "field": "eps_diluted", "period_end": "2025-09-30", "period_type": "quarterly",
+                "value": 20.0, "filed": "2026-11-04", "tag": "EarningsPerShareDiluted"},
+            ("net_income", "2025-09-30", "quarterly"): {
+                "field": "net_income", "period_end": "2025-09-30", "period_type": "quarterly",
+                "value": 5_244_000.0, "filed": "2026-11-04", "tag": "NetIncomeLoss"},
+            ("shares_diluted", "2025-09-30", "quarterly"): {
+                "field": "shares_diluted", "period_end": "2025-09-30", "period_type": "quarterly",
+                "value": 305_679_079.0, "filed": "2026-11-04", "tag": "W (rescaled /1000)"}}
+    for end, ni in [("2025-03-31", -8_750_000.0), ("2025-06-30", -4_345_000.0)]:
+        best[("net_income", end, "quarterly")] = {"field": "net_income", "period_end": end,
+                                                  "period_type": "quarterly", "value": ni,
+                                                  "filed": "2026-08-05", "tag": "NetIncomeLoss"}
+    raw = [{"field": "eps_diluted", "period_end": "2025-09-30", "period_type": "quarterly",
+            "value": 0.02, "filed": "2025-11-05", "tag": "EarningsPerShareDiluted"},
+           {"field": "eps_diluted", "period_end": "2025-09-30", "period_type": "quarterly",
+            "value": 20.0, "filed": "2026-11-04", "tag": "EarningsPerShareDiluted"}]
+    norm._eps_against_its_own_income(best, raw, rescaled={("shares_diluted", "2025-09-30", "quarterly")})
+    eps = best[("eps_diluted", "2025-09-30", "quarterly")]
+    assert eps["value"] == 0.02 and eps["filed"] == "2026-11-04"
+
+
 def test_a_first_quarter_is_the_half_year_less_the_second():
     """SpaceX's first 10-Q is for Q2: six months and the quarter, no Q1."""
     def pt(start, end, val, fp):

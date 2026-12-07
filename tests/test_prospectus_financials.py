@@ -551,6 +551,25 @@ def test_the_accounting_share_count_comes_from_the_capitalization_table():
     assert accounting_shares("<p>No capitalization table.</p>") is None
 
 
+def test_a_capitalization_count_below_the_shares_offered_is_in_thousands():
+    """CSQR offers 50,000,000 shares, and its capitalization table ("in
+    thousands, except share data") states 155,021 shares outstanding after it:
+    the count is in thousands too. Read as filed it put the company at 155,021
+    shares against 166.6 million on its first 10-Q cover. Its par column cannot
+    tell (155,021 x $0.01 is $1,550 either way); the offering can."""
+    from src.transform.prospectus_financials import share_count
+
+    def doc(offered: str, after: str) -> str:
+        return (f"<p>PROSPECTUS {offered} shares of common stock</p>"
+                + _table("Capitalization (in thousands, except share data)", [
+                    ["", "Actual", "Pro Forma As Adjusted"],
+                    ["Common stock – $0.01 par value; no shares issued and outstanding (actual); "
+                     f"{after} shares issued and outstanding (pro forma as adjusted)", "—", "1,550"]]))
+    assert share_count(doc("50,000,000", "155,021")) == (155_021_000, "424B4 capitalization")
+    # A resale of about as many shares as are outstanding: left as filed.
+    assert share_count(doc("34,213,618", "30,852,457")) == (30_852_457, "424B4 capitalization")
+
+
 def test_the_common_capitalization_phrasings_are_read():
     """The reviewer's probes of other filers' tables. The clause read is the
     last that says "as adjusted" and holds a count."""

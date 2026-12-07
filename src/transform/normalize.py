@@ -1435,6 +1435,16 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
 
     dei_fields = {f["field"] for f in gmap if f.get("taxonomy") == "dei"}
     rows = _align_basic_scale(_rescale_share_counts(_rescale_cover_counts(list(best.values()))))
+    # The EPS of a period whose count was just corrected, judged again against it.
+    # Only where a count was brought to its neighbours against the period's
+    # own EPS: an ordinary rescale agrees with the EPS by construction.
+    moved = {(f, r["period_end"], r["period_type"]) for r in rows
+             if r["field"] == "shares_diluted" and "to its neighbours)" in (r.get("tag") or "")
+             for f in ("shares_diluted", "shares_basic")}
+    if moved:
+        final = {(r["field"], r["period_end"], r["period_type"]): r for r in rows}
+        _eps_against_its_own_income(final, raw, rescaled=moved)
+        rows = list(final.values())
     rows = _drop_cover_page_periods(rows, dei_fields)
     rows = _one_date_per_period(rows, dei_fields, _duration_ends(facts))
     return sorted(rows, key=lambda r: (r["field"], r["period_end"]))
@@ -2217,7 +2227,7 @@ _EPS_DROP_MIN_INCOME = 1_000_000.0
 _INCOME_SCALE_SPREAD = 100.0
 
 
-def _eps_against_its_own_income(best: dict, raw: list[dict]) -> None:
+def _eps_against_its_own_income(best: dict, raw: list[dict], rescaled: set | None = None) -> None:
     """Repair or drop a per-share figure its own period contradicts.
 
     EPS referees the share counts (`_rescale_share_counts`), but nothing
@@ -2234,6 +2244,11 @@ def _eps_against_its_own_income(best: dict, raw: list[dict]) -> None:
     one belongs to the count rescale. In order: an earlier filing's figure for
     the period that agrees is kept; else a whole power of a thousand that brings
     it within 25%; else the figure is dropped, because no EPS beats a wrong one.
+
+    Run again after the share rescale with `rescaled`, the share keys it
+    corrected: only their periods are judged, and the corrected count needs no
+    cover to vouch for it. Taboola's Q3 2026 10-Q re-files Q3 2025 at 305.7
+    billion shares and $20.00 a share; neither could referee the other before.
     """
     incomes: dict[tuple, list[tuple[str, float]]] = {}
     for (fld, end, pt), r in best.items():
@@ -2262,8 +2277,11 @@ def _eps_against_its_own_income(best: dict, raw: list[dict]) -> None:
         fld, end, pt = key
         r = best[key]
         eps = r["value"]
+        sh_key = (_EPS_SHARES[fld], end, pt)
+        if rescaled is not None and sh_key not in rescaled:
+            continue
         ni_row = best.get(("net_income_to_common", end, pt)) or best.get(("net_income", end, pt))
-        sh_row = best.get((_EPS_SHARES[fld], end, pt))
+        sh_row = best.get(sh_key)
         if not eps or not ni_row or not sh_row or not ni_row["value"] or not sh_row["value"] > 0:
             continue
         implied = ni_row["value"] / sh_row["value"]
@@ -2276,7 +2294,7 @@ def _eps_against_its_own_income(best: dict, raw: list[dict]) -> None:
         except ValueError:
             continue
         near = [v for d, v in covers if abs((d - when).days) <= _SHARE_SCALE_WINDOW_DAYS]
-        if not any(1 / 3 <= sh_row["value"] / v <= 3 for v in near):
+        if rescaled is None and not any(1 / 3 <= sh_row["value"] / v <= 3 for v in near):
             continue
         if not income_in_scale(ni_row["field"], end, pt, ni_row["value"]):
             continue
@@ -2289,7 +2307,7 @@ def _eps_against_its_own_income(best: dict, raw: list[dict]) -> None:
             # keyed by it, and only a row of the same key replaces it. When the
             # figure first became public is `first_filed`, set from every version.
             note = f"earlier filing {keep['filed']}; {r['filed']} off"
-            best[key] = {**keep, "filed": r["filed"], "tag": f"{keep.get('tag', '')} ({note})"}
+            best[key] = {**r, "value": keep["value"], "tag": f"{keep.get('tag', '')} ({note})"}
             continue
         # No power of a thousand repairs a sign.
         fixed = (_power_of_thousand_fix(eps, implied, _EPS_SCALE_TOLERANCE)
@@ -2389,6 +2407,21 @@ def _rescale_cover_counts(rows: list[dict]) -> list[dict]:
             fixes = [fix]
         else:
             fixes = [_power_of_thousand_fix(value, n, _COVER_SCALE_TOLERANCE) for n in neighbours]
+            if not all(f is not None for f in fixes):
+                # One of the two nearest can be broken the same way (Hecla's May
+                # and August 2024 covers): judge by every cover within the window
+                # instead, when at least three agree among themselves, some of
+                # them before and some after, and only to scale it down. A cover
+                # beside a reverse split has agreeing covers on one side only.
+                near = [(d, v) for j, (_, d, v) in enumerate(idx)
+                        if j != pos and abs((d - when).days) <= _COVER_NEIGHBOUR_DAYS]
+                others = sorted(v for _, v in near)
+                mid = others[len(others) // 2] if others else None
+                agree = [(d, v) for d, v in near if mid and 1 / 1.5 <= v / mid <= 1.5]
+                if (len(agree) >= 3 and value > mid
+                        and any(d < when for d, _ in agree) and any(d > when for d, _ in agree)):
+                    fixes = [_power_of_thousand_fix(value, sorted(v for _, v in agree)[len(agree) // 2],
+                                                    _COVER_SCALE_TOLERANCE)]
         if all(f is not None for f in fixes) and len({round(f) for f in fixes}) == 1:
             fixed = fixes[0]
             near = [v for d, v in diluted if abs((d - when).days) <= _SHARE_SCALE_WINDOW_DAYS]
@@ -2466,10 +2499,12 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
             except ValueError:
                 continue
 
-    def neighbours(end: date, value: float) -> float | None:
+    def neighbours(end: date, value: float,
+                   pool: list[tuple[date, float]] | None = None) -> float | None:
         """The median diluted count of the periods around this one, when at
         least two exist within a year either side and agree with each other."""
-        near = sorted(v for d, v in diluted if d != end and abs((d - end).days) <= 400)
+        near = sorted(v for d, v in (diluted if pool is None else pool)
+                      if d != end and abs((d - end).days) <= 400)
         if len(near) < 2:
             return None
         # Robust to a neighbour that is itself mis-scaled (Taboola's two bad
@@ -2477,6 +2512,27 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
         mid = near[len(near) // 2]
         agree = [v for v in near if 1 / 1.5 <= v / mid <= 1.5]
         return agree[len(agree) // 2] if len(agree) >= 2 else None
+
+    # The counts their own period's EPS confirms, even a coarse one: income
+    # over a one-cent EPS says "hundreds of millions", and a count within 3x
+    # of that is on the right scale. Their consensus can overrule a period
+    # whose EPS is itself the broken figure (Taboola's Q3 2025 at $20.00).
+    confirmed: list[tuple[date, float]] = []
+    for r in rows:
+        if r["field"] != "shares_diluted" or not r["value"] > 0:
+            continue
+        f = by_period.get((r["period_end"], r["period_type"]), {})
+        ni_, eps_ = f.get("net_income_to_common") or f.get("net_income"), f.get("eps_diluted")
+        if ni_ and eps_ and ni_ / eps_ > 0 and 1 / 3 <= r["value"] / (ni_ / eps_) <= 3:
+            try:
+                confirmed.append((date.fromisoformat(r["period_end"]), r["value"]))
+            except ValueError:
+                continue
+
+    def to_the_cent(ni: float | None, eps: float | None, count: float) -> bool:
+        """Income over `count` rounds to the filed EPS: the test a coarse EPS
+        can still pass. -$5.9M over 616M shares is -0.0096, filed as -0.01."""
+        return bool(ni and eps) and abs(ni / count - eps) <= 0.0051
 
     out = []
     for r in rows:
@@ -2500,6 +2556,16 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
         except ValueError:
             pass
         fixed = None
+        # Set when the fix overrules this period's own EPS, which is then
+        # judged again against the corrected count (`standardize_company`).
+        against_eps = False
+        eps_confirms = bool(ni and eps and abs(eps) >= _MIN_EPS_FOR_SCALE and ni / eps > 0
+                            and 0.5 <= r["value"] / (ni / eps) <= 2.0)
+        coarse_eps = bool(eps) and abs(eps) < _MIN_EPS_FOR_SCALE
+        try:
+            vouched = neighbours(date.fromisoformat(r["period_end"]), r["value"], confirmed)
+        except ValueError:
+            vouched = None
         if ni and eps and abs(eps) >= _MIN_EPS_FOR_SCALE and ni / eps > 0:
             implied = ni / eps
             if not 0.5 <= r["value"] / implied <= 2.0:
@@ -2517,6 +2583,15 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
                     1 / _SHARE_SCALE_TOLERANCE <= fixed / cover <= _SHARE_SCALE_TOLERANCE
                 )):
                     fixed = _power_of_thousand_fix(r["value"], cover, _SHARE_SCALE_TOLERANCE)
+                # A count no company has, beside neighbours their own EPS confirm,
+                # is brought to them even against this period's EPS: Taboola's
+                # re-filed Q3 2025 has 305.7 billion shares and $20.00 a share,
+                # and the EPS "confirmed" 305,679 shares.
+                if (r["value"] > _IMPLAUSIBLE_SHARE_COUNT and cover is None and vouched
+                        and (fixed is None or not 1 / 3 <= fixed / vouched <= 3)):
+                    to_them = _power_of_thousand_fix(r["value"], vouched, _SHARE_SCALE_TOLERANCE)
+                    if to_them is not None:
+                        fixed, against_eps = to_them, True
         elif cover is not None:
             fixed = _power_of_thousand_fix(r["value"], cover, _SHARE_SCALE_TOLERANCE)
         # The third referee, for a period neither of the others can judge: the
@@ -2524,8 +2599,6 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
         # and its cover count stops in 2024, and its Q2 counts are filed at
         # 313.6 and 291.4 billion between quarters of ~300 million: a $1.09
         # trillion market cap for a $1 billion company.
-        eps_confirms = bool(ni and eps and abs(eps) >= _MIN_EPS_FOR_SCALE and ni / eps > 0
-                            and 0.5 <= r["value"] / (ni / eps) <= 2.0)
         # An EPS too coarse to referee can still veto: a one-cent EPS says
         # "hundreds of millions of shares", not which hundreds. A count within
         # 3x of it is left alone, and a fix that lands outside 3x is refused —
@@ -2548,14 +2621,31 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
                 ref = None
             if ref is not None and not 0.5 <= r["value"] / ref <= 2.0:
                 fixed = _power_of_thousand_fix(r["value"], ref, _SHARE_SCALE_TOLERANCE)
+                # The period's own EPS vetoes a fix it disagrees with, unless
+                # the neighbours their own EPS confirm agree with the fix: then
+                # the EPS is the broken figure (Taboola's Q3 2025 at $20.00).
                 if fixed is not None and coarse is not None and not near_coarse(fixed):
-                    fixed = None
+                    if vouched and 0.5 <= fixed / vouched <= 2.0:
+                        against_eps = True
+                    else:
+                        fixed = None
+        # Last, a coarse EPS alone: a count a whole power of a thousand from one
+        # it matches to the cent. Yum China's first 10-K has 363,758,219,000
+        # shares for 2014 beside -$0.02 on a $7M loss, and nothing else to ask.
+        # Down only, and from counts no company has: income is as often the
+        # mis-scaled figure, and a count raised to match it is a wrong count.
+        if (fixed is None and coarse_eps and coarse is not None and not near_coarse(r["value"])
+                and r["value"] > _IMPLAUSIBLE_SHARE_COUNT):
+            cand = _power_of_thousand_fix(r["value"], coarse, 3.0)
+            if cand is not None and to_the_cent(ni, eps, cand):
+                fixed = cand
         if fixed is None:
             out.append(r)
             continue
         power = round(math.log10(r["value"] / fixed) / 3)
         scale = f"/{1000 ** power:g}" if power > 0 else f"x{1000 ** -power:g}"
-        out.append({**r, "value": fixed, "tag": f"{r.get('tag', '')} (rescaled {scale})"})
+        note = " to its neighbours" if against_eps else ""
+        out.append({**r, "value": fixed, "tag": f"{r.get('tag', '')} (rescaled {scale}{note})"})
     return out
 
 

@@ -877,6 +877,21 @@ def accounting_shares(doc: str) -> float | None:
     return None
 
 
+#: The cover's offering: "50,000,000 shares of common stock", "34,213,618
+#: shares of our Class A common stock".
+_OFFERED = re.compile(
+    r"\b(\d{1,3}(?:,\d{3})+)\s+shares\s+of\s+(?:our\s+)?(?:class\s+[a-z]\s+)?common\b", re.I)
+#: How far into the document the cover page runs.
+_COVER_CHARS = 6000
+
+
+def shares_offered(doc: str) -> float | None:
+    """The shares the prospectus offers: the first count its cover names, or
+    None when it names none."""
+    m = _OFFERED.search(_plain(doc)[:_COVER_CHARS])
+    return float(m.group(1).replace(",", "")) if m else None
+
+
 def share_count(doc: str) -> tuple[float, str] | None:
     """The share count once the offering closes and the `source` that names
     its basis: the capitalization table's accounting count when it reads, or
@@ -887,6 +902,14 @@ def share_count(doc: str) -> tuple[float, str] | None:
     log = logging.getLogger(__name__)
     cover = shares_after_offering(doc)
     acct = accounting_shares(doc)
+    offered = shares_offered(doc)
+    if acct and offered and acct * 10 < offered <= acct * 1000:
+        # Fewer shares in issue after the offering than a tenth of those it
+        # sells: the table's "in thousands" covers its counts too (CSQR:
+        # 155,021 against 50,000,000 offered).
+        log.info("prospectus-financials: capitalization count %s against %s offered, "
+                 "read in thousands", f"{acct:,.0f}", f"{offered:,.0f}")
+        acct *= 1000
     if acct and (cover is None or 0.5 * cover <= acct <= cover):
         log.info("prospectus-financials: shares from the capitalization table, %s (cover %s)",
                  f"{acct:,.0f}", f"{cover:,.0f}" if cover else "none")
