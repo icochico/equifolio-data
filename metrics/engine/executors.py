@@ -600,9 +600,19 @@ def days_payable() -> str:
     return _win_ratio("days_payable", f"365 * {avg_bal('payables')}", ttm("cost_of_revenue"))
 
 
+#: Every flow the accrual ratio sums, in all four quarters. An earnings release
+#: carries the quarter's income but no cash-flow statement, and a windowed sum
+#: skips the missing quarter: NVDA's year read four quarters of net income
+#: against three of cash flow (68.1% for 57.9%). Unknown instead, so the prior
+#: quarter's reading stands until the 10-Q.
+_ACCRUAL_FLOWS = ("count(net_income) OVER w4 = 4 AND count(operating_cash_flow) OVER w4 = 4 "
+                  "AND count(investing_cash_flow) OVER w4 = 4")
+
+
 def accrual_ratio() -> str:
     accruals = f"{ttm('net_income')} - ({ttm('operating_cash_flow')} + {ttm('investing_cash_flow')})"
-    return _win_ratio("accrual_ratio", accruals, avg_bal("total_assets"), scale=100)
+    num = f"if({_ACCRUAL_FLOWS}, {accruals}, NULL)"
+    return _win_ratio("accrual_ratio", num, avg_bal("total_assets"), scale=100)
 
 
 def cash_conversion_cycle() -> str:
