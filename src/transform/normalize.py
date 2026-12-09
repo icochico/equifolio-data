@@ -1105,7 +1105,7 @@ def _misscaled_filings(facts: dict) -> dict[str, float]:
 
 def _rescale_filings(facts: dict, scales: dict[str, float]) -> dict:
     """`facts` with the money facts of each filing in `scales` divided by its
-    scale, each marked with the factor applied (`filing_scale`)."""
+    scale, each marked with the correction (`rescale_note`)."""
     if not scales:
         return facts
     out: dict = {}
@@ -1118,23 +1118,122 @@ def _rescale_filings(facts: dict, scales: dict[str, float]) -> dict:
             units = {}
             for unit, pts in d.get("units", {}).items():
                 if _money_unit(unit):
-                    pts = [{**p, "val": p["val"] / scales[p["accn"]], "filing_scale": 1 / scales[p["accn"]]}
+                    pts = [{**p, "val": p["val"] / scales[p["accn"]],
+                            "rescale_note": f"filing rescaled {_factor(1 / scales[p['accn']])}"}
                            if p.get("accn") in scales and p.get("val") is not None else p for p in pts]
                 units[unit] = pts
             out[ns_name][tag] = {**d, "units": units}
     return out
 
 
-def _note_filing_scale(rows: list[dict]) -> list[dict]:
-    """Move the `filing_scale` mark into the tag, where every correction is
-    recorded, once nothing reads the tag by name any more."""
+def _factor(scale: float) -> str:
+    """x1000 for a value multiplied a thousand times, /1000 for one divided."""
+    return f"x{scale:g}" if scale > 1 else f"/{1 / scale:g}"
+
+
+#: Two filings' figures for one fact this close to a power of a thousand apart
+#: are one figure at two scales.
+_FACT_SCALE_TOLERANCE = 0.05
+
+
+def _duration_days(p: dict) -> int | None:
+    try:
+        return (date.fromisoformat(p["end"]) - date.fromisoformat(p["start"])).days
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _power_apart(a: float, b: float) -> int:
+    """The power of a thousand `a` sits from `b`, within the fact tolerance;
+    0 when none does (or they agree)."""
+    if not a or not b or (a > 0) != (b > 0):
+        return 0
+    power = round(math.log10(a / b) / 3)
+    if power and abs(a / b / 1000.0 ** power - 1) <= _FACT_SCALE_TOLERANCE:
+        return power
+    return 0
+
+
+def _money_series(facts: dict):
+    """Each money fact list as (namespace, tag, unit, points), dei aside."""
+    for ns_name, ns in facts.items():
+        if ns_name == "dei":
+            continue
+        for tag, d in ns.items():
+            for unit, pts in d.get("units", {}).items():
+                if _money_unit(unit):
+                    yield ns_name, tag, unit, pts
+
+
+def _with_points(facts: dict, replaced: dict[tuple, list[dict]]) -> dict:
+    """`facts` with the point lists in `replaced` (keyed (ns, tag, unit))."""
+    if not replaced:
+        return facts
+    out = {ns_name: dict(ns) for ns_name, ns in facts.items()}
+    for (ns_name, tag, unit), pts in replaced.items():
+        d = out[ns_name][tag]
+        out[ns_name][tag] = {**d, "units": {**d["units"], unit: pts}}
+    return out
+
+
+def _facts_against_other_filings(facts: dict) -> dict:
+    """One fact filed at two scales by two filings is put on the scale of the
+    tag's other periods.
+
+    Ultragenyx's Q1 2026 10-Q repeats Q1 2025 stock pay as 40,000 where the
+    2025 10-Q filed $39.9M; the later filing wins a period, and the quarter
+    read $40K between quarters of $40.1M and $39.0M. Which scale is right is
+    whichever the tag's other periods of the same length keep: at least two of
+    them, the right one within 10x of their median and the wrong one 100x
+    from it.
+    """
+    replaced: dict[tuple, list[dict]] = {}
+    for ns_name, tag, unit, pts in _money_series(facts):
+        spans: dict[tuple, list[int]] = defaultdict(list)
+        for i, p in enumerate(pts):
+            if p.get("val"):
+                spans[(p.get("start"), p.get("end"))].append(i)
+        new = None
+        for span, idx in spans.items():
+            vals = {pts[i]["val"] for i in idx}
+            if len(vals) < 2:
+                continue
+            hi, lo = max(vals, key=abs), min(vals, key=abs)
+            power = _power_apart(hi, lo)
+            if not power or any(not (_power_apart(v, lo) in (0, power)) for v in vals):
+                continue
+            days = _duration_days(pts[idx[0]])
+            others = sorted(abs(p["val"]) for p in pts
+                            if p.get("val") and (p.get("start"), p.get("end")) != span
+                            and (days is None) == (_duration_days(p) is None)
+                            and (days is None or abs(_duration_days(p) - days) <= 20))
+            if len(others) < 2:
+                continue
+            ref = others[len(others) // 2]
+            near_hi, near_lo = abs(math.log10(abs(hi) / ref)), abs(math.log10(abs(lo) / ref))
+            right, wrong = (hi, lo) if near_hi < near_lo else (lo, hi)
+            if min(near_hi, near_lo) > 1 or max(near_hi, near_lo) < 2:
+                continue
+            new = new or list(pts)
+            for i in idx:
+                if _power_apart(pts[i]["val"], right):
+                    scale = 1000.0 ** -_power_apart(pts[i]["val"], right)
+                    new[i] = {**pts[i], "val": pts[i]["val"] * scale,
+                              "rescale_note": f"rescaled {_factor(scale)} to its other filings"}
+        if new:
+            replaced[(ns_name, tag, unit)] = new
+    return _with_points(facts, replaced)
+
+
+def _note_rescales(rows: list[dict]) -> list[dict]:
+    """Move each point's `rescale_note` into its row's tag, where every
+    correction is recorded, once nothing reads the tag by name any more."""
     out = []
     for r in rows:
-        scale = r.get("filing_scale")
-        if scale:
-            r = {k: v for k, v in r.items() if k != "filing_scale"}
-            factor = f"x{scale:g}" if scale > 1 else f"/{1 / scale:g}"
-            r["tag"] = f"{r.get('tag', '')} (filing rescaled {factor})"
+        note = r.get("rescale_note")
+        if note:
+            r = {k: v for k, v in r.items() if k != "rescale_note"}
+            r["tag"] = f"{r.get('tag', '')} ({note})"
         out.append(r)
     return out
 
@@ -1144,6 +1243,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     cik = cf.get("cik", 0)
     facts = cf.get("facts", {})
     facts = _rescale_filings(facts, _misscaled_filings(facts))
+    facts = _facts_against_other_filings(facts)
     usgaap, dei = facts.get("us-gaap", {}), facts.get("dei", {})
     ifrs = facts.get("ifrs-full", {})
 
@@ -1333,7 +1433,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 # Summed from the filing's per-kind debt lines (filing_xbrl.debt_by_type).
                 **({"by_type": True} if p.get("by_type") else {}),
                 **({"parts": p["parts"]} if is_derived is True and p.get("parts") else {}),
-                **({"filing_scale": p["filing_scale"]} if p.get("filing_scale") else {}),
+                **({"rescale_note": p["rescale_note"]} if p.get("rescale_note") else {}),
             })
 
     # A mis-dated figure (`_an_earlier_quarter`) never replaces one another
@@ -1550,7 +1650,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         rows = list(final.values())
     rows = _drop_cover_page_periods(rows, dei_fields)
     rows = _one_date_per_period(rows, dei_fields, _duration_ends(facts))
-    return sorted(_note_filing_scale(rows), key=lambda r: (r["field"], r["period_end"]))
+    return sorted(_note_rescales(rows), key=lambda r: (r["field"], r["period_end"]))
 
 
 #: Period ends closer than this are one period dated two ways.

@@ -3360,3 +3360,26 @@ def test_income_to_common_after_a_large_preferred_dividend_stands():
                  ("total_assets", "2026-03-31", 400_000_000))
     norm._income_to_common_on_scale(best)
     assert best[("net_income_to_common", "2026-03-31", "quarterly")]["value"] == -9_950_000
+
+
+def _pt2(start, end, val, accn, filed, fp="Q1", form="10-Q", fy=2025):
+    return {**({"start": start} if start else {}), "end": end, "val": val, "accn": accn,
+            "form": form, "filed": filed, "fp": fp, "fy": fy}
+
+
+def test_a_fact_a_later_filing_slips_a_thousand_times_keeps_its_scale():
+    """Ultragenyx's 2026 Q1 10-Q repeats Q1 2025 stock pay as 40,000; the 2025
+    10-Q filed $39.9M. The later filing wins a period by default, and the
+    quarter between $40.1M and $39.0M ones read $40K. The value in line with
+    the tag's other periods stands."""
+    sbc = [_pt2("2024-01-01", "2024-03-31", 40_134_000, "q1-24", "2024-05-07", fy=2024),
+           _pt2("2025-01-01", "2025-03-31", 39_910_000, "q1-25", "2025-05-07"),
+           _pt2("2025-01-01", "2025-03-31", 40_000, "q1-26", "2026-05-06", fy=2026),
+           _pt2("2026-01-01", "2026-03-31", 37_000_000, "q1-26", "2026-05-06", fy=2026)]
+    cf = {"cik": 1515673, "facts": {"us-gaap": {"ShareBasedCompensation": {"units": {"USD": sbc}}}}}
+    got = {r["period_end"]: r for r in norm.standardize_company(cf)
+           if r["field"] == "sbc" and r["period_type"] == "quarterly"}
+    assert got["2025-03-31"]["value"] == 40_000_000
+    assert "rescaled x1000" in got["2025-03-31"]["tag"]
+    assert got["2026-03-31"]["value"] == 37_000_000
+
