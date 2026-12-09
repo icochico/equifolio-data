@@ -601,10 +601,16 @@ def _released_count_ok(col: str) -> str:
 _DIL_OK, _BAS_OK = _released_count_ok("q.diluted"), _released_count_ok("q.basic")
 #: What a 6-K release row takes from the release over the 20-F's year
 #: (`_annual_snapshot_sql`): its trailing EPS on its own diluted count, and the
-#: counts, wherever the release filed them.
+#: counts, wherever the release filed them. A release that files net income
+#: but no count puts its trailing net income over the year's diluted count:
+#: ASML's 6-Ks since Q2 2025 print their statements as images, and only the
+#: summary table (sales, gross profit, net income, basic EPS) is text, so its
+#: P/E read 47.6x on FY2025's EUR 9.6bn when the four quarters to September
+#: 2026 earned EUR 13.5bn (about 33x).
 _RELEASED_COUNTS = (
-    f"    if(q.released_ni IS NOT NULL AND {_DIL_OK},\n"
-    "       q.released_ni / q.diluted, a.ttm_eps) AS ttm_eps,\n"
+    f"    multiIf(q.released_ni IS NOT NULL AND {_DIL_OK}, q.released_ni / q.diluted,\n"
+    "            q.released_ni IS NOT NULL AND a.shares_outstanding > 0,\n"
+    "            q.released_ni / a.shares_outstanding, a.ttm_eps) AS ttm_eps,\n"
     f"    if({_DIL_OK}, q.diluted, a.shares_outstanding) AS shares_outstanding,\n"
     f"    if({_BAS_OK}, q.basic, a.weighted_basic) AS weighted_basic,\n"
     f"    if({_DIL_OK}, q.shares_filed, a.shares_filed) AS shares_filed,\n"
