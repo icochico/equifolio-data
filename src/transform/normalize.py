@@ -1039,10 +1039,111 @@ def _net_interest_over_the_debt_note(best: dict[tuple, dict], net_rows: list[dic
             best[key] = {**n, "value": -n["value"], "period_type": key[2]}
 
 
+#: A filing is judged on at least this many money facts it shares with other
+#: filings (comparatives, mostly).
+_FILING_SCALE_MIN_SHARED = 4
+#: ... and is mis-scaled when its median ratio to the other filings is within
+#: this of a power of a thousand, and so are at least `_FILING_SCALE_SHARE` of
+#: its shared facts within `_FILING_SCALE_SPREAD`.
+_FILING_SCALE_MEDIAN_TOLERANCE = 0.10
+_FILING_SCALE_SPREAD = 0.25
+_FILING_SCALE_SHARE = 0.6
+
+
+def _money_unit(unit: str) -> bool:
+    return "/" not in unit and unit not in ("shares", "pure")
+
+
+def _misscaled_filings(facts: dict) -> dict[str, float]:
+    """Filings whose money facts sit a power of a thousand from the same facts
+    in the company's other filings, as {accession: scale}.
+
+    SMID's Q2 2025 10-Q tags its statements without their "in thousands":
+    81,176 of total assets between quarters of $74.7M and $85.4M, and every
+    ratio on that quarter was off by as much. Its comparatives give it away: the December
+    balance sheet the 10-K files at $74.7M it files at 74,700, and 92 of the
+    128 facts it shares with other filings sit a thousand times below theirs.
+
+    A filing that merely shares facts with a broken one looks broken from that
+    side too, so each suspect is judged again without the other suspects.
+    """
+    by_key: dict[tuple, dict[str, float]] = defaultdict(dict)
+    for ns_name, ns in facts.items():
+        if ns_name == "dei":
+            continue
+        for tag, d in ns.items():
+            for unit, pts in d.get("units", {}).items():
+                if not _money_unit(unit):
+                    continue
+                for p in pts:
+                    if p.get("val") and p.get("accn"):
+                        by_key[(ns_name, tag, unit, p.get("start"), p.get("end"))][p["accn"]] = p["val"]
+
+    def scale_of(accn: str, exclude: set[str]) -> float | None:
+        ratios = []
+        for vals in by_key.values():
+            if accn not in vals:
+                continue
+            others = [v for a, v in vals.items() if a != accn and a not in exclude]
+            if others:
+                ratios.append(vals[accn] / sorted(others)[len(others) // 2])
+        if len(ratios) < _FILING_SCALE_MIN_SHARED:
+            return None
+        ratios = [abs(r) for r in ratios if r]
+        median = sorted(ratios)[len(ratios) // 2]
+        for power in (-2, -1, 1, 2):
+            scale = 1000.0 ** power
+            if abs(median / scale - 1) <= _FILING_SCALE_MEDIAN_TOLERANCE:
+                near = sum(1 for r in ratios if abs(r / scale - 1) <= _FILING_SCALE_SPREAD)
+                return scale if near >= _FILING_SCALE_SHARE * len(ratios) else None
+        return None
+
+    accns = {a for vals in by_key.values() for a in vals}
+    suspects = {a for a in accns if scale_of(a, set())}
+    return {a: sc for a in sorted(suspects) if (sc := scale_of(a, suspects - {a}))}
+
+
+def _rescale_filings(facts: dict, scales: dict[str, float]) -> dict:
+    """`facts` with the money facts of each filing in `scales` divided by its
+    scale, each marked with the factor applied (`filing_scale`)."""
+    if not scales:
+        return facts
+    out: dict = {}
+    for ns_name, ns in facts.items():
+        if ns_name == "dei":
+            out[ns_name] = ns
+            continue
+        out[ns_name] = {}
+        for tag, d in ns.items():
+            units = {}
+            for unit, pts in d.get("units", {}).items():
+                if _money_unit(unit):
+                    pts = [{**p, "val": p["val"] / scales[p["accn"]], "filing_scale": 1 / scales[p["accn"]]}
+                           if p.get("accn") in scales and p.get("val") is not None else p for p in pts]
+                units[unit] = pts
+            out[ns_name][tag] = {**d, "units": units}
+    return out
+
+
+def _note_filing_scale(rows: list[dict]) -> list[dict]:
+    """Move the `filing_scale` mark into the tag, where every correction is
+    recorded, once nothing reads the tag by name any more."""
+    out = []
+    for r in rows:
+        scale = r.get("filing_scale")
+        if scale:
+            r = {k: v for k, v in r.items() if k != "filing_scale"}
+            factor = f"x{scale:g}" if scale > 1 else f"/{1 / scale:g}"
+            r["tag"] = f"{r.get('tag', '')} (filing rescaled {factor})"
+        out.append(r)
+    return out
+
+
 def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> list[dict]:
     gmap = gmap or load_map()
     cik = cf.get("cik", 0)
     facts = cf.get("facts", {})
+    facts = _rescale_filings(facts, _misscaled_filings(facts))
     usgaap, dei = facts.get("us-gaap", {}), facts.get("dei", {})
     ifrs = facts.get("ifrs-full", {})
 
@@ -1232,6 +1333,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 # Summed from the filing's per-kind debt lines (filing_xbrl.debt_by_type).
                 **({"by_type": True} if p.get("by_type") else {}),
                 **({"parts": p["parts"]} if is_derived is True and p.get("parts") else {}),
+                **({"filing_scale": p["filing_scale"]} if p.get("filing_scale") else {}),
             })
 
     # A mis-dated figure (`_an_earlier_quarter`) never replaces one another
@@ -1363,6 +1465,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     _pretax_under_an_ebit_name(best, raw, usgaap)
     _year_its_quarters_add_to(best, raw)
     # After the quarters are differenced, so every quarter has its income.
+    _income_to_common_on_scale(best)
     _eps_against_its_own_income(best, raw)
     _equity_statement_sbc_last(best, raw, validated)
 
@@ -1447,7 +1550,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         rows = list(final.values())
     rows = _drop_cover_page_periods(rows, dei_fields)
     rows = _one_date_per_period(rows, dei_fields, _duration_ends(facts))
-    return sorted(rows, key=lambda r: (r["field"], r["period_end"]))
+    return sorted(_note_filing_scale(rows), key=lambda r: (r["field"], r["period_end"]))
 
 
 #: Period ends closer than this are one period dated two ways.
@@ -2261,6 +2364,45 @@ def _income_in_scale(incomes: dict, fld: str, end: str, pt: str, value: float) -
     mid = len(others) // 2
     median = others[mid] if len(others) % 2 else (others[mid - 1] + others[mid]) / 2
     return 1 / _INCOME_SCALE_SPREAD <= abs(value) / median <= _INCOME_SCALE_SPREAD
+
+
+#: Income to common this close to a power of a thousand times net income has
+#: slipped a scale; no preferred dividend lands it there.
+_TO_COMMON_SCALE_TOLERANCE = 0.05
+#: Income to common at least this many times net income, and this many times
+#: the company's total assets, is no figure at all.
+_TO_COMMON_IMPLAUSIBLE = 1000.0
+_TO_COMMON_OVER_ASSETS = 100.0
+
+
+def _income_to_common_on_scale(best: dict) -> None:
+    """Rescale or drop income to common that its own net income contradicts.
+
+    It differs from net income by preferred dividends and the like, and EPS
+    divides it. First Northwest's 2017 comparative and KFFB's fiscal 2026
+    quarters file it a thousand times net income (8,960,766,000 beside
+    $8,961K): rescaled. Ascent Solar's 2026 quarters file +$13.8 billion
+    beside a $2.5M loss on $10M of assets, a scale no dividend explains:
+    dropped, and net income stands in for it.
+    """
+    for key in [k for k in best if k[0] == "net_income_to_common"]:
+        _, end, pt = key
+        ni = best.get(("net_income", end, pt))
+        tc = best[key]
+        if not ni or not ni["value"] or not tc["value"]:
+            continue
+        ratio = tc["value"] / ni["value"]
+        if ratio > 0:
+            fixed = _power_of_thousand_fix(tc["value"], ni["value"], 1 + _TO_COMMON_SCALE_TOLERANCE)
+            if fixed is not None:
+                power = round(math.log10(tc["value"] / fixed) / 3)
+                scale = f"/{1000 ** power:g}" if power > 0 else f"x{1000 ** -power:g}"
+                best[key] = {**tc, "value": fixed, "tag": f"{tc.get('tag', '')} (rescaled {scale})"}
+                continue
+        assets = best.get(("total_assets", end, pt)) or best.get(("total_assets", end, "annual"))
+        if (abs(ratio) >= _TO_COMMON_IMPLAUSIBLE and assets and assets["value"] > 0
+                and abs(tc["value"]) >= _TO_COMMON_OVER_ASSETS * assets["value"]):
+            del best[key]
 
 
 def _eps_against_its_own_income(best: dict, raw: list[dict], rescaled: set | None = None) -> None:

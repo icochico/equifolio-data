@@ -3286,3 +3286,77 @@ def test_the_cash_flow_quarter_beats_an_equity_statement_quarter():
           if r["field"] == "sbc" and r["period_type"] == "quarterly"
           and r["period_end"] == "2026-06-30"]
     assert q2 and q2[0]["value"] == 50_000_000
+
+
+def _filing_cf(q2_scale: float = 1.0) -> dict:
+    """A 10-K and two 10-Qs; the Q2 10-Q's money facts optionally scaled."""
+    def pt(end, val, accn, form, filed, fp, start=None):
+        return {**({"start": start} if start else {}), "end": end, "val": val, "accn": accn,
+                "form": form, "filed": filed, "fp": fp, "fy": 2025}
+    k, q2, q3 = ("a-10k", "10-K", "2025-03-01", "FY"), ("a-q2", "10-Q", "2025-08-14", "Q2"), \
+        ("a-q3", "10-Q", "2025-11-14", "Q3")
+    assets = [pt("2024-12-31", 74_700_000, *k), pt("2023-12-31", 70_000_000, *k),
+              pt("2024-12-31", 74_700_000 * q2_scale, *q2), pt("2025-06-30", 81_176_000 * q2_scale, *q2),
+              pt("2024-12-31", 74_700_000, *q3), pt("2025-09-30", 85_400_000, *q3)]
+    liab = [pt("2024-12-31", 30_000_000, *k), pt("2023-12-31", 28_000_000, *k),
+            pt("2024-12-31", 30_000_000 * q2_scale, *q2), pt("2025-06-30", 31_000_000 * q2_scale, *q2),
+            pt("2024-12-31", 30_000_000, *q3), pt("2025-09-30", 32_000_000, *q3)]
+    cash = [pt("2024-12-31", 9_000_000, *k), pt("2023-12-31", 8_000_000, *k),
+            pt("2024-12-31", 9_000_000 * q2_scale, *q2), pt("2025-06-30", 9_500_000 * q2_scale, *q2),
+            pt("2024-12-31", 9_000_000, *q3), pt("2025-09-30", 9_900_000, *q3)]
+    rev = [pt("2024-06-30", 5_000_000 * q2_scale, *q2, start="2024-04-01"),
+           pt("2025-06-30", 6_000_000 * q2_scale, *q2, start="2025-04-01"),
+           pt("2024-06-30", 5_000_000, "a-q2-26", "10-Q", "2026-08-14", "Q2", start="2024-04-01")]
+    eq = [pt(p["end"], a["val"] - p["val"], p["accn"], p["form"], p["filed"], p["fp"])
+          for a, p in zip(assets, liab)]
+    tags = {"Assets": assets, "Liabilities": liab, "CashAndCashEquivalentsAtCarryingValue": cash,
+            "Revenues": rev, "StockholdersEquity": eq}
+    return {"cik": 924719, "facts": {"us-gaap": {t: {"units": {"USD": v}} for t, v in tags.items()}}}
+
+
+def test_a_filing_tagged_a_thousand_times_small_is_put_back_on_scale():
+    """SMID's Q2 2025 10-Q tags every figure without the statement's "in
+    thousands": total assets of 81,176 between quarters of $74.7M and $85.4M,
+    and its own comparative December balance at 74,700 where the 10-K has
+    $74.7M. 92 of the 128 facts it shares with other filings sit a thousand
+    times below them; the filing is rescaled whole."""
+    rows = norm.standardize_company(_filing_cf(q2_scale=1e-3))
+    got = {(r["field"], r["period_end"]): r for r in rows if r["period_type"] == "quarterly"}
+    assert got[("total_assets", "2025-06-30")]["value"] == 81_176_000
+    assert "(filing rescaled x1000)" in got[("total_assets", "2025-06-30")]["tag"]
+    assert got[("total_assets", "2025-09-30")]["value"] == 85_400_000
+    assert got[("revenue", "2025-06-30")]["value"] == 6_000_000
+
+
+def test_filings_on_one_scale_are_left_alone():
+    rows = norm.standardize_company(_filing_cf())
+    assert not [r for r in rows if "rescaled" in (r.get("tag") or "")]
+    assert norm._misscaled_filings(_filing_cf()["facts"]) == {}
+    assert norm._misscaled_filings(_filing_cf(q2_scale=1e-3)["facts"]) == {"a-q2": 1e-3}
+
+
+def test_income_to_common_a_thousand_times_net_income_is_rescaled():
+    """First Northwest's 2017 10-K comparative: $8,961K of net income and
+    8,960,766,000 to common. KFFB's fiscal 2026 quarters the same way."""
+    best = _best(("net_income", "2017-12-31", 8_961_000), ("net_income_to_common", "2017-12-31", 8_960_766_000),
+                 pt="annual")
+    norm._income_to_common_on_scale(best)
+    row = best[("net_income_to_common", "2017-12-31", "annual")]
+    assert row["value"] == 8_960_766 and "(rescaled /1000)" in row["tag"]
+
+
+def test_income_to_common_no_preferred_dividend_explains_is_dropped():
+    """Ascent Solar's Q1 2026: a $2.5M loss and +$13.8 billion to common, on
+    total assets of $10M. Net income stands in for it."""
+    best = _best(("net_income", "2026-03-31", -2_456_000), ("net_income_to_common", "2026-03-31", 13_834_612_000),
+                 ("total_assets", "2026-03-31", 10_000_000))
+    norm._income_to_common_on_scale(best)
+    assert ("net_income_to_common", "2026-03-31", "quarterly") not in best
+
+
+def test_income_to_common_after_a_large_preferred_dividend_stands():
+    """A $50K profit and a $10M deemed dividend: -$9.95M to common is real."""
+    best = _best(("net_income", "2026-03-31", 50_000), ("net_income_to_common", "2026-03-31", -9_950_000),
+                 ("total_assets", "2026-03-31", 400_000_000))
+    norm._income_to_common_on_scale(best)
+    assert best[("net_income_to_common", "2026-03-31", "quarterly")]["value"] == -9_950_000
