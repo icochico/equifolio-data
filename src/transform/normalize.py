@@ -2225,6 +2225,42 @@ _EPS_DROP_MIN_INCOME = 1_000_000.0
 #: still referee its EPS. A loss year beside thin profits is within it; a figure
 #: filed in thousands is not.
 _INCOME_SCALE_SPREAD = 100.0
+#: An EPS at least this large beside income over shares below
+#: `_ORDINARY_EPS` is a slip whichever count is right: judged without a cover
+#: to vouch for the count, and dropped whatever the income when nothing
+#: repairs it. Berkshire's class A earns thousands a share, and its income
+#: over shares says so too.
+_SLIPPED_EPS = 1000.0
+_ORDINARY_EPS = 100.0
+#: An EPS this close to its income over shares, at the opposite sign, has
+#: lost its sign.
+_LOST_SIGN_TOLERANCE = 0.02
+
+
+def _incomes_by_period(rows) -> dict[tuple, list[tuple[str, float]]]:
+    """Each income field's magnitudes by period type, as (period_end, |value|)."""
+    incomes: dict[tuple, list[tuple[str, float]]] = {}
+    for r in rows:
+        if r["field"] in ("net_income", "net_income_to_common") and r["value"]:
+            incomes.setdefault((r["field"], r["period_type"]), []).append(
+                (r["period_end"], abs(r["value"])))
+    return incomes
+
+
+def _income_in_scale(incomes: dict, fld: str, end: str, pt: str, value: float) -> bool:
+    """The income sits within 100x of the median of its other periods (at
+    least two). Arithmetic on it trusts it, and income can be the slipped
+    figure: Landmark Bancorp's 2025 10-K has $18.8M of net income as 18,775.
+    Income to common tagged for too few periods is judged against net income
+    (Worksport tags it for one quarter)."""
+    others = sorted(v for e, v in incomes.get((fld, pt), []) if e != end)
+    if len(others) < 2 and fld == "net_income_to_common":
+        others = sorted(v for e, v in incomes.get(("net_income", pt), []) if e != end)
+    if len(others) < 2:
+        return False
+    mid = len(others) // 2
+    median = others[mid] if len(others) % 2 else (others[mid - 1] + others[mid]) / 2
+    return 1 / _INCOME_SCALE_SPREAD <= abs(value) / median <= _INCOME_SCALE_SPREAD
 
 
 def _eps_against_its_own_income(best: dict, raw: list[dict], rescaled: set | None = None) -> None:
@@ -2250,21 +2286,10 @@ def _eps_against_its_own_income(best: dict, raw: list[dict], rescaled: set | Non
     cover to vouch for it. Taboola's Q3 2026 10-Q re-files Q3 2025 at 305.7
     billion shares and $20.00 a share; neither could referee the other before.
     """
-    incomes: dict[tuple, list[tuple[str, float]]] = {}
-    for (fld, end, pt), r in best.items():
-        if fld in ("net_income", "net_income_to_common") and r["value"]:
-            incomes.setdefault((fld, pt), []).append((end, abs(r["value"])))
+    incomes = _incomes_by_period(best.values())
 
     def income_in_scale(fld: str, end: str, pt: str, value: float) -> bool:
-        """The income sits within 100x of the median of its other periods.
-        The arithmetic below trusts it, and income can be the slipped figure:
-        Landmark Bancorp's 2025 10-K has $18.8M of net income as 18,775."""
-        others = sorted(v for e, v in incomes.get((fld, pt), []) if e != end)
-        if len(others) < 2:
-            return False
-        mid = len(others) // 2
-        median = others[mid] if len(others) % 2 else (others[mid - 1] + others[mid]) / 2
-        return 1 / _INCOME_SCALE_SPREAD <= abs(value) / median <= _INCOME_SCALE_SPREAD
+        return _income_in_scale(incomes, fld, end, pt, value)
 
     covers: list[tuple[date, float]] = []
     for (fld, end, _pt), r in best.items():
@@ -2282,9 +2307,25 @@ def _eps_against_its_own_income(best: dict, raw: list[dict], rescaled: set | Non
             continue
         ni_row = best.get(("net_income_to_common", end, pt)) or best.get(("net_income", end, pt))
         sh_row = best.get(sh_key)
+        if sh_row is None and eps and abs(eps) >= _SLIPPED_EPS:
+            # A year with no count of its own (CervoMed's 2020 and 2021 10-K
+            # EPS read 53.8 million and 1.9 million) is judged by the counts
+            # filed around it.
+            sh_row = _nearby_count(best, _EPS_SHARES[fld], end)
         if not eps or not ni_row or not sh_row or not ni_row["value"] or not sh_row["value"] > 0:
             continue
         implied = ni_row["value"] / sh_row["value"]
+        # The EPS is income over shares to the cent but the other way round,
+        # and every income the period files agrees on the sign: Greenland's
+        # restated Q3 2024 reads +1,092 on a $5.1M loss over 4,663 shares.
+        incomes_signs = {math.copysign(1, x["value"]) for x in
+                         (best.get(("net_income", end, pt)),
+                          best.get(("net_income_to_common", end, pt)))
+                         if x and x["value"]}
+        if (abs(eps / implied + 1) <= _LOST_SIGN_TOLERANCE and len(incomes_signs) == 1
+                and abs(ni_row["value"]) >= _EPS_DROP_MIN_INCOME):
+            best[key] = {**r, "value": -eps, "tag": f"{r.get('tag', '')} (sign restored)"}
+            continue
         # Magnitude only: a small loss to common beside a small profit (after
         # preferred dividends) is a sign apart and still the period's EPS.
         if 1 / _EPS_CONTRADICTION <= abs(eps / implied) <= _EPS_CONTRADICTION:
@@ -2294,7 +2335,16 @@ def _eps_against_its_own_income(best: dict, raw: list[dict], rescaled: set | Non
         except ValueError:
             continue
         near = [v for d, v in covers if abs((d - when).days) <= _SHARE_SCALE_WINDOW_DAYS]
-        if rescaled is None and not any(1 / 3 <= sh_row["value"] / v <= 3 for v in near):
+        # LYCA's pre-IPO count (3.26 million) has no cover to vouch for it,
+        # only the 57.7 million after the IPO, and its EPS of -3,740 for -3.74
+        # stood. An EPS that size over an ordinary one needs no cover — unless
+        # the count is itself a thousand times a cover's: then the count is the
+        # broken figure, and the EPS may be one of the few that size.
+        slipped = (abs(eps) >= _SLIPPED_EPS and abs(implied) < _ORDINARY_EPS
+                   and not any(_power_of_thousand_fix(sh_row["value"], v, _SHARE_SCALE_TOLERANCE)
+                               for v in near))
+        if (rescaled is None and not slipped
+                and not any(1 / 3 <= sh_row["value"] / v <= 3 for v in near)):
             continue
         if not income_in_scale(ni_row["field"], end, pt, ni_row["value"]):
             continue
@@ -2317,11 +2367,32 @@ def _eps_against_its_own_income(best: dict, raw: list[dict], rescaled: set | Non
             scale = f"/{1000 ** power:g}" if power > 0 else f"x{1000 ** -power:g}"
             best[key] = {**r, "value": round(fixed, 4),
                          "tag": f"{r.get('tag', '')} (rescaled {scale})"}
-        elif abs(ni_row["value"]) >= _EPS_DROP_MIN_INCOME:
+        elif slipped or abs(ni_row["value"]) >= _EPS_DROP_MIN_INCOME:
             del best[key]
         # An immaterial income leaves the EPS as filed: it is more often the
         # income that is broken (CIK 1755672 tags its EPS, 0.78, as net income
         # too, and "income over shares" reads 0.000).
+
+
+def _nearby_count(best: dict, shares_fld: str, end: str) -> dict | None:
+    """The median `shares_fld` count of any period type dated within a year of
+    `end`, as a row, when at least two are filed; else None."""
+    try:
+        when = date.fromisoformat(end)
+    except ValueError:
+        return None
+    near = []
+    for (f, e, _pt), r in best.items():
+        if f != shares_fld or not r["value"] > 0 or e == end:
+            continue
+        try:
+            if abs((date.fromisoformat(e) - when).days) <= _COVER_NEIGHBOUR_DAYS:
+                near.append(r["value"])
+        except ValueError:
+            continue
+    if len(near) < 2:
+        return None
+    return {"field": shares_fld, "value": sorted(near)[len(near) // 2]}
 
 
 def _power_of_thousand_fix(value: float, target: float, tolerance: float) -> float | None:
@@ -2491,6 +2562,7 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
             except ValueError:
                 continue
 
+    incomes = _incomes_by_period(rows)
     diluted: list[tuple[date, float]] = []
     for r in rows:
         if r["field"] == "shares_diluted" and r["value"] > 0:
@@ -2562,6 +2634,16 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
         eps_confirms = bool(ni and eps and abs(eps) >= _MIN_EPS_FOR_SCALE and ni / eps > 0
                             and 0.5 <= r["value"] / (ni / eps) <= 2.0)
         coarse_eps = bool(eps) and abs(eps) < _MIN_EPS_FOR_SCALE
+        # The EPS confirms the count in size, if not in sign or not over income
+        # to common: the count is the filer's own and stays. Greenland's
+        # restated Q3 2024 has 4,663 shares after a 1-for-1,200 reverse split
+        # and +1,092 on a $5.1M loss; HIND's -1,419 is net income over its 386
+        # shares. Both counts went to a pre-split cover a thousand times over.
+        if not eps_confirms and eps and abs(eps) >= _MIN_EPS_FOR_SCALE and any(
+                x and 0.5 <= r["value"] / abs(x / eps) <= 2.0
+                for x in (facts.get("net_income_to_common"), facts.get("net_income"))):
+            out.append(r)
+            continue
         try:
             vouched = neighbours(date.fromisoformat(r["period_end"]), r["value"], confirmed)
         except ValueError:
@@ -2579,7 +2661,21 @@ def _rescale_share_counts(rows: list[dict]) -> list[dict]:
                 # Q1 2026 loss per share implies 18.1 million shares against
                 # 24.7 million weighted — so a count off by a clean power of a
                 # thousand falls back to the cover page as well.
-                if cover is not None and (fixed is None or not (
+                # Unless the income is in line with the filer's other periods:
+                # then the EPS arithmetic is its own, and a cover that disagrees
+                # predates a change in the share count. CBL's Q3 2021 count is
+                # 196,454 (thousands), its EPS says 196.5 million, and the cover
+                # six weeks later is the 20 million shares issued on emerging
+                # from bankruptcy; restated comparatives after a reverse split
+                # (Karyopharm, Calidi) meet a pre-split cover the same way.
+                # Up only — a count filed in thousands. Down, it is as likely the
+                # EPS that slipped: LYCA's 3.26 million pre-IPO shares beside an
+                # EPS of -3,740 for -3.74 would become 3,255.
+                ni_fld = ("net_income_to_common" if facts.get("net_income_to_common")
+                          else "net_income")
+                own_arithmetic = fixed is not None and fixed > r["value"] and _income_in_scale(
+                    incomes, ni_fld, r["period_end"], r["period_type"], ni)
+                if cover is not None and not own_arithmetic and (fixed is None or not (
                     1 / _SHARE_SCALE_TOLERANCE <= fixed / cover <= _SHARE_SCALE_TOLERANCE
                 )):
                     fixed = _power_of_thousand_fix(r["value"], cover, _SHARE_SCALE_TOLERANCE)

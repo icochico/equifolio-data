@@ -626,6 +626,26 @@ def test_a_rescale_the_cover_page_contradicts_is_not_applied():
     assert next(r for r in out if r["field"] == "shares_diluted")["value"] == 6_118_861
 
 
+def test_an_eps_rescale_stands_against_a_cover_from_before_the_share_count_changed():
+    """CBL's Q3 2021: 196,454 weighted shares (thousands), -$0.21 on a $41.7M
+    loss — 196.5 million — and a cover of 20.0 million filed six weeks later,
+    after the restructuring cancelled the old stock. The cover vetoed the
+    count's EPS rescale, and Q3 kept 196,454 shares: an EPS of -$212.
+
+    Its income is in line with its other quarters, so the EPS arithmetic is
+    the filer's own and stands. Landmark's veto (income filed 1,000x small)
+    is untouched: there the income is the broken figure."""
+    rows = [_q_row("2021-09-30", 196_454), _cover("2021-11-10", 19_988_600),
+            _q_row("2021-09-30", -41_720_000, "net_income"),
+            _q_row("2021-09-30", -0.21, "eps_diluted"),
+            _q_row("2021-06-30", -8_882_000, "net_income"),
+            _q_row("2021-03-31", -63_000_000, "net_income"),
+            _q_row("2020-12-31", -120_000_000, "net_income")]
+    out = norm._rescale_share_counts(rows)
+    dil = next(r for r in out if r["field"] == "shares_diluted")
+    assert dil["value"] == 196_454_000 and "rescaled x1000" in dil["tag"]
+
+
 def test_a_coarse_eps_falls_back_to_the_cover_page():
     """Karyopharm Q1 2026: 24,715 filed, a loss per share implying 18.1M, and
     22.7M on the cover. The EPS rescale misses its tolerance; the cover's lands."""
@@ -846,6 +866,120 @@ def test_a_corrupt_eps_is_rejudged_once_its_count_is_rescaled():
     norm._eps_against_its_own_income(best, raw, rescaled={("shares_diluted", "2025-09-30", "quarterly")})
     eps = best[("eps_diluted", "2025-09-30", "quarterly")]
     assert eps["value"] == 0.02 and eps["filed"] == "2026-11-04"
+
+
+def _best(*rows, pt="quarterly", filed="2026-12-02"):
+    """`best` from (field, end, value) triples."""
+    return {(f, e, pt): {"field": f, "period_end": e, "period_type": pt, "value": float(v),
+                         "filed": filed, "tag": f} for f, e, v in rows}
+
+
+def _incomes(field="net_income"):
+    return [(field, e, v) for e, v in (("2025-03-31", -14_931_000), ("2025-06-30", -10_693_000),
+                                       ("2026-03-31", -9_044_000))]
+
+
+def test_a_count_is_not_rescaled_down_to_an_eps_filed_a_thousand_times_over():
+    """LYCA's Q3 2026: 3,255,086 weighted shares before its IPO, -$12.2M, and
+    an EPS of -3,740 for -3.74; the cover after the IPO has 57.7 million. The
+    count is right; the EPS is the slipped figure and is judged on its own."""
+    rows = [_q_row("2026-09-30", 3_255_086), _cover("2026-11-30", 57_703_731),
+            _q_row("2026-09-30", -12_170_000, "net_income"),
+            _q_row("2026-09-30", -3740, "eps_diluted")]
+    rows += [_q_row(e, v, f) for f, e, v in _incomes()]
+    out = norm._rescale_share_counts(rows)
+    assert next(r for r in out if r["field"] == "shares_diluted")["value"] == 3_255_086
+
+
+def test_an_eps_a_thousand_times_its_income_over_shares_is_rescaled_without_a_cover():
+    """LYCA again: no cover within the window vouches for a pre-IPO count, but
+    an EPS of 3,740 beside income over shares of 3.74 is a slip either way."""
+    best = _best(("eps_diluted", "2026-09-30", -3740), ("net_income", "2026-09-30", -12_170_000),
+                 ("shares_diluted", "2026-09-30", 3_255_086),
+                 ("shares_outstanding", "2026-11-30", 57_703_731),
+                 *_incomes())
+    norm._eps_against_its_own_income(best, [])
+    assert best[("eps_diluted", "2026-09-30", "quarterly")]["value"] == -3.74
+
+
+def test_an_eps_that_is_a_share_count_is_dropped_whatever_the_income():
+    """US Antimony Q1 2020: diluted EPS filed as 69,697,150, its share count,
+    beside a $321K loss. A small loss left it in place as "maybe the income
+    is the broken figure"; no income makes an EPS of 69.7 million real."""
+    best = _best(("eps_diluted", "2020-03-31", 69_697_150), ("net_income", "2020-03-31", -321_044),
+                 ("shares_diluted", "2020-03-31", 69_697_150),
+                 ("net_income", "2019-12-31", -900_000), ("net_income", "2019-09-30", -450_000))
+    norm._eps_against_its_own_income(best, [])
+    assert ("eps_diluted", "2020-03-31", "quarterly") not in best
+
+
+def test_an_eps_a_hundred_times_over_is_dropped_beside_a_count_short_of_its_cover():
+    """Worksport's Q3 2025: -$4.47M to common over 47,206 shares is -94.71, filed
+    as -9,471. The count is a third of a thousandth of the 15.8 million cover —
+    a reverse split, not a slip — so the EPS is judged, and nothing repairs it."""
+    best = _best(("eps_diluted", "2025-09-30", -9471),
+                 ("net_income_to_common", "2025-09-30", -4_470_711),
+                 ("shares_diluted", "2025-09-30", 47_206),
+                 ("shares_outstanding", "2025-11-12", 15_826_834),
+                 ("net_income", "2025-06-30", -1_906_085), ("net_income", "2025-03-31", -2_500_000))
+    # Income to common is tagged for this quarter only: its scale is judged
+    # against net income's other quarters.
+    norm._eps_against_its_own_income(best, [])
+    assert ("eps_diluted", "2025-09-30", "quarterly") not in best
+
+
+def test_a_year_with_no_count_of_its_own_is_judged_by_the_counts_around_it():
+    """CervoMed's 2020 10-K: diluted EPS of 53,831,973 on a $16.1M loss, no
+    weighted count for the year, quarters around it at 1.6-2.0 million."""
+    best = _best(("eps_diluted", "2020-12-31", 53_831_973),
+                 ("net_income_to_common", "2020-12-31", -16_135_684),
+                 ("net_income_to_common", "2019-12-31", -12e6),
+                 ("net_income_to_common", "2018-12-31", -20e6),
+                 pt="annual")
+    best.update(_best(("shares_diluted", "2021-03-31", 1_649_969),
+                      ("shares_diluted", "2021-06-30", 2_037_978)))
+    norm._eps_against_its_own_income(best, [])
+    assert ("eps_diluted", "2020-12-31", "annual") not in best
+
+
+def test_a_large_eps_beside_a_count_slipped_against_its_cover_is_left_to_the_count():
+    """A real four-figure EPS (Berkshire's class A) beside a count filed a
+    thousand times over: the count is the broken figure, and its own rescale
+    puts it right. The EPS is not divided down to match it."""
+    best = _best(("eps_diluted", "2026-09-30", 40_000), ("net_income", "2026-09-30", 56e9),
+                 ("shares_diluted", "2026-09-30", 1_400_000_000),
+                 ("shares_outstanding", "2026-10-25", 1_400_500),
+                 ("net_income", "2026-06-30", 12e9), ("net_income", "2026-03-31", 30e9))
+    norm._eps_against_its_own_income(best, [])
+    assert best[("eps_diluted", "2026-09-30", "quarterly")]["value"] == 40_000
+
+
+def test_an_eps_that_lost_its_sign_gets_it_back():
+    """Greenland Acquisition's restated Q3 2024: 4,663 shares after a 1-for-1,200
+    reverse split, a $5.1M loss, and an EPS of +1,092 for -1,092."""
+    best = _best(("eps_diluted", "2024-09-30", 1092), ("net_income", "2024-09-30", -5_087_000),
+                 ("shares_diluted", "2024-09-30", 4_663),
+                 ("shares_outstanding", "2024-11-14", 5_772_026),
+                 ("net_income", "2024-06-30", -4_489_000), ("net_income", "2024-03-31", -3_000_000))
+    norm._eps_against_its_own_income(best, [])
+    assert best[("eps_diluted", "2024-09-30", "quarterly")]["value"] == -1092
+
+
+def test_a_count_its_eps_confirms_in_magnitude_is_not_rescaled_to_the_cover():
+    """Greenland's 4,663 (EPS +1,092 on a loss) and HIND's 386 shares (EPS
+    -1,419 is net income over 386; income to common differs): both counts
+    were multiplied a thousand times toward a pre-split cover."""
+    rows = [_q_row("2024-09-30", 4_663), _cover("2024-11-14", 5_772_026),
+            _q_row("2024-09-30", -5_087_000, "net_income"),
+            _q_row("2024-09-30", 1092, "eps_diluted")]
+    out = norm._rescale_share_counts(rows)
+    assert next(r for r in out if r["field"] == "shares_diluted")["value"] == 4_663
+    rows = [_q_row("2024-09-30", 386), _cover("2024-11-14", 712_680),
+            _q_row("2024-09-30", -547_772, "net_income"),
+            _q_row("2024-09-30", -1_581_000, "net_income_to_common"),
+            _q_row("2024-09-30", -1419.1, "eps_diluted")]
+    out = norm._rescale_share_counts(rows)
+    assert next(r for r in out if r["field"] == "shares_diluted")["value"] == 386
 
 
 def test_a_first_quarter_is_the_half_year_less_the_second():
