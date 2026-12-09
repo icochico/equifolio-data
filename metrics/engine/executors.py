@@ -23,8 +23,16 @@ ENOUGH = "count(*) OVER w4 = 4"  # require a complete trailing year
 
 
 def ttm(expr: str) -> str:
-    """Trailing-twelve-month sum of a flow expression."""
-    return f"sum({expr}) OVER w4"
+    """Trailing-twelve-month sum of a flow expression, NULL unless all four
+    quarters filed it.
+
+    ENOUGH counts quarters, not values, and `sum()` skips NULLs, so a quarter
+    without the line made the sum a part of the year: ASML's 6-K quarters since
+    Q2 2025 file revenue, gross profit and net income but no operating line, so
+    its trailing EBIT to December 2025 was the first quarter's alone (ROIC 24%,
+    ROCE 9.5%, against 65% and 24% a year before), and its inventory turnover
+    read three quarters of cost of revenue as one."""
+    return f"if(count({expr}) OVER w4 = 4, sum({expr}) OVER w4, NULL)"
 
 
 #: The trailing year and the quarter before it: a year's opening balance is the
@@ -95,12 +103,24 @@ _EBIT = ("coalesce(operating_income, pretax_income + coalesce(interest_expense, 
 #: stopped at October 2025 and its rule of 40 counted one quarter's cash flow.
 #: NULL only when neither line was filed — unknown, not zero.
 FCF = "(operating_cash_flow - coalesce(capex + capitalized_software, capex, capitalized_software))"
-# effective tax rate on a TTM basis, clamped to [0, 0.35], default 0.21 when N/A.
-_TAX_RATE = (
-    f"least(greatest({ttm('income_tax_expense')} "
-    f"/ nullIf({ttm('pretax_income')}, 0), 0), 0.35)"
-)
-_NOPAT = f"({ttm(_EBIT)}) * (1 - ifNull({_TAX_RATE}, 0.21))"
+# Effective tax rate on a TTM basis, clamped to [0, 0.35], default 0.21 when N/A.
+# Over the quarters that file both lines: `sum()` skips NULLs, so a window with
+# pretax income in four quarters and tax in none read 0/pretax, a 0% rate, and
+# NOPAT was untaxed EBIT. ASML's 6-K quarters file neither line since Q2 2025.
+_TAXED = "(income_tax_expense IS NOT NULL AND pretax_income IS NOT NULL)"
+# The NULL is kept by hand: ClickHouse's greatest() skips a NULL argument, so
+# greatest(NULL, 0) is 0 and a filer with no tax line was taxed at 0%, never at
+# the 0.21 default.
+_RATE = (f"sum(if({_TAXED}, income_tax_expense, NULL)) OVER w4 "
+         f"/ nullIf(sum(if({_TAXED}, pretax_income, NULL)) OVER w4, 0)")
+_TAX_RATE = f"if(({_RATE}) IS NULL, NULL, least(greatest({_RATE}, 0), 0.35))"
+# A trailing year of EBIT needs EBIT in all four quarters, as rule_of_40 needs
+# four of cash flow. ENOUGH counts quarters, and `sum()` skips the NULLs, so
+# ASML's four quarters to December 2025, of which only the first filed an
+# operating line, gave one quarter's EBIT as the year's: ROIC 24% and ROCE 9.5%
+# against 65% and 24% a year before.
+_TTM_EBIT = ttm(_EBIT)
+_NOPAT = f"({_TTM_EBIT}) * (1 - ifNull({_TAX_RATE}, 0.21))"
 
 
 def roe() -> str:
@@ -112,7 +132,7 @@ def roa() -> str:
 
 
 def roce() -> str:
-    return _return_on("roce", ttm(_EBIT), avg_bal("total_assets - current_liabilities"))
+    return _return_on("roce", _TTM_EBIT, avg_bal("total_assets - current_liabilities"))
 
 
 def roic() -> str:

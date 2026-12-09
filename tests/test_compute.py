@@ -978,3 +978,58 @@ def _value_nbis(sess):
     assert val("market_cap", "2026-06-30") == 100 * 253016971
     assert val("market_cap", "2026-09-30") == round(141.415 * 280381615, 2)
     assert val("pe_ratio", "2026-09-30") == round(141.415 / (42.4e6 / 280381615), 2)
+
+
+#: ASML, in USD as stored: the FY2025 20-F (2026-02-25) and the 6-K releases
+#: around it, whose statements are images, so each files only the summary
+#: table's lines and no share count.
+_ASML_ROWS = [
+    ("2025-12-31", "annual", "revenue", 36913.5e6, "2026-02-25", "2026-02-25", "Revenues"),
+    ("2025-12-31", "annual", "net_income", 10858.5e6, "2026-02-25", "2026-02-25", "NetIncomeLoss"),
+    ("2025-12-31", "annual", "shares_diluted", 388.9e6, "2026-02-25", "2026-02-25", "x"),
+    ("2025-12-31", "annual", "shares_basic", 388.3e6, "2026-02-25", "2026-02-25", "x"),
+    ("2025-12-31", "annual", "stockholders_equity", 23044.3e6, "2026-02-25", "2026-02-25", "x"),
+    ("2025-12-31", "quarterly", "revenue", 11306.1e6, "2026-01-28", "2026-01-28", "6-K:c"),
+    ("2025-12-31", "quarterly", "net_income", 3304.1e6, "2026-01-28", "2026-01-28", "6-K:c"),
+    ("2026-03-31", "quarterly", "revenue", 10261.1e6, "2026-04-15", "2026-04-15", "6-K:d"),
+    ("2026-03-31", "quarterly", "net_income", 3226.8e6, "2026-04-15", "2026-04-15", "6-K:d"),
+    ("2026-06-30", "quarterly", "revenue", 10843.1e6, "2026-07-15", "2026-07-15", "6-K:e"),
+    ("2026-06-30", "quarterly", "net_income", 3392.7e6, "2026-07-15", "2026-07-15", "6-K:e"),
+    ("2026-09-30", "quarterly", "revenue", 13424.1e6, "2026-10-14", "2026-10-14", "6-K:f"),
+    ("2026-09-30", "quarterly", "net_income", 5709.5e6, "2026-10-14", "2026-10-14", "6-K:f"),
+    ("2025-09-30", "quarterly", "revenue", 8779.3e6, "2025-10-15", "2025-10-15", "6-K:b"),
+    ("2025-09-30", "quarterly", "net_income", 2482.2e6, "2025-10-15", "2025-10-15", "6-K:b"),
+    ("2025-06-30", "quarterly", "revenue", 8714.8e6, "2025-07-16", "2025-07-16", "6-K:a"),
+    ("2025-06-30", "quarterly", "net_income", 2594.5e6, "2025-07-16", "2025-07-16", "6-K:a"),
+]
+
+
+def test_a_release_without_a_share_count_puts_its_earnings_over_the_years_count():
+    """ASML's P/E read 47.6x on FY2025's net income while its releases had
+    filed every quarter since: the release rows kept the 20-F's EPS because no
+    release filed a diluted count. Its trailing net income goes over the year's
+    diluted count instead."""
+    from chdb import session as chs
+
+    sess = chs.Session()
+    try:
+        for ddl in _DDL:
+            sess.query(ddl)
+        sess.query("INSERT INTO financials_std VALUES " + ",".join(
+            f"('ASML','{pe}','{pt}','{f}',{v},'{fd}','{ff}','{t}')"
+            for pe, pt, f, v, fd, ff, t in _ASML_ROWS))
+        rows = str(sess.query(
+            "SELECT filed, round(ttm_eps, 2), shares_outstanding "
+            f"FROM ({compute._fundamentals_snapshot_sql()}) WHERE symbol = 'ASML' ORDER BY filed",
+            "CSV")).strip()
+    finally:
+        sess.close()
+    got = [r.replace('"', "").split(",") for r in rows.splitlines()]
+    def eps(*q):
+        return str(round(sum(q) * 1e6 / 388.9e6, 2))
+    assert got == [
+        ["2026-02-25", eps(10858.5), "388900000"],
+        ["2026-04-15", eps(2594.5, 2482.2, 3304.1, 3226.8), "388900000"],
+        ["2026-07-15", eps(2482.2, 3304.1, 3226.8, 3392.7), "388900000"],
+        ["2026-10-14", eps(3304.1, 3226.8, 3392.7, 5709.5), "388900000"],
+    ], rows
