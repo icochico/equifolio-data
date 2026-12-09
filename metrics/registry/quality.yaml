@@ -2,7 +2,7 @@
 # they are versioned here and served labeled as scores, not filings facts.
 
 - id: accrual_ratio
-  name: Sloan Accrual Ratio
+  name: Accrual Ratio
   category: quality
   tier: 1
   needs_price: false
@@ -10,11 +10,15 @@
   valid_range: [-100, 100]
   period_types: [ttm]
   ttm_default: true
-  definition: "Cash-flow-based accruals scaled by assets; lower/negative = higher earnings quality."
-  formula: "(net_income - (operating_cash_flow + investing_cash_flow)) / avg(total_assets)"
-  inputs: [{fact: net_income}, {fact: operating_cash_flow}, {fact: investing_cash_flow}, {fact: total_assets}]
+  definition: "Earnings not backed by free cash flow, scaled by assets; lower/negative = higher earnings quality."
+  formula: "(net_income - (operating_cash_flow - capex - capitalized_software)) / avg(total_assets)"
+  inputs: [{fact: net_income}, {fact: operating_cash_flow}, {fact: capex}, {fact: capitalized_software}, {fact: total_assets}]
   pit: "Flows TTM; assets averaged over the window."
-  edge_cases: "Null when average assets <= 0; large positive values flag aggressive accounting."
+  edge_cases: >
+    Null when average assets <= 0, or when any of the four quarters lacks net income or
+    operating cash flow. No capex line reads as none spent. Investing cash flow is left out:
+    securities bought are not accruals (the Sloan-ratio form counted them). Large positive
+    values flag aggressive accounting.
   difficulty: high
 
 - id: piotroski_f_score
