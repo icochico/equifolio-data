@@ -2440,6 +2440,8 @@ _ORDINARY_EPS = 100.0
 #: An EPS this close to its income over shares, at the opposite sign, has
 #: lost its sign.
 _LOST_SIGN_TOLERANCE = 0.02
+#: Fewer shares than this is no share count.
+_MIN_SHARE_COUNT = 100
 
 
 def _incomes_by_period(rows) -> dict[tuple, list[tuple[str, float]]]:
@@ -2566,8 +2568,16 @@ def _eps_against_its_own_income(best: dict, raw: list[dict], rescaled: set | Non
                          (best.get(("net_income", end, pt)),
                           best.get(("net_income_to_common", end, pt)))
                          if x and x["value"]}
+        # Only where the income above net income agrees on that sign: a net
+        # loss beside $51M of pretax profit (CIK 1047340, 2012-13) leaves the
+        # income in doubt, not the EPS. And never on a count of a few shares,
+        # which is an EPS and a count tagged the other way round.
+        above = best.get(("pretax_income", end, pt)) or best.get(("operating_income", end, pt))
         if (abs(eps / implied + 1) <= _LOST_SIGN_TOLERANCE and len(incomes_signs) == 1
-                and abs(ni_row["value"]) >= _EPS_DROP_MIN_INCOME):
+                and abs(ni_row["value"]) >= _EPS_DROP_MIN_INCOME
+                and sh_row["value"] >= _MIN_SHARE_COUNT
+                and (not above or not above["value"]
+                     or (above["value"] > 0) == (ni_row["value"] > 0))):
             best[key] = {**r, "value": -eps, "tag": f"{r.get('tag', '')} (sign restored)"}
             continue
         # Magnitude only: a small loss to common beside a small profit (after

@@ -965,6 +965,17 @@ def test_an_eps_that_lost_its_sign_gets_it_back():
     assert best[("eps_diluted", "2024-09-30", "quarterly")]["value"] == -1092
 
 
+def test_an_eps_beside_a_net_loss_its_pretax_profit_contradicts_keeps_its_sign():
+    """CIK 1047340's Q1 2013: EPS +0.71, net income -$41.1M over 58M shares,
+    pretax income +$51.3M. The income's sign is the doubtful one."""
+    best = _best(("eps_diluted", "2013-03-29", 0.71), ("net_income", "2013-03-29", -41_100_000),
+                 ("pretax_income", "2013-03-29", 51_300_000),
+                 ("shares_diluted", "2013-03-29", 58_000_771),
+                 ("net_income", "2012-12-28", 40e6), ("net_income", "2012-09-28", 38e6))
+    norm._eps_against_its_own_income(best, [])
+    assert best[("eps_diluted", "2013-03-29", "quarterly")]["value"] == 0.71
+
+
 def test_a_count_its_eps_confirms_in_magnitude_is_not_rescaled_to_the_cover():
     """Greenland's 4,663 (EPS +1,092 on a loss) and HIND's 386 shares (EPS
     -1,419 is net income over 386; income to common differs): both counts
