@@ -15,8 +15,8 @@
 # `sign` (optional) is the direction an input must move the model's prediction
 # (for health, the distress probability); the fit drops an input that fits the
 # other way rather than ship a perverse explanation. 0 or absent = free.
-model_version: 8
-fitted: '2026-10-13'
+model_version: 9
+fitted: '2026-12-09'
 universe:
   min_assets: 50000000.0
   min_price: 1.0
@@ -181,7 +181,7 @@ ratings:
     min_coverage: 0.6
     exclude_lenders: true
     anchors: []
-    intercept: 0.52476
+    intercept: 0.518864
     inputs:
     - key: roic_spread
       label: ROIC over 8% cost of capital
@@ -189,52 +189,52 @@ ratings:
       lo: -0.6
       hi: 0.8
       transform: raw
-      coef: 0.033231
-      center: -0.021743
-      scale: 0.099021
+      coef: 0.035303
+      center: -0.02201
+      scale: 0.102398
     - key: gp_assets
       label: Gross profit to assets
       unit: frac
       lo: -0.5
       hi: 1.5
       transform: sector_pct
-      coef: 0.05179
+      coef: 0.117552
       center: 0.529412
-      scale: 0.371324
+      scale: 0.372252
     - key: margin_stability
       label: Margin stability
       unit: score
       lo: -1.0
       hi: 1.0
       transform: raw
-      coef: 0.001126
-      center: 0.733505
-      scale: 0.445167
+      coef: 0.003153
+      center: 0.736067
+      scale: 0.443137
     - key: cash_conversion
       label: Cash conversion
       unit: x
       lo: -2.0
       hi: 4.0
       transform: raw
-      coef: 0.00419
-      center: 0.77715
-      scale: 1.107042
+      coef: 0.00524
+      center: 0.80235
+      scale: 1.006004
     - key: accrual_ratio
       label: Accruals to assets
       unit: frac
       lo: -0.4
       hi: 0.4
       transform: raw
-      coef: -0.00348
-      center: -0.00122
-      scale: 0.0655
+      coef: -0.009809
+      center: -0.019035
+      scale: 0.05175
     - key: piotroski
       label: Piotroski F-score
       unit: count
       lo: 0.0
       hi: 9.0
       transform: raw
-      coef: 0.014457
+      coef: 0.011999
       center: 5.0
       scale: 1.48258
     - key: dilution
@@ -243,27 +243,27 @@ ratings:
       lo: -0.2
       hi: 0.5
       transform: raw
-      coef: -0.002998
-      center: 0.005922
-      scale: 0.02336
+      coef: -0.003672
+      center: 0.006075
+      scale: 0.02339
     - key: payout
       label: Shareholder payout of FCF
       unit: frac
       lo: 0.0
       hi: 2.0
       transform: raw
-      coef: 0.006281
-      center: 0.410377
-      scale: 0.227105
+      coef: 0.006498
+      center: 0.493951
+      scale: 0.244286
     - key: eps_stability
       label: EPS stability
       unit: score
       lo: -1.0
       hi: 1.0
       transform: raw
-      coef: 0.006109
-      center: 0.712922
-      scale: 0.180229
+      coef: 0.00938
+      center: 0.716416
+      scale: 0.185177
   health:
     link: logistic
     orientation: -1
