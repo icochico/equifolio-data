@@ -1077,7 +1077,8 @@ def _misscaled_filings(facts: dict) -> dict[str, float]:
                     continue
                 for p in pts:
                     if p.get("val") and p.get("accn"):
-                        by_key[(ns_name, tag, unit, p.get("start"), p.get("end"))][p["accn"]] = p["val"]
+                        key = (ns_name, tag, unit, p.get("start"), p.get("end"))
+                        by_key[key][p["accn"]] = p["val"]
 
     def scale_of(accn: str, exclude: set[str]) -> float | None:
         ratios = []
@@ -1120,7 +1121,8 @@ def _rescale_filings(facts: dict, scales: dict[str, float]) -> dict:
                 if _money_unit(unit):
                     pts = [{**p, "val": p["val"] / scales[p["accn"]],
                             "rescale_note": f"filing rescaled {_factor(1 / scales[p['accn']])}"}
-                           if p.get("accn") in scales and p.get("val") is not None else p for p in pts]
+                           if p.get("accn") in scales and p.get("val") is not None else p
+                           for p in pts]
                 units[unit] = pts
             out[ns_name][tag] = {**d, "units": units}
     return out
