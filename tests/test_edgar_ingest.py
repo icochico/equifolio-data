@@ -145,15 +145,16 @@ def _archive(path, cik="0000001000"):
 
 
 class _Body:
-    """An HTTP response whose connection closes `short` bytes early."""
+    """An HTTP response serving `data` from `start`, closing `short` bytes early."""
 
-    def __init__(self, data: bytes, short: int = 0):
-        self.data, self.short, self.pos = data, short, 0
-        self.headers = {"Content-Length": str(len(data))}
+    def __init__(self, data: bytes, start: int = 0, short: int = 0):
+        self.data, self.pos, self.end = data, start, len(data) - short
+        self.status = 206 if start else 200
+        self.headers = {"Content-Length": str(len(data) - start)}
 
     def read(self, n=-1):
-        end = len(self.data) - self.short
-        chunk = self.data[self.pos:end if n < 0 else min(end, self.pos + n)]
+        stop = self.end if n < 0 else min(self.end, self.pos + n)
+        chunk = self.data[self.pos:stop]
         self.pos += len(chunk)
         return chunk
 
@@ -164,11 +165,42 @@ class _Body:
         return False
 
 
-def test_a_truncated_bulk_download_keeps_the_archive_it_had(tmp_path, monkeypatch):
-    """SEC closed the connection at 218 MB of the 1.3 GB archive on 9 December
-    2026 and the short file replaced the good one: every reader of it failed
-    with BadZipFile until it went a day stale."""
+def _server(data: bytes, short: int = 0, drops: int = 1):
+    """urlopen for a server that cuts the first `drops` responses `short`
+    bytes early (every one when `drops` is None) and honours Range."""
+    calls = []
+
+    def urlopen(req, **_):
+        rng = req.get_header("Range")
+        start = int(rng.split("=")[1].rstrip("-")) if rng else 0
+        calls.append(start)
+        cut = short if drops is None or len(calls) <= drops else 0
+        return _Body(data, start, cut)
+    return urlopen, calls
+
+
+def test_a_dropped_bulk_download_is_resumed_from_where_it_stopped(tmp_path, monkeypatch):
+    """SEC closed the connection at 218 MB of the 1.4 GB archive on 9 December
+    2026, and at 1.27 GB on the next try. The rest is asked for by range."""
+    import urllib.request
+
+    from src.ingest import edgar, sec
+
+    fresh = tmp_path / "fresh.zip"
+    _archive(fresh, "0000002000")
+    urlopen, calls = _server(fresh.read_bytes(), short=40, drops=1)
+    monkeypatch.setattr(sec, "_throttle", lambda: None)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    assert edgar.bulk_companyfacts(data_dir=str(tmp_path))("2000") == {"cik": 2000}
+    assert calls == [0, len(fresh.read_bytes()) - 40]
+
+
+def test_a_bulk_download_that_never_completes_keeps_the_archive_it_had(tmp_path, monkeypatch):
+    """Before resuming, 218 MB of the archive replaced the good one and every
+    reader failed with BadZipFile until it went a day stale. A download that
+    stops moving is refused and the archive there is kept."""
     import os
+    import time
     import urllib.request
 
     from src.ingest import edgar, sec
@@ -180,9 +212,13 @@ def test_a_truncated_bulk_download_keeps_the_archive_it_had(tmp_path, monkeypatc
     os.utime(bulk / "companyfacts.zip", (old, old))
     fresh = tmp_path / "fresh.zip"
     _archive(fresh, "0000002000")
+    data = fresh.read_bytes()
     monkeypatch.setattr(sec, "_throttle", lambda: None)
-    monkeypatch.setattr(urllib.request, "urlopen",
-                        lambda *a, **k: _Body(fresh.read_bytes(), short=40))
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    # Every response ends the same 40 bytes short of the end: the resumes stall.
+    def urlopen(req, **_):
+        return _Body(data, len(data) - 40 if req.get_header("Range") else 0, 40)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     with pytest.raises(OSError):
         edgar.bulk_companyfacts(data_dir=str(tmp_path))
     assert (bulk / "companyfacts.zip").stat().st_mtime == old
@@ -200,6 +236,7 @@ def test_an_unreadable_bulk_archive_is_downloaded_again(tmp_path, monkeypatch):
     (bulk / "companyfacts.zip").write_bytes(b"PK\x03\x04 not the whole archive")
     fresh = tmp_path / "fresh.zip"
     _archive(fresh, "0000002000")
+    urlopen, _ = _server(fresh.read_bytes(), drops=0)
     monkeypatch.setattr(sec, "_throttle", lambda: None)
-    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: _Body(fresh.read_bytes()))
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     assert edgar.bulk_companyfacts(data_dir=str(tmp_path))("2000") == {"cik": 2000}

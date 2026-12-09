@@ -106,6 +106,57 @@ def changed_ciks(since: date, until: date, fetch=None) -> set[str] | None:
 BULK_COMPANYFACTS_URL = "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip"
 
 
+#: Drops in a row that receive nothing before the bulk download gives up. A
+#: resume that received bytes resets the count.
+BULK_RESUME_ATTEMPTS = 5
+
+
+def _download_resuming(tmp: Path, user_agent: str) -> tuple[int, int | None]:
+    """Fetch the bulk archive to `tmp`, resuming each drop with a Range request
+    from the bytes already written. Returns (bytes written, expected size)."""
+    import shutil
+    import time
+    import urllib.request
+
+    from src.ingest import sec
+
+    expected: int | None = None
+    stalls = 0
+    with open(tmp, "ab") as out:
+        while expected is None or out.tell() < expected:
+            have = out.tell()
+            headers = {"User-Agent": user_agent, **({"Range": f"bytes={have}-"} if have else {})}
+            sec._throttle()
+            try:
+                req = urllib.request.Request(BULK_COMPANYFACTS_URL, headers=headers)
+                with urllib.request.urlopen(req, timeout=600) as r:  # noqa: S310
+                    if have and getattr(r, "status", 200) != 206:
+                        # The range was ignored: the body is the whole file again.
+                        out.seek(0)
+                        out.truncate()
+                        have = 0
+                    length = r.headers.get("Content-Length")
+                    if expected is None and length:
+                        expected = have + int(length)
+                    shutil.copyfileobj(r, out, length=1 << 20)
+            except OSError as e:
+                print(f"[edgar] bulk companyfacts dropped at {out.tell():,} bytes ({e})",
+                      flush=True)
+            out.flush()
+            if expected is None:
+                break
+            if out.tell() >= expected:
+                break
+            stalls = 0 if out.tell() > have else stalls + 1
+            if stalls > BULK_RESUME_ATTEMPTS:
+                break
+            print(f"[edgar] bulk companyfacts short at {out.tell():,} of {expected:,} bytes; "
+                  "resuming", flush=True)
+            if stalls:
+                time.sleep(min(60, 2 ** stalls))
+        return out.tell(), expected
+
+
 def bulk_companyfacts(data_dir=None, max_age_hours: float = 20.0):
     """The SEC's nightly companyfacts archive, downloaded once and reused.
 
@@ -115,9 +166,7 @@ def bulk_companyfacts(data_dir=None, max_age_hours: float = 20.0):
     KeyError for a CIK the archive does not carry (the caller skips it, exactly
     as it skips a failed API fetch)."""
     import os
-    import shutil
     import time
-    import urllib.request
     import zipfile
 
     from src.ingest import sec
@@ -130,16 +179,13 @@ def bulk_companyfacts(data_dir=None, max_age_hours: float = 20.0):
              and zipfile.is_zipfile(path))
     if not fresh:
         tmp = path.with_suffix(".zip.part")
-        sec._throttle()
-        req = urllib.request.Request(BULK_COMPANYFACTS_URL,
-                                     headers={"User-Agent": os.environ.get("SEC_USER_AGENT", sec.UA)})
-        with urllib.request.urlopen(req, timeout=600) as r, open(tmp, "wb") as out:  # noqa: S310
-            shutil.copyfileobj(r, out, length=1 << 20)
-            expected = r.headers.get("Content-Length")
-        # A connection SEC closes early ends the copy without an error: on 9
-        # December 2026 218 MB of the 1.3 GB archive replaced the good one.
-        got = tmp.stat().st_size
-        if (expected and got != int(expected)) or not zipfile.is_zipfile(tmp):
+        tmp.unlink(missing_ok=True)
+        got, expected = _download_resuming(tmp, os.environ.get("SEC_USER_AGENT", sec.UA))
+        # A connection SEC closes early ends a read without an error: on 9
+        # December 2026 218 MB of the 1.4 GB archive replaced the good one,
+        # and the next try stopped at 1.27 GB. Each drop is resumed; a file
+        # still short, or not an archive, never replaces the one there.
+        if (expected and got != expected) or not zipfile.is_zipfile(tmp):
             tmp.unlink(missing_ok=True)
             raise OSError(f"bulk companyfacts download incomplete: "
                           f"{got:,} of {expected or '?'} bytes")
