@@ -125,7 +125,9 @@ def bulk_companyfacts(data_dir=None, max_age_hours: float = 20.0):
     root = Path(data_dir or os.environ.get("DATA_DIR", "./data")) / "bulk"
     root.mkdir(parents=True, exist_ok=True)
     path = root / "companyfacts.zip"
-    fresh = path.exists() and time.time() - path.stat().st_mtime < max_age_hours * 3600
+    # A file that is not a whole archive is never fresh, however new.
+    fresh = (path.exists() and time.time() - path.stat().st_mtime < max_age_hours * 3600
+             and zipfile.is_zipfile(path))
     if not fresh:
         tmp = path.with_suffix(".zip.part")
         sec._throttle()
@@ -133,6 +135,14 @@ def bulk_companyfacts(data_dir=None, max_age_hours: float = 20.0):
                                      headers={"User-Agent": os.environ.get("SEC_USER_AGENT", sec.UA)})
         with urllib.request.urlopen(req, timeout=600) as r, open(tmp, "wb") as out:  # noqa: S310
             shutil.copyfileobj(r, out, length=1 << 20)
+            expected = r.headers.get("Content-Length")
+        # A connection SEC closes early ends the copy without an error: on 9
+        # December 2026 218 MB of the 1.3 GB archive replaced the good one.
+        got = tmp.stat().st_size
+        if (expected and got != int(expected)) or not zipfile.is_zipfile(tmp):
+            tmp.unlink(missing_ok=True)
+            raise OSError(f"bulk companyfacts download incomplete: "
+                          f"{got:,} of {expected or '?'} bytes")
         tmp.replace(path)
         print(f"[edgar] bulk companyfacts downloaded ({path.stat().st_size / 1e9:.2f} GB)", flush=True)
     archive = zipfile.ZipFile(path)

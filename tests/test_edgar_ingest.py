@@ -135,3 +135,71 @@ def test_bronze_is_written_when_something_new_was_filed(tmp_path, monkeypatch):
         syms, "2026-11-02", state={"AAPL": "2026-08-05"}, data_dir=str(tmp_path))
     stored = list((tmp_path / "bronze" / "edgar" / "financials_std").rglob("CIK*.json"))
     assert len(stored) == 1, "a new filing must still be captured"
+
+
+def _archive(path, cik="0000001000"):
+    import json
+    import zipfile
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(f"CIK{cik}.json", json.dumps({"cik": int(cik)}))
+
+
+class _Body:
+    """An HTTP response whose connection closes `short` bytes early."""
+
+    def __init__(self, data: bytes, short: int = 0):
+        self.data, self.short, self.pos = data, short, 0
+        self.headers = {"Content-Length": str(len(data))}
+
+    def read(self, n=-1):
+        end = len(self.data) - self.short
+        chunk = self.data[self.pos:end if n < 0 else min(end, self.pos + n)]
+        self.pos += len(chunk)
+        return chunk
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_a_truncated_bulk_download_keeps_the_archive_it_had(tmp_path, monkeypatch):
+    """SEC closed the connection at 218 MB of the 1.3 GB archive on 9 December
+    2026 and the short file replaced the good one: every reader of it failed
+    with BadZipFile until it went a day stale."""
+    import os
+    import urllib.request
+
+    from src.ingest import edgar, sec
+
+    bulk = tmp_path / "bulk"
+    bulk.mkdir()
+    _archive(bulk / "companyfacts.zip", "0000001000")
+    old = (bulk / "companyfacts.zip").stat().st_mtime - 2 * 86400
+    os.utime(bulk / "companyfacts.zip", (old, old))
+    fresh = tmp_path / "fresh.zip"
+    _archive(fresh, "0000002000")
+    monkeypatch.setattr(sec, "_throttle", lambda: None)
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda *a, **k: _Body(fresh.read_bytes(), short=40))
+    with pytest.raises(OSError):
+        edgar.bulk_companyfacts(data_dir=str(tmp_path))
+    assert (bulk / "companyfacts.zip").stat().st_mtime == old
+    kept = edgar.bulk_companyfacts(data_dir=str(tmp_path), max_age_hours=1e6)
+    assert kept("1000") == {"cik": 1000}
+
+
+def test_an_unreadable_bulk_archive_is_downloaded_again(tmp_path, monkeypatch):
+    import urllib.request
+
+    from src.ingest import edgar, sec
+
+    bulk = tmp_path / "bulk"
+    bulk.mkdir()
+    (bulk / "companyfacts.zip").write_bytes(b"PK\x03\x04 not the whole archive")
+    fresh = tmp_path / "fresh.zip"
+    _archive(fresh, "0000002000")
+    monkeypatch.setattr(sec, "_throttle", lambda: None)
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: _Body(fresh.read_bytes()))
+    assert edgar.bulk_companyfacts(data_dir=str(tmp_path))("2000") == {"cik": 2000}
