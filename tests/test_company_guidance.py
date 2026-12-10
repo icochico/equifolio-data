@@ -513,3 +513,54 @@ def test_a_stated_range_replaces_its_own_midpoint():
                      last_quarter_revenue=4_312_800_000)
     q4 = [r for r in got if r["metric"] == "revenue" and r["scope"] == "quarter"]
     assert len(q4) == 1 and "$4,313M - $4,513M" in q4[0]["evidence"]
+
+
+# ── A foreign filer's 6-K, in its own currency ───────────────────────────────
+
+_ASML = ("ASML reports €11.7 billion total net sales and €5.0 billion net income in Q3 2026 "
+         "Full-year 2026 total net sales expected to be between €44 billion and €45 billion, with a "
+         "gross margin around 56% VELDHOVEN, the Netherlands, October 14, 2026 – Today, ASML has "
+         "published its 2026 third-quarter results. • Q3 total net sales of €11.7 billion, gross "
+         "margin of 57.5%, net income of €5.0 billion • ASML expects Q4 2026 total net sales between "
+         "€14.2 billion and €15.2 billion, and a gross margin around 57% •")
+
+
+def _eur(code):
+    return {"EUR": 1.16}.get(code)
+
+
+def test_a_euro_outlook_is_checked_as_printed_and_kept_in_dollars():
+    rows, refused = extract(_ASML, filed=date(2026, 10, 14), fye="1231",
+                            last_quarter_revenue=10.9e9, usd_per=_eur)
+    got = {(r["scope"], r["period_end"]): (r["unit"], round(r["low"] / 1e6), round(r["high"] / 1e6))
+           for r in rows if r["metric"] == "revenue"}
+    assert got == {("quarter", "2026-12-31"): ("usd", 16472, 17632),
+                   ("year", "2026-12-31"): ("usd", 51040, 52200)}
+    assert "€14.2 billion" in next(r["evidence"] for r in rows if r["scope"] == "quarter")
+    assert refused["no_rate"] == 0
+
+
+def test_a_euro_outlook_with_no_rate_is_refused_not_read_as_dollars():
+    rows, refused = extract(_ASML, filed=date(2026, 10, 14), fye="1231", last_quarter_revenue=10.9e9)
+    assert rows == [] and refused["no_rate"] == 2
+
+
+def test_a_euro_quarter_is_sized_in_dollars():
+    # €14.2-15.2 billion against a $10.9 billion quarter is plausible only once
+    # converted; read as euros against a $1 billion quarter it is not.
+    rows, refused = extract(_ASML, filed=date(2026, 10, 14), fye="1231",
+                            last_quarter_revenue=1.0e9, usd_per=_eur)
+    assert rows == [] and refused["implausible"] == 2
+
+
+def test_a_bare_dollar_in_a_canadian_filers_release_is_canadian():
+    text = "The Company expects fiscal 2027 revenue of $4.0 billion to $4.2 billion."
+    rows, _ = extract(text, filed=date(2026, 11, 5), fye="1231", last_quarter_revenue=0.75e9,
+                      dollar="CAD", usd_per=lambda c: {"CAD": 0.72}.get(c))
+    assert [(round(r["low"] / 1e6), round(r["high"] / 1e6)) for r in rows] == [(2880, 3024)]
+
+
+def test_a_us_filers_dollar_needs_no_rate():
+    text = "The Company expects fiscal 2027 revenue of $4.0 billion to $4.2 billion."
+    rows, _ = extract(text, filed=date(2026, 11, 5), fye="1231", last_quarter_revenue=1.0e9)
+    assert [(r["unit"], r["low"], r["high"]) for r in rows] == [("usd", 4.0e9, 4.2e9)]

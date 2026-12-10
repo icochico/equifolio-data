@@ -19,6 +19,7 @@ dependencies = [
     "psycopg[binary]>=3.1",
     "zstandard>=0.23",
     "sentry-sdk[fastapi]>=2.40",
+    "anthropic>=2.20",
 ]
 
 [project.optional-dependencies]

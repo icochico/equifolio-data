@@ -57,8 +57,14 @@ _SCALE = {"billion": 1e9, "bn": 1e9, "b": 1e9, "million": 1e6, "mm": 1e6, "m": 1
 _UNIT = r"(?:\s*(billion|million|thousand|bn|mm)\b|\s?([bm])\b)?"
 #: An amount: "$2.9 billion", "$1,523.2", "($30.0) million" (a parenthesised
 #: figure is negative, as in a financial table).
-_NUM = r"(\(?)\$\s*(\(?\d[\d,]*(?:\.\d+)?\)?)" + _UNIT
-_NUM_BARE = r"(\(?)\$?\s*(\(?\d[\d,]*(?:\.\d+)?\)?)" + _UNIT
+#: The currency an amount is printed in. A foreign filer's 6-K guides in its
+#: own: "total net sales between €14.2 billion and €15.2 billion" (ASML). The
+#: dollar sign alone is US dollars unless the caller says otherwise (`extract`).
+_CCY = r"(?:US\$|C\$|A\$|HK\$|NT\$|S\$|R\$|\$|€|£|¥|₹|₩|₪)"
+_SYMBOLS = {"US$": "USD", "C$": "CAD", "A$": "AUD", "HK$": "HKD", "NT$": "TWD", "S$": "SGD",
+            "R$": "BRL", "€": "EUR", "£": "GBP", "₹": "INR", "₩": "KRW", "₪": "ILS"}
+_NUM = r"(\(?)" + _CCY + r"\s*(\(?\d[\d,]*(?:\.\d+)?\)?)" + _UNIT
+_NUM_BARE = r"(\(?)" + _CCY + r"?\s*(\(?\d[\d,]*(?:\.\d+)?\)?)" + _UNIT
 _SEP = r"\s*(?:to|and|through|[-–—])\s*"
 _RANGE = re.compile(r"(?:between\s+)?" + _NUM + _SEP + _NUM_BARE, re.I)
 _PLUS_MINUS = re.compile(
@@ -443,6 +449,16 @@ def _header_scale(text: str) -> float | None:
     return {"millions": 1e6, "billions": 1e9, "thousands": 1e3}[word]
 
 
+def _currency(printed: str) -> str:
+    """The currency an amount was printed in: an ISO code, or "$" for a bare
+    dollar sign and "¥" for a yen sign, which only the filer can resolve."""
+    m = re.search(_CCY, printed)
+    if not m:
+        return "$"  # a range's figures after the first, or a table under "$ millions"
+    sym = m.group()
+    return sym if sym in ("$", "¥") else _SYMBOLS[sym]
+
+
 def _value_at(text: str, pos: int, table_scale: float | None):
     """The figure starting at `pos`: (low, high, unit, end) or None.
 
@@ -464,7 +480,7 @@ def _value_at(text: str, pos: int, table_scale: float | None):
             if tol is None:
                 return None
             tol = abs(tol)
-        return mid - tol, mid + tol, "usd", pos + m.end()
+        return mid - tol, mid + tol, _currency(m.group()), pos + m.end()
     m = _RANGE.match(s)
     if m:
         hi_unit = m.group(7) or m.group(8)
@@ -474,13 +490,13 @@ def _value_at(text: str, pos: int, table_scale: float | None):
                      _SCALE.get((m.group(3) or m.group(4) or "").lower()) or table_scale)
         if lo is None or hi is None:
             return None
-        return min(lo, hi), max(lo, hi), "usd", pos + m.end()
+        return min(lo, hi), max(lo, hi), _currency(m.group()), pos + m.end()
     m = _SINGLE.match(s)
     if m:
         v = _amount(m.group(1), m.group(2), m.group(3), m.group(4), table_scale)
         if v is None:
             return None
-        return v, v, "usd", pos + m.end()
+        return v, v, _currency(m.group()), pos + m.end()
     return None
 
 
@@ -600,7 +616,7 @@ def parse_release(text: str) -> list[dict]:
                 if not v:
                     continue
                 values.append(v)
-                unit = "usd"
+                unit = "amount"
                 # A second figure straight after the first is the next column
                 # of the same table row ("$1,523.2 - $1,529.2 million $5,991.1
                 # - $6,011.1 million"). A second column that repeats the first
@@ -642,7 +658,7 @@ def parse_release(text: str) -> list[dict]:
             prior = None
             restated = False
             pm = _PRIOR.search(tail)
-            if pm and unit == "usd" and pm.start() < 120:
+            if pm and unit == "amount" and pm.start() < 120:
                 pl_ = _PRIOR_LEAD.match(tail, pm.end())
                 lead = _LEAD.match(tail, pl_.end())
                 p = _value_at(tail, lead.end() if lead else pl_.end(), table_scale)
@@ -784,9 +800,17 @@ def _verbatim(row: dict) -> bool:
 
 def extract(text: str, *, filed: date, fye: str, fy_offset: int = 0,
             last_quarter_revenue: float | None = None,
-            cal: FiscalCalendar | None = None) -> tuple[list[dict], dict[str, int]]:
-    """Dated, checked guidance rows from one release, and why others were refused."""
-    refused = {"no_period": 0, "half_year": 0, "implausible": 0, "not_verbatim": 0}
+            cal: FiscalCalendar | None = None, dollar: str = "USD", yen: str = "JPY",
+            usd_per=None) -> tuple[list[dict], dict[str, int]]:
+    """Dated, checked guidance rows from one release, and why others were refused.
+
+    Amounts are kept in US dollars, as every figure on file is. One printed in
+    another currency ("€14.2 billion") is checked as printed, then converted
+    with `usd_per(code) -> USD per unit` (the rate on the filing date); with no
+    rate it is refused. A bare "$" is `dollar` and "¥" is `yen`: a Canadian
+    filer's 6-K means Canadian dollars, a Chinese one's yuan."""
+    refused = {"no_period": 0, "half_year": 0, "implausible": 0, "not_verbatim": 0,
+               "no_rate": 0}
     rows: list[dict] = []
     seen: set[tuple] = set()
     stated_at: dict[tuple, int] = {}
@@ -806,20 +830,31 @@ def extract(text: str, *, filed: date, fye: str, fy_offset: int = 0,
             refused["no_period"] += 1
             continue
         p, end, label = dated
-        mid = (r["low"] + r["high"]) / 2
+        code = {"$": dollar, "¥": yen}.get(r["unit"], r["unit"])
+        rate = 1.0
+        if code not in ("pct", "USD"):
+            rate = usd_per(code) if usd_per else None
+            if not rate:
+                refused["no_rate"] += 1
+                continue
+        mid = (r["low"] + r["high"]) / 2 * rate
         if not plausible(r["metric"], p.scope, mid, last_quarter_revenue):
             refused["implausible"] += 1
             continue
         row = {"metric": r["metric"], "basis": r["basis"], "scope": p.scope,
                "fiscal_year": label,
                "fiscal_quarter": p.quarter, "period_end": end.isoformat(),
-               "unit": r["unit"], "low": r["low"], "high": r["high"],
+               "unit": "pct" if code == "pct" else "usd", "low": r["low"], "high": r["high"],
                "prior_low": r["prior"][0] if r["prior"] else None,
                "prior_high": r["prior"][1] if r["prior"] else None,
                "evidence": r["evidence"][:600]}
         if not _verbatim(row):
             refused["not_verbatim"] += 1
             continue
+        if rate != 1.0:
+            # Checked as printed; kept in dollars.
+            row.update({k: row[k] * rate for k in ("low", "high", "prior_low", "prior_high")
+                        if row[k] is not None})
         # The scope is part of the key: a December filer's fourth quarter and
         # its year both end on 31 December, and keyed on the date alone the
         # second of the two was dropped as a restatement of the first (Vertiv's
@@ -1008,6 +1043,18 @@ def fiscal_calendars(ch, symbols: list[str] | None = None
     return out
 
 
+def _usd_per(fx, filed: date):
+    """USD per unit of a currency on the filing date, or None (no `fx`)."""
+    if fx is None:
+        return None
+
+    def rate(code: str) -> float | None:
+        conv = fx.to_usd(1.0, code, filed.isoformat())
+        return conv[1] if conv and conv[1] else None
+
+    return rate
+
+
 _ROW_KEY = ("accession", "metric", "basis", "scope", "period_end")
 
 
@@ -1063,12 +1110,14 @@ def ingest(symbols: dict[str, int] | None = None, *, ch=None, as_of: str | None 
 
 def ingest_filings(filings: list[dict], *, ch=None, as_of: str | None = None,
                    data_dir: str | None = None, dataset: str = "company_guidance",
-                   companies: int | None = None) -> int:  # pragma: no cover - network
+                   companies: int | None = None, fx=None) -> int:  # pragma: no cover - network
     """Guidance from specific 8-Ks: dicts of symbol, cik, accession, filed and,
     when known, fye. `ingest` passes a company's earnings releases; the Jev
     8-K classifier (transform/eightk_classify.py) passes catch-all filings it
     judged to carry guidance — investor days and mid-quarter updates, which
-    the earnings-release scan never reads. Each caller writes its own silver
+    the earnings-release scan never reads; `sixk_results.guidance` passes a
+    foreign filer's 6-K releases with their text and currency ("text",
+    "dollar", "yen"), and `fx` to put a euro outlook in dollars. Each caller writes its own silver
     dataset so neither run overwrites the other's partition."""
     import os
     import time
@@ -1089,7 +1138,8 @@ def ingest_filings(filings: list[dict], *, ch=None, as_of: str | None = None,
     cals = fiscal_calendars(ch, tickers) if ch is not None and tickers else {}
 
     rows: list[dict] = []
-    refused = {"no_period": 0, "half_year": 0, "implausible": 0, "not_verbatim": 0}
+    refused = {"no_period": 0, "half_year": 0, "implausible": 0, "not_verbatim": 0,
+               "no_rate": 0}
     guided: set[str] = set()
     reread: list[str] = []
     fyes: dict[int, str] = {}
@@ -1103,14 +1153,15 @@ def ingest_filings(filings: list[dict], *, ch=None, as_of: str | None = None,
                 fye = fyes[cik] = sec.submissions(str(cik)).get("fiscalYearEnd") or "1231"
             except Exception:  # noqa: BLE001 - one company must not stop the run
                 continue
-        text = release_text(cik, f["accession"], root / "bronze" / "release_text")
+        text = f.get("text") or release_text(cik, f["accession"], root / "bronze" / "release_text")
         if not text:
             continue
         reread.append(f["accession"])
         filed = date.fromisoformat(str(f["filed"]))
         got, why = extract(text, filed=filed, fye=fye, fy_offset=offsets.get(ticker, 0),
                            last_quarter_revenue=quarter_before(sizes.get(ticker, []), filed),
-                           cal=cals.get(ticker))
+                           cal=cals.get(ticker), dollar=f.get("dollar", "USD"),
+                           yen=f.get("yen", "JPY"), usd_per=_usd_per(fx, filed))
         for k, v in why.items():
             refused[k] += v
         for g in got:

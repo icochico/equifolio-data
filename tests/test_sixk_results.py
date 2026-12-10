@@ -581,3 +581,22 @@ def test_an_unbalanced_quarter_drops_only_what_was_pinned():
 
 def test_a_pinned_cost_with_nothing_to_balance_against_stands():
     assert S.unbalanced_pins({"revenue": 320.75 * M, "cost_of_revenue": 309.9 * M}, {"cost_of_revenue"}) == set()
+
+
+def test_a_6ks_results_documents_are_read_for_guidance_as_one_release():
+    from datetime import date as _d
+
+    from src.ingest.sixk_results import guidance_filings
+
+    docs = [
+        {"accession": "a-1", "filed": _d(2026, 7, 15), "html": "<p>Q2 sales €9.3 billion</p>"},
+        {"accession": "a-2", "filed": _d(2026, 10, 14), "html": "<p>ASML expects Q4 2026</p>"},
+        {"accession": "a-2", "filed": _d(2026, 10, 14), "html": "<td>total net sales €14.2 billion</td>"},
+        {"accession": "c-1", "filed": _d(2026, 11, 5), "html": "<p>(in millions of Canadian dollars)</p>"},
+    ]
+    got = guidance_filings(docs, "ASML", 937966, "1231")
+    assert [f["accession"] for f in got] == ["c-1", "a-2", "a-1"]
+    a2 = got[1]
+    assert "ASML expects Q4 2026" in a2["text"] and "€14.2 billion" in a2["text"]
+    assert (a2["dollar"], a2["filed"], a2["fye"]) == ("USD", "2026-10-14", "1231")
+    assert got[0]["dollar"] == "CAD"

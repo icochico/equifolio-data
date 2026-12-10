@@ -56,6 +56,9 @@ DATASET_TABLE = {
     # Guidance read from catch-all 8-Ks that Jev flagged (transform/eightk_classify):
     # its own lineage, so the daily earnings-release run cannot overwrite it.
     "company_guidance_8k": "company_guidance",
+    # A foreign filer's outlook, read from the results releases of its 6-Ks
+    # (ingest/sixk_results.guidance).
+    "company_guidance_6k": "company_guidance",
     "eightk_classifications": "eightk_classifications",
     "corporate_deals": "corporate_deals",
     "eightk_events": "eightk_events",
