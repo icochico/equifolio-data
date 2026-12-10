@@ -64,14 +64,14 @@
   difficulty: med
 
 - id: roic
-  name: Return on Invested Capital
+  name: ROIC (avg. debt + equity - cash)
   category: profitability
   tier: 1
   needs_price: false
   unit: percent
   period_types: [ttm]
   ttm_default: true
-  definition: "NOPAT over average invested capital (debt + equity - cash)."
+  definition: "NOPAT over average invested capital (debt + equity - cash). Other Equifolio ROIC figures use other capital: the ratings on operating capital, the statement ratios on period-end capital."
   formula: "nopat / avg(total_debt + stockholders_equity - cash_and_equivalents)"
   valid_range: [-500, 500]
   inputs: [{metric: nopat}, {metric: total_debt}, {fact: stockholders_equity}, {fact: cash_and_equivalents}]
