@@ -551,21 +551,63 @@ def _html(url: str) -> str:  # pragma: no cover - network
     return _get(url).decode("utf-8", "replace")
 
 
-def results_documents(cik: int, since: date, data_dir: str | None = None) -> list[dict]:
+def _bytes(url: str) -> bytes:  # pragma: no cover - network
+    from src.ingest.sec import _get
+    return _get(url)
+
+
+def results_documents(cik: int, since: date, data_dir: str | None = None, reader=None) -> list[dict]:
     """[{accession, filed, url, html}] for every 6-K results document since
     `since`. With `data_dir`, each accession is classified once: its results
     documents are kept under bronze and the rest remembered as none, so a
     daily run fetches only the accessions it has not seen (Shell files a
-    buyback 6-K most days)."""
+    buyback 6-K most days).
+
+    With `reader` (an Anthropic client, `sixk_images`), a statements exhibit
+    filed only as pictures is read into tables and kept like a text one. An
+    accession classified before the reader existed is looked at again once,
+    where it was a results filing: ASML's image statements sit beside a text
+    release. `images.json` remembers which accessions the reader has seen."""
     import json
     from pathlib import Path
 
+    from src.ingest import sixk_images
+
     cache_dir = Path(data_dir) / "bronze" / "edgar" / "sixk" / str(cik) if data_dir else None
     seen: dict[str, list[str]] = {}
+    imaged: dict[str, str] = {}
     if cache_dir and (cache_dir / "seen.json").exists():
         seen = json.loads((cache_dir / "seen.json").read_text())
+    if cache_dir and (cache_dir / "images.json").exists():
+        imaged = json.loads((cache_dir / "images.json").read_text())
     sub = _json(f"https://data.sec.gov/submissions/CIK{cik:010d}.json")["filings"]["recent"]
     out = []
+
+    def keep(acc: str, filed: str, base: str, name: str, html: str) -> None:
+        out.append({"accession": acc, "filed": date.fromisoformat(filed), "url": f"{base}/{name}", "html": html})
+        if cache_dir:
+            (cache_dir / acc).mkdir(parents=True, exist_ok=True)
+            (cache_dir / acc / name).write_text(html)
+
+    def read_images(acc: str, filed: str, base: str, names: list[str], kept: list[str]) -> bool:
+        """Read the filing's image statements into `kept`; False when the run
+        could not finish them (tried again next run)."""
+        for name in sixk_images.image_documents(names):
+            if name in kept:
+                continue
+            html = _html(f"{base}/{name}")
+            if not sixk_images.is_statements_document(html, name):
+                continue
+            try:
+                read = sixk_images.transcribe(html, lambda n: _bytes(f"{base}/{n}"), reader)
+            except sixk_images.NotRead as exc:
+                print(f"[sixk-images] {acc}: {exc}", flush=True)
+                return False
+            if read and is_results_document(read):
+                kept.append(name)
+                keep(acc, filed, base, name, read)
+        return True
+
     for form, filed, acc in zip(sub["form"], sub["filingDate"], sub["accessionNumber"]):
         if form != "6-K" or date.fromisoformat(filed) < since:
             continue
@@ -574,23 +616,28 @@ def results_documents(cik: int, since: date, data_dir: str | None = None) -> lis
             for name in seen[acc]:
                 out.append({"accession": acc, "filed": date.fromisoformat(filed), "url": f"{base}/{name}",
                             "html": (cache_dir / acc / name).read_text(errors="ignore")})
+            if reader is not None and seen[acc] and imaged.get(acc) != sixk_images.VERSION:
+                names = [i["name"] for i in _json(f"{base}/index.json")["directory"]["item"]]
+                if read_images(acc, filed, base, names, seen[acc]):
+                    imaged[acc] = sixk_images.VERSION
             continue
-        names = [i["name"] for i in _json(f"{base}/index.json")["directory"]["item"]
-                 if i["name"].lower().endswith((".htm", ".html")) and "index" not in i["name"].lower()]
+        every = [i["name"] for i in _json(f"{base}/index.json")["directory"]["item"]]
+        names = [n for n in every if n.lower().endswith((".htm", ".html")) and "index" not in n.lower()]
         kept = []
         for name in names[:DOCS_PER_FILING]:
             html = _html(f"{base}/{name}")
             if is_results_document(html):
                 kept.append(name)
-                out.append({"accession": acc, "filed": date.fromisoformat(filed), "url": f"{base}/{name}",
-                            "html": html})
-                if cache_dir:
-                    (cache_dir / acc).mkdir(parents=True, exist_ok=True)
-                    (cache_dir / acc / name).write_text(html)
+                keep(acc, filed, base, name, html)
+        if reader is not None:
+            if not read_images(acc, filed, base, every, kept):
+                continue  # not classified: the next run reads it whole
+            imaged[acc] = sixk_images.VERSION
         seen[acc] = kept
     if cache_dir:
         cache_dir.mkdir(parents=True, exist_ok=True)
         (cache_dir / "seen.json").write_text(json.dumps(seen))
+        (cache_dir / "images.json").write_text(json.dumps(imaged))
     return out
 
 
@@ -613,7 +660,9 @@ def company(ch, fx, symbol: str, cik: int, today: date | None = None, data_dir: 
     """Every quarter the company's 6-Ks prove: ({period_end: {field: local}},
     currency, {(period_end, field): (accession, filed)})."""
     today = today or date.today()
-    docs = results_documents(cik, today - timedelta(days=LOOKBACK_DAYS), data_dir)
+    from src.ingest import sixk_images
+
+    docs = results_documents(cik, today - timedelta(days=LOOKBACK_DAYS), data_dir, sixk_images.client())
     if not docs:
         return {}, None, {}
     ccys = [c for c in (currency_of(re.sub(r"<[^>]+>", " ", d["html"])) for d in docs) if c]
@@ -762,6 +811,54 @@ def _statements(ch, fx, symbol: str, cik: int, data_dir: str, as_of: str) -> int
     return sixk_statements.ingest(ch, fx, symbol, cik, data_dir, as_of)
 
 
+#: A 6-K release's bare "$" in a filer's own dollars; otherwise US dollars.
+_DOLLARS = {"CAD", "AUD", "HKD", "TWD", "SGD"}
+#: 6-K results releases read for guidance, newest first.
+GUIDANCE_RELEASES = 8
+
+
+def guidance_filings(docs: list[dict], symbol: str, cik: int, fye: str) -> list[dict]:
+    """The newest results 6-Ks as `company_guidance.ingest_filings` reads them:
+    each accession's results documents as one text, with the currency its
+    bare "$" and "¥" mean."""
+    from html import unescape
+
+    by: dict[str, dict] = {}
+    for d in docs:
+        f = by.setdefault(d["accession"], {"symbol": symbol, "cik": cik, "fye": fye,
+                                           "accession": d["accession"],
+                                           "filed": d["filed"].isoformat(), "text": ""})
+        f["text"] += " " + re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", d["html"])))
+    out = sorted(by.values(), key=lambda f: f["filed"], reverse=True)[:GUIDANCE_RELEASES]
+    for f in out:
+        ccy = currency_of(f["text"])
+        f["dollar"] = ccy if ccy in _DOLLARS else "USD"
+        f["yen"] = "CNY" if ccy == "CNY" else "JPY"
+    return out
+
+
+def guidance(ch, fx, symbol: str, cik: int, data_dir: str, as_of: str) -> int:  # pragma: no cover - network
+    """A foreign filer's revenue outlook from its 6-K results releases, which
+    the 8-K guidance reader never sees ("ASML expects Q4 2026 total net sales
+    between €14.2 billion and €15.2 billion"). The documents are the ones
+    already classified and kept in bronze."""
+    from src.ingest import company_guidance
+    from src.load import clickhouse
+
+    docs = results_documents(cik, date.fromisoformat(as_of) - timedelta(days=400), data_dir)
+    fyes = [pe for (pe,) in ch.query(
+        "SELECT max(period_end) FROM financials_std WHERE symbol = {s:String} AND period_type = 'annual'",
+        parameters={"s": symbol}).result_rows if pe]
+    filings = guidance_filings(docs, symbol, cik, fyes[0].strftime("%m%d") if fyes else "1231")
+    if not filings:
+        return 0
+    n = company_guidance.ingest_filings(filings, ch=ch, as_of=as_of, data_dir=data_dir,
+                                        dataset="company_guidance_6k", fx=fx, companies=1)
+    if n:
+        clickhouse.load(ch, "company_guidance_6k", as_of, skip_loaded=True)
+    return n
+
+
 def filed_6k_since(subs: dict, since: date) -> bool:
     """Whether a submissions listing holds a 6-K filed on or after `since`."""
     return newest_6k(subs) >= since
@@ -825,6 +922,10 @@ def run(ch, fx, as_of: str, data_dir: str, *, days: int | None = 3,
         except Exception as exc:  # noqa: BLE001 - one company is not the run
             print(f"[sixk] {sym}: {str(exc)[:120]}", flush=True)
             continue
+        try:
+            guidance(ch, fx, sym, cik, data_dir, as_of)
+        except Exception as exc:  # noqa: BLE001 - an outlook is not the quarter
+            print(f"[sixk-guidance] {sym}: {str(exc)[:120]}", flush=True)
         if n:
             print(f"[sixk] {sym}: {n} rows", flush=True)
         written += n

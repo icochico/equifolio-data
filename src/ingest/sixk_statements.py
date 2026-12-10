@@ -438,7 +438,14 @@ def _income_column(rows, known_q, labels) -> tuple[int, float] | None:
             continue
         for j, v in r.vals.items():
             for s in SCALES:
-                if _significant(v, r.units[j]) and abs(lb.sign * v * s - ref) <= _tol(r.units[j], s):
+                # The figure on file may be a release's, rounded coarser than
+                # the statement prints it: ASML's June 2026 sales are on file
+                # as the release's €9,326 million, and its statements print
+                # €9,326.5 million. A whole number at the scale is allowed
+                # its own half unit.
+                whole = abs(ref / s - round(ref / s)) < 1e-4
+                tol = max(_tol(r.units[j], s), _tol(1.0, s) if whole else 0.0)
+                if _significant(v, r.units[j]) and abs(lb.sign * v * s - ref) <= tol:
                     found.add((j, s))
     if len({s for _, s in found}) != 1:
         return None
@@ -507,6 +514,31 @@ def _per_share(rows: list[_Row], j: int, ni: float) -> dict[str, float]:
     return out
 
 
+_MONTH_DAY_YEAR = re.compile(
+    r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2}),?\s*(20\d\d)\b", re.I)
+_MONTH_NO = {m: i + 1 for i, m in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"))}
+#: How far a printed quarter end may sit from the month end it is filed as.
+NEAR_DAYS = 7
+
+
+def names_quarter(header: str, q: date) -> bool:
+    """Whether a column header names the quarter ending `q`: by its own date,
+    or by a date within a week of it. ASML closes its quarters on a Sunday
+    ("Sep 27, 2026") and files them as September's; read for "Sep 30" alone,
+    none of its 6-K balance sheets or cash flows ever matched a column."""
+    if names_period(header, q):
+        return True
+    for m in _MONTH_DAY_YEAR.finditer(header):
+        try:
+            d = date(int(m.group(3)), _MONTH_NO[m.group(1).lower()], int(m.group(2)))
+        except ValueError:
+            continue
+        if abs((d - q).days) <= NEAR_DAYS:
+            return True
+    return False
+
+
 def _balance_columns(t, rows, q: date, prior, labels) -> tuple[int, float] | None:
     """(quarter column, scale) of a balance sheet whose prior column prints
     the 20-F's year end on at least `MIN_FIELDS` fields, and whose one other
@@ -532,7 +564,7 @@ def _balance_columns(t, rows, q: date, prior, labels) -> tuple[int, float] | Non
         return None
     c = common.pop()
     heads = _headers(t)
-    return (c, s, p) if c < len(heads) and names_period(heads[c], q) else None
+    return (c, s, p) if c < len(heads) and names_quarter(heads[c], q) else None
 
 
 def _equity(columns, balance: dict[str, set[float]], prior: dict[str, float]) -> set[float]:
@@ -565,7 +597,7 @@ def _ytd_column(t, rows, q: date, labels, first_quarter: bool) -> int | None:
     quarter's three months are its year to date."""
     heads = _headers(t)
     cols = {j for r in rows if kinds()[labels[r.key].field][0] == "cashflow" for j in r.vals}
-    named = [j for j in cols if j < len(heads) and names_period(heads[j], q)]
+    named = [j for j in cols if j < len(heads) and names_quarter(heads[j], q)]
     ytd = [j for j in named if _YTD.search(heads[j])]
     if ytd or not first_quarter:
         named = ytd
@@ -779,7 +811,9 @@ def company(ch, fx, symbol: str, cik: int, data_dir: str | None = None,
     """({(quarter, field): Fact in USD}, fye) for everything the company's
     6-Ks prove beyond what is on file."""
     today = today or date.today()
-    raw = sk.results_documents(cik, today - timedelta(days=sk.LOOKBACK_DAYS), data_dir)
+    from src.ingest import sixk_images
+
+    raw = sk.results_documents(cik, today - timedelta(days=sk.LOOKBACK_DAYS), data_dir, sixk_images.client())
     annual_usd, annual_src, quarterly_usd = _filed(ch, symbol)
     fyes = sorted({pe for by in annual_usd.values() for pe in by})
     if not raw or not fyes or sk.quarter_ends(fyes[-1]) is None:
