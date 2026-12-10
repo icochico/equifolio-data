@@ -625,12 +625,18 @@ def days_payable() -> str:
 #: skips the missing quarter: NVDA's year read four quarters of net income
 #: against three of cash flow (68.1% for 57.9%). Unknown instead, so the prior
 #: quarter's reading stands until the 10-Q.
-_ACCRUAL_FLOWS = ("count(net_income) OVER w4 = 4 AND count(operating_cash_flow) OVER w4 = 4 "
-                  "AND count(investing_cash_flow) OVER w4 = 4")
+_ACCRUAL_FLOWS = "count(net_income) OVER w4 = 4 AND count(operating_cash_flow) OVER w4 = 4"
+#: Free cash flow with no capex line read as none spent. Income less this, not
+#: less operating plus investing cash flow: buying securities is not an accrual
+#: (NVDA's $58bn of FY26 purchases read as 57.9% of assets in accruals; 28.6%
+#: on this). Stockopedia's and Simply Wall St's accrual ratio; out of sample it
+#: ranked future profitability better (docs/ratings/fit-report.md, v9).
+_FCF_NO_CAPEX_IS_NONE = ("(operating_cash_flow - coalesce(capex + capitalized_software, capex, "
+                         "capitalized_software, 0))")
 
 
 def accrual_ratio() -> str:
-    accruals = f"{ttm('net_income')} - ({ttm('operating_cash_flow')} + {ttm('investing_cash_flow')})"
+    accruals = f"{ttm('net_income')} - {ttm(_FCF_NO_CAPEX_IS_NONE)}"
     num = f"if({_ACCRUAL_FLOWS}, {accruals}, NULL)"
     return _win_ratio("accrual_ratio", num, avg_bal("total_assets"), scale=100)
 
