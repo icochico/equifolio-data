@@ -265,6 +265,16 @@
   ifrs: [WeightedAverageShares]
   sign: as_reported
 
+- id: shares_convertible
+  name: Weighted-avg Shares from Convertible Debt (if converted)
+  statement: income
+  unit: shares
+  # The shares the diluted count adds for convertible notes counted as if
+  # converted. The fair value's DCF keeps the notes in net debt, so it takes
+  # these back out of the diluted count rather than charge the claim twice.
+  xbrl: [IncrementalCommonSharesAttributableToConversionOfDebtSecurities]
+  sign: as_reported
+
 - id: shares_outstanding
   name: Shares Outstanding (period-end)
   statement: dei

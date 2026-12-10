@@ -109,7 +109,8 @@ def quarter_ends(start: date, end: date) -> list[date]:
 
 def load(ch, grid: list[date], prices: bool = True):
     lo = (grid[0] - timedelta(days=6 * 365)).isoformat()
-    fields = sorted(set(FLOW_Q) | set(FLOW_A) | set(FLOW_LENS) | set(BAL) | {"shares_diluted"})
+    fields = sorted(set(FLOW_Q) | set(FLOW_A) | set(FLOW_LENS) | set(BAL)
+                    | {"shares_diluted", "shares_basic", "shares_convertible"})
     # One row per period: the latest restated value, visible from the first
     # filing of any version. The table keeps a row per filing date, so an
     # ungrouped read returns some periods twice and a "last four quarters"
@@ -731,6 +732,25 @@ def quarter_margin(series, s, d):
     return gp / r if gp is not None else None
 
 
+#: Mirrors equifolio-api `net_of_convertibles`: the shares convertible notes
+#: add to the diluted count come back out of it, the notes being in net debt.
+#: FV_CONVERTIBLES=0 scores the model as it was before.
+FV_CONVERTIBLES = os.environ.get("FV_CONVERTIBLES", "1") != "0"
+
+
+def convertible_share(series, s, d, sh, sh_end):
+    """The fraction of the diluted count `sh` (period `sh_end`) that is
+    convertible notes as if converted, never past the count's own dilution
+    over basic, read off the same period. 0 without a basic count."""
+    def same(f):
+        v, end = latest(series, s, f, d)
+        return v if end == sh_end and v is not None and math.isfinite(v) and v > 0 else None
+    conv, basic = same("shares_convertible"), same("shares_basic")
+    if not sh or conv is None or basic is None or basic >= sh:
+        return 0.0
+    return min(conv, sh - basic) / sh
+
+
 def fundamentals_at(series, s, d):
     rev = ttm(series, s, "revenue", d)
     ni = ttm(series, s, "net_income", d)
@@ -744,6 +764,7 @@ def fundamentals_at(series, s, d):
         cor = ttm(series, s, "cost_of_revenue", d)
         gp = rev - cor if (rev is not None and cor is not None) else None
     sh, sh_end = latest(series, s, "shares_diluted", d)
+    conv_share = convertible_share(series, s, d, sh, sh_end)
     bal = {f: latest(series, s, f, d)[0] for f in BAL}
     debt = (bal["debt_current"] or 0) + (bal["debt_noncurrent"] or 0)
     if debt == 0 and bal["debt_total"]:
@@ -753,7 +774,8 @@ def fundamentals_at(series, s, d):
     rev_prior = ttm_prior(series, s, "revenue", d)
     growth = (rev / rev_prior - 1) if (rev and rev_prior and rev_prior > 0) else None
     return dict(rev=rev, ni=ni, ocf=ocf, capex=abs(capex) if capex is not None else None,
-                ebitda=ebitda, oi=oi, gp=gp, shares=sh, shares_end=sh_end, bal=bal, debt=debt,
+                ebitda=ebitda, oi=oi, gp=gp, shares=sh, shares_end=sh_end, conv_share=conv_share,
+                bal=bal, debt=debt,
                 net_debt=net_debt, growth=growth, clc=clc)
 
 
@@ -1039,7 +1061,9 @@ def _sic_peers(s, r, rows, by_sic, sic):
 def inputs_for(series, s, d, r, rows, by_sic, sic, beta, panel, prior_grid):
     if r["rev"] is None and r["ni"] is None:
         return None
-    shares = r["shares"]
+    # The market value stays on the full count; the model's count is net of
+    # the convertible notes it carries in net debt.
+    shares = r["shares"] * (1 - r.get("conv_share", 0.0)) if FV_CONVERTIBLES else r["shares"]
     ttm_fcf = (r["ocf"] - r["capex"]) if (r["ocf"] is not None and r["capex"] is not None) else None
 
     ocf_a = dict(annual(series, s, "operating_cash_flow", d))

@@ -14,6 +14,10 @@ from src.ingest import sic_overrides
 from src.transform import security_lines
 
 
+#: Share counts, which a split after their filing rescales.
+_SHARE_FIELDS = "('shares_diluted', 'shares_basic', 'shares_convertible', 'shares_outstanding')"
+
+
 @functools.lru_cache(maxsize=1)
 def ttm_metrics() -> tuple[str, ...]:
     """Metrics the engine writes a trailing-year (`ttm`) row for: auto-compiled
@@ -257,7 +261,7 @@ def statements(symbol: str, statement: str, period_type: str,
            "      AND dt <= today()) AS splits "
            "SELECT period_end, field, multiIf("
            "  field IN ('eps_diluted', 'eps_basic'), v / factor, "
-           "  field IN ('shares_diluted', 'shares_basic', 'shares_outstanding'), v * factor, v) AS value, "
+           f"  field IN {_SHARE_FIELDS}, v * factor, v) AS value, "
            "  first_filed "
            "FROM (SELECT period_end, field, v, first_filed, "
            "        if(empty(arrayFilter(x -> x.1 > last_filed, splits)), 1, "
@@ -286,7 +290,7 @@ def fundamentals(symbols: list[str], fields: list[str]) -> tuple[str, dict]:
     times its EPS until the September 10-Q. A split already in effect counts,
     one recorded for a later date does not: the price has not moved yet."""
     sql = ("SELECT g.symbol, field, period_type, period_end, "
-           "  if(field IN ('shares_diluted', 'shares_basic', 'shares_outstanding'), "
+           f"  if(field IN {_SHARE_FIELDS}, "
            "     v * if(empty(arrayFilter(x -> x.1 > last_filed AND x.1 <= today(), s.splits)), 1, "
            "            arrayProduct(arrayMap(x -> x.2, "
            "              arrayFilter(x -> x.1 > last_filed AND x.1 <= today(), s.splits)))), v), "

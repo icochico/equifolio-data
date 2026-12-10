@@ -261,7 +261,18 @@ def test_statements_put_every_share_count_on_todays_basis():
     from src.api.queries import statements
 
     sql, _ = statements("MRVL", "income", "quarterly")
-    assert "field IN ('shares_diluted', 'shares_basic', 'shares_outstanding'), v * factor" in sql
+    shares = "('shares_diluted', 'shares_basic', 'shares_convertible', 'shares_outstanding')"
+    assert f"field IN {shares}, v * factor" in sql
+
+
+def test_fundamentals_put_every_share_count_on_todays_basis():
+    # The shares convertible notes add are netted against the diluted count,
+    # so a split after the filing must scale both alike.
+    from src.api.queries import fundamentals
+
+    sql, _ = fundamentals(["AAL"], ["shares_convertible"])
+    shares = "('shares_diluted', 'shares_basic', 'shares_convertible', 'shares_outstanding')"
+    assert f"if(field IN {shares}" in sql
 
 
 def test_statements_date_a_figure_by_the_filing_that_first_made_it_public():

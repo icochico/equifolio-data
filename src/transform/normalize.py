@@ -127,7 +127,8 @@ def _points_any_currency(source: dict, tag: str, unit_key: str, fx) -> list[tupl
 
 
 #: Per-share figures and the weighted counts behind them.
-_PER_SHARE_FIELDS = frozenset({"eps_basic", "eps_diluted", "shares_basic", "shares_diluted"})
+_PER_SHARE_FIELDS = frozenset({"eps_basic", "eps_diluted", "shares_basic", "shares_diluted",
+                               "shares_convertible"})
 
 
 def _report_ends(facts: dict) -> tuple[dict[str, str], set[tuple[str, str, str]]]:

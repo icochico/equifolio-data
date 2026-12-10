@@ -210,6 +210,13 @@
   - WeightedAverageNumberOfShareOutstandingBasicAndDiluted
   ifrs_tags:
   - WeightedAverageShares
+- field: shares_convertible
+  statement: income
+  unit: shares
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - IncrementalCommonSharesAttributableToConversionOfDebtSecurities
 - field: shares_outstanding
   statement: dei
   unit: shares

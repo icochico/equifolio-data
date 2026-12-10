@@ -349,3 +349,26 @@ def test_the_trailing_year_carries_the_contract_liability_change():
     from src.api import ttm
 
     assert "contract_liability_change" in ttm.FLOWS
+
+
+def test_the_shares_convertible_notes_add_to_the_diluted_count_are_a_field():
+    """American Airlines' 2024 10-K: 61.7M of its 721.3M diluted shares were
+    its convertible notes as if converted. The fair value's DCF keeps the
+    notes in net debt, so it needs these to take them out of the count."""
+    year = {"fy": 2024, "fp": "FY", "form": "10-K", "filed": "2025-02-19"}
+    span = {"start": "2024-01-01", "end": "2024-12-31", **year}
+    cf = _facts({
+        "IncrementalCommonSharesAttributableToConversionOfDebtSecurities":
+            {"units": {"shares": [{**span, "val": 61_728_000}]}},
+        "WeightedAverageNumberOfDilutedSharesOutstanding":
+            {"units": {"shares": [{**span, "val": 721_300_000}]}},
+    })
+    got = {(r["field"], r["period_type"]): r["value"] for r in standardize_company(cf)}
+    assert got[("shares_convertible", "annual")] == 61_728_000
+    assert got[("shares_diluted", "annual")] == 721_300_000
+
+
+def test_the_trailing_year_carries_the_counts_the_fair_value_nets_convertibles_with():
+    from src.api import ttm
+
+    assert {"shares_basic", "shares_convertible"} <= set(ttm.SHARES)

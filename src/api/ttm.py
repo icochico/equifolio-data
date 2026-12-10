@@ -37,7 +37,10 @@ FLOWS = ("revenue", "gross_profit", "cost_of_revenue", "operating_income", "net_
 INSTANTS = ("stockholders_equity", "total_assets", "total_liabilities", "cash_and_equivalents",
             "short_term_investments", "debt_current", "debt_noncurrent", "debt_total",
             "current_assets", "current_liabilities")
-SHARES = ("shares_diluted", "shares_outstanding")
+#: shares_basic and shares_convertible bound and net the diluted count: the
+#: fair value takes the shares convertible notes add back out of it, the notes
+#: being in its net debt (equifolio-api `net_of_convertibles`).
+SHARES = ("shares_diluted", "shares_outstanding", "shares_basic", "shares_convertible")
 FIELDS = FLOWS + INSTANTS + SHARES
 
 _QUARTER_GAP = (70, 110)
