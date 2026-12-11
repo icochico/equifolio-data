@@ -22,7 +22,19 @@ By year the installed form beat the old in 2021-2025 and trailed it in 2026
 130,266 with capex required (biotechs and software houses tag none).
 Health takes no accrual input; its AUC (0.8008) is the same on every form.
 The insurer ratings fail their gates on this panel under every form, the old
-one included: a separate matter, not refitted here.
+one included. Neither was refitted; both keep their model_version 8 form:
+
+- Insurer health is the published scorecard whose gate does not apply (user
+  decision 2026-10-13). Its out-of-sample AUC is 0.620 here (0.556 in v8).
+- Insurer quality ties ROE alone. Out of sample (2021-2025, 19 dates) the
+  three-input model scores IC 0.424 against ROE's 0.4274; paired by date the
+  difference is -0.003 (t -0.21), and the model wins 6 of 19 dates. v8's pass
+  (0.359 vs 0.354) was the same tie the other way. Smaller sets do no better:
+  ROE + loss ratio 0.419, ROE + premium leverage 0.413, and ROE alone passes
+  only by being the baseline (0.4275). The three inputs stay (user decision
+  2026-12-10): the same mean but steadier (t 7.49 vs 6.93), and they held in
+  2023, when the model scored 0.30 against ROE's 0.19 on loss ratio. Loss
+  ratio is missing for half of insurers, where the model rests on ROE.
 
 Quality, installed fit:
 
