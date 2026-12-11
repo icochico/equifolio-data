@@ -733,11 +733,12 @@ def quarter_margin(series, s, d):
 
 
 #: FV_CONVERTIBLES=1 takes the shares convertible notes add back out of the
-#: diluted count, the notes being in net debt (equifolio-api branch
-#: feat/convertible-shares, `net_of_convertibles`). Off, as production is: on
-#: 2017-2025 it changed 1,323 of 64,069 inputs and failed the method gate by a
-#: hair (date IC 0.0584 against 0.0585, first half lower), 10 December 2026.
-FV_CONVERTIBLES = os.environ.get("FV_CONVERTIBLES", "0") != "0"
+#: diluted count, the notes being in net debt (equifolio-api
+#: `net_of_convertibles`). On, as production is since 10 December 2026: on
+#: 2017-2025 it changed 1,323 of 64,069 inputs and missed the method gate by a
+#: hair (date IC 0.0584 against 0.0585, first half lower); shipped on the
+#: accounting, by the user's decision. FV_CONVERTIBLES=0 replays the old count.
+FV_CONVERTIBLES = os.environ.get("FV_CONVERTIBLES", "1") != "0"
 
 
 def convertible_share(series, s, d, sh, sh_end):
