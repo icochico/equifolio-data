@@ -1036,7 +1036,7 @@ def _ingest_guidance(as_of: str, data_dir: str | None = None) -> int:
 
 
 def _company_guidance(ch_client, as_of: str, *, recent_days: int | None) -> int:
-    """Revenue, EBITDA and free-cash-flow guidance from earnings releases.
+    """Revenue, EBITDA, free-cash-flow and gross-margin guidance from earnings releases.
 
     Daily for the companies that reported in the last few days (the 8-K feed
     says which), weekly for everyone. Loaded straight away: a revised outlook

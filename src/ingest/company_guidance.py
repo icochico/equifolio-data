@@ -1,4 +1,4 @@
-"""Revenue, EBITDA and free-cash-flow guidance, read from earnings releases.
+"""Revenue, EBITDA, free-cash-flow and gross-margin guidance, read from earnings releases.
 
 A company's outlook is filed: it is in the press release furnished under Item
 2.02 (or 7.01) of an 8-K, so it is public-domain and resellable, unlike analyst
@@ -94,6 +94,9 @@ class Metric:
     label: re.Pattern
     #: Whether a growth-rate statement of this metric is kept (as `<key>_growth`).
     growth: bool = False
+    #: A metric that is itself a percentage (a margin): its figure is a
+    #: percent, never an amount, and keeps its own key.
+    pct: bool = False
 
 
 METRICS = (
@@ -102,6 +105,10 @@ METRICS = (
         growth=True),
     Metric("adjusted_ebitda", re.compile(r"\badjusted\s+ebitda\b", re.I)),
     Metric("free_cash_flow", re.compile(r"\b(?:adjusted\s+)?free\s+cash\s+flows?\b", re.I)),
+    # "a gross margin around 57%" (ASML), "GAAP gross margin of 47.5% to 48.5%".
+    Metric("gross_margin", re.compile(
+        r"\b(?:(?:non-?gaap|gaap|adjusted)\s+)?gross\s+margins?\b(?!\s+(?:dollars|expansion|contraction))",
+        re.I), pct=True),
 )
 
 #: Words that may sit directly before "revenue" / "sales" without making it a
@@ -523,6 +530,19 @@ _LEAD = re.compile(r"\s*(?:\(\d\)|\d(?=\s))?\s*"
                    # "Revenue within a range of $540 million to $560 million" (Astera Labs).
                    r"within|a\s+range\s+of|range|"
                    r"approximately|about|roughly|around|between|of\s+between|:|,|–|—|\s)*", re.I)
+#: Words straight before "gross margin" that keep it the company's own.
+_MARGIN_LEAD_OK = re.compile(r"\b(?:a|an|with|overall|total|consolidated|company|corporate)\s+$", re.I)
+
+
+def _ascending(printed: str) -> bool:
+    """Whether the two numbers of a printed range read low then high."""
+    nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", printed)]
+    return len(nums) < 2 or nums[0] <= nums[1]
+
+
+#: The tolerance a margin is guided with: "plus or minus 50 basis points".
+_BASIS_POINTS = re.compile(r",?\s*(?:plus\s+or\s+minus|±|\+/-)\s*(\d+(?:\.\d+)?)\s*"
+                           r"(?:(basis\s+points|bps)\b|%|percent(?:age\s+points?)?\b)", re.I)
 _GROWTH_LEAD = re.compile(
     # "Net sales for FY27 are expected to grow": the period may sit between.
     r"(?:\s+(?:for|in)\s+(?:the\s+)?(?:fiscal\s+)?(?:full[\s-]year\s+|year\s+)?(?:fy\s*)?'?\d{2,4})?"
@@ -604,6 +624,46 @@ def parse_release(text: str) -> list[dict]:
                     unit = "pct"
             start = after
             loss = False
+            if metric.pct:
+                # "Products gross margin", "homebuilding gross margin", "a
+                # blended gross margin": a part's margin, not the company's.
+                if _qualified(text, lm.start()) and not _MARGIN_LEAD_OK.search(
+                        text[max(0, lm.start() - 20):lm.start()]):
+                    continue
+                lead = _LEAD.match(text, after)
+                start = lead.end() if lead else after
+                if start - after > _GAP:
+                    continue
+                v = _pct_at(text, start)
+                # A range reads low to high and spans a few points: "45.1 %
+                # -0.1 %" is a results table's margin and its change.
+                if not v or v[0] < 0 or v[1] - v[0] > 10 or (
+                        v[0] != v[1] and not _ascending(text[start:v[3]])):
+                    continue
+                # "Gross Margin 17.0% 18.0%": table columns — low and high, GAAP
+                # and non-GAAP, or successive quarters; the row does not say.
+                if v[0] == v[1] and re.match(r"\s*-?\d+(?:\.\d+)?\s*%", text[v[3]:]):
+                    continue
+                # "GAAP and non-GAAP gross margins are expected to be 63.3% and
+                # 63.5%, respectively": two figures, not a range.
+                if re.match(r"[^.;•]{0,60}\brespectively\b", text[v[3]:], re.I):
+                    continue
+                # "gross margin of 35.2%, in-line with our guidance": a result.
+                if re.match(r"[\s,]*(?:in[\s-]line\s+with|above|below|exceeding|at\s+the\s+(?:high|low)|"
+                            r"(?:improved|expanded|contracted|declined)\b)", text[v[3]:], re.I):
+                    continue
+                # "the previous outlook for gross margin of approximately 46.9%",
+                # "exceeding the Company's 2024 gross margin guidance range".
+                if re.search(r"\b(?:previous|prior|original|exceed\w*|above|below|within|in[\s-]line\s+with)\b"
+                             r"[^.;•]{0,40}$", text[max(0, lm.start() - 60):lm.start()], re.I):
+                    continue
+                pm_ = _BASIS_POINTS.match(text, v[3])
+                if pm_ and v[0] == v[1]:
+                    # "approximately 54%, plus or minus 50 basis points" (AMD).
+                    d = float(pm_.group(1)) / (100 if pm_.group(2) else 1)
+                    v = (v[0] - d, v[1] + d, "pct", v[3] + pm_.end() - pm_.start())
+                values.append(v)
+                unit = "pct"
             if not values:
                 # Revenue is never a loss; EBITDA and cash flow can be.
                 lm_loss = _LOSS.match(text, after) if metric.key != "revenue" else None
@@ -715,9 +775,13 @@ def parse_release(text: str) -> list[dict]:
                                   text[max(0, p.at - 16):p.at], re.I)
                      and ":" not in text[p.at:p.at + 22]]
             above = periods_in(back, lm.start() - len(back))
+            # A margin's basis is in its own label ("GAAP gross margin 63.3%"
+            # under a "GAAP to non-GAAP" heading is GAAP).
             basis = "non-gaap" if metric.key != "revenue" and re.search(
-                r"non-?gaap|adjusted", text[max(0, lm.start() - 40):lm.end()], re.I) else ""
-            key = metric.key + ("_growth" if unit == "pct" else "")
+                r"non-?gaap|adjusted",
+                text[max(0, lm.start() - 22):lm.end()] if metric.pct
+                else text[max(0, lm.start() - 40):lm.end()], re.I) else ""
+            key = metric.key + ("_growth" if unit == "pct" and not metric.pct else "")
             # Columns headed "Prior Guidance | Updated Guidance" (or "Current |
             # Prior", or with an "Actual" column first) are one period's
             # revision, not several periods.
@@ -767,6 +831,8 @@ def plausible(metric: str, scope: str, mid: float, last_quarter: float | None) -
     """
     if metric.endswith("_growth"):
         return -60.0 <= mid <= 300.0
+    if metric == "gross_margin":
+        return 0.0 < mid < 100.0
     if metric != "revenue":
         return True
     if mid <= 0:
@@ -792,7 +858,10 @@ def _verbatim(row: dict) -> bool:
         return False
 
     if row["unit"] == "pct":
-        return printed(row["low"]) and printed(row["high"])
+        # "54%, plus or minus 50 basis points" prints the midpoint only.
+        return (printed(row["low"]) and printed(row["high"])) or (
+            row["low"] != row["high"] and printed((row["low"] + row["high"]) / 2)
+            and bool(_BASIS_POINTS.search(row["evidence"])))
     # A tolerance ("plus or minus 2%") prints the midpoint, not the ends.
     mid = (row["low"] + row["high"]) / 2
     return (printed(row["low"]) and printed(row["high"])) or printed(mid)
