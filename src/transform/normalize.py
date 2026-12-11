@@ -1611,6 +1611,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     for key, r, fy_key in _fourth_quarter_eps(best):
         best[key] = r
         first[key] = first.get(fy_key) or r["filed"]
+    _parent_equity_from_total(best)
     for key, r, src_key in _liabilities_from_balance(best):
         best[key] = r
         first[key] = first.get(src_key) or r["filed"]
@@ -2340,6 +2341,39 @@ def _cost_from_gross_profit(best: dict) -> list[tuple]:
                      "tag": "revenue-GrossProfit", "arithmetic": True},
                     [("gross_profit", end, pt), ("revenue", end, pt)]))
     return out
+
+
+#: Equity tags that are total equity, minority interests included: IFRS
+#: `Equity` and the US total. A filer that tags no parent figure leaves one of
+#: them as `stockholders_equity`.
+_TOTAL_EQUITY_TAGS = frozenset({
+    "Equity", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"})
+
+
+def _parent_equity_from_total(best: dict) -> None:
+    """Shareholders' equity as total equity less minority interest, where the
+    filer tags only the total and reports a minority interest for the period.
+
+    163 filers (38 IFRS, 125 US) carried total equity as shareholders' equity
+    beside their own nonzero minority interest: book value, P/B and ROE
+    included equity that belongs to others, by over 10% at 58 of them.
+    `_prefer_primary_concept` mends this only where a parent figure is filed
+    at all. The balance sheet's own subtraction gives it back; without a
+    reported minority interest (Brookfield tags none) the total stands.
+    """
+    for (fld, pe, pt), eq in list(best.items()):
+        if fld != "stockholders_equity" or eq.get("arithmetic") or eq.get("tag") not in _TOTAL_EQUITY_TAGS:
+            continue
+        mi = best.get(("minority_interest", pe, pt))
+        # A minority interest above the total is a shareholders' deficit
+        # (Energy Transfer's partners, 2016: $22.4B total, $24.1B minority):
+        # taken only from the balance sheet that shows the total.
+        if mi is None or not mi["value"] or (
+                abs(mi["value"]) >= abs(eq["value"]) and mi["filed"] != eq["filed"]):
+            continue
+        best[(fld, pe, pt)] = {**eq, "value": float(eq["value"] - mi["value"]),
+                               "tag": f"{eq['tag']}-MinorityInterest", "arithmetic": True,
+                               "filed": max(eq["filed"], mi["filed"])}
 
 
 def _liabilities_from_balance(best: dict) -> list[tuple]:
