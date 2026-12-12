@@ -706,7 +706,7 @@ class RiskProfileResponse(BaseModel):
 class GuidanceFigure(BaseModel):
     """One guided figure as a company filed it in an earnings release."""
 
-    #: revenue | revenue_growth | adjusted_ebitda | free_cash_flow
+    #: revenue | revenue_growth | adjusted_ebitda | free_cash_flow | gross_margin (pct)
     metric: str
     basis: str = ""
     scope: str                      # 'quarter' | 'year'

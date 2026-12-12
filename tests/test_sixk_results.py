@@ -600,3 +600,25 @@ def test_a_6ks_results_documents_are_read_for_guidance_as_one_release():
     assert "ASML expects Q4 2026" in a2["text"] and "€14.2 billion" in a2["text"]
     assert (a2["dollar"], a2["filed"], a2["fye"]) == ("USD", "2026-10-14", "1231")
     assert got[0]["dollar"] == "CAD"
+
+
+def test_a_loss_first_label_is_net_income_and_operating_income():
+    """Endava since it turned loss-making: "(loss) / profit for the period"."""
+    from src.ingest.sixk_results import _matches
+    assert _matches("net_income", "(loss) / profit for the period")
+    assert _matches("operating_income", "operating (loss) / profit")
+    assert not _matches("net_income", "(loss) / profit for the period before tax")
+
+
+def test_a_year_row_under_a_merged_label_lines_up_with_its_columns():
+    """Endava's label cell spans the period and year rows, so the year row
+    is short on the left; read from column 0 it put 2024 over 2025."""
+    from src.ingest.sixk_results import _column_headers
+    t = [["STATEMENT", "STATEMENT", "Nine Months Ended March 31", "Nine Months Ended March 31",
+          "Three Months Ended March 31", "Three Months Ended March 31"],
+         ["2025", "2024", "2025", "2024"],
+         ["£'000", "£'000", "£'000", "£'000"],
+         ["Revenue", "Revenue", "585,479", "546,338", "194,838", "174,365"]]
+    heads = _column_headers(t)
+    assert heads[2:] == ["Nine Months Ended March 31 2025 £'000", "Nine Months Ended March 31 2024 £'000",
+                         "Three Months Ended March 31 2025 £'000", "Three Months Ended March 31 2024 £'000"]

@@ -1479,6 +1479,45 @@ def test_reported_minority_interest_proves_total_equity_is_not_parent_equity():
     assert [r["value"] for r in eq] == [500]
 
 
+def test_a_total_alone_less_its_minority_interest_is_parent_equity():
+    """An IFRS filer that tags only `Equity` and its `NoncontrollingInterests`:
+    shareholders' equity is the one less the other."""
+    cf = {"cik": 1, "facts": {"ifrs-full": {
+        "Equity": {"units": {"USD": [
+            _sec_point(None, "2025-12-31", 166_000, "20-F", "2026-03-18", "FY")]}},
+        "NoncontrollingInterests": {"units": {"USD": [
+            _sec_point(None, "2025-12-31", 124_000, "20-F", "2026-03-18", "FY")]}},
+    }}}
+    eq = [r for r in norm.standardize_company(cf) if r["field"] == "stockholders_equity"]
+    assert [(r["value"], r["tag"]) for r in eq] == [(42_000, "Equity-MinorityInterest")]
+    assert eq[0]["arithmetic"]
+
+
+def test_a_minority_interest_above_the_total_is_a_deficit_on_the_same_balance_sheet():
+    def cf(mi_filed):
+        return {"cik": 1, "facts": {"us-gaap": {
+            "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest": {"units": {
+                "USD": [_sec_point(None, "2017-09-30", 26_640, "10-Q", "2017-11-08", "Q3")]}},
+            "MinorityInterest": {"units": {"USD": [
+                _sec_point(None, "2017-09-30", 27_832, "10-Q", mi_filed, "Q3")]}},
+        }}}
+    def eq(c):
+        return [r["value"] for r in norm.standardize_company(c) if r["field"] == "stockholders_equity"]
+    assert eq(cf("2017-11-08")) == [-1_192]
+    assert eq(cf("2018-05-08")) == [26_640]
+
+
+def test_a_total_alone_without_minority_interest_stands():
+    cf = {"cik": 1, "facts": {"us-gaap": {
+        "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest": {"units": {
+            "USD": [_sec_point(None, "2025-12-31", 620, "10-K", "2026-02-20", "FY")]}},
+        "MinorityInterest": {"units": {"USD": [
+            _sec_point(None, "2025-12-31", 0, "10-K", "2026-02-20", "FY")]}},
+    }}}
+    eq = [r for r in norm.standardize_company(cf) if r["field"] == "stockholders_equity"]
+    assert [r["value"] for r in eq] == [620]
+
+
 def test_without_minority_interest_a_later_total_is_a_restatement_and_stands():
     cf = {"cik": 1, "facts": {"us-gaap": {
         "StockholdersEquity": {"units": {"USD": [

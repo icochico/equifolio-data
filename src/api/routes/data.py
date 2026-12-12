@@ -1180,7 +1180,7 @@ def chart_events(symbol: str, since: str | None = None,
 
 @router.get("/guidance/{symbol}", response_model=models.GuidanceResponse)
 def guidance(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
-    """Revenue, EBITDA and free-cash-flow guidance from the company's earnings
+    """Revenue, EBITDA, free-cash-flow and gross-margin guidance from the company's earnings
     releases: the current outlook for each period not yet reported, and every
     statement before it, with the revision each made."""
     sym = symbol.strip().upper()

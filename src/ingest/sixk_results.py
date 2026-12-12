@@ -129,9 +129,12 @@ def is_results_document(html: str) -> bool:
 #: 2025 release), and was no results document: no 2025 year could be proven.
 EXTRA: dict[str, re.Pattern] = {
     "operating_income": re.compile(
-        r"^(operating\s+(profit|loss|income)(\s*/?\s*\((loss|profit)\))?|(loss|profit)\s+from\s+operations)$"),
+        r"^(operating\s+(profit|loss|income)(\s*/?\s*\((loss|profit)\))?|(loss|profit)\s+from\s+operations"
+        # Endava since it turned loss-making: "operating (loss) / profit".
+        r"|operating\s+\((loss|profit)\)\s*/\s*(profit|loss|income))$"),
     "net_income": re.compile(
-        r"^(net\s+)?(profit|loss)(\s*/?\s*\((loss|profit)\))?\s+for\s+the\s+(periods?|years?|quarters?)$"
+        r"^(net\s+)?(?:(profit|loss)(\s*/?\s*\((loss|profit)\))?|\((loss|profit)\)\s*/\s*(profit|loss))"
+        r"\s+for\s+the\s+(periods?|years?|quarters?)$"
         # IFRS's "net profit / (loss)": Bitdeer's summary table, the one that
         # heads its columns by quarter, said it after a profitable quarter.
         r"|^net\s+profit(\s*/?\s*\(loss\))?$"
@@ -153,6 +156,12 @@ def fiscal_quarter(period_end: date, fye: date) -> tuple[int, int]:
     return 4 - months // 3, y
 
 
+#: The first cell of a header row that starts at the figures, not at a label:
+#: a year or a currency unit ("2025", "£'000", "$", "(in millions)").
+_UNDER_A_LABEL = re.compile(r"^\s*(?:\(?(?:19|20)\d\d\)?|[£$€¥₹]\s*(?:['’]?000|m|million)?|"
+                            r"\(?in\s+(?:thousands|millions)|[£$€¥₹]?\s*['’]000)\s*$", re.I)
+
+
 def _column_headers(t: list[list[str]]) -> list[str]:
     """Per cell index, the header text above it (the first rows joined); a
     spacer cell takes the header to its left."""
@@ -162,6 +171,12 @@ def _column_headers(t: list[list[str]]) -> list[str]:
     # rebuilt these headers 24,760 times and spent 117 s of its 178 s here.
     rows = [r for r in t[:_HEADER_ROWS] if r and not _matches_any(r[0])]
     width = max(len(r) for r in t[:_HEADER_ROWS])
+    # A header row that begins with its years or units sits under a label cell
+    # merged down from the row above, which leaves it short on the left:
+    # Endava's "2025 | 2025 | 2024 | 2024" under "Nine Months Ended March 31",
+    # read from column 0, put 2024 above the 2025 columns.
+    rows = [[""] * (width - len(r)) + r if len(r) < width and _UNDER_A_LABEL.match(r[0]) else r
+            for r in rows]
     heads = [" ".join(r[j] for r in rows if j < len(r)).strip() for j in range(width)]
     for j in range(2, width):  # never from column 0, the row labels
         if not heads[j]:

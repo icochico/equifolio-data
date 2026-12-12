@@ -245,9 +245,12 @@ def test_a_figure_the_wrong_size_for_its_period_is_refused():
 
 
 def test_evidence_carries_the_printed_numbers():
-    r = one("For the third quarter of 2026, Rocket Lab expects: • Revenue between $250 million "
-            "and $265 million. • GAAP Gross Margins between 29% and 31%.", "2026-08-10")
+    got = rows("For the third quarter of 2026, Rocket Lab expects: • Revenue between $250 million "
+               "and $265 million. • GAAP Gross Margins between 29% and 31%.", "2026-08-10")
+    r = next(x for x in got if x["metric"] == "revenue")
     assert "$250 million" in r["evidence"] and "$265 million" in r["evidence"]
+    gm = next(x for x in got if x["metric"] == "gross_margin")
+    assert (gm["low"], gm["high"], gm["unit"]) == (29.0, 31.0, "pct")
     assert parse_release("Revenue between $250 million and $265 million.") == []  # no outlook word
 
 
@@ -542,7 +545,7 @@ def test_a_euro_outlook_is_checked_as_printed_and_kept_in_dollars():
 
 def test_a_euro_outlook_with_no_rate_is_refused_not_read_as_dollars():
     rows, refused = extract(_ASML, filed=date(2026, 10, 14), fye="1231", last_quarter_revenue=10.9e9)
-    assert rows == [] and refused["no_rate"] == 2
+    assert [r for r in rows if r["unit"] != "pct"] == [] and refused["no_rate"] == 2
 
 
 def test_a_euro_quarter_is_sized_in_dollars():
@@ -550,7 +553,37 @@ def test_a_euro_quarter_is_sized_in_dollars():
     # converted; read as euros against a $1 billion quarter it is not.
     rows, refused = extract(_ASML, filed=date(2026, 10, 14), fye="1231",
                             last_quarter_revenue=1.0e9, usd_per=_eur)
-    assert rows == [] and refused["implausible"] == 2
+    assert [r for r in rows if r["unit"] != "pct"] == [] and refused["implausible"] == 2
+
+
+def test_a_margin_outlook_is_read_as_a_percent_beside_the_sales_outlook():
+    """ASML guides gross margin with its sales: "Q4 2026 total net sales between
+    €14.2 billion and €15.2 billion, and a gross margin around 57%". The
+    quarter's 57.5% just reported is a result, not an outlook."""
+    rows, _ = extract(_ASML, filed=date(2026, 10, 14), fye="1231", usd_per=_eur)
+    gm = sorted((r["scope"], r["low"], r["high"]) for r in rows if r["metric"] == "gross_margin")
+    assert gm == [("quarter", 57.0, 57.0), ("year", 56.0, 56.0)]
+    assert all(r["unit"] == "pct" for r in rows if r["metric"] == "gross_margin")
+
+
+def test_a_margin_range_and_its_basis():
+    rows, _ = extract("For the fourth quarter of 2026, we expect non-GAAP gross margin of 47.5% to "
+                      "48.5%.", filed=date(2026, 11, 5), fye="1231")
+    assert [(r["metric"], r["basis"], r["low"], r["high"]) for r in rows] == [
+        ("gross_margin", "non-gaap", 47.5, 48.5)]
+
+
+def test_a_margin_plus_or_minus_basis_points():
+    rows, _ = extract("For the fourth quarter of 2026, AMD expects non-GAAP gross margin to be "
+                      "approximately 54.5%, plus or minus 50 basis points.",
+                      filed=date(2026, 11, 4), fye="1231")
+    assert [(r["low"], r["high"]) for r in rows] == [(54.0, 55.0)]
+
+
+def test_a_reported_margin_is_not_an_outlook():
+    rows, _ = extract("Third quarter gross margin was 52.1%, and gross margin dollars rose 9%. "
+                      "We expect revenue growth to continue.", filed=date(2026, 11, 4), fye="1231")
+    assert [r for r in rows if r["metric"] == "gross_margin"] == []
 
 
 def test_a_bare_dollar_in_a_canadian_filers_release_is_canadian():
@@ -564,3 +597,24 @@ def test_a_us_filers_dollar_needs_no_rate():
     text = "The Company expects fiscal 2027 revenue of $4.0 billion to $4.2 billion."
     rows, _ = extract(text, filed=date(2026, 11, 5), fye="1231", last_quarter_revenue=1.0e9)
     assert [(r["unit"], r["low"], r["high"]) for r in rows] == [("usd", 4.0e9, 4.2e9)]
+
+
+def test_a_margin_plus_or_minus_a_percent():
+    rows, _ = extract("For the fourth quarter of 2026, we anticipate non-GAAP gross margin to be "
+                      "25.7%, plus or minus 1%.", filed=date(2026, 11, 4), fye="1231")
+    assert [(r["low"], r["high"], r["basis"]) for r in rows] == [(24.7, 26.7, "non-gaap")]
+
+
+def test_a_margin_in_table_columns_is_not_guessed():
+    """"Gross Margin 17.0% 18.0%" may be low and high, GAAP and non-GAAP, or
+    two quarters: the row alone does not say which."""
+    rows, _ = extract("Q4 2026 Guidance Ranges Revenue $625 million $650 million Gross Margin "
+                      "17.0% 18.0% Adjusted EBITDA (1) $80 million $90 million",
+                      filed=date(2026, 11, 4), fye="1231", last_quarter_revenue=600e6)
+    assert [r for r in rows if r["metric"] == "gross_margin"] == []
+
+
+def test_a_bracketed_basis_is_the_margins_own():
+    rows, _ = extract("For the fourth quarter of 2026 we expect: • Adjusted (non-GAAP) gross margin "
+                      "between 44% and 45%", filed=date(2026, 11, 4), fye="1231")
+    assert [r["basis"] for r in rows] == ["non-gaap"]
