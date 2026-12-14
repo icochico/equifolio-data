@@ -4,7 +4,7 @@ Sold stocks: in-universe names in the bottom 30% of 6-month return. Candidates: 
 
 Dates used (22, y_ret6 known and oos Quality present): 2021-03-31 to 2026-06-30. k and w were chosen on the earlier 11 dates (the choosing half, in-sample for k and w); the later 11 dates (2023-12-31 to 2026-06-30) are the testing half.
 
-## Grid on the choosing half (balanced minus close)
+## Grid on the choosing half (one run) (balanced minus close)
 
 | k | w | mean pp | t |
 |---|---|---|---|
@@ -20,7 +20,7 @@ Dates used (22, y_ret6 known and oos Quality present): 2021-03-31 to 2026-06-30.
 
 Chosen: k = 8, w = 0.3.
 
-## The gate: all dates at the chosen k and w (pp over close)
+## The gate, one run: all dates at the chosen k and w (pp over close)
 
 Halves are the choosing half / the testing half.
 
@@ -42,13 +42,21 @@ By year (balanced, testing half): 2023: +1.6, 2024: +3.6, 2025: -0.5, 2026: -0.5
 
 Read the by-year figures for where the edge sat: it was strongest in 2023-24 and near zero or slightly negative in 2025-26. The choosing half is in-sample for k and w.
 
+## Run-to-run variance
+
+The tables above are one run. Six runs of the same command on the same panel chose (k, w) = 4/0.5, 8/0.3, 6/0.3, 6/0.5, 4/0.5, 8/0.3: k of 4, 6 or 8 (two each) and w of 0.3 or 0.5 (three each). Balanced's mean over all 22 dates ranged +1.05 to +1.24 pp (t 1.9 to 3.4) and its later-half mean +0.9 to +1.4 pp. Balanced and upgrade passed the gate in all six runs. The 2025-26 edge was near zero or slightly negative in every run.
+
+Cause: the month-end price in `prices.py` (`argMin(px, dist)` over ftd rows) picks a different row between loads when two rows are equally close to month end, which changes about 3% of ftd prices and so the returns, similarities and picks. It is a pre-existing upstream bug and is not fixed here.
+
+Ruling: because the input varies, the shipped constants come from all six runs rather than one draw: k = 6 (the middle of the chosen values), w = 0.3 (chosen in three of six runs, tied with 0.5), both modes ship, balanced is the default, and the outlook line reads "about 1 point" since the range does not support a decimal.
+
 ## Constants
 
 ```python
-TOP_K = 8
+TOP_K = 6
 BALANCE_W = 0.3
 MODES = ["balanced", "upgrade"]
 DEFAULT_MODE = "balanced"
-OUTLOOK_POINTS = 1.2
+OUTLOOK_POINTS = 1
 FIRST_YEAR = 2021
 ```
