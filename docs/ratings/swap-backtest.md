@@ -48,13 +48,13 @@ The tables above are one run. Six runs of the same command on the same panel cho
 
 Cause: the month-end price in `prices.py` (`argMin(px, dist)` over ftd rows) picks a different row between loads when two rows are equally close to month end, which changes about 3% of ftd prices and so the returns, similarities and picks. It is a pre-existing upstream bug and is not fixed here.
 
-Ruling: because the input varies, the shipped constants come from all six runs rather than one draw: k = 6 (the middle of the chosen values), w = 0.3 (chosen in three of six runs, tied with 0.5), both modes ship, balanced is the default, and the outlook line reads "about 1 point" since the range does not support a decimal.
+Ruling: because the input varies, the shipped constants come from all six runs rather than one draw: k = 6 (the middle of the chosen values), w = 0.5 (chosen in three of six runs, tied with 0.3; the tie is broken toward the more conservative weight, which keeps more weight on similarity, given the fading 2025-26 edge), both modes ship, balanced is the default, and the outlook line reads "about 1 point" since the range does not support a decimal.
 
 ## Constants
 
 ```python
 TOP_K = 6
-BALANCE_W = 0.3
+BALANCE_W = 0.5
 MODES = ["balanced", "upgrade"]
 DEFAULT_MODE = "balanced"
 OUTLOOK_POINTS = 1
