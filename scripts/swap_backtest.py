@@ -1,6 +1,6 @@
 """Tax-swap backtest: does ranking replacement stocks by outlook beat the closest look-alike?
 
-Pure polars functions only; `main` (ClickHouse / ratings panel wiring) is added separately.
+Pure polars functions, plus `run` (pure), `write_report` and `main` (ClickHouse loading).
 `similarity` mirrors the API's `similarity_score` weights.
 
 Panel columns: date, symbol, sic, mcap, sigma_12m, ret_6m, ret6_risk_adj, in_universe,
@@ -192,3 +192,125 @@ def compare(picks: pl.DataFrame, base: pl.DataFrame) -> dict:
 
 def passes(report: dict) -> bool:
     return report["mean"] > 0 and report["t"] >= 1.0 and report["first_half"] > 0 and report["second_half"] > 0
+
+
+KS = (4, 6, 8)
+WS = (0.3, 0.5, 0.7)
+MODE_NAMES = ("close", "balanced", "upgrade")
+
+
+def _sim_frame(panel: pl.DataFrame, rets: pl.DataFrame, mkt: pl.DataFrame, dates: list[date]) -> pl.DataFrame:
+    """Per date: harvested stocks x their candidates with the look-alike score and the outlook."""
+    sold_all = harvests(panel)
+    uni = panel.filter(pl.col("in_universe"))
+    out = []
+    for d in dates:
+        pairs = pool(uni.filter(pl.col("date") == d), sold_all.filter(pl.col("date") == d))
+        if pairs.is_empty():
+            continue
+        stats = monthly_stats(rets, mkt, d)
+        corr = pair_corr(rets, pairs.select("symbol", "symbol_c").unique(), d).select("symbol", "symbol_c", "corr")
+        j = (
+            pairs.join(corr, on=["symbol", "symbol_c"])
+            .join(stats.rename({"beta": "beta_p", "vol": "vol_p"}), on="symbol")
+            .join(stats.rename({"symbol": "symbol_c", "beta": "beta_c", "vol": "vol_c"}), on="symbol_c")
+        )
+        sims = [similarity(*r) for r in j.select("corr", "beta_p", "beta_c", "vol_p", "vol_c", "peer").iter_rows()]
+        out.append(j.with_columns(pl.Series("sim", sims, dtype=pl.Float64)))
+    if not out:
+        return pl.DataFrame()
+    return pl.concat(out)
+
+
+def run(panel: pl.DataFrame, oos: pl.DataFrame, rets: pl.DataFrame, mkt: pl.DataFrame) -> dict:
+    """The gate. Dates: y_ret6 known and oos pred_quality present. k and w are chosen on the
+    dates before the median date (balanced minus close); the report is on the later dates."""
+    panel = panel.join(oos.select("date", "symbol", "pred_quality"), on=["date", "symbol"], how="left")
+    have = panel.group_by("date").agg(
+        pl.col("y_ret6").is_not_null().any().alias("y"), pl.col("pred_quality").is_not_null().any().alias("q"))
+    dates = sorted(have.filter(pl.col("y") & pl.col("q"))["date"].to_list())
+    panel = panel.filter(pl.col("date").is_in(dates))
+    uni = panel.filter(pl.col("in_universe")).select("date", "symbol", "ret6_risk_adj", "pred_quality")
+    ol = uni.with_columns(outlook(uni).alias("outlook")).select(
+        "date", pl.col("symbol").alias("symbol_c"), "outlook")
+    sim = _sim_frame(panel, rets, mkt, dates).join(ol, on=["date", "symbol_c"], how="left")
+    keep = ["date", "symbol", "symbol_c", "sim", "outlook", "y_ret6"]
+    sim = sim.select(keep)
+    h = len(dates) // 2
+    early, late = dates[:h], dates[h:]
+    e, l = sim.filter(pl.col("date").is_in(early)), sim.filter(pl.col("date").is_in(late))
+    base_e = pick(e, "close", 1, 0.5)
+    grid = []
+    for k in KS:
+        for w in WS:
+            grid.append({"k": k, "w": w, **compare(pick(e, "balanced", k, w), base_e)})
+    best = max(grid, key=lambda g: (g["mean"], -g["k"], g["w"]))
+    k, w = best["k"], best["w"]
+    base_l = pick(l, "close", 1, 0.5)
+    modes = {
+        "close": compare(base_l, base_l),
+        "balanced": compare(pick(l, "balanced", k, w), base_l),
+        "upgrade": compare(pick(l, "upgrade", k, w), base_l),
+    }
+    ship = [m for m in ("balanced", "upgrade") if passes(modes[m])]
+    default = "balanced" if "balanced" in ship else ("upgrade" if ship else "close")
+    return {
+        "dates": [str(x) for x in dates], "early": [str(x) for x in early], "late": [str(x) for x in late],
+        "grid": grid, "k": k, "w": w, "modes": modes, "ship": ship, "default": default,
+        "points": round(modes["balanced"]["mean"] * 100.0, 1),
+        "sold_late": int(base_l.height),
+    }
+
+
+def write_report(rep: dict, path: str) -> None:
+    def row(name, r):
+        yrs = ", ".join(f"{y}: {v * 100:+.1f}" for y, v in r["by_year"].items())
+        return (f"| {name} | {r['mean'] * 100:+.2f} | {r['median'] * 100:+.2f} | {r['t']:.2f} | "
+                f"{r['dates_won']}/{r['dates']} | {r['first_half'] * 100:+.2f} / {r['second_half'] * 100:+.2f} | {yrs} |")
+
+    L = ["# Tax-swap backtest", "",
+         "Sold stocks: in-universe names in the bottom 30% of 6-month return. Candidates: same 3-digit SIC, "
+         "0.33-3x market cap, volatility within 30%. Outcome: candidate y_ret6 (6-month excess return). "
+         "Differences are against `close` (the most similar candidate), in percentage points per date, "
+         "averaged over dates.", "",
+         f"Dates used ({len(rep['dates'])}, y_ret6 known and oos Quality present): "
+         f"{rep['dates'][0]} to {rep['dates'][-1]}.",
+         f"k and w were chosen on the earlier {len(rep['early'])} dates; the table is the later "
+         f"{len(rep['late'])} dates ({rep['late'][0]} to {rep['late'][-1]}).", "",
+         "## Grid on the earlier dates (balanced minus close)", "",
+         "| k | w | mean pp | t |", "|---|---|---|---|"]
+    L += [f"| {g['k']} | {g['w']} | {g['mean'] * 100:+.2f} | {g['t']:.2f} |" for g in rep["grid"]]
+    L += ["", f"Chosen: k = {rep['k']}, w = {rep['w']}.", "",
+          "## Later dates, difference from close (percentage points)", "",
+          "| mode | mean | median | t | dates won | halves (first / second) | by year |",
+          "|---|---|---|---|---|---|---|"]
+    L += [row(m, rep["modes"][m]) for m in ("balanced", "upgrade")]
+    L += ["", "Gate: mean > 0, t >= 1, both halves > 0.", "",
+          "## Constants", "", "```python",
+          f"TOP_K = {rep['k']}", f"BALANCE_W = {rep['w']}", f"MODES = {rep['ship']!r}".replace("'", '"'),
+          f'DEFAULT_MODE = "{rep["default"]}"', f"OUTLOOK_POINTS = {rep['points']:.1f}", "```", ""]
+    with open(path, "w") as f:
+        f.write("\n".join(L))
+
+
+def main(argv: list[str]) -> None:  # pragma: no cover - db
+    import os
+    import sys
+    from datetime import timedelta
+
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from src.cli import _ch_client
+    from src.transform.ratings import features as F
+
+    panel_dir, out_md = argv[0], argv[1]
+    panel = pl.read_parquet(os.path.join(panel_dir, "panel.parquet"))
+    oos = pl.read_parquet(os.path.join(panel_dir, "oos.parquet"))
+    store = F.load_store(_ch_client(), date(2017, 9, 30) - timedelta(days=5 * 365))
+    rets, mkt = store.returns()
+    write_report(run(panel, oos, rets, mkt), out_md)
+
+
+if __name__ == "__main__":
+    import sys
+
+    main(sys.argv[1:])

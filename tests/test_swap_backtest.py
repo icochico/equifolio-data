@@ -167,3 +167,37 @@ def test_outlook_rejects_duplicate_date_symbol_rows():
     })
     with pytest.raises(ValueError):
         SB.outlook(df)
+
+
+def _synthetic(n_dates=8, n_sym=14):
+    import random
+    rnd = random.Random(7)
+    qe = [date(2020 + (i // 4), 3 * (i % 4) + 3, 28) for i in range(n_dates)]
+    syms = [f"S{i}" for i in range(n_sym)]
+    rows, oos_rows = [], []
+    for d in qe:
+        for i, s in enumerate(syms):
+            rows.append((d, s, "3571", 100.0, 0.3 + 0.01 * i, rnd.random(), rnd.random(), True, rnd.gauss(0, 0.1)))
+            oos_rows.append((d, s, rnd.random()))
+    panel = pl.DataFrame(rows, schema=["date", "symbol", "sic", "mcap", "sigma_12m", "ret_6m", "ret6_risk_adj",
+                                       "in_universe", "y_ret6"], orient="row")
+    oos = pl.DataFrame(oos_rows, schema=["date", "symbol", "pred_quality"], orient="row")
+    mos = months(40, end=(2022, 12))
+    rets = pl.DataFrame([(s, m, rnd.gauss(0.01, 0.05)) for s in syms for m in mos],
+                        schema=["symbol", "mo", "ret"], orient="row")
+    mkt = pl.DataFrame({"mo": mos, "mkt": [rnd.gauss(0.01, 0.03) for _ in mos]})
+    return panel, oos, rets, mkt
+
+
+def test_run_and_main_write_the_constants_block(tmp_path):
+    panel, oos, rets, mkt = _synthetic()
+    rep = SB.run(panel, oos, rets, mkt)
+    assert set(rep["modes"]) == {"close", "balanced", "upgrade"}
+    assert rep["k"] in (4, 6, 8) and rep["w"] in (0.3, 0.5, 0.7)
+    assert rep["modes"]["balanced"]["dates"] > 0
+    out = tmp_path / "swap.md"
+    SB.write_report(rep, str(out))
+    txt = out.read_text()
+    for key in ("TOP_K =", "BALANCE_W =", "MODES =", "DEFAULT_MODE =", "OUTLOOK_POINTS ="):
+        assert key in txt
+    assert "```" in txt
