@@ -201,3 +201,17 @@ def test_run_and_main_write_the_constants_block(tmp_path):
     for key in ("TOP_K =", "BALANCE_W =", "MODES =", "DEFAULT_MODE =", "OUTLOOK_POINTS ="):
         assert key in txt
     assert "```" in txt
+
+
+def test_gate_halves_are_the_choosing_and_the_testing_half():
+    panel, oos, rets, mkt = _synthetic()
+    rep = SB.run(panel, oos, rets, mkt)
+    n = len(rep["dates"])
+    # the first date's 12-month window is short in the synthetic data, so it may drop out
+    assert rep["modes"]["balanced"]["dates"] >= n - 1
+    assert rep["modes"]["balanced"]["dates"] > rep["oos"]["balanced"]["dates"]
+    assert rep["oos"]["balanced"]["dates"] == n - n // 2
+    assert rep["first_year"] == int(rep["dates"][0][:4])
+    from datetime import date as _d
+    assert rep["early"] == rep["dates"][: n // 2]
+    assert rep["ship"] == [m for m in ("balanced", "upgrade") if SB.passes(rep["modes"][m])]

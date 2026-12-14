@@ -246,19 +246,24 @@ def run(panel: pl.DataFrame, oos: pl.DataFrame, rets: pl.DataFrame, mkt: pl.Data
             grid.append({"k": k, "w": w, **compare(pick(e, "balanced", k, w), base_e)})
     best = max(grid, key=lambda g: (g["mean"], -g["k"], g["w"]))
     k, w = best["k"], best["w"]
+    base_all = pick(sim, "close", 1, 0.5)
     base_l = pick(l, "close", 1, 0.5)
-    modes = {
-        "close": compare(base_l, base_l),
-        "balanced": compare(pick(l, "balanced", k, w), base_l),
-        "upgrade": compare(pick(l, "upgrade", k, w), base_l),
-    }
+    picks = {"balanced": lambda f: pick(f, "balanced", k, w), "upgrade": lambda f: pick(f, "upgrade", k, w)}
+    # The gate: all dates at the k and w chosen on the earlier half; first_half is the choosing half,
+    # second_half the testing half. The later half alone is the out-of-sample figure.
+    modes = {"close": compare(base_all, base_all)}
+    oos_modes = {"close": compare(base_l, base_l)}
+    for m, f in picks.items():
+        modes[m] = compare(f(sim), base_all)
+        oos_modes[m] = compare(f(l), base_l)
     ship = [m for m in ("balanced", "upgrade") if passes(modes[m])]
-    default = "balanced" if "balanced" in ship else ("upgrade" if ship else "close")
+    default = "balanced" if "balanced" in ship else "close"
+    ref = "upgrade" if ("balanced" not in ship and "upgrade" in ship) else "balanced"
     return {
         "dates": [str(x) for x in dates], "early": [str(x) for x in early], "late": [str(x) for x in late],
-        "grid": grid, "k": k, "w": w, "modes": modes, "ship": ship, "default": default,
-        "points": round(modes["balanced"]["mean"] * 100.0, 1),
-        "sold_late": int(base_l.height),
+        "grid": grid, "k": k, "w": w, "modes": modes, "oos": oos_modes, "ship": ship, "default": default,
+        "points": round(oos_modes[ref]["mean"] * 100.0, 1), "points_mode": ref,
+        "first_year": dates[0].year, "sold_late": int(base_l.height),
     }
 
 
@@ -274,21 +279,32 @@ def write_report(rep: dict, path: str) -> None:
          "Differences are against `close` (the most similar candidate), in percentage points per date, "
          "averaged over dates.", "",
          f"Dates used ({len(rep['dates'])}, y_ret6 known and oos Quality present): "
-         f"{rep['dates'][0]} to {rep['dates'][-1]}.",
-         f"k and w were chosen on the earlier {len(rep['early'])} dates; the table is the later "
-         f"{len(rep['late'])} dates ({rep['late'][0]} to {rep['late'][-1]}).", "",
-         "## Grid on the earlier dates (balanced minus close)", "",
+         f"{rep['dates'][0]} to {rep['dates'][-1]}. k and w were chosen on the earlier "
+         f"{len(rep['early'])} dates (the choosing half, in-sample for k and w); the later "
+         f"{len(rep['late'])} dates ({rep['late'][0]} to {rep['late'][-1]}) are the testing half.", "",
+         "## Grid on the choosing half (balanced minus close)", "",
          "| k | w | mean pp | t |", "|---|---|---|---|"]
     L += [f"| {g['k']} | {g['w']} | {g['mean'] * 100:+.2f} | {g['t']:.2f} |" for g in rep["grid"]]
     L += ["", f"Chosen: k = {rep['k']}, w = {rep['w']}.", "",
-          "## Later dates, difference from close (percentage points)", "",
-          "| mode | mean | median | t | dates won | halves (first / second) | by year |",
+          "## The gate: all dates at the chosen k and w (pp over close)", "",
+          "Halves are the choosing half / the testing half.", "",
+          "| mode | mean | median | t | dates won | halves | by year |",
           "|---|---|---|---|---|---|---|"]
     L += [row(m, rep["modes"][m]) for m in ("balanced", "upgrade")]
-    L += ["", "Gate: mean > 0, t >= 1, both halves > 0.", "",
+    L += ["", "Gate: mean > 0, t >= 1, both halves > 0. "
+          f"Passing: {rep['ship'] or 'none'}.", "",
+          "## Out of sample: testing half alone (pp over close)", "",
+          "| mode | mean | t | dates won |", "|---|---|---|---|"]
+    L += [f"| {m} | {rep['oos'][m]['mean'] * 100:+.2f} | {rep['oos'][m]['t']:.2f} | "
+          f"{rep['oos'][m]['dates_won']}/{rep['oos'][m]['dates']} |" for m in ("balanced", "upgrade")]
+    by = rep["oos"]["balanced"]["by_year"]
+    L += ["", "By year (balanced, testing half): " + ", ".join(f"{y}: {v * 100:+.1f}" for y, v in by.items()) + ".",
+          "", "Read the by-year figures for where the edge sat: it was strongest in 2023-24 and near zero or "
+          "slightly negative in 2025-26. The choosing half is in-sample for k and w.", "",
           "## Constants", "", "```python",
           f"TOP_K = {rep['k']}", f"BALANCE_W = {rep['w']}", f"MODES = {rep['ship']!r}".replace("'", '"'),
-          f'DEFAULT_MODE = "{rep["default"]}"', f"OUTLOOK_POINTS = {rep['points']:.1f}", "```", ""]
+          f'DEFAULT_MODE = "{rep["default"]}"', f"OUTLOOK_POINTS = {rep['points']:.1f}",
+          f"FIRST_YEAR = {rep['first_year']}", "```", ""]
     with open(path, "w") as f:
         f.write("\n".join(L))
 

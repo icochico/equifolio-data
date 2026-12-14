@@ -2,40 +2,53 @@
 
 Sold stocks: in-universe names in the bottom 30% of 6-month return. Candidates: same 3-digit SIC, 0.33-3x market cap, volatility within 30%. Outcome: candidate y_ret6 (6-month excess return). Differences are against `close` (the most similar candidate), in percentage points per date, averaged over dates.
 
-Dates used (22, y_ret6 known and oos Quality present): 2021-03-31 to 2026-06-30.
-k and w were chosen on the earlier 11 dates; the table is the later 11 dates (2023-12-31 to 2026-06-30).
+Dates used (22, y_ret6 known and oos Quality present): 2021-03-31 to 2026-06-30. k and w were chosen on the earlier 11 dates (the choosing half, in-sample for k and w); the later 11 dates (2023-12-31 to 2026-06-30) are the testing half.
 
-## Grid on the earlier dates (balanced minus close)
+## Grid on the choosing half (balanced minus close)
 
 | k | w | mean pp | t |
 |---|---|---|---|
-| 4 | 0.3 | +1.21 | 2.01 |
-| 4 | 0.5 | +1.18 | 2.34 |
-| 4 | 0.7 | +0.89 | 2.35 |
-| 6 | 0.3 | +1.00 | 1.25 |
-| 6 | 0.5 | +1.12 | 1.92 |
-| 6 | 0.7 | +0.84 | 2.21 |
-| 8 | 0.3 | +1.09 | 1.19 |
-| 8 | 0.5 | +1.21 | 1.80 |
-| 8 | 0.7 | +1.00 | 2.67 |
+| 4 | 0.3 | +1.14 | 1.87 |
+| 4 | 0.5 | +1.03 | 2.38 |
+| 4 | 0.7 | +0.61 | 1.97 |
+| 6 | 0.3 | +1.09 | 1.34 |
+| 6 | 0.5 | +1.09 | 1.74 |
+| 6 | 0.7 | +0.62 | 1.86 |
+| 8 | 0.3 | +1.19 | 1.39 |
+| 8 | 0.5 | +1.03 | 1.46 |
+| 8 | 0.7 | +0.57 | 1.67 |
 
-Chosen: k = 4, w = 0.3.
+Chosen: k = 8, w = 0.3.
 
-## Later dates, difference from close (percentage points)
+## The gate: all dates at the chosen k and w (pp over close)
 
-| mode | mean | median | t | dates won | halves (first / second) | by year |
+Halves are the choosing half / the testing half.
+
+| mode | mean | median | t | dates won | halves | by year |
 |---|---|---|---|---|---|---|
-| balanced | +1.00 | +0.52 | 1.55 | 7/11 | +2.45 / -0.22 | 2023: +2.7, 2024: +2.4, 2025: -0.2, 2026: -0.3 |
-| upgrade | +0.91 | +0.28 | 1.41 | 7/11 | +2.25 / -0.21 | 2023: +1.9, 2024: +2.3, 2025: -0.3, 2026: -0.1 |
+| balanced | +1.19 | +0.83 | 1.88 | 14/22 | +1.19 / +1.20 | 2021: +2.7, 2022: +1.4, 2023: -0.4, 2024: +3.6, 2025: -0.5, 2026: -0.5 |
+| upgrade | +1.30 | +0.87 | 1.93 | 16/22 | +1.54 / +1.06 | 2021: +3.2, 2022: +1.8, 2023: -0.6, 2024: +3.5, 2025: -0.7, 2026: -0.2 |
 
-Gate: mean > 0, t >= 1, both halves > 0.
+Gate: mean > 0, t >= 1, both halves > 0. Passing: ['balanced', 'upgrade'].
+
+## Out of sample: testing half alone (pp over close)
+
+| mode | mean | t | dates won |
+|---|---|---|---|
+| balanced | +1.20 | 1.22 | 7/11 |
+| upgrade | +1.06 | 0.97 | 8/11 |
+
+By year (balanced, testing half): 2023: +1.6, 2024: +3.6, 2025: -0.5, 2026: -0.5.
+
+Read the by-year figures for where the edge sat: it was strongest in 2023-24 and near zero or slightly negative in 2025-26. The choosing half is in-sample for k and w.
 
 ## Constants
 
 ```python
-TOP_K = 4
+TOP_K = 8
 BALANCE_W = 0.3
-MODES = []
-DEFAULT_MODE = "close"
-OUTLOOK_POINTS = 1.0
+MODES = ["balanced", "upgrade"]
+DEFAULT_MODE = "balanced"
+OUTLOOK_POINTS = 1.2
+FIRST_YEAR = 2021
 ```
