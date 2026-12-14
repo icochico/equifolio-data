@@ -126,7 +126,13 @@ def _pct100(col: str) -> pl.Expr:
 
 def outlook(df: pl.DataFrame) -> pl.Series:
     """Mean of momentum percentile (ret6_risk_adj) and Quality percentile (pred_quality) within
-    date, 0-100. A missing side reads 50; both missing gives null."""
+    date, 0-100. A missing side reads 50; both missing gives null.
+
+    Takes a universe panel with exactly one row per (date, symbol); ranks are taken over the
+    rows given, so call it before joining onto the pool (where candidates repeat per sold
+    stock) and join the result back afterwards. Raises ValueError on duplicate keys."""
+    if df.select(["date", "symbol"]).is_duplicated().any():
+        raise ValueError("outlook needs one row per (date, symbol)")
     e = (
         pl.when(pl.col("ret6_risk_adj").is_null() & pl.col("pred_quality").is_null())
         .then(None)
@@ -137,15 +143,18 @@ def outlook(df: pl.DataFrame) -> pl.Series:
 
 
 def pick(df: pl.DataFrame, mode: str, k: int, w: float) -> pl.DataFrame:
-    """One row per (date, symbol). df needs sim and outlook columns (null outlook reads 50)."""
+    """One row per (date, symbol). df needs sim and outlook columns.
+
+    A candidate with a null outlook still counts toward the top k by similarity, but only
+    `close` can pick it; if every top-k candidate has a null outlook, balanced/upgrade give
+    no row for that sold stock."""
     if mode not in ("close", "balanced", "upgrade"):
         raise ValueError(f"unknown mode {mode}")
-    d = df.with_columns(pl.col("outlook").fill_null(50.0))
-    d = d.sort(["date", "symbol", "sim", "symbol_c"], descending=[False, False, True, False])
+    d = df.sort(["date", "symbol", "sim", "symbol_c"], descending=[False, False, True, False])
     keys = ["date", "symbol"]
     if mode == "close":
         return d.group_by(keys, maintain_order=True).first()
-    top = d.group_by(keys, maintain_order=True).head(k)
+    top = d.group_by(keys, maintain_order=True).head(k).filter(pl.col("outlook").is_not_null())
     score = pl.col("outlook") if mode == "upgrade" else w * pl.col("sim") + (1.0 - w) * pl.col("outlook")
     top = top.with_columns(score.alias("_score")).sort(
         ["date", "symbol", "_score", "symbol_c"], descending=[False, False, True, False]

@@ -74,6 +74,7 @@ def test_outlook_missing_reads_fifty_and_both_missing_is_null():
     d = date(2024, 1, 1)
     df = pl.DataFrame({
         "date": [d] * 4,
+        "symbol": ["A", "B", "C", "D"],
         "ret6_risk_adj": [1.0, 2.0, None, None],
         "pred_quality": [1.0, None, 3.0, None],
     })
@@ -123,3 +124,46 @@ def test_passes_needs_both_halves_positive():
     assert SB.passes(ok)
     assert not SB.passes({**ok, "second_half": -0.001})
     assert not SB.passes({**ok, "t": 0.9})
+
+
+def test_null_outlook_candidate_ranks_only_in_close():
+    d = date(2024, 1, 1)
+    df = pl.DataFrame({
+        "date": [d] * 4, "symbol": ["S"] * 4, "symbol_c": ["A", "B", "C", "D"],
+        "sim": [90.0, 80.0, 70.0, 60.0], "outlook": [None, 20.0, 30.0, 100.0],
+    })
+    assert SB.pick(df, "close", 3, 0.5)["symbol_c"].to_list() == ["A"]
+    assert SB.pick(df, "upgrade", 3, 0.5)["symbol_c"].to_list() == ["C"]
+    assert SB.pick(df, "balanced", 3, 0.5)["symbol_c"].to_list() == ["B"]
+
+
+def test_no_pick_when_every_top_k_outlook_is_null():
+    d = date(2024, 1, 1)
+    df = pl.DataFrame({
+        "date": [d] * 3, "symbol": ["S"] * 3, "symbol_c": ["A", "B", "C"],
+        "sim": [90.0, 80.0, 70.0], "outlook": [None, None, 100.0],
+    })
+    assert SB.pick(df, "upgrade", 2, 0.5).height == 0
+    assert SB.pick(df, "balanced", 2, 0.5).height == 0
+    assert SB.pick(df, "close", 2, 0.5).height == 1
+
+
+def test_outlook_ranks_within_each_date():
+    d1, d2 = date(2024, 1, 1), date(2024, 2, 1)
+    df = pl.DataFrame({
+        "date": [d1, d1, d2, d2],
+        "symbol": ["A", "B", "A", "B"],
+        "ret6_risk_adj": [1.0, 2.0, 9.0, 3.0],
+        "pred_quality": [1.0, 2.0, 9.0, 3.0],
+    })
+    assert SB.outlook(df).to_list() == pytest.approx([50.0, 100.0, 100.0, 50.0])
+
+
+def test_outlook_rejects_duplicate_date_symbol_rows():
+    d = date(2024, 1, 1)
+    df = pl.DataFrame({
+        "date": [d, d], "symbol": ["A", "A"],
+        "ret6_risk_adj": [1.0, 2.0], "pred_quality": [1.0, 2.0],
+    })
+    with pytest.raises(ValueError):
+        SB.outlook(df)
