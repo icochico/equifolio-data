@@ -50,6 +50,14 @@ Cause: the month-end price in `prices.py` (`argMin(px, dist)` over ftd rows) pic
 
 Ruling: because the input varies, the shipped constants come from all six runs rather than one draw: k = 6 (the middle of the chosen values), w = 0.5 (chosen in three of six runs, tied with 0.3; the tie is broken toward the more conservative weight, which keeps more weight on similarity, given the fading 2025-26 edge), both modes ship, balanced is the default, and the outlook line reads "about 1 point" since the range does not support a decimal.
 
+## Limits
+
+1. Production similarity uses daily IEX returns (the findata risk profile); this backtest uses monthly returns, so it approximates the shipped score.
+2. The dates are roughly quarterly and the target is a 6-month forward return, so adjacent windows overlap and the per-date t statistics are overstated.
+3. With 22 dates (11 per half), a t between about 1.2 and 1.9 is weak evidence.
+4. Upgrade passes on the full period, but its out-of-sample (later-half) t is below 1: 0.97 in the committed run (balanced 1.22).
+5. The constants block below is pinned by ruling across six runs, so it differs from what `write_report` prints for any one run.
+
 ## Constants
 
 ```python
