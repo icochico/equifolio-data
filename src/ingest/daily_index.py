@@ -39,6 +39,9 @@ def parse_daily_index(text: str) -> list[dict]:
         form, filename = parts[0], parts[-1]
         date_filed, cik = parts[-2], parts[-3]
         company = " ".join(parts[1:-3])
+        # The quarterly full index prints the date 2026-12-11, the daily
+        # index 20261211; rows read the daily index's way either way.
+        date_filed = date_filed.replace("-", "")
         if not cik.isdigit() or not date_filed.isdigit():
             continue
         m = _ACCESSION.search(filename)
@@ -55,12 +58,65 @@ def _index_url(d: date) -> str:
             f"form.{d:%Y%m%d}.idx")
 
 
+#: The quarterly full index, per (year, quarter): (when read, rows by date,
+#: newest date listed). SEC stopped publishing daily-index files after
+#: 4 December 2026 (every later one answers 403 S3 AccessDenied, which `sec`
+#: reads as 404) while the quarterly full index kept listing every filing, so
+#: a day with no daily file is read from it. Class shares, revenue breakdown,
+#: Form 4, 13F and activist filings all found nothing from 7 December on.
+_FULL_CACHE: dict[tuple[int, int], tuple[float, dict[str, list[dict]], str]] = {}
+
+#: A day's filings reach the full index overnight; re-read it after this long.
+_FULL_TTL_SECONDS = 3600
+
+
+def _full_index_url(year: int, qtr: int) -> str:
+    return f"https://www.sec.gov/Archives/edgar/full-index/{year}/QTR{qtr}/form.idx"
+
+
+def _full_index(d: date) -> tuple[dict[str, list[dict]], str] | None:
+    """The quarter's full index as {YYYYMMDD: rows} and the newest date it
+    lists; None when it cannot be read. Kept for `_FULL_TTL_SECONDS`, so a run
+    walking a week of days fetches it once."""
+    import time
+
+    key = (d.year, (d.month - 1) // 3 + 1)
+    hit = _FULL_CACHE.get(key)
+    if hit is not None and time.monotonic() - hit[0] < _FULL_TTL_SECONDS:
+        return hit[1], hit[2]
+    try:
+        text = sec.get_text(_full_index_url(*key))
+    except Exception:  # noqa: BLE001 - an unreadable full index is no answer
+        return None
+    by_day: dict[str, list[dict]] = {}
+    for r in parse_daily_index(text):
+        by_day.setdefault(r["date"], []).append(r)
+    newest = max(by_day, default="")
+    _FULL_CACHE[key] = (time.monotonic(), by_day, newest)
+    return by_day, newest
+
+
+def _from_full_index(d: date) -> list[dict] | None:
+    """`d`'s filings from the full index: [] for a day it covers on which
+    nothing was filed (a weekend), None when it does not cover `d` yet or
+    cannot be read."""
+    full = _full_index(d)
+    if full is None:
+        return None
+    by_day, newest = full
+    day = f"{d:%Y%m%d}"
+    if day > newest:
+        return None
+    return by_day.get(day, [])
+
+
 def fetch_daily_index(d: date) -> list[dict]:
-    """All filings disseminated on `d`. Empty on a non-filing day (404)."""
+    """All filings disseminated on `d`. Empty on a non-filing day (404).
+    A day without a daily file is read from the quarter's full index."""
     try:
         text = sec.get_text(_index_url(d))
     except Exception:  # noqa: BLE001 - weekend/holiday 404 or transient
-        return []
+        return _from_full_index(d) or []
     return parse_daily_index(text)
 
 
@@ -69,15 +125,19 @@ def fetch_daily_index_strict(d: date) -> list[dict] | None:
 
     Only a 404 means "nothing was filed" (weekends, holidays, a day not yet
     published). A caller deciding what to SKIP must not read an outage as an
-    empty day."""
+    empty day. A day the quarter's full index covers is answered from it,
+    whatever the daily file did."""
     import urllib.error
 
     try:
         text = sec.get_text(_index_url(d))
     except urllib.error.HTTPError as e:
+        full = _from_full_index(d)
+        if full is not None:
+            return full
         return [] if e.code == 404 else None
     except Exception:  # noqa: BLE001
-        return None
+        return _from_full_index(d)
     return parse_daily_index(text)
 
 

@@ -486,8 +486,12 @@ _EPS_ROW = re.compile(
     # between it and the noun ("Non-GAAP diluted earnings per share"). Read
     # from a wider run-up instead, a "Non-GAAP Reconciliation" heading two rows
     # above labelled the GAAP row non-GAAP, and both bases came out identical.
-    r"(?P<label>(?:non-?gaap\s+|adjusted\s+)?(?:[a-z-]+\s+){0,2}?"
-    r"(?:net\s+(?:income|loss)|earnings|income)\s+per\s+share[^$]{0,60}?)"
+    # "Adjusted (non-GAAP) diluted net income per potential common share" is
+    # Ciena's: the qualifier in parentheses, and the share a "potential
+    # common" one.
+    r"(?P<label>(?:non-?gaap\s+|adjusted\s+(?:\(\s*non-?gaap\s*\)\s+)?)?(?:[a-z-]+\s+){0,2}?"
+    r"(?:net\s+(?:income|loss)|earnings|income)\s+per\s+(?:potential\s+common\s+)?share"
+    r"[^$]{0,60}?)"
     r"\$\s*(?P<amt>\(?-?[\d,]+\.\d{2}\)?)",
     re.I,
 )
@@ -500,6 +504,12 @@ _REPORTED = re.compile(
     r"for\s+the\s+(?:quarter|three\s+months)\s+ended",
     re.I,
 )
+
+
+#: A figure followed by "to $1.30": a range, which only an outlook states. Not
+#: a dash: tables print "—" for an empty cell, and "$ 2.52 — $ 1.10" is two
+#: columns.
+_RANGE_AFTER = re.compile(r"\s*(?:to|through)\s+\$\s*\(?-?\d")
 
 
 def _basis_of(label: str) -> str:
@@ -525,6 +535,8 @@ def parse_reported(text: str) -> list[dict]:
             continue  # a share count, not a per-share figure
         if _FORWARD.search(lead + label):
             continue  # guidance; parse_guidance reads that
+        if _RANGE_AFTER.match(text, m.end()):
+            continue  # "$1.15 to $1.30": an outlook table's range, never a result
         value = _money(m.group("amt"))
         if value is None or not _MIN_EPS <= value <= _MAX_EPS:
             continue

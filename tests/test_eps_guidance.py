@@ -416,3 +416,38 @@ def test_a_range_whose_high_end_has_no_dollar_sign_is_whole():
     text = ("Full year 2026 outlook: Adjusted diluted earnings per share $3.27-3.32, "
             "adjusted net income $198-201 million.")
     assert _rows(text) == {("year", "non-gaap", 3.27, 3.32)}
+
+
+def test_a_per_potential_common_share_table_row_is_read():
+    """Ciena's Q4 FY2026 release (8-K of 10 December 2026) states both bases
+    only as table rows, "per potential common share", the adjusted one
+    qualified in parentheses: neither was read, and its eps_reported stopped
+    at Q3."""
+    rows = parse_reported(
+        "Net Income per Common Share "
+        "GAAP diluted net income per potential common share $ 1.47 $ 0.13 $ 5.81 $ 0.85 "
+        "Adjusted (non-GAAP) diluted net income per potential common share $ 1.89 $ 0.91 $ 6.98 $ 2.64 "
+        "1 Weighted average dilutive potential common shares outstanding"
+    )
+    assert {(r["basis"], r["eps"]) for r in rows} == {("gaap", 1.47), ("non-gaap", 1.89)}
+
+
+
+def test_a_plain_per_common_share_row_is_still_not_a_table_row():
+    """Widening the row to every "per common share" moved 1,382 releases'
+    figures in the cached corpus, some to a multi-year column or the basic
+    row; only Ciena's "per potential common share" is read as a row."""
+    assert parse_reported("Diluted net income per common share $ 1.47 $ 0.13 $ 5.81 $ 0.85") == []
+
+
+def test_an_outlook_table_range_is_not_a_reported_row():
+    """GameStop's outlook table: "Adjusted (Non-GAAP) Earnings Per Share
+    (diluted)* $1.15 to $1.30" is guidance, and a reported figure is never a
+    range."""
+    assert parse_reported(
+        "Fiscal 2019 Outlook Comparable Store Sales A decline in the low-to-mid single digits "
+        "Adjusted (Non-GAAP) Earnings Per Share (diluted)* $1.15 to $1.30 Capital Expenditures $90 million"
+    ) == []
+    assert parse_reported(
+        "Fourth Quarter 2026 Estimated Adjusted (non-GAAP) diluted earnings per share (a)(b)(c) $(0.15) to $0.05"
+    ) == []

@@ -558,3 +558,18 @@ def test_load_all_reads_back_to_its_last_successful_run(monkeypatch):
                         lambda conn: {"load:all": datetime(2026, 11, 23, 19, 32, tzinfo=UTC)})
     runtime._load_all(None, "2026-12-02", pg_conn=object())
     assert "2026-11-23" in dates and "2026-11-25" in dates
+
+
+def test_the_weekly_eps_guidance_sweep_reads_through_the_release_cache(monkeypatch, tmp_path):
+    """The Sunday sweep fetched eight releases per company uncached: about 25
+    hours (11 December 2026), holding the lane's Monday prices, load and
+    compute behind it. A filing never changes, so it reads the bronze text
+    cache the revenue-guidance sweep keeps and fetches only what is new."""
+    from src import runtime
+    from src.ingest import eps_guidance
+
+    seen = {}
+    monkeypatch.setattr(eps_guidance, "ingest_guidance", lambda **kw: seen.update(kw) or 0)
+    runtime._ingest_guidance("2026-12-13", data_dir=str(tmp_path))
+    assert seen["cache_dir"] == tmp_path / "bronze" / "release_text"
+    assert seen["as_of"] == "2026-12-13"

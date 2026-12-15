@@ -1030,9 +1030,16 @@ def _ingest_guidance(as_of: str, data_dir: str | None = None) -> int:
     The resellable half of "what was expected": consensus belongs to the vendor
     that compiles it, a company's outlook is filed under Item 2.02.
     """
+    from pathlib import Path
+
     from src.ingest.eps_guidance import ingest_guidance
 
-    return ingest_guidance(as_of=as_of, data_dir=data_dir)
+    # Through the bronze text cache the revenue-guidance sweep keeps: a filing
+    # never changes. Uncached, eight releases per company took about 25 hours
+    # (11 December 2026) and held the lane's Monday prices, load and compute.
+    root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
+    return ingest_guidance(as_of=as_of, data_dir=data_dir,
+                           cache_dir=root / "bronze" / "release_text")
 
 
 def _company_guidance(ch_client, as_of: str, *, recent_days: int | None) -> int:
