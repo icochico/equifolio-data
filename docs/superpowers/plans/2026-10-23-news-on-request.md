@@ -16,7 +16,7 @@
 
 **Branch:** `feat/news-on-demand`, cut from `audit/accuracy` (a peer session's unmerged branch, main + accuracy fixes) because any image we deploy must contain those commits. equifolio-api work is on `feat/news-write`, cut from equifolio-api `main`, in worktree `../equifolio-api-news-write`.
 
-**Test python:** `/Users/enrico/claude-projects/equifolio/equifolio-data/.venv/bin/python -m pytest`
+**Test python:** `.venv/bin/python -m pytest` (from the repo root)
 
 ## Global Constraints
 
