@@ -300,3 +300,63 @@ def test_statements_date_a_figure_by_the_filing_that_first_made_it_public():
         assert out[-1] == "2026-05-29"
     finally:
         sess.close()
+
+
+def monster():
+    """Monster's 2-for-1 of 2026: tagged against 8 July (the date approved), but
+    its August 10-Q is still on the old basis, its own cover reading 979.5m
+    shares on 31 July; only the November 10-Q counts 1,957.5m."""
+    cf = facts(
+        [{"end": "2026-07-08", "val": 2, "filed": "2026-11-06"}],
+        [{"start": "2025-04-01", "end": "2025-06-30", "val": 983_000_000, "filed": "2025-08-08"},
+         {"start": "2025-04-01", "end": "2025-06-30", "val": 983_000_000, "filed": "2026-08-07"},
+         {"start": "2025-07-01", "end": "2025-09-30", "val": 984_966_000, "filed": "2025-11-07"},
+         {"start": "2025-07-01", "end": "2025-09-30", "val": 1_969_933_000, "filed": "2026-11-06"}],
+    )
+    cf["facts"]["dei"] = {"EntityCommonStockSharesOutstanding": {"units": {"shares": [
+        {"end": "2026-04-30", "val": 978_008_110, "filed": "2026-05-08", "accn": "q1"},
+        {"end": "2026-07-31", "val": 979_525_882, "filed": "2026-08-07", "accn": "q2"},
+        {"end": "2026-10-30", "val": 1_957_511_922, "filed": "2026-11-06", "accn": "q3"},
+    ]}}}
+    return cf
+
+
+def test_a_split_starts_after_a_filing_whose_own_cover_is_still_on_the_old_basis():
+    # Dated 8 July, Monster's August 10-Q read as filed after the split and on
+    # the old basis, so its counts were doubled (Q2 1,951m against a filed 976m).
+    confirmed, _ = splits.corroborated(monster())
+    assert confirmed == [("2026-08-08", 2.0)]
+
+
+def test_a_cover_dated_before_the_split_does_not_move_it():
+    # CrowdStrike filed the day after its split with a cover dated before it:
+    # that count says nothing about whether the split had happened.
+    cf = monster()
+    cf["facts"]["dei"]["EntityCommonStockSharesOutstanding"]["units"]["shares"][1]["end"] = "2026-07-01"
+    confirmed, _ = splits.corroborated(cf)
+    assert confirmed == [("2026-07-08", 2.0)]
+
+
+def test_a_cover_filed_after_the_split_is_not_the_old_basis():
+    # Netflix's 10-Q of 17 July 2015 gave 426m shares at 30 June, after its
+    # 7-for-1 of 14 July: dated before the split, but already restated.
+    cf = facts([{"end": "2015-07-14", "val": 7, "filed": "2015-07-17"}],
+               [{"end": "2015-03-31", "val": 60_600_000, "filed": "2015-04-17"},
+                {"end": "2015-09-30", "val": 427_000_000, "filed": "2015-10-16"}])
+    cf["facts"]["dei"] = {"EntityCommonStockSharesOutstanding": {"units": {"shares": [
+        {"end": "2015-03-31", "val": 60_620_721, "filed": "2015-04-17", "accn": "a"},
+        {"end": "2015-06-30", "val": 426_004_831, "filed": "2015-07-17", "accn": "b"},
+        {"end": "2015-09-30", "val": 427_388_288, "filed": "2015-10-16", "accn": "c"},
+    ]}}}
+    assert splits.corroborated(cf)[0] == [("2015-07-14", 7.0)]
+
+
+def test_without_a_cover_on_the_new_basis_the_date_stands():
+    # Monster with no November cover: nothing shows the split happened later.
+    cf = monster()
+    del cf["facts"]["dei"]["EntityCommonStockSharesOutstanding"]["units"]["shares"][2]
+    assert splits.corroborated(cf)[0] == [("2026-07-08", 2.0)]
+
+
+def test_a_reverse_split_keeps_its_tagged_date():
+    assert splits.effective_date(monster(), "2026-07-08", 0.5) == "2026-07-08"

@@ -228,8 +228,78 @@ def corroborated(cf: dict) -> tuple[list[tuple[str, float]], list[tuple[str, flo
         # Compared as a proportion, so a 5 confirmed by a 4.6 passes and a 5
         # "confirmed" by a 0.2 does not.
         off = abs(observed - ratio) / ratio
-        (confirmed if off <= _TOLERANCE else rejected).append((date, ratio))
+        if off <= _TOLERANCE:
+            confirmed.append((effective_date(cf, date, ratio), ratio))
+        else:
+            rejected.append((date, ratio))
     return confirmed, rejected
+
+
+#: How long after its tagged date a cover still on the old basis can move a
+#: split: approval to distribution is weeks (Monster 3, Cintas about 18).
+EFFECTIVE_WITHIN_DAYS = 120
+
+
+def effective_date(cf: dict, date: str, ratio: float) -> str:
+    """`date`, or the day after the last filing that proves the split had not
+    yet happened: its own cover count, dated on or after `date`, still on the
+    old basis.
+
+    A split can be tagged against the day the board approved it. Monster's
+    2-for-1 of 2026 is tagged 8 July, but its 10-Q of 7 August counts 979.5m
+    shares on its cover at 31 July, as before; only November's counts 1,957.5m.
+    Dated 8 July, that August 10-Q read as filed after the split on the old
+    basis, and its share counts were doubled. A cover dated before `date`
+    (CrowdStrike filed the day after its split, its cover a week earlier) says
+    nothing either way.
+    """
+    from datetime import date as day, timedelta
+
+    node = (cf.get("facts") or {}).get("dei", {}).get("EntityCommonStockSharesOutstanding") or {}
+    covers: dict[str, list] = {}  # filing -> [filed, latest end, total]; classes are summed
+    for p in (node.get("units") or {}).get("shares", []):
+        end, val, filed = p.get("end"), p.get("val"), p.get("filed")
+        if not end or not filed or not isinstance(val, (int, float)) or val <= 0:
+            continue
+        c = covers.setdefault(p.get("accn") or filed, [filed, end, 0.0])
+        if end > c[1]:
+            c[1], c[2] = end, 0.0
+        if end == c[1]:
+            c[2] += float(val)
+    # The old basis: the last cover filed before `date`. One dated before it
+    # but filed after can already be restated: Netflix's 10-Q of 17 July 2015
+    # gave 426m shares at 30 June, after its 7-for-1 of 14 July.
+    before = [c for c in covers.values() if c[0] < date]
+    # Forward splits of at least 3-for-2 only. A reverse split is mostly
+    # effective on its tagged date, and the filers that make one issue heavily:
+    # QXO's 1-for-8 came with $4bn of new stock, and its cover counts say
+    # nothing about the basis. Under 1.5 (BorgWarner's 1.13, a spin-off
+    # adjustment) the counts cannot tell the bases apart.
+    if not before or ratio < 1.5:
+        return date
+    import math
+
+    base = max(before, key=lambda c: c[0])[2]
+    last_old, first_new = "", ""
+    for filed, end, total in covers.values():
+        if end < date:
+            continue
+        # Nearer the old count than the old count times the ratio, on a log
+        # scale: no split yet. Only a cover soon after `date` can say so.
+        moved = math.log(total / base)
+        if abs(moved) < abs(moved - math.log(ratio)):
+            if _days(date, end) <= EFFECTIVE_WITHIN_DAYS and filed > last_old:
+                last_old = filed
+        elif _days(date, end) <= SHARE_WINDOW_DAYS and (not first_new or filed < first_new):
+            # Near the split: Old Dominion's covers after its 2024 2-for-1 sit
+            # on yet another basis.
+            first_new = filed
+    # And a later cover must show the new count. Old Dominion's 3-for-2 of
+    # March 2020 is tagged against 31 December, its covers either side all
+    # already split: without a cover on the new basis, the old one is no proof.
+    if not last_old or not first_new or first_new <= last_old:
+        return date
+    return (day.fromisoformat(last_old) + timedelta(days=1)).isoformat()
 
 
 def rows_for(symbol: str, cf: dict, fetched_at: str) -> list[dict]:
