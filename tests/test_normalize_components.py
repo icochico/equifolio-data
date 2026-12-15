@@ -372,3 +372,43 @@ def test_the_trailing_year_carries_the_counts_the_fair_value_nets_convertibles_w
     from src.api import ttm
 
     assert {"shares_basic", "shares_convertible"} <= set(ttm.SHARES)
+
+
+def _three_years(conv, diluted, basic):
+    def pts(vals):
+        return {"units": {"shares": [
+            {"start": f"{y}-01-01", "end": f"{y}-12-31", "fy": y, "fp": "FY", "form": "10-K",
+             "filed": f"{y + 1}-02-27", "val": v} for y, v in zip((2023, 2024, 2025), vals)]}}
+    return {
+        "IncrementalCommonSharesAttributableToConversionOfDebtSecurities": pts(conv),
+        "WeightedAverageNumberOfDilutedSharesOutstanding": pts(diluted),
+        "WeightedAverageNumberOfSharesOutstandingBasic": pts(basic),
+    }
+
+
+def test_options_filed_under_the_convertible_tag_are_not_convertible_shares():
+    """Monster files no convertible instrument, yet its "convertible" shares
+    are the whole of its dilution in every period: its options under the
+    wrong tag. Taken as convertibles, the fair value dropped its dilution."""
+    cf = _facts(_three_years([8_000_000, 8_541_000, 8_564_000],
+                             [1_052_000_000, 1_013_107_000, 984_451_000],
+                             [1_044_000_000, 1_004_566_000, 975_887_000]))
+    assert not [r for r in standardize_company(cf) if r["field"] == "shares_convertible"]
+
+
+def test_a_filer_with_a_convertible_instrument_keeps_its_convertible_shares():
+    facts = _three_years([8_000_000, 8_541_000, 8_564_000],
+                         [1_052_000_000, 1_013_107_000, 984_451_000],
+                         [1_044_000_000, 1_004_566_000, 975_887_000])
+    facts["ConvertibleNotesPayable"] = {"units": {"USD": [
+        {"end": "2025-12-31", "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2026-02-27",
+         "val": 500_000_000}]}}
+    assert [r for r in standardize_company(_facts(facts)) if r["field"] == "shares_convertible"]
+
+
+def test_convertibles_that_are_part_of_the_dilution_are_kept():
+    # WEC Energy: convertibles beside options, no plain convertible tag.
+    cf = _facts(_three_years([2_000_000, 3_000_000, 4_000_000],
+                             [320_000_000, 321_000_000, 322_000_000],
+                             [315_000_000, 315_500_000, 316_000_000]))
+    assert [r for r in standardize_company(cf) if r["field"] == "shares_convertible"]

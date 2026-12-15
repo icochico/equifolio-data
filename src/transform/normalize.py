@@ -1654,7 +1654,44 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         rows = list(final.values())
     rows = _drop_cover_page_periods(rows, dei_fields)
     rows = _one_date_per_period(rows, dei_fields, _duration_ends(facts))
+    rows = _options_tagged_as_convertible(rows, usgaap)
     return sorted(_note_rescales(rows), key=lambda r: (r["field"], r["period_end"]))
+
+
+#: Periods whose "convertible" shares must be the whole dilution before a filer
+#: with no convertible instrument is taken to tag its options there.
+_WHOLE_DILUTION_PERIODS = 3
+
+
+def _options_tagged_as_convertible(rows: list[dict], usgaap: dict) -> list[dict]:
+    """Drop `shares_convertible` where it is the filer's options under the wrong tag.
+
+    Monster files no convertible instrument, yet its
+    IncrementalCommonSharesAttributableToConversionOfDebtSecurities equals its
+    diluted less basic count in all 27 periods since 2020: the whole of its
+    dilution, which is its options. The fair value takes these shares out of
+    the diluted count as notes already in net debt, and so dropped Monster's
+    dilution. Kept wherever any us-gaap tag names a convertible instrument
+    (companyfacts carries no dimensions, so WEC Energy's notes show only in the
+    count), or the count is ever less than the whole dilution.
+    """
+    if any("Convertible" in tag for tag in usgaap):
+        return rows
+    by: dict[tuple, dict[str, float]] = {}
+    for r in rows:
+        if r["field"] in ("shares_convertible", "shares_diluted", "shares_basic"):
+            by.setdefault((r["period_end"], r["period_type"]), {})[r["field"]] = r["value"]
+    whole = 0
+    for v in by.values():
+        c, d, b = v.get("shares_convertible"), v.get("shares_diluted"), v.get("shares_basic")
+        if not c or c <= 0 or d is None or b is None:
+            continue
+        if abs(c - (d - b)) > 0.01 * max(d - b, 1.0):
+            return rows
+        whole += 1
+    if whole < _WHOLE_DILUTION_PERIODS:
+        return rows
+    return [r for r in rows if r["field"] != "shares_convertible"]
 
 
 #: Period ends closer than this are one period dated two ways.
