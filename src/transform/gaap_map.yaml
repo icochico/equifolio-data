@@ -176,6 +176,7 @@
   taxonomy: us-gaap
   tags:
   - EarningsPerShareDiluted
+  - IncomeLossFromContinuingOperationsPerDilutedShare
   ifrs_tags:
   - DilutedEarningsLossPerShare
   - DilutedEarningsLossPerShareFromContinuingOperations
@@ -186,6 +187,7 @@
   taxonomy: us-gaap
   tags:
   - EarningsPerShareBasic
+  - IncomeLossFromContinuingOperationsPerBasicShare
   ifrs_tags:
   - BasicEarningsLossPerShare
   - BasicEarningsLossPerShareFromContinuingOperations

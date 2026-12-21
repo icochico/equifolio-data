@@ -412,3 +412,40 @@ def test_convertibles_that_are_part_of_the_dilution_are_kept():
                              [320_000_000, 321_000_000, 322_000_000],
                              [315_000_000, 315_500_000, 316_000_000]))
     assert [r for r in standardize_company(cf) if r["field"] == "shares_convertible"]
+
+
+def _per_share(points):
+    return {"units": {"USD/shares": points}}
+
+
+_Q = {"start": "2026-07-01", "end": "2026-09-30", "fy": 2026, "fp": "Q3",
+      "form": "10-Q", "filed": "2026-11-06"}
+
+
+def test_eps_filed_only_as_continuing_operations_is_the_eps():
+    """CleanSpark files its EPS only as IncomeLossFromContinuingOperationsPer
+    BasicShare, with no discontinued operations: its earnings stopped in 2022."""
+    cf = _facts({
+        "IncomeLossFromContinuingOperationsPerBasicShare": _per_share([{**_Q, "val": -0.89}]),
+        "IncomeLossFromContinuingOperationsPerDilutedShare": _per_share([{**_Q, "val": -0.89}]),
+    })
+    got = {(r["field"], r["period_end"]): r["value"] for r in standardize_company(cf)}
+    assert got[("eps_basic", "2026-09-30")] == -0.89
+    assert got[("eps_diluted", "2026-09-30")] == -0.89
+
+
+def test_continuing_eps_is_not_the_eps_beside_discontinued_operations():
+    cf = _facts({
+        "IncomeLossFromContinuingOperationsPerBasicShare": _per_share([{**_Q, "val": -0.89}]),
+        "IncomeLossFromDiscontinuedOperationsNetOfTax": _usd([{**_Q, "val": 50_000_000}]),
+    })
+    assert not [r for r in standardize_company(cf) if r["field"] == "eps_basic"]
+
+
+def test_the_total_eps_wins_over_the_continuing_one():
+    cf = _facts({
+        "EarningsPerShareBasic": _per_share([{**_Q, "val": 1.10}]),
+        "IncomeLossFromContinuingOperationsPerBasicShare": _per_share([{**_Q, "val": 0.95}]),
+    })
+    got = {(r["field"], r["period_end"]): r["value"] for r in standardize_company(cf)}
+    assert got[("eps_basic", "2026-09-30")] == 1.10

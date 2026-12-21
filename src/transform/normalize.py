@@ -1655,7 +1655,39 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     rows = _drop_cover_page_periods(rows, dei_fields)
     rows = _one_date_per_period(rows, dei_fields, _duration_ends(facts))
     rows = _options_tagged_as_convertible(rows, usgaap)
+    rows = _continuing_eps_beside_discontinued(rows, usgaap)
     return sorted(_note_rescales(rows), key=lambda r: (r["field"], r["period_end"]))
+
+
+#: The total EPS's fallback tags: per share of continuing operations only.
+_CONTINUING_EPS_TAGS = ("IncomeLossFromContinuingOperationsPerBasicShare",
+                        "IncomeLossFromContinuingOperationsPerDilutedShare")
+_DISCONTINUED_TAGS = ("IncomeLossFromDiscontinuedOperationsNetOfTax",
+                      "IncomeLossFromDiscontinuedOperationsNetOfTaxAttributableToReportingEntity",
+                      "DiscontinuedOperationIncomeLossFromDiscontinuedOperationNetOfTax",
+                      "IncomeLossFromDiscontinuedOperationsNetOfTaxPerBasicShare",
+                      "IncomeLossFromDiscontinuedOperationsNetOfTaxPerDilutedShare")
+
+
+def _continuing_eps_beside_discontinued(rows: list[dict], usgaap: dict) -> list[dict]:
+    """Drop an EPS read from a continuing-operations tag where the period has
+    discontinued operations: there it is not the company's EPS.
+
+    54 filers tag EPS only per share of continuing operations (CleanSpark,
+    Monster); without the fallback their EPS stopped when they last used the
+    total tag (CleanSpark: March 2022). It equals the total EPS only when
+    nothing was discontinued in the period.
+    """
+    discontinued = {(p.get("start"), p["end"]) for t in _DISCONTINUED_TAGS
+                    for unit in (usgaap.get(t) or {}).get("units", {}).values()
+                    for p in unit if p.get("val")}
+    if not discontinued:
+        return rows
+    ends = {e for _, e in discontinued}
+    return [r for r in rows
+            if not (r["field"] in ("eps_basic", "eps_diluted")
+                    and any(t in (r.get("tag") or "") for t in _CONTINUING_EPS_TAGS)
+                    and r["period_end"] in ends)]
 
 
 #: Periods whose "convertible" shares must be the whole dilution before a filer

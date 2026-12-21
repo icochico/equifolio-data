@@ -229,7 +229,7 @@
   name: Diluted EPS
   statement: income
   unit: per_share
-  xbrl: [EarningsPerShareDiluted]
+  xbrl: [EarningsPerShareDiluted, IncomeLossFromContinuingOperationsPerDilutedShare]
   ifrs: [DilutedEarningsLossPerShare, DilutedEarningsLossPerShareFromContinuingOperations]
   sign: as_reported
 
@@ -237,7 +237,7 @@
   name: Basic EPS
   statement: income
   unit: per_share
-  xbrl: [EarningsPerShareBasic]
+  xbrl: [EarningsPerShareBasic, IncomeLossFromContinuingOperationsPerBasicShare]
   ifrs: [BasicEarningsLossPerShare, BasicEarningsLossPerShareFromContinuingOperations]
   sign: as_reported
 
