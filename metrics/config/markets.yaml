@@ -1,0 +1,43 @@
+# The one list of markets every company's revenue segments are mapped onto, and
+# the country groups its geography rows are mapped onto, so two companies'
+# businesses can be laid side by side. Maintained config, not derived data.
+# `Unsplit` is for a company that reports no usable split: its whole revenue is
+# possibly in any market, so overlap against it is an upper bound.
+markets:
+  - AI & data center
+  - PC & gaming
+  - Embedded & auto
+  - Infrastructure software
+  - Mobile & wireless
+  - Networking & broadband
+  - Industrial
+  - Consumer
+  - Financial services
+  - Healthcare
+  - Energy
+  - Media & advertising
+  - Transport
+  - Real estate
+  - Materials
+  - Other
+  - Unsplit
+
+# Label aliases per group, matched case-insensitively with " [Member]" removed.
+regions:
+  United States:
+    [united states, united states of america, us, u.s., usa, americas united states, domestic, north america united states]
+  China and Hong Kong:
+    [china, china including hong kong, china and hong kong, china mainland, mainland china, hong kong, greater china excluding taiwan, prc]
+  Taiwan: [taiwan]
+  Singapore: [singapore]
+  Japan: [japan]
+  Korea: [korea, south korea, republic of korea]
+  Europe:
+    [europe, germany, france, united kingdom, uk, u.k., italy, spain, netherlands, ireland, switzerland, sweden, belgium, european union, eu, europe middle east and africa excluding united kingdom]
+  Other:
+    [other, other countries, other international, all other countries, all other, rest of world, rest of the world, international, foreign, other foreign countries, other regions]
+
+# Broad regions that span several groups: a filer reporting only these is
+# mapped to no single group (the overlap is then an upper bound).
+broad:
+  [asia pacific, asia, apac, americas, emea, europe middle east and africa, europe middle east africa, north america, latin america, middle east, africa, rest of asia pacific, asia pacific excluding china]
