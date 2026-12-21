@@ -36,3 +36,12 @@ def test_shares_and_same_company():
 def test_both_unsplit_never_exceeds_one():
     v, upper = mix_overlap({"Unsplit": .6, "X": .4}, {"Unsplit": .7, "Y": .3})
     assert upper and v <= 1.0
+
+
+def test_zero_holders_is_none_not_zero():
+    h = holders_overlap(0, 100, 0)
+    assert h["a_in_b"] is None and h["b_in_a"] == 0.0 and h["jaccard"] == 0.0
+    h = holders_overlap(100, 0, 0)
+    assert h["b_in_a"] is None and h["a_in_b"] == 0.0
+    h = holders_overlap(0, 0, 0)
+    assert h == {"jaccard": None, "a_in_b": None, "b_in_a": None}

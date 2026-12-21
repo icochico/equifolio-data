@@ -41,9 +41,9 @@ def mix_overlap(a: dict[str, float], b: dict[str, float]) -> tuple[float | None,
 def holders_overlap(a: int, b: int, both: int) -> dict:
     union = a + b - both
     return {
-        "jaccard": both / union if union > 0 else 0.0,
-        "a_in_b": both / a if a > 0 else 0.0,
-        "b_in_a": both / b if b > 0 else 0.0,
+        "jaccard": both / union if union > 0 else None,
+        "a_in_b": both / a if a > 0 else None,
+        "b_in_a": both / b if b > 0 else None,
     }
 
 
