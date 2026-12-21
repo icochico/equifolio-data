@@ -41,6 +41,15 @@ def test_region_groups():
     assert region_group("Narnia") == "Other"
 
 
+def test_rest_of_world_labels_are_broad_not_other():
+    """"International" or "foreign" is everything outside the home country,
+    which may include any group: a broad region (an upper bound), not Other."""
+    for label in ("International", "Foreign", "Other Foreign Countries [Member]",
+                  "Other International"):
+        assert region_group(label) is None, label
+    assert region_group("Domestic") == "United States"
+
+
 def test_mapping_must_cover_the_total_within_two_percent():
     rows = [_r("segment", "A", 60.0), _r("segment", "B", 40.0)]
     assert mapping_checks(rows, {"A": "AI & data center", "B": "PC & gaming"}, 100.0)

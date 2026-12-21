@@ -35,9 +35,10 @@ regions:
   Europe:
     [europe, germany, france, united kingdom, uk, u.k., italy, spain, netherlands, ireland, switzerland, sweden, belgium, european union, eu, europe middle east and africa excluding united kingdom]
   Other:
-    [other, other countries, other international, all other countries, all other, rest of world, rest of the world, international, foreign, other foreign countries, other regions]
+    [other, other countries, all other countries, all other, rest of world, rest of the world, other regions]
 
 # Broad regions that span several groups: a filer reporting only these is
-# mapped to no single group (the overlap is then an upper bound).
+# mapped to no single group (the overlap is then an upper bound). "International"
+# and "foreign" are everything outside the home country, so broad too.
 broad:
-  [asia pacific, asia, apac, americas, emea, europe middle east and africa, europe middle east africa, north america, latin america, middle east, africa, rest of asia pacific, asia pacific excluding china]
+  [international, foreign, other foreign countries, other international, asia pacific, asia, apac, americas, emea, europe middle east and africa, europe middle east africa, north america, latin america, middle east, africa, rest of asia pacific, asia pacific excluding china]
