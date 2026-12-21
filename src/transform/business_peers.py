@@ -71,22 +71,49 @@ def usable(text: str, min_terms: int = MIN_TERMS) -> bool:
     return len(set(terms(clean(text)))) >= min_terms
 
 
+def document_frequencies(docs: dict[str, str],
+                         min_terms: int = MIN_TERMS) -> tuple[dict[str, int], int]:
+    """How many usable descriptions each term appears in, and how many are usable."""
+    df: Counter = Counter()
+    n = 0
+    for text in docs.values():
+        if usable(text, min_terms):
+            n += 1
+            df.update(set(terms(clean(text))))
+    return dict(df), n
+
+
+def _unit_vector(counts: Counter, df: dict[str, int], n: int) -> dict[str, float]:
+    """One description's unit-length TF-IDF vector, sublinear term frequency,
+    over the terms common enough to match (MIN_DF) and rare enough to
+    discriminate (MAX_DF). Shared by `vectors` and `pair_similarity`, so a pair
+    scores the same either way."""
+    top = max(MIN_DF, MAX_DF * n)
+    v = {t: (1 + math.log(f)) * math.log(n / df[t])
+         for t, f in counts.items() if MIN_DF <= df.get(t, 0) <= top}
+    norm = math.sqrt(sum(x * x for x in v.values()))
+    return {t: x / norm for t, x in v.items()} if norm else {}
+
+
 def vectors(docs: dict[str, str], min_terms: int = MIN_TERMS) -> dict[str, dict[str, float]]:
     """Unit-length TF-IDF vectors, sublinear term frequency. Descriptions that
     are not `usable` get none, and so no matches."""
     docs = {k: v for k, v in docs.items() if usable(v, min_terms)}
-    counts = {k: Counter(terms(clean(v))) for k, v in docs.items()}
-    df: Counter = Counter()
-    for c in counts.values():
-        df.update(c.keys())
-    n = len(docs)
-    keep = {t for t, d in df.items() if MIN_DF <= d <= max(MIN_DF, MAX_DF * n)}
-    out: dict[str, dict[str, float]] = {}
-    for k, c in counts.items():
-        v = {t: (1 + math.log(f)) * math.log(n / df[t]) for t, f in c.items() if t in keep}
-        norm = math.sqrt(sum(x * x for x in v.values()))
-        out[k] = {t: x / norm for t, x in v.items()} if norm else {}
-    return out
+    df, n = document_frequencies(docs, min_terms)
+    return {k: _unit_vector(Counter(terms(clean(v))), df, n) for k, v in docs.items()}
+
+
+def pair_similarity(doc_a: str, doc_b: str, df: dict[str, int], n_docs: int,
+                    min_terms: int = MIN_TERMS) -> float | None:
+    """Cosine of two descriptions under the stored document frequencies
+    (`document_frequencies`, persisted by `build` as description_terms), equal
+    to what `similar(vectors(...))` reports for the pair. None when either
+    description is not `usable`."""
+    if not (usable(doc_a, min_terms) and usable(doc_b, min_terms)):
+        return None
+    va = _unit_vector(Counter(terms(clean(doc_a))), df, n_docs)
+    vb = _unit_vector(Counter(terms(clean(doc_b))), df, n_docs)
+    return sum(x * vb.get(t, 0.0) for t, x in va.items())
 
 
 def similar(vecs: dict[str, dict[str, float]], k: int = TOP_K,
@@ -376,4 +403,14 @@ def build(ch, as_of: str,
     path = root / "silver" / "business_peers" / f"dt={as_of}" / "data.parquet"
     path.parent.mkdir(parents=True, exist_ok=True)
     pl.DataFrame(out).write_parquet(path)
+    # The document frequencies the scores were weighted with, so any pair of
+    # descriptions can be scored later (pair_similarity), not only top lists.
+    df, n_docs = document_frequencies(docs)
+    terms_path = root / "silver" / "description_terms" / f"dt={as_of}" / "data.parquet"
+    terms_path.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"term": list(df), "df": list(df.values()), "docs": [n_docs] * len(df),
+                  "computed_at": [ts] * len(df)},
+                 schema={"term": pl.String, "df": pl.UInt32, "docs": pl.UInt32,
+                         "computed_at": pl.String}).write_parquet(terms_path)
+    clickhouse.load(ch, "description_terms", as_of)
     return clickhouse.load(ch, "business_peers", as_of)

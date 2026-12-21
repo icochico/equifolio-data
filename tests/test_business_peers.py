@@ -189,3 +189,41 @@ def test_under_a_catch_all_code_a_business_match_outranks_a_code_neighbour_by_si
     biz = [_r("IREN", "X01", 0.11, cap=9e9), _r("APLD", "7374", 0.09, cap=5e9)]
     got = [r["symbol"] for r in bp.merge_peers("7374", sic, biz, 10, own_cap=8.6e8)]
     assert got == ["IREN", "APLD", "TASK", "LZ"]
+
+
+# ---- pairwise similarity from stored document frequencies --------------------
+
+def test_pair_similarity_matches_the_stored_top_list_score():
+    df, n = bp.document_frequencies(DOCS, min_terms=1)
+    sims = bp.similar(bp.vectors(DOCS, min_terms=1), floor=0.0)
+    for a, matches in sims.items():
+        for b, s in matches:
+            got = bp.pair_similarity(DOCS[a], DOCS[b], df, n, min_terms=1)
+            assert abs(got - s) < 1e-9
+
+
+def test_pair_similarity_of_identical_texts_is_one():
+    df, n = bp.document_frequencies(DOCS, min_terms=1)
+    assert abs(bp.pair_similarity(DOCS["KO"], DOCS["KO"], df, n, min_terms=1) - 1.0) < 1e-9
+
+
+def test_pair_similarity_of_texts_sharing_only_common_words_is_zero():
+    a = "alpha bravo charlie delta echo foxtrot golf hotel"
+    b = "alpha bravo charlie india juliet kilo lima mike"
+    ta = set(bp.terms(a)) | set(bp.terms(b))
+    n = 10
+    df = {t: n for t in ta}  # every term in every document: too common to count
+    assert bp.pair_similarity(a, b, df, n, min_terms=1) == 0.0
+
+
+def test_pair_similarity_of_an_unusable_text_is_none():
+    df, n = bp.document_frequencies(DOCS, min_terms=1)
+    assert bp.pair_similarity("Item 1. Item 2. Item 3. Item 4. rockets", DOCS["KO"], df, n) is None
+    assert bp.pair_similarity(DOCS["KO"], "too short", df, n) is None
+
+
+def test_document_frequencies_count_usable_documents_once_per_term():
+    docs = dict(DOCS, JUNK="Item 1. Item 2. Item 3. Item 4.")
+    df, n = bp.document_frequencies(docs, min_terms=1)
+    assert n == len(DOCS)
+    assert df["beverage"] == 2

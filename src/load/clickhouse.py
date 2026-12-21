@@ -65,6 +65,7 @@ DATASET_TABLE = {
     "earnings_releases": "earnings_releases",
     "earnings_projections": "earnings_projections",
     "business_peers": "business_peers",
+    "description_terms": "description_terms",
     "named_competitors": "named_competitors",
     "ticker_epochs": "ticker_epochs",
     "listings": "listings",
