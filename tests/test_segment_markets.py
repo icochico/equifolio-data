@@ -138,3 +138,24 @@ def test_the_default_stop_is_twenty_failures():
 
     from src.transform.segment_markets import map_changed as mc
     assert inspect.signature(mc).parameters["max_consecutive_failures"].default == 20
+
+
+def test_the_split_is_read_from_revenue_breakdown_final():
+    """revenue_breakdown is a ReplacingMergeTree: without FINAL a refiled row
+    and the row it replaces would both count."""
+    from src.transform.segment_markets import latest_split
+
+    class Recording(FakeCH):
+        def __init__(self):
+            super().__init__()
+            self.sql = []
+
+        def query(self, sql, parameters=None):
+            self.sql.append(sql)
+            return super().query(sql, parameters)
+
+    ch = Recording()
+    assert latest_split(ch, 2488) is not None
+    reads = [s for s in ch.sql if "revenue_breakdown" in s]
+    assert len(reads) == 2
+    assert all("FROM revenue_breakdown FINAL" in s for s in reads)

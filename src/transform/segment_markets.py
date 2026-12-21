@@ -84,13 +84,13 @@ def latest_split(ch, cik: int) -> tuple[str, list[dict], float, date] | None:
     """As `_split`, with the period's end: what the compare-overlap endpoint
     reads, so it uses exactly the labels the mapping job maps."""
     head = ch.query(
-        "SELECT accession, period_end FROM revenue_breakdown WHERE cik = %(cik)s AND months = 12 "
+        "SELECT accession, period_end FROM revenue_breakdown FINAL WHERE cik = %(cik)s AND months = 12 "
         "ORDER BY filed DESC, period_end DESC LIMIT 1", parameters={"cik": cik}).result_rows
     if not head:
         return None
     accession, period_end = head[0]
     rows = [{"kind": k, "label": label, "value": float(v)} for k, label, v in ch.query(
-        "SELECT kind, label, value FROM revenue_breakdown WHERE cik = %(cik)s "
+        "SELECT kind, label, value FROM revenue_breakdown FINAL WHERE cik = %(cik)s "
         "AND accession = %(acc)s AND period_end = %(pe)s AND months = 12",
         parameters={"cik": cik, "acc": accession, "pe": period_end}).result_rows]
     chosen = choose_split(rows)
