@@ -8,6 +8,7 @@ The answer is kept only if `mapping_checks` passes, then hand-set overrides
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -17,6 +18,7 @@ import yaml
 
 from src.transform.market_map import MARKETS, choose_split, mapping_checks
 
+log = logging.getLogger(__name__)
 MODEL = "claude-haiku-5-5"
 _OVERRIDES = Path(__file__).resolve().parents[2] / "metrics" / "config" / "market_overrides.yaml"
 
@@ -106,6 +108,7 @@ def map_company(ch, cik: int, llm: Callable[[str], str],
     symbol, description = info[0] if info else (str(cik), "")
     mapping = propose(symbol, description, labels, MARKETS, llm)
     if not mapping_checks(split, mapping, total):
+        log.warning("segment-markets: cik %s: proposal failed the checks, nothing written", cik)
         return "failed"
     source = {label: "llm" for label in labels}
     for label, market in load_overrides(overrides_path).get(cik, {}).items():
@@ -119,17 +122,32 @@ def map_company(ch, cik: int, llm: Callable[[str], str],
     return "mapped"
 
 
-def map_changed(ch, llm: Callable[[str], str]) -> int:
-    """Map every company whose split labels have no row yet; how many were mapped."""
+def map_changed(ch, llm: Callable[[str], str], max_consecutive_failures: int = 20) -> int:
+    """Map every company whose split labels have no row yet; how many were mapped.
+
+    One company's error (an API error, a rate limit) is logged and counted as
+    failed; the run stops after `max_consecutive_failures` failures in a row."""
     done: dict[int, set[str]] = {}
     for cik, label in ch.query("SELECT cik, label FROM segment_markets FINAL").result_rows:
         done.setdefault(int(cik), set()).add(label)
-    n = 0
+    counts = {"mapped": 0, "failed": 0, "no_segment_data": 0}
+    streak = 0
     for (cik,) in ch.query(
             "SELECT DISTINCT cik FROM revenue_breakdown WHERE months = 12").result_rows:
-        got = _split(ch, int(cik))
-        if got is None or all(r["label"] in done.get(int(cik), ()) for r in got[1]):
-            continue
-        if map_company(ch, int(cik), llm) == "mapped":
-            n += 1
-    return n
+        cik = int(cik)
+        try:
+            got = _split(ch, cik)
+            if got is not None and all(r["label"] in done.get(cik, ()) for r in got[1]):
+                continue
+            outcome = map_company(ch, cik, llm)
+        except Exception as e:
+            log.warning("segment-markets: cik %s: %s: %s", cik, type(e).__name__, e)
+            outcome = "failed"
+        counts[outcome] += 1
+        streak = streak + 1 if outcome == "failed" else 0
+        if streak >= max_consecutive_failures:
+            log.error("segment-markets: stopped after %d consecutive failures", streak)
+            break
+    log.info("segment-markets: mapped %d, failed %d, no segment data %d",
+             counts["mapped"], counts["failed"], counts["no_segment_data"])
+    return counts["mapped"]

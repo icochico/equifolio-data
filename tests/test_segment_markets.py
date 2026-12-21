@@ -90,3 +90,51 @@ def test_map_changed_skips_companies_already_mapped():
     ch = FakeCH(existing=done)
     assert map_changed(ch, llm_of(GOOD)) == 0
     assert ch.inserted == []
+
+
+class ManyCH(FakeCH):
+    """Several companies, each with the same split."""
+    def __init__(self, ciks):
+        super().__init__()
+        self.ciks = ciks
+
+    def query(self, sql, parameters=None):
+        if "DISTINCT cik" in sql:
+            return SimpleNamespace(result_rows=[(c,) for c in self.ciks])
+        return super().query(sql, parameters)
+
+    def insert(self, table, rows, column_names=None):
+        self.inserted += [dict(zip(column_names, r, strict=True)) for r in rows]
+
+
+def test_map_changed_continues_past_a_company_whose_llm_raises():
+    ch = ManyCH([1, 2])
+    calls = []
+
+    def llm(prompt):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("rate limited")
+        return json.dumps(GOOD)
+
+    assert map_changed(ch, llm) == 1
+    assert {r["cik"] for r in ch.inserted} == {2}
+
+
+def test_map_changed_stops_after_consecutive_failures():
+    ch = ManyCH(list(range(1, 11)))
+    calls = []
+
+    def llm(prompt):
+        calls.append(1)
+        raise RuntimeError("down")
+
+    assert map_changed(ch, llm, max_consecutive_failures=3) == 0
+    assert len(calls) == 3
+
+
+def test_the_default_stop_is_twenty_failures():
+    import inspect
+
+    from src.transform.segment_markets import map_changed as mc
+    assert inspect.signature(mc).parameters["max_consecutive_failures"].default == 20

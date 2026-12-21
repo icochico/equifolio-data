@@ -88,3 +88,7 @@ def test_the_real_child_builds_its_own_runners_and_reports_back(monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     with pytest.raises(RuntimeError, match="nope:job: not runnable in a child process"):
         runtime.run_isolated("nope:job")
+
+
+def test_segment_markets_runs_in_its_own_process():
+    assert "derive:segment-markets" in runtime.ISOLATED_JOBS
