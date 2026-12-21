@@ -35,6 +35,10 @@ UA = "Mozilla/5.0 (compatible; findata/0.1; +options-sentiment)"
 REQUEST_DELAY_SECONDS = 0.6
 _MAX_ATTEMPTS = 3
 
+#: Failures in a row after which a run stops: the source is down or refusing
+#: us, and asking for the other names only holds the scheduler's lane.
+MAX_CONSECUTIVE_FAILURES = 10
+
 #: How near the money a contract must be to count as "at the money", as a
 #: fraction of spot. Wide enough that a $5 stock and a $500 stock both find
 #: contracts, narrow enough that the IV still describes the money.
@@ -56,6 +60,8 @@ def _get(symbol: str) -> str:
             # company, not a transient failure, so it is not retried.
             if e.code == 404:
                 return ""
+            if e.code in (401, 403):
+                raise  # refused, not flaky: a second try gets the same answer
             last = e
         except Exception as e:  # noqa: BLE001 - network flakiness is expected
             last = e
@@ -166,6 +172,7 @@ class OptionsSentimentScraper(BaseScraper):
         bdir.mkdir(parents=True, exist_ok=True)
         ok = skipped = no_options = 0
         failures: list[str] = []
+        in_a_row = 0
 
         for sym in self.symbols:
             dest = bdir / f"{sym}.json"
@@ -175,8 +182,14 @@ class OptionsSentimentScraper(BaseScraper):
             try:
                 payload = _get(sym)
             except Exception as exc:  # noqa: BLE001 - one symbol is not the run
-                failures.append(f"{sym}: {type(exc).__name__}")
+                failures.append(f"{sym}: {type(exc).__name__}: {exc}")
+                in_a_row += 1
+                if in_a_row >= MAX_CONSECUTIVE_FAILURES:
+                    print(f"[options_sentiment] stopping after {in_a_row} failures in a row",
+                          flush=True)
+                    break
                 continue
+            in_a_row = 0
             row = summarize(payload, sym, date) if payload else None
             if row is None:
                 no_options += 1
@@ -189,7 +202,8 @@ class OptionsSentimentScraper(BaseScraper):
         if failures:
             print(f"[options_sentiment] first failures: {failures[:5]}", flush=True)
         if ok == 0 and skipped == 0:
-            raise RuntimeError(f"options sentiment got nothing for {date}")
+            why = f"; {failures[-1]}" if failures else ""
+            raise RuntimeError(f"options sentiment got nothing for {date}{why}")
         return bdir
 
     def parse(self, bronze_dir: Path) -> "pl.DataFrame":  # noqa: F821
