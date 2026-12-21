@@ -90,6 +90,16 @@ def latest_close(now):
         day -= timedelta(days=1)
 
 
+def session_date(now) -> str:
+    """The New York date of the session a run at `now` prices: what its bronze
+    and silver are filed under. Dated by UTC, the 05:00 settle run and any run
+    past midnight opened a new folder and fetched all ~18,000 symbols again
+    instead of finishing the evening's."""
+    from zoneinfo import ZoneInfo
+
+    return latest_close(now).astimezone(ZoneInfo("America/New_York")).date().isoformat()
+
+
 # --- adapters (delegate to the per-vendor pure fns) -------------------------
 
 def _tiingo_raw(symbol: str, date: str, full_history: bool) -> str:
@@ -232,6 +242,8 @@ class EodScraper(BaseScraper):
         self.symbols = [s.upper() for s in symbols]
         self.full_history = full_history
         self._date: str | None = None
+        #: Symbols `fetch` left with no payload for the session.
+        self.missing = 0
 
     def fetch(self, date: str) -> Path:
         """Fetch every symbol, isolating failures and resuming where it left off.
@@ -294,6 +306,7 @@ class EodScraper(BaseScraper):
             head = ", ".join(f"{s} ({e[:60]})" for s, e in failures[:5])
             print(f"[eod] {len(failures)} of {len(self.symbols)} symbols failed; "
                   f"first: {head}", flush=True)
+        self.missing = len(self.symbols) - ok - skipped
         print(f"[eod] {ok} fetched, {skipped} already present, {len(failures)} failed",
               flush=True)
         if ok == 0 and skipped == 0:
