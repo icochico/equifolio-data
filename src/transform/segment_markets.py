@@ -11,7 +11,7 @@ import json
 import logging
 import re
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import yaml
@@ -76,6 +76,13 @@ def load_overrides(path: Path | None = None) -> dict[int, dict[str, str]]:
 
 def _split(ch, cik: int) -> tuple[str, list[dict], float] | None:
     """The chosen split of the newest annual filing's latest period, and its total."""
+    got = latest_split(ch, cik)
+    return got[:3] if got is not None else None
+
+
+def latest_split(ch, cik: int) -> tuple[str, list[dict], float, date] | None:
+    """As `_split`, with the period's end: what the compare-overlap endpoint
+    reads, so it uses exactly the labels the mapping job maps."""
     head = ch.query(
         "SELECT accession, period_end FROM revenue_breakdown WHERE cik = %(cik)s AND months = 12 "
         "ORDER BY filed DESC, period_end DESC LIMIT 1", parameters={"cik": cik}).result_rows
@@ -91,7 +98,10 @@ def _split(ch, cik: int) -> tuple[str, list[dict], float] | None:
         return None
     kind, split = chosen
     totals = [r["value"] for r in rows if r["kind"] == "total"]
-    return kind, split, totals[0] if totals else sum(r["value"] for r in split)
+    total = totals[0] if totals else sum(r["value"] for r in split)
+    if isinstance(period_end, str):
+        period_end = date.fromisoformat(period_end)
+    return kind, split, total, period_end
 
 
 def map_company(ch, cik: int, llm: Callable[[str], str],

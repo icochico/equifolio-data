@@ -1413,3 +1413,74 @@ class AuditFindingRow(BaseModel):
 
 class AuditFindingPost(BaseModel):
     rows: list[AuditFindingRow] = Field(max_length=1000)
+
+
+class OverlapMarket(BaseModel):
+    share: float
+    dollars: float
+
+
+class OverlapCompany(BaseModel):
+    symbol: str
+    cik: int | None
+    #: mapped | pending (its labels are being mapped; poll again) | no_segment_data
+    status: str
+    #: product | segment: which of the filing's splits the markets come from
+    split_kind: str | None
+    fiscal_period_end: str | None
+    markets: dict[str, OverlapMarket]
+    #: country group -> share of revenue; "Unsplit" for a broad region (Asia Pacific)
+    regions: dict[str, float]
+    regions_period_end: str | None
+
+
+class OverlapMix(BaseModel):
+    value: float
+    #: an Unsplit segment or broad region could sit in several entries
+    upper_bound: bool
+
+
+class OverlapHolders(BaseModel):
+    both: int
+    a: int
+    b: int
+    jaccard: float | None
+    a_in_b: float | None
+    b_in_a: float | None
+    quarter: str
+
+
+class OverlapCorrelation(BaseModel):
+    value: float
+    #: paired daily returns over the last year
+    days: int
+
+
+class OverlapNamed(BaseModel):
+    a_names_b: int
+    b_names_a: int
+
+
+class OverlapEtf(BaseModel):
+    fund: str
+    #: percent of the fund's net assets
+    weight_a: float
+    weight_b: float
+
+
+class OverlapPair(BaseModel):
+    a: str
+    b: str
+    same_company: bool
+    markets: OverlapMix | None
+    regions: OverlapMix | None
+    holders: OverlapHolders | None
+    correlation: OverlapCorrelation | None
+    named: OverlapNamed
+    etfs: list[OverlapEtf]
+    similarity: float | None
+
+
+class CompareOverlapResponse(BaseModel):
+    companies: list[OverlapCompany]
+    pairs: list[OverlapPair]

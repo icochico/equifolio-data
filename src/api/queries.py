@@ -2061,3 +2061,84 @@ def macro_points(series_ids: list[str], frm: date, to: date) -> tuple[str, dict]
             "FROM macro_observations FINAL WHERE series_id IN {ids:Array(String)} "
             "AND period >= {frm:Date} AND period <= {to:Date} ORDER BY series_id, period, vintage"), \
         {"ids": list(series_ids), "frm": frm, "to": to}
+
+
+# ── compare-overlap (routes/data.py: compare_overlap) ────────────────────────
+
+def overlap_ciks(symbols: list[str]) -> tuple[str, dict]:
+    """Each symbol's issuer."""
+    return ("SELECT symbol, any(cik) FROM company_profiles FINAL "
+            "WHERE symbol IN {syms:Array(String)} GROUP BY symbol"), \
+        {"syms": [s.upper() for s in symbols]}
+
+
+def overlap_market_labels(ciks: list[int]) -> tuple[str, dict]:
+    """Every stored label -> market row of these issuers, the newest per label.
+    Stale rows (labels a filing no longer reports) are never deleted, so the
+    caller keeps only the labels of each company's current split."""
+    return ("SELECT cik, kind, label, argMax(market, computed_at) FROM segment_markets "
+            "WHERE cik IN {ciks:Array(UInt64)} GROUP BY cik, kind, label"), {"ciks": ciks}
+
+
+def overlap_annual_breakdown(ciks: list[int]) -> tuple[str, dict]:
+    """Annual revenue totals, segments and regions of these issuers' recent
+    10-Ks, newest filing first, in `revenue_breakdown.summary`'s row shape
+    after the leading cik."""
+    return ("SELECT cik, accession, form, filed, label, kind, member, parent, scope, value, tag, "
+            "period_start, period_end, toInt32(months), currency, step "
+            "FROM revenue_breakdown FINAL WHERE cik IN {ciks:Array(UInt64)} AND months = 12 "
+            "AND kind IN ('total', 'segment', 'geography') AND filed >= today() - 800 "
+            "ORDER BY cik, filed DESC, accession, seq"), {"ciks": ciks}
+
+
+def overlap_filers(symbols: list[str]) -> tuple[str, dict]:
+    """13F filers per symbol and quarter, about the last two years."""
+    return ("SELECT symbol, period_end, uniqExact(holder_cik) FROM institutional_holdings "
+            "WHERE symbol IN {syms:Array(String)} AND period_end >= today() - 760 "
+            "GROUP BY symbol, period_end"), {"syms": [s.upper() for s in symbols]}
+
+
+def overlap_holders(a: str, b: str, quarter) -> tuple[str, dict]:
+    """Institutions holding `a`, holding `b`, and holding both at `quarter`."""
+    return ("SELECT countIf(ha), countIf(hb), countIf(ha AND hb) FROM ("
+            "  SELECT holder_cik, max(symbol = {a:String}) AS ha, max(symbol = {b:String}) AS hb "
+            "  FROM institutional_holdings "
+            "  WHERE symbol IN ({a:String}, {b:String}) AND period_end = {q:Date} "
+            "  GROUP BY holder_cik)"), {"a": a.upper(), "b": b.upper(), "q": quarter}
+
+
+def overlap_named(ciks: list[int]) -> tuple[str, dict]:
+    """Mentions of one of these issuers in another's 10-K competition
+    section, newest build only (as `named_competitors`)."""
+    return ("SELECT cik, competitor_cik, mentions FROM named_competitors FINAL "
+            "WHERE computed_at = (SELECT max(computed_at) FROM named_competitors) "
+            "AND cik IN {ciks:Array(UInt64)} AND competitor_cik IN {ciks:Array(UInt64)}"), \
+        {"ciks": ciks}
+
+
+def overlap_etfs(symbols: list[str]) -> tuple[str, dict]:
+    """Funds holding any of these symbols at the fund's latest N-PORT period:
+    (fund series, fund name, symbol, percent of net assets)."""
+    held = ("SELECT DISTINCT fund_series_id FROM etf_holdings "
+            "WHERE holding_ticker IN {syms:Array(String)}")
+    return (f"WITH latest AS ({_latest_period(held)}) "
+            "SELECT h.fund_series_id, any(h.fund_name), h.holding_ticker, sum(h.pct) "
+            "FROM etf_holdings AS h FINAL "
+            "INNER JOIN latest AS l "
+            "  ON l.fund_series_id = h.fund_series_id AND l.pe = h.period_end "
+            "WHERE h.holding_ticker IN {syms:Array(String)} "
+            "GROUP BY h.fund_series_id, h.holding_ticker"), {"syms": [s.upper() for s in symbols]}
+
+
+def overlap_descriptions(ciks: list[int]) -> tuple[str, dict]:
+    """Every stored business description of these issuers."""
+    return ("SELECT cik, description, filed FROM company_narrative FINAL "
+            "WHERE cik IN {ciks:Array(UInt64)}"), {"ciks": ciks}
+
+
+def description_frequencies(terms: list[str]) -> tuple[str, dict]:
+    """Document frequencies of `terms` from the newest description_terms
+    build, and how many descriptions it counted."""
+    return ("SELECT term, df, docs FROM description_terms FINAL "
+            "WHERE computed_at = (SELECT max(computed_at) FROM description_terms) "
+            "AND term IN {terms:Array(String)}"), {"terms": terms}

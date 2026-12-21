@@ -7,6 +7,8 @@ import json
 import logging
 import math
 import re
+import threading
+import time
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -38,14 +40,16 @@ def _table_missing(exc: Exception) -> bool:
     return getattr(exc, "code", None) == 60 or "(UNKNOWN_TABLE)" in str(exc)
 
 
-def _cached(parts: list, producer, ttl: int = cache.DEFAULT_TTL):
-    """Return a cached JSON response for `parts`, or run `producer` and cache it."""
+def _cached(parts: list, producer, ttl: int = cache.DEFAULT_TTL, keep=None):
+    """Return a cached JSON response for `parts`, or run `producer` and cache
+    it (unless `keep`, given, says this result is not to be kept)."""
     key = cache.make_key(*parts)
     hit = cache.get(key)
     if hit is not None:
         return hit
     result = producer()
-    cache.set(key, result, ttl=ttl)
+    if keep is None or keep(result):
+        cache.set(key, result, ttl=ttl)
     return result
 
 
@@ -1083,6 +1087,180 @@ def risk_profile(symbols: str = Query(..., description="Comma-separated tickers,
 
     return _cached(["risk-profile", today.isoformat(), tuple(sorted(syms)), bench, other],
                    produce, ttl=_RISK_PROFILE_TTL)
+
+
+_OVERLAP_MIN_SYMBOLS, _OVERLAP_MAX_SYMBOLS = 2, 8
+_OVERLAP_TTL = 600
+_OVERLAP_PRICE_DAYS = 365
+#: A company's segment mapping is started at most once per this many seconds.
+_MAPPING_EVERY = 600
+_mapping_started: dict[str, float] = {}
+_mapping_lock = threading.Lock()
+_clock = time.monotonic
+
+
+def _map_in_background(symbol: str, cik: int) -> None:  # pragma: no cover - LLM and ClickHouse
+    """Map one company's segment labels onto the market list (one LLM call)
+    in a daemon thread with its own ClickHouse client, so the request that
+    found it unmapped answers at once with the company "pending"."""
+    from src.api import deps
+    from src.transform import segment_markets
+
+    def run() -> None:
+        try:
+            outcome = segment_markets.map_company(deps._new_client(), cik,
+                                                  segment_markets.anthropic_llm())
+            logging.getLogger(__name__).info("compare-overlap: mapped %s (cik %s): %s",
+                                             symbol, cik, outcome)
+        except Exception:  # noqa: BLE001 - a background job: log, never raise
+            logging.getLogger(__name__).warning("compare-overlap: mapping %s (cik %s) failed",
+                                                symbol, cik, exc_info=True)
+
+    threading.Thread(target=run, name=f"segment-markets-{symbol}", daemon=True).start()
+
+
+#: Starts mapping a company's segment labels; tests replace it.
+start_mapping = _map_in_background
+
+
+def _request_mapping(symbol: str, cik: int) -> None:
+    """`start_mapping`, unless it was started for `symbol` in the last ten
+    minutes: the page polls while a company is pending."""
+    now = _clock()
+    with _mapping_lock:
+        last = _mapping_started.get(symbol)
+        if last is not None and now - last < _MAPPING_EVERY:
+            return
+        _mapping_started[symbol] = now
+    start_mapping(symbol, cik)
+
+
+def _optional_rows(client, sql: str, params: dict) -> list[tuple]:
+    """Rows of a table that may not be built yet (segment_markets,
+    description_terms): none until it is."""
+    try:
+        return _rows(client, sql, params)
+    except Exception as exc:  # noqa: BLE001 - only a missing table is tolerated
+        if not _table_missing(exc):
+            raise
+        return []
+
+
+def _overlap_regions(client, ciks: list[int]) -> dict[int, tuple]:
+    """Each issuer's latest fiscal year's revenue by region, as the
+    revenue-breakdown route splits it: {cik: (period_end, [(label, revenue)])}."""
+    from src.transform.revenue_breakdown import Filing, Row, summary
+
+    filings: dict[int, dict[str, Filing]] = {}
+    labels: dict[int, dict[str, str]] = {}
+    for cik, acc, form, filed, label, *fields in _optional_rows(
+            client, *queries.overlap_annual_breakdown(ciks)):
+        row = Row(*fields)
+        by_acc = filings.setdefault(int(cik), {})
+        by_acc.setdefault(acc, Filing(acc, form, filed, [])).rows.append(row)
+        if label:
+            labels.setdefault(int(cik), {}).setdefault(row.member, label)
+    out = {}
+    for cik, by_acc in filings.items():
+        year = summary(list(by_acc.values()), labels.get(cik, {}))["year"]
+        geo = year["splits"].get("geography") if year else None
+        if geo:
+            out[cik] = (year["period_end"], [(i["name"], i["revenue"]) for i in geo["items"]])
+    return out
+
+
+def _compare_overlap(client, syms: list[str]) -> dict:
+    from itertools import combinations
+
+    from src.transform import compare_overlap as co
+    from src.transform import risk_profile as rp
+    from src.transform import segment_markets
+
+    cik_of = {s: int(c) for s, c in _rows(client, *queries.overlap_ciks(syms)) if c}
+    ciks = sorted(set(cik_of.values()))
+    mapping: dict[int, dict[tuple[str, str], str]] = {}
+    regions: dict[int, tuple] = {}
+    splits: dict[int, tuple | None] = {}
+    named: dict[tuple[int, int], int] = {}
+    docs: dict[int, str] = {}
+    if ciks:
+        for cik, kind, label, market in _optional_rows(
+                client, *queries.overlap_market_labels(ciks)):
+            mapping.setdefault(int(cik), {})[(kind, label)] = market
+        regions = _overlap_regions(client, ciks)
+        splits = {cik: segment_markets.latest_split(client, cik) for cik in ciks}
+        named = {(int(c), int(k)): int(m)
+                 for c, k, m in _rows(client, *queries.overlap_named(ciks))}
+        docs = co.issuer_descriptions(_rows(client, *queries.overlap_descriptions(ciks)))
+
+    companies, asked = [], set()
+    for s in syms:
+        cik = cik_of.get(s)
+        c = co.company_entry(s, cik, splits.get(cik), mapping.get(cik, {}), regions.get(cik))
+        if c["status"] == "pending" and cik not in asked:
+            asked.add(cik)
+            _request_mapping(s, cik)
+        companies.append(c)
+
+    filers: dict[str, dict] = {}
+    for s, quarter, n in _rows(client, *queries.overlap_filers(syms)):
+        filers.setdefault(s, {})[quarter] = int(n)
+    has = {s: co.reported_quarters(filers.get(s, {})) for s in syms}
+    holders: dict[tuple[str, str], dict | None] = {}
+    for a, b in combinations(syms, 2):
+        quarter = co.common_quarter(has[a], has[b])
+        if quarter is None:
+            holders[(a, b)] = None
+            continue
+        na, nb, both = _rows(client, *queries.overlap_holders(a, b, quarter))[0]
+        holders[(a, b)] = co.holders_entry(int(na), int(nb), int(both), quarter)
+
+    today = date.today()
+    raw: dict[str, list] = {s: [] for s in syms}
+    for s, dt, close in _rows(client, *queries.iex_closes(
+            syms, today - timedelta(days=_OVERLAP_PRICE_DAYS), today)):
+        raw.setdefault(s, []).append((dt, close))
+    closes = {s: rp.split_adjust(raw[s], [(dt, amt) for dt, amt in
+                                          _rows(client, *queries.splits(s))])
+              if raw[s] else [] for s in syms}
+
+    etfs: dict[str, dict[str, tuple[str, float]]] = {}
+    for fund, name, s, pct in _rows(client, *queries.overlap_etfs(syms)):
+        if pct is not None:
+            etfs.setdefault(s, {})[fund] = (name, float(pct))
+
+    df: dict[str, int] = {}
+    n_docs = 0
+    terms = sorted(co.description_terms(docs))
+    if terms:
+        for term, n, total in _optional_rows(client, *queries.description_frequencies(terms)):
+            df[term] = int(n)
+            n_docs = max(n_docs, int(total))
+
+    pairs = co.build_pairs(companies, holders=holders, closes=closes, named=named, etfs=etfs,
+                           docs=docs, df=df, n_docs=n_docs)
+    return {"companies": companies, "pairs": pairs}
+
+
+@router.get("/compare-overlap", response_model=models.CompareOverlapResponse)
+def compare_overlap(symbols: str = Query(..., description="Comma-separated tickers, 2 to 8"),
+                    plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """How much each pair of companies overlaps: markets and regions they
+    earn in, institutions holding both, how their prices move together,
+    whether either names the other a competitor, ETFs holding both, and how
+    alike their business descriptions read (`transform/compare_overlap.py`).
+
+    Companies and pairs come in symbol order, whatever order was asked. A
+    company whose segment labels have no market yet is "pending": its
+    mapping is started in the background and the answer is not cached, so the
+    page can poll until it is ready."""
+    syms = sorted(dict.fromkeys(s.strip().upper() for s in symbols.split(",") if s.strip()))
+    if not _OVERLAP_MIN_SYMBOLS <= len(syms) <= _OVERLAP_MAX_SYMBOLS:
+        raise HTTPException(422, f"between {_OVERLAP_MIN_SYMBOLS} and {_OVERLAP_MAX_SYMBOLS} "
+                                 "distinct symbols")
+    return _cached(["compare-overlap", tuple(syms)], lambda: _compare_overlap(client, syms),
+                   ttl=_OVERLAP_TTL,
+                   keep=lambda r: all(c["status"] != "pending" for c in r["companies"]))
 
 
 _GUIDANCE_SOURCE = ("SEC EDGAR: the earnings release furnished under Form 8-K Item 2.02 "

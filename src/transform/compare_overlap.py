@@ -1,0 +1,169 @@
+"""Assemble the compare-overlap answer from rows already read.
+
+The route (`GET /v1/compare-overlap`) reads ClickHouse; everything here is
+pure, so the figures can be checked without a database. Each company gets its
+market mix (its current product or segment split mapped onto the shared
+market list, see `segment_markets`) and its region mix (its annual revenue by
+place, mapped onto the country groups); each pair gets the overlap of those
+mixes plus shared holders, correlation of daily returns, competitors named in
+either 10-K, ETFs holding both and the similarity of their business
+descriptions.
+"""
+from __future__ import annotations
+
+from datetime import date
+from itertools import combinations
+
+from src.transform import business_peers
+from src.transform.market_map import region_group
+from src.transform.overlap import UNSPLIT, holders_overlap, mix_overlap, same_company, shares
+from src.transform.risk_profile import _corr, _log_returns
+
+Bar = tuple[date, float]
+#: Fewer paired daily returns than this and a correlation is noise.
+MIN_CORR_DAYS = 20
+#: ETFs listed per pair.
+ETF_LIMIT = 5
+#: 13F quarters looked at when deciding which ones a symbol "has".
+QUARTERS = 8
+
+
+def _iso(d) -> str | None:
+    return d.isoformat() if isinstance(d, date) else (str(d) if d else None)
+
+
+def region_mix(items: list[tuple[str, float]]) -> dict[str, float]:
+    """Share of revenue per country group. A broad region (Asia Pacific)
+    belongs to no single group, so it is `Unsplit`: possibly in any group of
+    the other company, and an overlap using it is an upper bound."""
+    return shares([(region_group(label) or UNSPLIT, value) for label, value in items])
+
+
+def company_entry(symbol: str, cik: int | None,
+                  split: tuple[str, list[dict], float, date] | None,
+                  mapping: dict[tuple[str, str], str],
+                  regions: tuple[date, list[tuple[str, float]]] | None) -> dict:
+    """One company's mixes and mapping status.
+
+    `split` is its current split (`segment_markets.latest_split`); `mapping`
+    its stored (kind, label) -> market rows, newest per label. Only the
+    labels of the current split count: rows for a label the filing no longer
+    reports, or for the other kind of split, are stale. "pending" when any
+    current label has no market yet."""
+    out = {"symbol": symbol, "cik": cik, "status": "no_segment_data", "split_kind": None,
+           "fiscal_period_end": None, "markets": {}, "regions": {}, "regions_period_end": None}
+    if regions is not None:
+        out["regions"] = region_mix(regions[1])
+        out["regions_period_end"] = _iso(regions[0]) if out["regions"] else None
+    if cik is None or split is None:
+        return out
+    kind, rows, _total, period_end = split
+    out["split_kind"], out["fiscal_period_end"] = kind, _iso(period_end)
+    markets = [mapping.get((kind, r["label"])) for r in rows]
+    if not rows or any(m is None for m in markets):
+        out["status"] = "pending"
+        return out
+    dollars: dict[str, float] = {}
+    for m, r in zip(markets, rows, strict=True):
+        dollars[m] = dollars.get(m, 0.0) + float(r["value"])
+    share = shares(list(dollars.items()))
+    out["status"] = "mapped"
+    out["markets"] = {m: {"share": share.get(m, 0.0), "dollars": v} for m, v in dollars.items()}
+    return out
+
+
+def reported_quarters(filers: dict[date, int], keep: int = QUARTERS) -> set[date]:
+    """The 13F quarters a symbol has: among its latest `keep`, those with at
+    least half its most filers. A quarter still being filed (45 days after it
+    ends) has a few hundred and would make any two symbols look unrelated."""
+    recent = sorted(filers.items(), reverse=True)[:keep]
+    if not recent:
+        return set()
+    most = max(n for _, n in recent)
+    return {q for q, n in recent if n >= most / 2}
+
+
+def common_quarter(a: set[date], b: set[date]) -> date | None:
+    """The latest quarter both have."""
+    both = a & b
+    return max(both) if both else None
+
+
+def holders_entry(a: int, b: int, both: int, quarter: date) -> dict:
+    return {"both": both, "a": a, "b": b, **holders_overlap(a, b, both),
+            "quarter": _iso(quarter)}
+
+
+def correlation(a: list[Bar], b: list[Bar], min_days: int = MIN_CORR_DAYS) -> dict | None:
+    """Correlation of daily log returns on the dates both traded; `days` is
+    the number of paired returns. None with fewer than `min_days`."""
+    bd = dict(b)
+    common = [(c, bd[d]) for d, c in a if d in bd]
+    if len(common) - 1 < min_days:
+        return None
+    ra = _log_returns([x for x, _ in common])
+    rb = _log_returns([y for _, y in common])
+    value = _corr(ra, rb)
+    return {"value": value, "days": len(ra)} if value is not None else None
+
+
+def etf_overlap(held_a: dict[str, tuple[str, float]], held_b: dict[str, tuple[str, float]],
+                limit: int = ETF_LIMIT) -> list[dict]:
+    """Funds holding both, heaviest combined weight first. `held_*` map a fund
+    series to (fund name, percent of its net assets in the stock)."""
+    both = [(fund, held_a[fund][0], held_a[fund][1], held_b[fund][1])
+            for fund in held_a.keys() & held_b.keys()]
+    both.sort(key=lambda f: (-(f[2] + f[3]), f[1]))
+    return [{"fund": name, "weight_a": wa, "weight_b": wb} for _, name, wa, wb in both[:limit]]
+
+
+def issuer_descriptions(rows: list[tuple[int, str, date]]) -> dict[int, str]:
+    """Each issuer's newest usable description, as `business_peers.build`
+    picks it (a stale contents page under the same CIK does not describe it)."""
+    best: dict[int, tuple[str, str]] = {}
+    for cik, desc, filed in rows:
+        if desc and business_peers.usable(desc) and (cik not in best or str(filed) > best[cik][0]):
+            best[cik] = (str(filed), desc)
+    return {cik: desc for cik, (_, desc) in best.items()}
+
+
+def description_terms(docs: dict[int, str]) -> set[str]:
+    """The terms whose document frequencies a pair score needs."""
+    return {t for d in docs.values() for t in business_peers.terms(business_peers.clean(d))}
+
+
+def _mix(a: dict[str, float], b: dict[str, float]) -> dict | None:
+    value, upper = mix_overlap(a, b)
+    return None if value is None else {"value": value, "upper_bound": upper}
+
+
+def build_pairs(companies: list[dict], *, holders: dict[tuple[str, str], dict | None],
+                closes: dict[str, list[Bar]], named: dict[tuple[int, int], int],
+                etfs: dict[str, dict[str, tuple[str, float]]], docs: dict[int, str],
+                df: dict[str, int], n_docs: int) -> list[dict]:
+    """Every pair of `companies` (in their order), with its overlap figures.
+
+    Two share classes of one issuer (GOOG, GOOGL) are the same business: no
+    market, region or description overlap is given for them, which would read
+    as 100%."""
+    out = []
+    for ca, cb in combinations(companies, 2):
+        a, b, ka, kb = ca["symbol"], cb["symbol"], ca["cik"], cb["cik"]
+        same = same_company(ka, kb)
+        sim = None
+        if not same and ka in docs and kb in docs and df and n_docs:
+            sim = business_peers.pair_similarity(docs[ka], docs[kb], df, n_docs)
+        out.append({
+            "a": a, "b": b, "same_company": same,
+            "markets": None if same else _mix(
+                {m: v["share"] for m, v in ca["markets"].items()},
+                {m: v["share"] for m, v in cb["markets"].items()}),
+            "regions": None if same else _mix(ca["regions"], cb["regions"]),
+            "holders": holders.get((a, b)),
+            "correlation": correlation(closes.get(a, []), closes.get(b, [])),
+            "named": {"a_names_b": named.get((ka, kb), 0) if ka and kb else 0,
+                      "b_names_a": named.get((kb, ka), 0) if ka and kb else 0},
+            "etfs": etf_overlap(etfs.get(a, {}), etfs.get(b, {})),
+            "similarity": sim,
+        })
+    return out
