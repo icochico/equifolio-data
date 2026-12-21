@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from src.api import auth, deps, keys  # noqa: E402
 from src.api.main import app  # noqa: E402
 from src.api.routes import data as data_routes  # noqa: E402
+from src.ingest import iex_hist  # noqa: E402
 from src.transform import compare_overlap as co  # noqa: E402
 
 # ── pure assembly ────────────────────────────────────────────────────────────
@@ -115,7 +116,7 @@ def test_issuer_descriptions_newest_usable_per_cik():
 # ── the route ────────────────────────────────────────────────────────────────
 
 CIK = {"NVDA": 1045810, "AMD": 2488, "GOOG": 1652044, "GOOGL": 1652044, "JPM": 19617,
-       "XYZ": 999}
+       "XYZ": 999, "XYZB": 999}
 PE = "2026-01-25"
 SPLITS = {
     1045810: [("product", "Data Center", 897.0), ("product", "Gaming", 89.0),
@@ -232,6 +233,7 @@ def ch(monkeypatch):
     started = []
     monkeypatch.setattr(data_routes, "start_mapping", lambda sym, cik: started.append((sym, cik)))
     monkeypatch.setattr(data_routes, "_mapping_started", {})
+    monkeypatch.setattr(data_routes, "_mapping_failed", {})
     fake.started = started
     yield fake
     app.dependency_overrides.pop(deps.get_client, None)
@@ -338,3 +340,61 @@ def test_cached_unless_pending(ch, monkeypatch):
     monkeypatch.setattr(data_routes.cache, "get",
                         lambda k: store[k][0] if k in store else None)
     assert _get("NVDA,AMD").status_code == 200 and len(ch.calls) == n
+
+
+def test_iex_attribution(ch):
+    body = _get("NVDA,AMD").json()
+    assert body["attribution"] == iex_hist.ATTRIBUTION
+    assert body["attribution_url"] == iex_hist.ATTRIBUTION_URL
+
+
+def test_failed_mapping_reads_unmapped_for_a_day_then_retries_once(ch, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(data_routes, "_clock", lambda: now[0])
+    assert _xyz(_get("NVDA,XYZ").json())["status"] == "pending"
+    data_routes.mapping_failed(999)  # what the background thread records
+    now[0] += 3600
+    body = _get("NVDA,XYZ").json()
+    xyz = _xyz(body)
+    assert xyz["status"] == "unmapped" and xyz["markets"] == {}
+    assert _pair(body, "NVDA", "XYZ")["markets"] is None
+    assert ch.started == [("XYZ", 999)]
+    now[0] += 24 * 3600
+    assert _xyz(_get("NVDA,XYZ").json())["status"] == "pending"
+    assert ch.started == [("XYZ", 999), ("XYZ", 999)]
+    assert _xyz(_get("NVDA,XYZ").json())["status"] == "pending"
+    assert len(ch.started) == 2
+
+
+def test_a_mapping_that_fails_at_once_reads_unmapped(ch, monkeypatch):
+    calls = []
+
+    def failing(sym, cik):
+        calls.append(sym)
+        data_routes.mapping_failed(cik)
+
+    monkeypatch.setattr(data_routes, "start_mapping", failing)
+    assert _xyz(_get("NVDA,XYZ").json())["status"] == "unmapped"
+    assert _xyz(_get("NVDA,XYZ").json())["status"] == "unmapped"
+    assert calls == ["XYZ"]
+
+
+def test_one_mapping_per_issuer_across_share_classes(ch):
+    _get("NVDA,XYZ")
+    _get("NVDA,XYZB")
+    _get("XYZ,XYZB")
+    assert ch.started == [("XYZ", 999)]
+
+
+def test_unmapped_response_is_cached(ch, monkeypatch):
+    store = {}
+    monkeypatch.setattr(data_routes.cache, "get", lambda k: None)
+    monkeypatch.setattr(data_routes.cache, "set", lambda k, v, ttl=0: store.update({k: v}))
+    data_routes.mapping_failed(999)
+    _get("NVDA,XYZ")
+    assert len(store) == 1
+    assert _xyz(next(iter(store.values())))["status"] == "unmapped"
+
+
+def _xyz(body):
+    return next(c for c in body["companies"] if c["symbol"] == "XYZ")

@@ -1424,7 +1424,8 @@ class OverlapCompany(BaseModel):
     symbol: str
     cik: int | None
     #: mapped | pending (its labels are being mapped; poll again) | no_segment_data
-    status: str
+    #: | unmapped (a mapping failed; retried after a day)
+    status: Literal["mapped", "pending", "no_segment_data", "unmapped"]
     #: product | segment: which of the filing's splits the markets come from
     split_kind: str | None
     fiscal_period_end: str | None
@@ -1484,3 +1485,6 @@ class OverlapPair(BaseModel):
 class CompareOverlapResponse(BaseModel):
     companies: list[OverlapCompany]
     pairs: list[OverlapPair]
+    #: correlation is computed from IEX closes
+    attribution: str
+    attribution_url: str

@@ -1094,7 +1094,12 @@ _OVERLAP_TTL = 600
 _OVERLAP_PRICE_DAYS = 365
 #: A company's segment mapping is started at most once per this many seconds.
 _MAPPING_EVERY = 600
-_mapping_started: dict[str, float] = {}
+#: After a mapping fails, the company reads "unmapped" this long before one
+#: more attempt: a failure is not retried on every poll.
+_MAPPING_RETRY_AFTER = 24 * 3600
+#: When each issuer's mapping was last started, and when it last failed.
+_mapping_started: dict[int, float] = {}
+_mapping_failed: dict[int, float] = {}
 _mapping_lock = threading.Lock()
 _clock = time.monotonic
 
@@ -1115,6 +1120,9 @@ def _map_in_background(symbol: str, cik: int) -> None:  # pragma: no cover - LLM
         except Exception:  # noqa: BLE001 - a background job: log, never raise
             logging.getLogger(__name__).warning("compare-overlap: mapping %s (cik %s) failed",
                                                 symbol, cik, exc_info=True)
+            outcome = "failed"
+        if outcome == "failed":
+            mapping_failed(cik)
 
     threading.Thread(target=run, name=f"segment-markets-{symbol}", daemon=True).start()
 
@@ -1123,16 +1131,33 @@ def _map_in_background(symbol: str, cik: int) -> None:  # pragma: no cover - LLM
 start_mapping = _map_in_background
 
 
-def _request_mapping(symbol: str, cik: int) -> None:
-    """`start_mapping`, unless it was started for `symbol` in the last ten
-    minutes: the page polls while a company is pending."""
+def mapping_failed(cik: int) -> None:
+    """Record that a mapping of `cik` ended without writing anything (the
+    proposal failed the checks, the LLM or ClickHouse raised)."""
+    with _mapping_lock:
+        _mapping_failed[cik] = _clock()
+
+
+def _mapping_status(symbol: str, cik: int) -> str:
+    """"unmapped" while a failed mapping of `cik` is under a day old (nothing
+    is started); otherwise "pending", starting `start_mapping` unless it was
+    started for this issuer in the last ten minutes (the page polls while a
+    company is pending; GOOG and GOOGL share one mapping)."""
     now = _clock()
     with _mapping_lock:
-        last = _mapping_started.get(symbol)
+        failed = _mapping_failed.get(cik)
+        if failed is not None:
+            if now - failed < _MAPPING_RETRY_AFTER:
+                return "unmapped"
+            del _mapping_failed[cik]
+        last = _mapping_started.get(cik)
         if last is not None and now - last < _MAPPING_EVERY:
-            return
-        _mapping_started[symbol] = now
+            return "pending"
+        _mapping_started[cik] = now
     start_mapping(symbol, cik)
+    # A start_mapping that ran in this thread may already have failed.
+    with _mapping_lock:
+        return "unmapped" if cik in _mapping_failed else "pending"
 
 
 def _optional_rows(client, sql: str, params: dict) -> list[tuple]:
@@ -1193,13 +1218,14 @@ def _compare_overlap(client, syms: list[str]) -> dict:
                  for c, k, m in _rows(client, *queries.overlap_named(ciks))}
         docs = co.issuer_descriptions(_rows(client, *queries.overlap_descriptions(ciks)))
 
-    companies, asked = [], set()
+    companies, status_of = [], {}
     for s in syms:
         cik = cik_of.get(s)
         c = co.company_entry(s, cik, splits.get(cik), mapping.get(cik, {}), regions.get(cik))
-        if c["status"] == "pending" and cik not in asked:
-            asked.add(cik)
-            _request_mapping(s, cik)
+        if c["status"] == "pending":
+            if cik not in status_of:
+                status_of[cik] = _mapping_status(s, cik)
+            c["status"] = status_of[cik]
         companies.append(c)
 
     filers: dict[str, dict] = {}
@@ -1239,7 +1265,8 @@ def _compare_overlap(client, syms: list[str]) -> dict:
 
     pairs = co.build_pairs(companies, holders=holders, closes=closes, named=named, etfs=etfs,
                            docs=docs, df=df, n_docs=n_docs)
-    return {"companies": companies, "pairs": pairs}
+    return {"companies": companies, "pairs": pairs, "attribution": iex_hist.ATTRIBUTION,
+            "attribution_url": iex_hist.ATTRIBUTION_URL}
 
 
 @router.get("/compare-overlap", response_model=models.CompareOverlapResponse)
@@ -1253,7 +1280,10 @@ def compare_overlap(symbols: str = Query(..., description="Comma-separated ticke
     Companies and pairs come in symbol order, whatever order was asked. A
     company whose segment labels have no market yet is "pending": its
     mapping is started in the background and the answer is not cached, so the
-    page can poll until it is ready."""
+    page can poll until it is ready. A company whose mapping failed reads
+    "unmapped" (no markets) for a day before one more attempt.
+
+    Correlation is computed from IEX closes, hence IEX's credit."""
     syms = sorted(dict.fromkeys(s.strip().upper() for s in symbols.split(",") if s.strip()))
     if not _OVERLAP_MIN_SYMBOLS <= len(syms) <= _OVERLAP_MAX_SYMBOLS:
         raise HTTPException(422, f"between {_OVERLAP_MIN_SYMBOLS} and {_OVERLAP_MAX_SYMBOLS} "
