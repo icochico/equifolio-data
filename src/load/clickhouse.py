@@ -187,6 +187,35 @@ def loaded_marker(path: str) -> str:
     return f"{path}.loaded"
 
 
+def mark_loaded(path: str, written_ns: int) -> None:
+    """Record that the part, as it stood at `written_ns`, is in ClickHouse.
+
+    The time goes inside the marker as well as on it. Docker Desktop's bind
+    mount keeps the time set on a file to the second and the part's own to the
+    nanosecond, so by file times alone nearly every loaded part read as newer
+    than its marker: load:all put 11.9 million rows back in on 20 November
+    2026, superseded 13F rows among them."""
+    marker = loaded_marker(path)
+    with open(marker, "w") as f:
+        f.write(str(written_ns))
+    os.utime(marker, ns=(written_ns, written_ns))
+
+
+def is_loaded(path: str) -> bool:
+    """Whether the part as it stands now has been inserted."""
+    marker = loaded_marker(path)
+    try:
+        with open(marker) as f:
+            recorded = f.read().strip()
+    except FileNotFoundError:
+        return False
+    written = os.stat(path).st_mtime_ns
+    if recorded:
+        return int(recorded) == written
+    # A marker from before the time was written into it: good to the second.
+    return os.stat(marker).st_mtime_ns // 10**9 >= written // 10**9
+
+
 #: Rows read and inserted at once. One part can be universe-scale: the 16
 #: November 2026 13F bulk partition was a single 4.9-million-row file, and
 #: read whole into Python rows it took the scheduler past its 4 GB and into a
@@ -267,13 +296,11 @@ def load(client, dataset: str, date: str, data_dir: str | None = None,
     if newer_than is not None:
         files = [f for f in files if os.path.getmtime(f) >= newer_than]
     if skip_loaded:
-        # A part counts as loaded when its marker is at least as new as it.
+        # A part counts as loaded when its marker records it as it stands.
         # Re-inserting one is not harmless: the serving tables are replacing
         # merge trees versioned on ingested_at, so a part written by older code
         # wins over the corrected row for the same filing.
-        files = [f for f in files
-                 if not (os.path.exists(loaded_marker(f))
-                         and os.path.getmtime(loaded_marker(f)) >= os.path.getmtime(f))]
+        files = [f for f in files if not is_loaded(str(f))]
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -283,7 +310,7 @@ def load(client, dataset: str, date: str, data_dir: str | None = None,
     for path in files:
         # The marker takes the part's time as read: a part rewritten while it
         # loads is then newer than its marker and loads again next time.
-        written = os.path.getmtime(path)
+        written = os.stat(path).st_mtime_ns
         for batch in pq.ParquetFile(path).iter_batches(batch_size=batch_rows or LOAD_BATCH_ROWS):
             if batch.num_rows == 0:
                 continue
@@ -299,9 +326,7 @@ def load(client, dataset: str, date: str, data_dir: str | None = None,
             del rows
         # Marked only once every batch is in: a part killed half-way loads
         # again in full (the replacing merge trees absorb the repeated rows).
-        with open(loaded_marker(path), "w"):
-            pass
-        os.utime(loaded_marker(path), (written, written))
+        mark_loaded(str(path), written)
     if table == "insider_transactions" and supersede and loaded_symbols:
         # The rows are in and marked loaded: a failed supersede must not fail
         # the load (the poller would retry rows it already has). The next load

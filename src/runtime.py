@@ -1,7 +1,7 @@
 """Container wiring: bind scheduler job names to real callables + a job_runs
 recorder. Kept separate from `scheduler.py` so the scheduler core stays pure and
 free of DB/network imports. The `scheduler` container's entrypoint builds the
-clients, calls `default_runners`, and hands both to `scheduler.run_forever`.
+clients, calls `default_runners`, and hands both to `scheduler.LaneQueue`.
 """
 from __future__ import annotations
 
@@ -350,16 +350,44 @@ def _ingest_iex_hist(as_of: str) -> int:
     return total
 
 
-def _ingest_eod(pg_conn, as_of: str) -> int:
-    from src.ingest.eod import EodScraper  # provider from EOD_PROVIDER env
+#: Share of the universe a price run must hold to count as done. Below it the
+#: job fails, so the scheduler runs it again and it resumes where it stopped.
+EOD_MIN_COVERAGE = 0.9
 
-    tickers = eod_universe(pg_conn)
-    scraper = EodScraper(tickers)
-    # Finish a day a restart cut short first; it resumes, so only the symbols
-    # it never reached are fetched. load:all's lookback picks up its silver.
-    for day in scraper.unfinished(as_of):
-        scraper.run(day)
-    silver = scraper.run(as_of)
+
+def _by_dollar_volume() -> list[str]:
+    """Symbols by recent dollar volume, largest first; empty without ClickHouse."""
+    try:
+        rows = lazy_ch_client().query(
+            "SELECT symbol FROM eod_bars WHERE dt >= today() - 30 "
+            "GROUP BY symbol ORDER BY avg(close * volume) DESC").result_rows
+    except Exception as exc:  # noqa: BLE001 - only the order is lost
+        print(f"[eod] no volumes to order by: {str(exc).splitlines()[0][:90]}", flush=True)
+        return []
+    return [r[0] for r in rows]
+
+
+def _ingest_eod(pg_conn) -> int:
+    """The latest session's bars. A run cut short keeps what it fetched, then
+    fails: on 18 December 2026 one that stopped at IDX was recorded ok with
+    3,498 of ~14,500 symbols priced, and NVDA, MSFT and SPY were not among them.
+    The most traded symbols go first, so a short run misses the least."""
+    from src.ingest import eod
+
+    universe = eod_universe(pg_conn)
+    known = set(universe)
+    first = [s for s in dict.fromkeys([*MARKET_SERIES, *_by_dollar_volume()]) if s in known]
+    ahead = set(first)
+    scraper = eod.EodScraper(first + [s for s in universe if s not in ahead])  # EOD_PROVIDER env
+    session = eod.session_date(eod._utcnow())
+    # A day cut short before its silver was written: what it fetched is parsed.
+    # Its other symbols need no fetch, each payload below covering ten days.
+    for day in scraper.unfinished(session):
+        scraper.write_silver(scraper.parse(scraper.bronze_dir(day)), day)
+    silver = scraper.run(session)
+    if scraper.missing > len(universe) * (1 - EOD_MIN_COVERAGE):
+        raise RuntimeError(f"eod {session}: {len(universe) - scraper.missing} of {len(universe)} "
+                           "symbols; the next run resumes")
     return pq.read_metadata(silver).num_rows
 
 
@@ -933,9 +961,15 @@ def _ftd_map_rows(data_dir: str) -> list[dict]:
         return rows
     import polars as pl
 
-    df = pl.scan_parquet(files).select(
-        ["cusip", "symbol", "settlement_date", "description"]).collect()
-    return map_rows(df.to_dicts())
+    # Each CUSIP's newest row only: every partition as Python dicts took more
+    # than the scheduler's 4 GB. A file at a time keeps the reduction small too.
+    newest = None
+    for f in files:
+        part = pl.read_parquet(f, columns=["cusip", "symbol", "settlement_date", "description"])
+        part = part if newest is None else pl.concat([newest, part.select(newest.columns)])
+        newest = (part.sort("settlement_date", maintain_order=True)
+                  .unique("cusip", keep="last", maintain_order=True))
+    return map_rows(newest.to_dicts())
 
 
 def _ingest_ftd(as_of: str, data_dir: str | None = None) -> int:
@@ -1517,11 +1551,7 @@ def _reload_remapped(ch_client, dataset: str, changes: list, chunk: int = 2000) 
                           f"AND ({', '.join(key)}) IN ({keys})")
     for change in changes:
         # The part is in ClickHouse again, whole: mark it so, at its own time.
-        written = os.path.getmtime(change.path)
-        marker = clickhouse.loaded_marker(change.path)
-        with open(marker, "w"):
-            pass
-        os.utime(marker, (written, written))
+        clickhouse.mark_loaded(change.path, os.stat(change.path).st_mtime_ns)
         remap.clear_pending(change)
     return total
 
@@ -1591,8 +1621,8 @@ def default_runners(*, pg_conn=None, ch_client=None,
     if pg_conn is not None:
         runners["ingest:symbols"] = lambda: _ingest_symbols(pg_conn)
         runners["ingest:edgar"] = lambda: _ingest_edgar(pg_conn, as_of())
-        runners["ingest:eod"] = lambda: _ingest_eod(pg_conn, as_of())
-        runners["ingest:eod-settle"] = lambda: _ingest_eod(pg_conn, as_of())
+        runners["ingest:eod"] = lambda: _ingest_eod(pg_conn)
+        runners["ingest:eod-settle"] = lambda: _ingest_eod(pg_conn)
         # ch_client may be None (ingest-only); when present the poller also loads +
         # recomputes the affected symbols, so metrics update minutes after a filing.
         runners["ingest:realtime"] = lambda: _ingest_realtime(pg_conn, as_of(), ch_client)
@@ -1682,7 +1712,9 @@ ISOLATED_JOBS = ("compute:ratings", "compute:market-snapshot",
                  # memory in the scheduler's own process, it took the scheduler
                  # down unrecorded, and the catch-up restarted into it about once
                  # a minute (75 times on 11 November 2026).
-                 "derive:price-marks")
+                 "derive:price-marks",
+                 # Reads the same fails and 13F silver.
+                 "bootstrap:cusip")
 
 
 def isolated_jobs() -> list[str]:

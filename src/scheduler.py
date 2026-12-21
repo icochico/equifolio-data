@@ -2,7 +2,9 @@
 
 The pure parts — `Schedule.matches`/`previous_fire`, `due`, `catch_up`, `tick` —
 are unit-tested; `run_forever` wraps them in a once-a-minute loop and records
-every run to `job_runs`. On startup it runs any job whose most recent scheduled
+every run to `job_runs`. The sequential lanes work through a `LaneQueue`: one job
+at a time, in the order they fell due, daily before weekly. On startup it runs
+any job whose most recent scheduled
 fire was missed (e.g. the box was rebooting), so a reboot never silently skips a
 day. This is what the `scheduler` container executes. Times are UTC.
 
@@ -12,6 +14,7 @@ CLI:
 """
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -304,7 +307,9 @@ def catch_up(now: datetime, last_success: dict[str, datetime | None],
         # A weekly job that has run before is owed its week's fire: a restart
         # 30 hours after a Sunday otherwise skipped it for another week, and
         # eps_reported went two Sundays without the week's releases (November 2026).
-        window = WEEKLY_LOOKBACK if ls is not None and _weekly(sched) else lookback
+        # So is any other: a weekday job that failed on Friday was past 24 hours
+        # by Monday, and ingest:fx lost the day.
+        window = WEEKLY_LOOKBACK if ls is not None else lookback
         if prev is None or now - prev > window:
             continue
         if ls is None or ls < prev:
@@ -312,7 +317,7 @@ def catch_up(now: datetime, last_success: dict[str, datetime | None],
     return out
 
 
-#: How far back a weekly job's missed fire is caught up on (see `catch_up`).
+#: How far back a job's missed fire is caught up on (see `catch_up`).
 WEEKLY_LOOKBACK = timedelta(days=7)
 
 
@@ -328,6 +333,16 @@ def _weekly(sched: Schedule) -> bool:
 FAST_LANE = frozenset({"ingest:earnings-flash", "ingest:realtime"})
 
 
+#: The other pollers, and the health check that watches every lane. In the slow
+#: lane they started only once the startup catch-up had finished, and between
+#: restarts, sleeps and jobs of hours it never did: no live filing news, GDELT,
+#: macro releases or health check ran from 10 November to 21 December 2026.
+LIVE_LANE = frozenset({"news:filings", "news:macro", "news:gdelt", "ops:health"})
+
+#: The per-symbol price fetches: ~18,000 requests, three to four hours. One
+#: lane for both, since they write the same session's folder.
+PRICE_LANE = frozenset({"ingest:eod", "ingest:eod-settle"})
+
 Lanes = tuple[dict[str, Schedule], dict[str, Schedule]]
 
 
@@ -340,12 +355,147 @@ BULK_LANE = frozenset({"ingest:iex-hist"})
 
 def split_lanes(jobs: dict[str, Schedule] = JOBS) -> Lanes:
     """(slow lane, fast lane) of the schedule; the bulk lane is `bulk_lane`."""
-    return ({k: v for k, v in jobs.items() if k not in FAST_LANE | BULK_LANE},
+    elsewhere = FAST_LANE | BULK_LANE | LIVE_LANE | PRICE_LANE
+    return ({k: v for k, v in jobs.items() if k not in elsewhere},
             {k: v for k, v in jobs.items() if k in FAST_LANE})
 
 
 def bulk_lane(jobs: dict[str, Schedule] = JOBS) -> dict[str, Schedule]:
     return {k: v for k, v in jobs.items() if k in BULK_LANE}
+
+
+def live_lane(jobs: dict[str, Schedule] = JOBS) -> dict[str, Schedule]:
+    return {k: v for k, v in jobs.items() if k in LIVE_LANE}
+
+
+def price_lane(jobs: dict[str, Schedule] = JOBS) -> dict[str, Schedule]:
+    return {k: v for k, v in jobs.items() if k in PRICE_LANE}
+
+
+#: Daily ingests whose rows reach ClickHouse only through load:all.
+LOAD_FEEDS = frozenset({
+    "ingest:edgar", "ingest:class-shares", "ingest:revenue-breakdown", "ingest:form4",
+    "ingest:13f", "ingest:activist", "ingest:eod", "ingest:eod-settle", "ingest:crypto",
+    "ingest:fx", "ingest:short-interest", "ingest:8k", "ingest:options-sentiment"})
+
+#: What runs again when one of them lands after the day's load, in order.
+LOAD_CHAIN = ("load:all", "repair:13f-units", "compute:metrics",
+              "compute:price-analytics", "compute:ratings")
+
+#: Waits before a failed job runs again; after the last it waits for its next
+#: fire (or a restart). A weekly job is heavy, so it gets one more try.
+RETRY_DAILY = (timedelta(minutes=30), timedelta(hours=2))
+RETRY_WEEKLY = (timedelta(hours=6),)
+
+
+def _utc_minute() -> datetime:
+    return datetime.now(UTC).replace(second=0, microsecond=0)
+
+
+@dataclass
+class Owed:
+    fire: datetime  # when it was due
+    failures: int = 0
+    not_before: datetime | None = None
+
+
+class LaneQueue:
+    """What a sequential lane owes, one job at a time.
+
+    The schedule is read again after every job, so a daily job that falls due
+    while a backlog runs goes ahead of the weekly jobs still in it. Jobs run in
+    the order they were due, which is the order the schedule staggers them in:
+    the ingests, then the load, then what reads it."""
+
+    def __init__(self, jobs: dict[str, Schedule], runners: dict[str, Runner], record: Recorder,
+                 clock: Callable[[], datetime] = _utc_minute,
+                 loader: LaneQueue | None = None) -> None:
+        self.jobs, self.runners, self.record, self.clock = jobs, runners, record, clock
+        #: The lane load:all runs in: this one, unless told otherwise.
+        self.loader = loader or self
+        self.owed: dict[str, Owed] = {}
+        self.checked = clock()
+        self._lock = threading.Lock()  # another lane may owe this one a load
+
+    def owe(self, name: str, fire: datetime) -> None:
+        with self._lock:
+            self.owed[name] = Owed(fire)
+
+    def seed(self, last_success: dict[str, datetime | None]) -> list[str]:
+        """Owe what was missed while the process was down."""
+        now = self.checked
+        missed = catch_up(now, last_success, self.jobs)
+        for name in missed:
+            self.owe(name, self.jobs[name].previous_fire(now) or now)
+        return missed
+
+    def _observe(self, now: datetime) -> None:
+        """Owe every job whose latest fire passed since the last look, however
+        long ago that was: a job of hours, or the machine asleep for days."""
+        for name, sched in self.jobs.items():
+            fire = sched.previous_fire(now)
+            if fire is not None and self.checked < fire:
+                self.owe(name, fire)
+        self.checked = now
+
+    def _next(self, now: datetime) -> str | None:
+        with self._lock:
+            ready = [(_weekly(self.jobs[n]), o.fire, n) for n, o in self.owed.items()
+                     if o.not_before is None or o.not_before <= now]
+        return min(ready)[2] if ready else None
+
+    def step(self) -> str | None:
+        """Run the next owed job. Returns its name, or None with nothing ready."""
+        now = self.clock()
+        self._observe(now)
+        while (name := self._next(now)) is not None:
+            with self._lock:
+                job = self.owed.pop(name)
+            status: list[str] = []
+
+            def record(*outcome, _status=status) -> None:
+                _status.append(outcome[2])
+                self.record(*outcome)
+
+            if not run_jobs([name], now, self.runners, record):
+                continue  # not wired
+            if status[-1] == "ok":
+                self._reload_after(name, job.fire)
+            else:
+                self._retry(name, job)
+            return name
+        return None
+
+    def _retry(self, name: str, job: Owed) -> None:
+        waits = RETRY_WEEKLY if _weekly(self.jobs[name]) else RETRY_DAILY
+        if job.failures >= len(waits):
+            return
+        with self._lock:
+            # Due again meanwhile: that fire stands, with its own tries.
+            self.owed.setdefault(name, Owed(job.fire, job.failures + 1,
+                                            self.clock() + waits[job.failures]))
+
+    def _reload_after(self, name: str, fire: datetime) -> None:
+        """A feed that lands after the load it was meant for waits a day in
+        silver; queue the load again. On time, or with a load still owed, no."""
+        lane, load = self.loader, self.loader.jobs.get("load:all")
+        if load is None or name not in LOAD_FEEDS:
+            return
+        now = self.clock()
+        loaded = load.previous_fire(now)
+        if loaded is None or fire >= loaded:
+            return
+        with lane._lock:
+            if "load:all" in lane.owed:
+                return
+            for i, step in enumerate(LOAD_CHAIN):
+                if step in lane.jobs:
+                    lane.owed[step] = Owed(now + timedelta(microseconds=i))
+
+    def run_forever(self) -> None:  # pragma: no cover
+        while True:
+            if self.step() is None:
+                time.sleep(15)
 
 
 def chain_snapshot(runners: dict[str, Runner]) -> dict[str, Runner]:
@@ -421,8 +571,6 @@ def _loop(runners: dict[str, Runner], record: Recorder,
 def start_bulk_lane(runners: dict[str, Runner], record: Recorder,
                     last_success: dict[str, datetime | None]) -> None:  # pragma: no cover
     """The bulk lane: its own startup catch-up, then its own minute loop."""
-    import threading
-
     jobs = bulk_lane()
     lane = chain_snapshot(runners)
 
@@ -432,32 +580,29 @@ def start_bulk_lane(runners: dict[str, Runner], record: Recorder,
         run_jobs(missed + [n for n in due(now, jobs) if n not in missed], now, lane, record)
         _loop(lane, record, jobs, last=now)
 
-    threading.Thread(target=go, name="bulk-lane", daemon=True).start()
+    start_lane("bulk", go)
 
 
-def start_fast_lane(runners: dict[str, Runner], record: Recorder) -> None:  # pragma: no cover
-    import threading
+def start_lane(name: str, target: Callable[[], None]) -> None:  # pragma: no cover
+    """Run a lane in a thread. One that dies takes the process with it, so the
+    container restarts and catches up: a dead thread alone goes unnoticed."""
+    def go() -> None:
+        import os
+        import traceback
 
-    _, fast = split_lanes()
-    threading.Thread(target=_loop, args=(runners, record, fast),
-                     name="fast-lane", daemon=True).start()
+        try:
+            target()
+        except BaseException:  # noqa: BLE001 - reported, then the process ends
+            traceback.print_exc()
+            print(f"[scheduler] the {name} lane died; restarting", flush=True)
+        os._exit(1)
+
+    threading.Thread(target=go, name=f"{name}-lane", daemon=True).start()
 
 
-def run_forever(runners: dict[str, Runner], record: Recorder,
-                last_success: dict[str, datetime | None] | None = None,
-                jobs: dict[str, Schedule] = JOBS, now: datetime | None = None) -> None:
-    """Catch up what the process missed while down, run the start minute's
-    jobs, then tick from that minute on.
-
-    The loop is told the minute it starts from. The catch-up can hold it for
-    hours; started blind, its first tick saw no gap, and every job scheduled
-    while the catch-up ran was skipped until the next day."""
-    now = now or datetime.now(UTC).replace(second=0, microsecond=0)
-    missed = catch_up(now, last_success, jobs) if last_success is not None else []
-    if missed:
-        print(f"[scheduler] catch-up for missed jobs: {sorted(missed)}")
-    run_jobs(missed + [n for n in due(now, jobs) if n not in missed], now, runners, record)
-    _loop(runners, record, jobs, last=now)
+def start_poll_lane(name: str, jobs: dict[str, Schedule], runners: dict[str, Runner],
+                    record: Recorder) -> None:  # pragma: no cover
+    start_lane(name, lambda: _loop(runners, record, jobs))
 
 
 if __name__ == "__main__":  # pragma: no cover
@@ -497,14 +642,29 @@ if __name__ == "__main__":  # pragma: no cover
             print(f"[scheduler] scheduled but not yet wired (skipped): {unwired}")
         print(f"[scheduler] running; wired jobs: {sorted(runners)}; "
               f"in a process of their own: {isolated_jobs()}")
-        # The fast lane gets connections of its own: a psycopg connection and
-        # a ClickHouse session are not shared between threads.
-        fast_conn = pg.connect()
-        fast_runners = default_runners(pg_conn=fast_conn, ch_client=lazy_ch_client())
-        start_fast_lane(fast_runners, pg_recorder(fast_conn))
+        # Each lane gets connections of its own: a psycopg connection and a
+        # ClickHouse session are not shared between threads.
+        def lane_runners(own_process: bool = False):
+            c = pg.connect()
+            made = default_runners(pg_conn=c, ch_client=lazy_ch_client())
+            return c, isolate(made) if own_process else made
+
+        _, fast = split_lanes()
+        fast_conn, fast_runners = lane_runners()
+        start_poll_lane("fast", fast, fast_runners, pg_recorder(fast_conn))
+        live_conn, live_runners = lane_runners()
+        start_poll_lane("live", live_lane(), live_runners, pg_recorder(live_conn))
         # The bulk lane too: a download of hours must not hold the loads.
-        bulk_conn = pg.connect()
-        bulk_runners = isolate(default_runners(pg_conn=bulk_conn, ch_client=lazy_ch_client()))
+        bulk_conn, bulk_runners = lane_runners(own_process=True)
         start_bulk_lane(bulk_runners, pg_recorder(bulk_conn), pg.last_success_map(bulk_conn))
+
         slow, _ = split_lanes()
-        run_forever(runners, pg_recorder(conn), last_success=pg.last_success_map(conn), jobs=slow)
+        last: dict = pg.last_success_map(conn)
+        main_lane = LaneQueue(slow, runners, pg_recorder(conn))
+        price_conn, price_runners = lane_runners()
+        prices = LaneQueue(price_lane(), price_runners, pg_recorder(price_conn), loader=main_lane)
+        owed = main_lane.seed(last) + prices.seed(last)
+        if owed:
+            print(f"[scheduler] catch-up for missed jobs: {sorted(owed)}", flush=True)
+        start_lane("price", prices.run_forever)
+        main_lane.run_forever()

@@ -16,7 +16,7 @@ curl -H "X-API-Key: $KEY" localhost:8000/v1/metrics/AAPL?metric=roic
 The `scheduler` container runs the batch (all active CIKs) automatically: its
 entrypoint builds a Postgres connection, calls `runtime.default_runners` (add a
 ClickHouse client to also wire `load:all`/`bootstrap:cusip`), and hands them to
-`scheduler.run_forever` with `runtime.pg_recorder` (writes each run to `job_runs`).
+`scheduler.LaneQueue` with `runtime.pg_recorder` (writes each run to `job_runs`).
 Jobs scheduled but not yet wired to a source are logged at startup and skipped.
 
 ## B. No-Docker validation (chdb) — what CI / a laptop can run
@@ -55,8 +55,8 @@ python -m src.scheduler --at 2026-07-14T22:30   # -> ['ingest:eod']
 python -m src.scheduler --at 2026-07-19T07:30   # -> ['bootstrap:cusip']
 ```
 
-The container wires `run_forever(runners, recorder)` where `recorder` writes each
-outcome to `job_runs`; `tick` runs every due job and records ok/error per run.
+The container wires `LaneQueue(jobs, runners, recorder)` per lane, where `recorder` writes each
+outcome to `job_runs`; each job is recorded ok or error.
 
 ## API smoke (no ClickHouse)
 

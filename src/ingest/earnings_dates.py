@@ -477,6 +477,19 @@ def build(by_cik: dict[int, list[dict]], cik_symbols: dict[int, list[str]], toda
     return rel_rows, proj_rows
 
 
+def prune_archives(root: Path, as_of: str) -> None:
+    """Keep only the newest loose archive: each is the whole history again.
+
+    A folder ops:archive-bronze has packed is a `.tar.zst` file beside them;
+    taken for a folder, one failed every run from 16 November 2026, after the
+    download and before the load. Those are left alone."""
+    for old in root.glob("dt=*"):
+        if old.is_dir() and old.name != f"dt={as_of}":
+            for f in old.iterdir():
+                f.unlink()
+            old.rmdir()
+
+
 def ingest_bulk(as_of: str, data_dir: str | None = None,
                 ch=None) -> int:  # pragma: no cover - network
     """Every filer's release history and projections, from the nightly archive."""
@@ -492,12 +505,7 @@ def ingest_bulk(as_of: str, data_dir: str | None = None,
     rel_rows, proj_rows = build(by_cik, cik_symbols, date.fromisoformat(as_of),
                                 classify_six_k(by_cik, names, data_dir, date.fromisoformat(as_of)))
     _write(rel_rows, proj_rows, as_of, data_dir)
-    # Keep only the newest archive: each is the whole history again.
-    for old in root.glob("dt=*"):
-        if old.name != f"dt={as_of}":
-            for f in old.iterdir():
-                f.unlink()
-            old.rmdir()
+    prune_archives(root, as_of)
     if ch is not None:
         _load(ch, as_of)
     return len(rel_rows)
