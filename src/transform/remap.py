@@ -60,14 +60,14 @@ def distinct_issuers(data_dir: str, dataset: str) -> list[dict]:
     files = _files(data_dir, dataset)
     if not files:
         return []
-    df = (
-        pl.scan_parquet(files)
-        .select(["cusip", "issuer"])
-        .filter(pl.col("issuer") != "")
-        .unique()
-        .collect()
-    )
-    return df.to_dicts()
+    # Reduced a part at a time: all of them scanned at once took 5.5 GB for
+    # 300,000 pairs, more than the scheduler's container has.
+    pairs = None
+    for f in files:
+        part = (pl.read_parquet(f, columns=["cusip", "issuer"])
+                .filter(pl.col("issuer") != "").unique())
+        pairs = part if pairs is None else pl.concat([pairs, part]).unique()
+    return pairs.to_dicts()
 
 
 class Change(NamedTuple):

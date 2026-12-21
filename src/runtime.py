@@ -933,9 +933,15 @@ def _ftd_map_rows(data_dir: str) -> list[dict]:
         return rows
     import polars as pl
 
-    df = pl.scan_parquet(files).select(
-        ["cusip", "symbol", "settlement_date", "description"]).collect()
-    return map_rows(df.to_dicts())
+    # Each CUSIP's newest row only: every partition as Python dicts took more
+    # than the scheduler's 4 GB. A file at a time keeps the reduction small too.
+    newest = None
+    for f in files:
+        part = pl.read_parquet(f, columns=["cusip", "symbol", "settlement_date", "description"])
+        part = part if newest is None else pl.concat([newest, part.select(newest.columns)])
+        newest = (part.sort("settlement_date", maintain_order=True)
+                  .unique("cusip", keep="last", maintain_order=True))
+    return map_rows(newest.to_dicts())
 
 
 def _ingest_ftd(as_of: str, data_dir: str | None = None) -> int:
@@ -1670,7 +1676,9 @@ ISOLATED_JOBS = ("compute:ratings", "compute:market-snapshot",
                  # memory in the scheduler's own process, it took the scheduler
                  # down unrecorded, and the catch-up restarted into it about once
                  # a minute (75 times on 11 November 2026).
-                 "derive:price-marks")
+                 "derive:price-marks",
+                 # Reads the same fails and 13F silver.
+                 "bootstrap:cusip")
 
 
 def isolated_jobs() -> list[str]:
