@@ -1,7 +1,7 @@
 """Container wiring: bind scheduler job names to real callables + a job_runs
 recorder. Kept separate from `scheduler.py` so the scheduler core stays pure and
 free of DB/network imports. The `scheduler` container's entrypoint builds the
-clients, calls `default_runners`, and hands both to `scheduler.run_forever`.
+clients, calls `default_runners`, and hands both to `scheduler.LaneQueue`.
 """
 from __future__ import annotations
 
