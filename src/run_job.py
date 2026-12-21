@@ -1,6 +1,6 @@
 """Run a single scheduler job once, then exit — for cron / serverless / CI.
 
-Complements scheduler.run_forever (the always-on loop). Uses DATABASE_URL when set
+Complements scheduler.LaneQueue (the always-on loop). Uses DATABASE_URL when set
 (pg-backed jobs + job_runs recording); without it, only the pg-less jobs
 (ingest:crypto, ingest:fx) are available. Silver is written to DATA_DIR; the caller
 (e.g. a GitHub Actions workflow) syncs it to object storage.

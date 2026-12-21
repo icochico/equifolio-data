@@ -239,3 +239,16 @@ def test_the_bulk_archive_yields_each_filers_name(tmp_path):
     by_cik = ed.read_bulk(zp, {1000}, names=names)
     assert len(by_cik[1000]) == 2
     assert names == {1000: "Acme NV"}
+
+
+def test_a_packed_archive_is_not_taken_for_a_folder(tmp_path):
+    """ops:archive-bronze packs an old folder into a .tar.zst beside it, and
+    ingest:earnings-bulk failed on one from 16 November to 21 December 2026."""
+    from src.ingest.earnings_dates import prune_archives
+
+    for d in ("dt=2026-12-13", "dt=2026-12-21"):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "submissions.zip").write_bytes(b"z")
+    (tmp_path / "dt=2026-12-10.tar.zst").write_bytes(b"z")
+    prune_archives(tmp_path, "2026-12-21")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["dt=2026-12-10.tar.zst", "dt=2026-12-21"]

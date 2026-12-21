@@ -60,14 +60,14 @@ def distinct_issuers(data_dir: str, dataset: str) -> list[dict]:
     files = _files(data_dir, dataset)
     if not files:
         return []
-    df = (
-        pl.scan_parquet(files)
-        .select(["cusip", "issuer"])
-        .filter(pl.col("issuer") != "")
-        .unique()
-        .collect()
-    )
-    return df.to_dicts()
+    # Reduced a part at a time: all of them scanned at once took 5.5 GB for
+    # 300,000 pairs, more than the scheduler's container has.
+    pairs = None
+    for f in files:
+        part = (pl.read_parquet(f, columns=["cusip", "issuer"])
+                .filter(pl.col("issuer") != "").unique())
+        pairs = part if pairs is None else pl.concat([pairs, part]).unique()
+    return pairs.to_dicts()
 
 
 class Change(NamedTuple):
@@ -163,19 +163,20 @@ def remap_file(path: str | os.PathLike[str], cusip_map: dict[str, str],
     out = consolidate(out)
     changed = out.filter(pl.col(_CHANGED)).drop(_CHANGED)
     out = out.drop(_CHANGED)
-    marker = Path(f"{path}.loaded")
-    was_loaded = marker.exists() and marker.stat().st_mtime >= path.stat().st_mtime
+    from src.load import clickhouse
+
+    was_loaded = clickhouse.is_loaded(str(path))
     _write_pending(path, was_loaded, changed)
     tmp = path.with_suffix(".parquet.tmp")
     # The part keeps its write time: a rebuild reloads parts in write order
     # (`rebuild.parts`), and stamped as now an old 13F would load after the
     # restatement that superseded it. Its loaded marker goes, so a load that
     # skips loaded parts still inserts the corrected rows.
-    written = path.stat().st_mtime
+    written = path.stat().st_mtime_ns
     out.write_parquet(tmp)
     os.replace(tmp, path)
-    os.utime(path, (written, written))
-    marker.unlink(missing_ok=True)
+    os.utime(path, ns=(written, written))
+    Path(clickhouse.loaded_marker(str(path))).unlink(missing_ok=True)
     if changes is not None:
         changes.append(Change(str(path), was_loaded, changed))
     return int(filled)

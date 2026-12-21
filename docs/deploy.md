@@ -16,9 +16,9 @@ docker compose up -d      # migrate (once) -> api + scheduler + dbs
 
 - The `migrate` service applies Postgres + ClickHouse schemas before api/scheduler
   start (`service_completed_successfully`).
-- `scheduler` runs `run_forever`: one tick/minute, fires jobs on their UTC minute,
+- `scheduler` runs five lanes (`src/scheduler.py`): pollers tick every minute; the daily and weekly jobs queue, one at a time, daily first,
   records each to `job_runs`, and on **startup runs any job whose last scheduled
-  fire was missed** (reboot catch-up, 24h lookback).
+  fire was missed** (catch-up, 7-day lookback) and retries a failed daily job twice.
 - ClickHouse is memory-capped by `deploy/clickhouse/memory.xml` (server ceiling)
   and `users-memory.xml` (per-query ceiling and spill thresholds). Each value is
   read from an environment variable, with the file's own value as the default

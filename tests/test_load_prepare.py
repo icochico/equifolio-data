@@ -69,3 +69,42 @@ def test_prepare_drops_rows_with_out_of_range_dates():
 def test_prepare_errors_when_no_columns_overlap():
     with pytest.raises(ValueError):
         _prepare(pa.table({"foo": [1]}), [("bar", "Float64")])
+
+
+def test_a_marker_on_a_whole_second_filesystem_still_counts_as_loaded(tmp_path):
+    """Docker Desktop's bind mount keeps a marker's time to the second and the
+    part's to the nanosecond, so every marker read as older than its part and
+    load:all put 11.9 million rows back in on 20 November 2026."""
+    import os
+
+    from src.load import clickhouse
+
+    part = tmp_path / "part-0000.parquet"
+    part.write_bytes(b"x")
+    ns = 1_794_327_092_949_384_153
+    os.utime(part, ns=(ns, ns))
+    assert not clickhouse.is_loaded(str(part))
+    clickhouse.mark_loaded(str(part), os.stat(part).st_mtime_ns)
+    marker = clickhouse.loaded_marker(str(part))
+    whole = ns // 10**9 * 10**9
+    os.utime(marker, ns=(whole, whole))
+    assert clickhouse.is_loaded(str(part))
+    later = ns + 1_000                         # rewritten within the same second
+    os.utime(part, ns=(later, later))
+    assert not clickhouse.is_loaded(str(part))
+
+
+def test_a_marker_written_before_it_carried_the_time_is_read_to_the_second(tmp_path):
+    import os
+
+    from src.load import clickhouse
+
+    part = tmp_path / "p.parquet"
+    part.write_bytes(b"x")
+    os.utime(part, ns=(5_900_000_000, 5_900_000_000))
+    marker = clickhouse.loaded_marker(str(part))
+    open(marker, "w").close()
+    os.utime(marker, (5, 5))
+    assert clickhouse.is_loaded(str(part))
+    os.utime(part, (6, 6))
+    assert not clickhouse.is_loaded(str(part))

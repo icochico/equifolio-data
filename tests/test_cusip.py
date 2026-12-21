@@ -113,3 +113,31 @@ def test_a_placeholder_cusip_is_never_mapped():
     mapped, _ = bootstrap([{"cusip": "000000000", "issuer": "N/A"}],
                           [{"ticker": "NA", "name": "N/A"}])
     assert mapped == []
+
+
+def test_the_fails_files_are_reduced_before_they_become_python_rows(tmp_path, monkeypatch):
+    """Every partition as dicts took more than the scheduler's 4 GB; only each
+    CUSIP's newest row is needed."""
+    import polars as pl
+
+    from src import runtime
+    from src.ingest import ftd
+
+    for day, sym in (("2026-10-01", "OLD"), ("2026-11-01", "NEW")):
+        d = tmp_path / "silver" / "ftd" / f"dt={day}"
+        d.mkdir(parents=True)
+        pl.DataFrame({"cusip": ["123456789"] * 50 + ["987654321"], "symbol": [sym] * 50 + ["KEEP"],
+                      "settlement_date": [day] * 51, "description": [f"{sym} CO"] * 51,
+                      "quantity": [1] * 51}).write_parquet(d / "data.parquet")
+    seen = []
+    real = ftd.map_rows
+    monkeypatch.setattr(ftd, "map_rows", lambda rows: seen.append(len(rows)) or real(rows))
+    got = {r["cusip"]: (r["ticker"], r["issuer"]) for r in runtime._ftd_map_rows(str(tmp_path))}
+    assert got == {"123456789": ("NEW", "NEW CO"), "987654321": ("KEEP", "NEW CO")}
+    assert seen == [2]
+
+
+def test_the_cusip_bootstrap_runs_in_a_process_of_its_own():
+    from src.runtime import ISOLATED_JOBS
+
+    assert "bootstrap:cusip" in ISOLATED_JOBS
