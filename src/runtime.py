@@ -1510,11 +1510,7 @@ def _reload_remapped(ch_client, dataset: str, changes: list, chunk: int = 2000) 
                           f"AND ({', '.join(key)}) IN ({keys})")
     for change in changes:
         # The part is in ClickHouse again, whole: mark it so, at its own time.
-        written = os.path.getmtime(change.path)
-        marker = clickhouse.loaded_marker(change.path)
-        with open(marker, "w"):
-            pass
-        os.utime(marker, (written, written))
+        clickhouse.mark_loaded(change.path, os.stat(change.path).st_mtime_ns)
         remap.clear_pending(change)
     return total
 

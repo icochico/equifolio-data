@@ -288,8 +288,7 @@ def load_unloaded(today: date, client=None, data_dir: str | None = None,
     todo = []
     for p in sorted((root / "silver" / DATASET).glob("dt=*/data.parquet")):
         day = p.parent.name.removeprefix("dt=")
-        marker = Path(clickhouse.loaded_marker(str(p)))
-        if day >= since and not (marker.exists() and marker.stat().st_mtime >= p.stat().st_mtime):
+        if day >= since and not clickhouse.is_loaded(str(p)):
             todo.append(day)
     if todo and client is None:
         from src.cli import _ch_client
