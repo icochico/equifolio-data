@@ -978,6 +978,13 @@ def _named_competitors(ch_client, as_of: str) -> int:
     return named_competitors.build(ch_client, as_of)
 
 
+def _segment_markets(ch_client) -> int:
+    """Map each company's revenue labels onto the shared market list."""
+    from src.transform import segment_markets
+
+    return segment_markets.map_changed(ch_client, segment_markets.anthropic_llm())
+
+
 def _ticker_epochs(ch_client, as_of: str) -> int:
     """Reused tickers, from the CUSIPs in the fails-to-deliver file."""
     from src.transform import ticker_epochs
@@ -1607,6 +1614,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:options-sentiment"] = lambda: _ingest_options_sentiment(as_of())
         runners["derive:business-peers"] = lambda: _business_peers(ch_client, as_of())
         runners["derive:named-competitors"] = lambda: _named_competitors(ch_client, as_of())
+        runners["derive:segment-markets"] = lambda: _segment_markets(ch_client)
         runners["derive:ticker-epochs"] = lambda: _ticker_epochs(ch_client, as_of())
         runners["derive:listings"] = lambda: _listings(ch_client, as_of(), pg_conn)
         if pg_conn is not None:

@@ -1,0 +1,4 @@
+# Hand-set segment-to-market mappings that win over the LLM's proposal:
+#   <cik>:
+#     "<revenue label exactly as filed>": <market from markets.yaml>
+{}

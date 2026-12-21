@@ -216,6 +216,8 @@ JOBS: dict[str, Schedule] = {
     "derive:business-peers": Schedule(hour=14, minute=30, weekdays=frozenset({6})),
     # Reads the 10-K text the narrative ingest left in bronze.
     "derive:named-competitors": Schedule(hour=14, minute=40, weekdays=frozenset({6})),
+    # Reads the descriptions and revenue splits the weekly ingests refreshed.
+    "derive:segment-markets": Schedule(hour=14, minute=50, weekdays=frozenset({6})),
     # One 20-F per foreign filer (~700), before Monday's load:all + compute so
     # the week's valuations use the current ratios.
     "ingest:adr-ratios": Schedule(hour=15, minute=0, weekdays=frozenset({6})),

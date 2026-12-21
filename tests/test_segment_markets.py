@@ -1,0 +1,92 @@
+"""Segment labels mapped onto the shared market list."""
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+from src.transform.segment_markets import map_changed, map_company, propose
+
+SPLIT = [("segment", "Datacenter", 120.0), ("segment", "Client and Gaming", 50.0),
+         ("segment", "Embedded", 30.0), ("total", "Revenue", 200.0)]
+
+
+class FakeCH:
+    def __init__(self, rows=SPLIT, existing=()):
+        self.rows, self.existing, self.inserted = rows, list(existing), []
+
+    def query(self, sql, parameters=None):
+        if "FROM segment_markets" in sql:
+            return SimpleNamespace(result_rows=self.existing)
+        if "DISTINCT cik" in sql:
+            return SimpleNamespace(result_rows=[(2488,)] if self.rows else [])
+        if "SELECT accession" in sql:
+            return SimpleNamespace(result_rows=[("a-1", "2025-12-27")] if self.rows else [])
+        if "FROM revenue_breakdown" in sql:
+            return SimpleNamespace(result_rows=self.rows)
+        if "company_narrative" in sql:
+            return SimpleNamespace(result_rows=[("AMD", "Makes chips for data centers.")])
+        raise AssertionError(sql)
+
+    def insert(self, table, rows, column_names=None):
+        assert table == "segment_markets"
+        self.inserted += [dict(zip(column_names, r, strict=True)) for r in rows]
+
+
+GOOD = {"Datacenter": "AI & data center", "Client and Gaming": "PC & gaming",
+        "Embedded": "Embedded & auto"}
+
+
+def llm_of(answer):
+    return lambda prompt: json.dumps(answer)
+
+
+def test_propose_parses_fenced_json_and_bad_text():
+    assert propose("X", "d", ["a"], ["m"], lambda p: '```json\n{"a": "m"}\n```') == {"a": "m"}
+    assert propose("X", "d", ["a"], ["m"], lambda p: "no idea") == {}
+
+
+def test_a_valid_proposal_is_kept(tmp_path):
+    from src.transform import market_map
+    assert set(GOOD.values()) <= set(market_map.MARKETS), "fixture markets must be listed"
+    ch = FakeCH()
+    empty = tmp_path / "o.yaml"
+    empty.write_text("{}")
+    assert map_company(ch, 2488, llm_of(GOOD), empty) == "mapped"
+    assert len(ch.inserted) == 3
+    assert {r["source"] for r in ch.inserted} == {"llm"}
+    assert {r["label"]: r["market"] for r in ch.inserted} == GOOD
+
+
+def test_an_override_wins_over_the_llm(tmp_path):
+    ov = tmp_path / "o.yaml"
+    ov.write_text('2488:\n  "Embedded": "Industrial"\n')
+    ch = FakeCH()
+    assert map_company(ch, 2488, llm_of(GOOD), ov) == "mapped"
+    row = next(r for r in ch.inserted if r["label"] == "Embedded")
+    assert (row["market"], row["source"]) == ("Industrial", "override")
+
+
+def test_a_proposal_that_fails_the_checks_is_not_written(tmp_path):
+    ch = FakeCH()
+    short = {k: v for k, v in GOOD.items() if k != "Embedded"}
+    assert map_company(ch, 2488, llm_of(short), tmp_path / "none.yaml") == "failed"
+    assert ch.inserted == []
+
+
+def test_unknown_market_names_are_refused(tmp_path):
+    ch = FakeCH()
+    chips = llm_of({k: "Chips" for k in GOOD})
+    assert map_company(ch, 2488, chips, tmp_path / "x.yaml") == "failed"
+    assert ch.inserted == []
+
+
+def test_no_split_is_no_segment_data(tmp_path):
+    ch = FakeCH(rows=[])
+    assert map_company(ch, 2488, llm_of(GOOD), tmp_path / "x.yaml") == "no_segment_data"
+
+
+def test_map_changed_skips_companies_already_mapped():
+    done = [(2488, label) for label in GOOD]
+    ch = FakeCH(existing=done)
+    assert map_changed(ch, llm_of(GOOD)) == 0
+    assert ch.inserted == []
