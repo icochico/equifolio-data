@@ -455,7 +455,8 @@ For each pair: markets and regions overlap (`upper_bound` where an Unsplit line
 or a broad region could sit in several entries), institutions holding both in
 the latest quarter both have 13F filers for, a year's daily-return correlation
 from IEX closes (hence `attribution` and `attribution_url`), whether either
-names the other a competitor, ETFs holding both, and how alike their business
+names the other a competitor (`named`, null when either company has no CIK or
+no rows in the latest `named_competitors` build), ETFs holding both, and how alike their business
 descriptions read. Companies and pairs come in symbol order whatever order was
 asked. Answers without a pending company are cached 10 minutes.
 

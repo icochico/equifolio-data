@@ -1477,7 +1477,9 @@ class OverlapPair(BaseModel):
     regions: OverlapMix | None
     holders: OverlapHolders | None
     correlation: OverlapCorrelation | None
-    named: OverlapNamed
+    #: null when either company has no CIK or no rows in the latest
+    #: named_competitors build (unknown, not zero)
+    named: OverlapNamed | None
     etfs: list[OverlapEtf]
     similarity: float | None
 

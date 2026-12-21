@@ -1207,6 +1207,7 @@ def _compare_overlap(client, syms: list[str]) -> dict:
     regions: dict[int, tuple] = {}
     splits: dict[int, tuple | None] = {}
     named: dict[tuple[int, int], int] = {}
+    named_built: set[int] = set()
     docs: dict[int, str] = {}
     if ciks:
         for cik, kind, label, market in _optional_rows(
@@ -1216,6 +1217,7 @@ def _compare_overlap(client, syms: list[str]) -> dict:
         splits = {cik: segment_markets.latest_split(client, cik) for cik in ciks}
         named = {(int(c), int(k)): int(m)
                  for c, k, m in _rows(client, *queries.overlap_named(ciks))}
+        named_built = {int(c) for (c,) in _rows(client, *queries.overlap_named_built(ciks))}
         docs = co.issuer_descriptions(_rows(client, *queries.overlap_descriptions(ciks)))
 
     companies, status_of = [], {}
@@ -1263,7 +1265,8 @@ def _compare_overlap(client, syms: list[str]) -> dict:
             df[term] = int(n)
             n_docs = max(n_docs, int(total))
 
-    pairs = co.build_pairs(companies, holders=holders, closes=closes, named=named, etfs=etfs,
+    pairs = co.build_pairs(companies, holders=holders, closes=closes, named=named,
+                           named_built=named_built, etfs=etfs,
                            docs=docs, df=df, n_docs=n_docs)
     return {"companies": companies, "pairs": pairs, "attribution": iex_hist.ATTRIBUTION,
             "attribution_url": iex_hist.ATTRIBUTION_URL}

@@ -2116,6 +2116,14 @@ def overlap_named(ciks: list[int]) -> tuple[str, dict]:
         {"ciks": ciks}
 
 
+def overlap_named_built(ciks: list[int]) -> tuple[str, dict]:
+    """Which of these issuers have rows (name anyone) in the newest
+    `named_competitors` build; for the others, 0 mentions means unknown."""
+    return ("SELECT DISTINCT cik FROM named_competitors FINAL "
+            "WHERE computed_at = (SELECT max(computed_at) FROM named_competitors) "
+            "AND cik IN {ciks:Array(UInt64)}"), {"ciks": ciks}
+
+
 def overlap_etfs(symbols: list[str]) -> tuple[str, dict]:
     """Funds holding any of these symbols at the fund's latest N-PORT period:
     (fund series, fund name, symbol, percent of net assets)."""

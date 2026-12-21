@@ -158,7 +158,7 @@ GEOGRAPHY = (_geo(1045810, [("United States", 500e6), ("Taiwan", 300e6), ("China
 
 FILERS = [("NVDA", date(2026, 9, 30), 6026), ("NVDA", date(2026, 6, 30), 6000),
           ("AMD", date(2026, 9, 30), 4113), ("AMD", date(2026, 6, 30), 4000)]
-NAMED = [(1045810, 2488, 4)]  # NVIDIA names AMD
+NAMED = [(1045810, 2488, 4), (2488, 50863, 2)]  # NVIDIA names AMD; AMD names Intel
 ETFS = ([(f"S{i}", f"Fund {i}", "NVDA", float(10 - i)) for i in range(7)]
         + [(f"S{i}", f"Fund {i}", "AMD", 1.0) for i in range(7)]
         + [("SX", "Only NVDA", "NVDA", 40.0)])
@@ -215,6 +215,8 @@ class _FakeCH:
                 n = {"NVDA": 6026, "AMD": 4113}
                 return _Res([(n[p["a"]], n[p["b"]], 3984)])
             return _Res([(0, 0, 0)])
+        if "DISTINCT cik FROM named_competitors" in sql:
+            return _Res(sorted({(c,) for c, _, _ in NAMED if c in set(p["ciks"])}))
         if "FROM named_competitors" in sql:
             return _Res(NAMED)
         if "FROM etf_holdings" in sql:
@@ -292,7 +294,32 @@ def test_no_segment_data_gives_null_markets(ch):
     p = _pair(body, "NVDA", "JPM")
     assert p["markets"] is None and p["regions"] is None
     assert p["holders"] is None and p["correlation"] is None and p["etfs"] == []
-    assert p["named"] == {"a_names_b": 0, "b_names_a": 0} and p["similarity"] is None
+    assert p["named"] is None and p["similarity"] is None
+
+
+def test_named_is_unknown_without_a_named_competitors_build(ch):
+    """JPM names no one in the latest build and S0 has no CIK: whether either
+    names the other is unknown (null), not a count of 0."""
+    body = _get("NVDA,JPM").json()
+    assert _pair(body, "NVDA", "JPM")["named"] is None
+    body = _get("NVDA,S0").json()
+    assert _pair(body, "NVDA", "S0")["named"] is None
+    assert _pair(_get("NVDA,AMD").json(), "AMD", "NVDA")["named"] == {
+        "a_names_b": 0, "b_names_a": 4}
+
+
+def test_build_pairs_named_null_unless_both_built():
+    base = {"markets": {}, "regions": {}}
+    companies = [{"symbol": "A", "cik": 1, **base}, {"symbol": "B", "cik": 2, **base},
+                 {"symbol": "C", "cik": None, **base}]
+    pairs = co.build_pairs(companies, holders={}, closes={}, named={(1, 2): 3},
+                           named_built={1, 2}, etfs={}, docs={}, df={}, n_docs=0)
+    by = {(p["a"], p["b"]): p["named"] for p in pairs}
+    assert by[("A", "B")] == {"a_names_b": 3, "b_names_a": 0}
+    assert by[("A", "C")] is None and by[("B", "C")] is None
+    pairs = co.build_pairs(companies[:2], holders={}, closes={}, named={(1, 2): 3},
+                           named_built={1}, etfs={}, docs={}, df={}, n_docs=0)
+    assert pairs[0]["named"] is None
 
 
 def test_pending_starts_one_mapping_per_ten_minutes(ch, monkeypatch):

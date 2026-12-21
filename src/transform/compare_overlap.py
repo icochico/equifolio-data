@@ -139,13 +139,18 @@ def _mix(a: dict[str, float], b: dict[str, float]) -> dict | None:
 
 def build_pairs(companies: list[dict], *, holders: dict[tuple[str, str], dict | None],
                 closes: dict[str, list[Bar]], named: dict[tuple[int, int], int],
-                etfs: dict[str, dict[str, tuple[str, float]]], docs: dict[int, str],
-                df: dict[str, int], n_docs: int) -> list[dict]:
+                named_built: set[int], etfs: dict[str, dict[str, tuple[str, float]]],
+                docs: dict[int, str], df: dict[str, int], n_docs: int) -> list[dict]:
     """Every pair of `companies` (in their order), with its overlap figures.
 
     Two share classes of one issuer (GOOG, GOOGL) are the same business: no
     market, region or description overlap is given for them, which would read
-    as 100%."""
+    as 100%.
+
+    `named_built` holds the issuers with rows in the latest `named_competitors`
+    build. A company without a CIK or without rows there was not read (or
+    names no one we resolved), so whether either names the other is unknown:
+    `named` is null rather than 0 and 0."""
     out = []
     for ca, cb in combinations(companies, 2):
         a, b, ka, kb = ca["symbol"], cb["symbol"], ca["cik"], cb["cik"]
@@ -161,8 +166,8 @@ def build_pairs(companies: list[dict], *, holders: dict[tuple[str, str], dict | 
             "regions": None if same else _mix(ca["regions"], cb["regions"]),
             "holders": holders.get((a, b)),
             "correlation": correlation(closes.get(a, []), closes.get(b, [])),
-            "named": {"a_names_b": named.get((ka, kb), 0) if ka and kb else 0,
-                      "b_names_a": named.get((kb, ka), 0) if ka and kb else 0},
+            "named": {"a_names_b": named.get((ka, kb), 0), "b_names_a": named.get((kb, ka), 0)}
+            if ka and kb and ka in named_built and kb in named_built else None,
             "etfs": etf_overlap(etfs.get(a, {}), etfs.get(b, {})),
             "similarity": sim,
         })
