@@ -144,7 +144,18 @@ registries before it is served.
 | Every few minutes, market hours | `ingest:realtime` (EDGAR current feed), `ingest:earnings-flash` |
 | Daily 02:00–08:00 | `ingest:8k`, `ingest:edgar`, `ingest:form4`, `ingest:13f`, `ingest:short-interest`, `ingest:revenue-breakdown`, `load:all` (07:00), `compute:metrics` (07:30), `compute:price-analytics` |
 | Weekdays evening | `ingest:fx`, `ingest:options-sentiment`, `ingest:eod` |
-| Sundays | `ingest:symbols`, `ingest:ftd`, `ingest:13f-bulk`, `ingest:nport`, `ingest:form4-bulk`, `derive:price-marks`, `ingest:narrative`, `derive:business-peers`, `ops:archive-bronze` |
+| Sundays | `ingest:symbols`, `ingest:ftd`, `ingest:13f-bulk`, `ingest:nport`, `ingest:form4-bulk`, `derive:price-marks`, `ingest:narrative`, `derive:business-peers`, `derive:segment-markets` (14:50), `ops:archive-bronze` |
+
+`derive:segment-markets` (`src/transform/segment_markets.py`, table `segment_markets`) maps each
+company's newest annual product (or segment) split onto the shared market list
+(`metrics/config/markets.yaml`) for `/v1/compare-overlap`: one Claude Haiku call per company with
+its business description, kept only when every line maps to a listed market and the mapped
+revenue covers the total within 2% (`market_map.mapping_checks`); otherwise nothing is written.
+Hand-set mappings in `metrics/config/market_overrides.yaml` (`<cik>: {"<label as filed>": <market>}`)
+win over the model's. The weekly run maps only companies with a label that has no row yet and
+stops after 20 failures in a row. The endpoint also maps a company on demand: it reads `pending`
+while that runs, `mapped` once written, `no_segment_data` with no split, and `unmapped` for
+24 hours after a failed mapping before it tries again.
 
 Jobs hold a renewed Redis lease so two processes never run the same job, and a missed run is
 caught up when the scheduler wakes. Run any job once with `python -m src.run_job <name>`.

@@ -435,6 +435,30 @@ out. `business` names the split that says more about the company. Growth is
 measured inside one filing, so redrawn segments compare on the new lines. The
 fiscal fourth quarter is the year less its first nine months.
 
+### `GET /compare-overlap` — how much 2 to 8 companies overlap
+
+`?symbols=A,B,...` (2 to 8 distinct tickers, else 422). For each company: the
+markets its latest annual product (or segment) split earns in, on one shared
+market list (`markets` as share and dollars), its regions, the fiscal period
+end, and a `status`:
+
+- `mapped`: every revenue line of the current split has a market.
+- `pending`: some line has none yet. Its mapping (what `derive:segment-markets`
+  does, for this one company) is started in the background, at most once per 10 minutes
+  per issuer, and the answer is not cached, so a caller can poll.
+- `no_segment_data`: no annual split to map.
+- `unmapped`: the last mapping failed (an LLM error, or a proposal that failed
+  the checks). It reads this way, with no markets, for 24 hours before one more
+  attempt, so a failure is not retried on every poll. Treat it as final.
+
+For each pair: markets and regions overlap (`upper_bound` where an Unsplit line
+or a broad region could sit in several entries), institutions holding both in
+the latest quarter both have 13F filers for, a year's daily-return correlation
+from IEX closes (hence `attribution` and `attribution_url`), whether either
+names the other a competitor, ETFs holding both, and how alike their business
+descriptions read. Companies and pairs come in symbol order whatever order was
+asked. Answers without a pending company are cached 10 minutes.
+
 ### `GET /short-interest/{symbol}` — semi-monthly short interest
 
 Consolidated FINRA short interest for exchange-listed and OTC securities, newest
