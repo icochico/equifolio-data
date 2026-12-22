@@ -3558,3 +3558,25 @@ def test_a_quarter_labelled_a_year_does_not_cost_the_quarter():
     before = {k: r["value"] for k, r in b.items()}
     norm._year_or_part_tagged_as_the_fourth_quarter(b)
     assert {k: r["value"] for k, r in b.items()} == before
+
+
+def test_a_year_tagged_only_as_its_fourth_quarter_is_both():
+    """L3Harris's 10-K gives 2025's $21,865M of revenue the fourth quarter's
+    dates and tags no year."""
+    def run(q4, year_income=True):
+        def pts(vals):
+            return [_q(a, b, v * 1e6, fp, f) for (a, b, fp, f), v in zip([
+                ("2025-01-04", "2025-03-28", "Q1", "2025-04-24"), ("2025-03-29", "2025-06-27", "Q2", "2025-07-24"),
+                ("2025-06-28", "2025-10-03", "Q3", "2025-10-30"), ("2025-10-04", "2026-01-02", "FY", "2026-02-12")],
+                vals, strict=True)]
+        income = pts([386, 458, 462, 300])
+        if year_income:
+            income.append(_q("2025-01-04", "2026-01-02", 1606e6, "FY", "2026-02-12"))
+        cf = {"cik": 202058, "facts": {"us-gaap": {
+            "Revenues": {"units": {"USD": pts([5132, 5426, 5659, q4])}},
+            "NetIncomeLoss": {"units": {"USD": income}}}}}
+        return {r["period_type"]: r["value"] / 1e6 for r in norm.standardize_company(cf)
+                if r["field"] == "revenue" and r["period_end"] == "2026-01-02"}
+    assert run(21865) == {"quarterly": 5648, "annual": 21865}
+    assert run(5700) == {"quarterly": 5700}
+    assert run(21865, year_income=False) == {"quarterly": 21865}, "no year ends there"

@@ -2004,6 +2004,15 @@ def _year_or_part_tagged_as_the_fourth_quarter(best: dict) -> None:
     def in_line_with(value: float, three: list[float]) -> bool:
         return sum(three) > 0 and _IN_LINE[0] <= value * 3 / sum(three) <= _IN_LINE[1]
 
+    # L3Harris's 10-K tags 2025's revenue with the fourth quarter's dates and
+    # nothing with the year's: the figure is the year's, and is given to it.
+    for (fld, end, pt), r in list(best.items()):
+        if (fld == "revenue" and pt == "quarterly" and (fld, end, "annual") not in best
+                and ("net_income", end, "annual") in best
+                and (three := _three_quarters_before(best, fld, end))
+                and in_line_with(r["value"] - sum(three), three) and not in_line_with(r["value"], three)):
+            best[(fld, end, "annual")] = {**r, "period_type": "annual", "fp": "FY"}
+
     # Where the year's revenue is a quarter like the three before it, it is the
     # year that is mislabelled, and nothing of that date is a year.
     no_year = {end for (fld, end, pt), r in best.items()
