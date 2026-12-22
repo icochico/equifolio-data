@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from html import escape, unescape
 
 #: The model that reads the pages.
-MODEL = "claude-opus-5-5"
+MODEL = "claude-opus-5-6"
 #: Pages a run may read: a backfill over every foreign filer must not turn
 #: into an open-ended bill. Each page is a request.
 PAGES_PER_RUN = int(os.environ.get("SIXK_IMAGE_PAGES_PER_RUN", "300"))
@@ -231,6 +231,10 @@ def read_page(api, image: bytes, name: str) -> list[list[list[str]]]:  # pragma:
                                          "data": base64.standard_b64encode(image).decode()}},
             {"type": "text", "text": PROMPT}]}],
     )
+    if resp.stop_reason == "schema_enforcement_failed":
+        # The reply never took the asked shape; asking again can work, so the
+        # document is not marked as read.
+        raise ValueError("the reply did not match its schema")
     if resp.stop_reason != "end_turn":
         return []  # a refusal or a cut-off reply is no transcription
     text = next((b.text for b in resp.content if b.type == "text"), "")

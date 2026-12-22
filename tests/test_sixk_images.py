@@ -165,3 +165,16 @@ def test_a_statement_anchors_on_a_release_figure_rounded_to_the_million():
     assert S._income_column(rows, {"revenue": 9_326e6}, labels) == (2, 1e6)
     # A figure on file to the decimal is not given that slack.
     assert S._income_column(rows, {"revenue": 9_326.1e6}, labels) is None
+
+
+def test_a_reply_that_broke_its_schema_leaves_the_document_unread():
+    """Read as "no table", the statements would never be tried again."""
+    class Api:
+        class messages:
+            @staticmethod
+            def create(**kw):
+                assert kw["model"] == "claude-opus-5-6"
+                return type("R", (), {"stop_reason": "schema_enforcement_failed", "content": []})()
+
+    with pytest.raises(ValueError, match="schema"):
+        I.read_page(Api, b"x", "p.jpg")

@@ -47,7 +47,7 @@ def ch(monkeypatch):
 
 
 def _review(**kw):
-    r = {"review_id": "r1", "symbol": " msft ", "model": "claude-opus-5-5", "status": "done",
+    r = {"review_id": "r1", "symbol": " msft ", "model": "claude-opus-5-6", "status": "done",
          "started_at": "2026-10-24T10:00:00Z", "finished_at": "2026-10-24T10:05:00Z",
          "price_at_review": 410.0, "used_restricted_inputs": True, "result": {"a": 1},
          "usage": {"in": 5}, "cost_usd": 1.5, "step_timings": {"fetch": 2.0}, "error": ""}
