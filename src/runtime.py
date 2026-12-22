@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime
 
 import pyarrow.parquet as pq
 
-from src.scheduler import JOBS, Recorder, Runner
+from src.scheduler import JOBS, Recorder, Runner, _weekly
 
 
 def _today() -> str:
@@ -1712,7 +1712,10 @@ ISOLATED_JOBS = ("compute:ratings", "compute:market-snapshot",
 def isolated_jobs() -> list[str]:
     raw = os.environ.get("SCHEDULER_ISOLATED_JOBS")
     if raw is None:
-        return list(ISOLATED_JOBS)
+        # And every weekly job. They read whole histories, and one killed for
+        # memory in the scheduler's process restarts it into the same job.
+        weekly = [n for n, sched in JOBS.items() if _weekly(sched)]
+        return list(dict.fromkeys([*ISOLATED_JOBS, *weekly]))
     return [j.strip() for j in raw.split(",") if j.strip()]
 
 

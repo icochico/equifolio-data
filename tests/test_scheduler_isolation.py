@@ -88,3 +88,18 @@ def test_the_real_child_builds_its_own_runners_and_reports_back(monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     with pytest.raises(RuntimeError, match="nope:job: not runnable in a child process"):
         runtime.run_isolated("nope:job")
+
+
+def test_every_weekly_job_runs_in_a_process_of_its_own(monkeypatch):
+    """On 22 December 2026 backfill:ownership-symbols, last run in September,
+    passed 4 GB inside the scheduler: the kill took the scheduler with it, and
+    each restart caught up straight into the same job."""
+    from src.runtime import ISOLATED_JOBS, isolated_jobs
+    from src.scheduler import JOBS, _weekly
+
+    monkeypatch.delenv("SCHEDULER_ISOLATED_JOBS", raising=False)
+    names = isolated_jobs()
+    assert {n for n, s in JOBS.items() if _weekly(s)} <= set(names)
+    assert set(ISOLATED_JOBS) <= set(names) and len(names) == len(set(names))
+    monkeypatch.setenv("SCHEDULER_ISOLATED_JOBS", "")
+    assert isolated_jobs() == []
