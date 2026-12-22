@@ -261,6 +261,7 @@ def ingest_institutional_filings(filings: list[dict], cusip_map: dict[str, str] 
     appended to `restated` for the caller to `drop_superseded` after loading."""
     import os
 
+    from src.ingest import thirteenf_standing
     from src.ingest.submission import cover_summary, infotable_xml, period_of_report
 
     cusip_map = cusip_map or {}
@@ -299,6 +300,7 @@ def ingest_institutional_filings(filings: list[dict], cusip_map: dict[str, str] 
                                                  period_end=period, filed=f.get("filed", ""),
                                                  cusip_map=cusip_map)})
     kept, newly_restated = resolve_amendments(candidates)
+    thirteenf_standing.record(root, candidates)
     if restated is not None:
         restated += newly_restated
     return _write_silver([r for c in kept for r in c["rows"]], root, as_of)
