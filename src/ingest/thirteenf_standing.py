@@ -44,6 +44,11 @@ def read(data_dir) -> Standing:
     return {(c, p): f for c, p, f in df.select("holder_cik", "period_end", "filed").iter_rows()}
 
 
+def _iso(d) -> str:
+    d = str(d)
+    return f"{d[:4]}-{d[4:6]}-{d[6:]}" if len(d) == 8 and d.isdigit() else d
+
+
 def record(data_dir, filings: Iterable[dict]) -> int:
     """Record filings as `resolve_amendments` takes them. A NEW HOLDINGS
     amendment adds to whatever stands, so it moves nothing. Returns how many
@@ -55,9 +60,9 @@ def record(data_dir, filings: Iterable[dict]) -> int:
     for f in filings:
         if f.get("amendment") == "NEW HOLDINGS" or not f["period_end"] or not f["filed"]:
             continue
-        key = (int(f["cik"]), str(f["period_end"]))
-        if str(f["filed"]) > max(known.get(key, ""), new.get(key, "")):
-            new[key] = str(f["filed"])
+        key, filed = (int(f["cik"]), _iso(f["period_end"])), _iso(f["filed"])
+        if filed > max(known.get(key, ""), new.get(key, "")):
+            new[key] = filed
     if not new:
         return 0
     out = _dir(data_dir) / f"part-{time.time_ns()}.parquet"
