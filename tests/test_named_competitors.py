@@ -156,3 +156,29 @@ def test_an_industry_acronym_is_not_a_company():
     assert mentions("We compete with operators of LEO and GEO satellite networks.", index) == {}
     assert mentions("Our competitors include FMC -376 and other KRAS inhibitors.",
                     aliases([(3, "FMC CORP")], common=set())) == {}
+
+
+def test_only_the_competition_sentences_of_each_newest_report_are_kept(tmp_path):
+    """The full texts of 7,700 annual reports are 4 GB, all the scheduler's
+    container has; what is read from them is a few KB each."""
+    from src.transform.named_competitors import newest_reports
+
+    filler = "Our plants are in Ohio. " * 5000
+    for name, head, text in (
+            ("AAA", "1\tacc-old\t2025-02-01", "We compete with Oldco."),
+            ("AAA.B", "1\tacc-new\t2026-02-01", f"{filler}Our competitors include Newco and others. {filler}"),
+            ("BBB", "2\tacc-b\t2026-03-01", "We make paint."),
+            ("BAD", "not a header", "We compete with Nobody.")):
+        (tmp_path / f"{name}.txt").write_text(f"{head}\n{text}", encoding="utf-8")
+    got = newest_reports(sorted(tmp_path.glob("*.txt")))
+    assert set(got) == {1, 2} and got[2] == ("acc-b", "2026-03-01", [])
+    accession, filed, kept = got[1]
+    assert (accession, filed) == ("acc-new", "2026-02-01")
+    assert kept == ["Our competitors include Newco and others"]
+
+
+def test_kept_sentences_read_as_the_text_they_came_from():
+    kept = sentences(VIAV_10K)
+    index = aliases([(1, "Keysight Technologies, Inc."), (2, "Spirent Communications plc")], set())
+    assert kept and mentions(kept, index) == mentions(VIAV_10K, index)
+    assert common_words([kept] * 3) == common_words([VIAV_10K] * 3)

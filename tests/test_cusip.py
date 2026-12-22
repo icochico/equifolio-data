@@ -138,6 +138,6 @@ def test_the_fails_files_are_reduced_before_they_become_python_rows(tmp_path, mo
 
 
 def test_the_cusip_bootstrap_runs_in_a_process_of_its_own():
-    from src.runtime import ISOLATED_JOBS
+    from src.runtime import isolated_jobs
 
-    assert "bootstrap:cusip" in ISOLATED_JOBS
+    assert "bootstrap:cusip" in isolated_jobs()

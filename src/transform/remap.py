@@ -115,6 +115,18 @@ def consolidate(df):
     return df.group_by(key, maintain_order=True).agg(aggs).select(df.columns)
 
 
+def _repeats(part, columns) -> bool:
+    """Whether any position has more than one line in a scanned part."""
+    import polars as pl
+
+    if any(c not in columns for c in _POSITION_KEY):
+        return False
+    # Hashed: the four columns themselves, grouped, take several times as much.
+    # Two positions that share a hash only cost a rewrite that changes nothing.
+    seen = part.select(pl.struct(_POSITION_KEY).hash().alias("h")).collect()["h"]
+    return seen.n_unique() < len(seen)
+
+
 def remap_file(path: str | os.PathLike[str], cusip_map: dict[str, str],
                dry_run: bool = False, changes: list | None = None) -> int:
     """Fill blank symbols in one Parquet part. Returns rows filled.
@@ -136,23 +148,28 @@ def remap_file(path: str | os.PathLike[str], cusip_map: dict[str, str],
     import polars as pl
 
     path = Path(path)
-    df = pl.read_parquet(path)
-    if "symbol" not in df.columns or "cusip" not in df.columns:
+    columns = pl.read_parquet_schema(path)
+    if "symbol" not in columns or "cusip" not in columns:
         return 0
 
-    filled = df.select(
-        ((pl.col("symbol").fill_null("").str.strip_chars() == "")
-         & pl.col("cusip").str.strip_chars().replace_strict(cusip_map, default=None).is_not_null())
-        .sum()
-    ).item()
-    collapsed = len(df) - len(consolidate(df))
-    if (not filled and not collapsed) or dry_run:
+    # Most parts have nothing to change, and are read no further than the
+    # columns that say so: each in full, grouped, took 3.2 GB for the largest.
+    part = pl.scan_parquet(path)
+    filled = (part.filter(pl.col("symbol").fill_null("").str.strip_chars() == "")
+              .select(pl.col("cusip").str.strip_chars()
+                      .replace_strict(cusip_map, default=None, return_dtype=pl.Utf8)
+                      .is_not_null().sum()).collect().item())
+    if dry_run:
         return int(filled)
+    repeats = _repeats(part, columns)
+    if not filled and not repeats:
+        return 0
+    df = pl.read_parquet(path)
 
     blank = pl.col("symbol").fill_null("").str.strip_chars() == ""
     mapped = pl.col("cusip").str.strip_chars().replace_strict(cusip_map, default=None)
     key = [c for c in _POSITION_KEY if c in df.columns]
-    summed = (pl.len().over(key) > 1) if len(key) == len(_POSITION_KEY) else pl.lit(False)
+    summed = (pl.len().over(key) > 1) if repeats else pl.lit(False)
     out = df.with_columns(
         pl.when(blank).then(mapped.fill_null(pl.col("symbol"))).otherwise(pl.col("symbol"))
         .alias("symbol"),
@@ -160,7 +177,9 @@ def remap_file(path: str | os.PathLike[str], cusip_map: dict[str, str],
     )
     # Consolidate in the same rewrite: a partition reloaded with unsummed lines
     # would lose all but one of them at merge time regardless of its symbol.
-    out = consolidate(out)
+    del df
+    if repeats:
+        out = consolidate(out)
     changed = out.filter(pl.col(_CHANGED)).drop(_CHANGED)
     out = out.drop(_CHANGED)
     from src.load import clickhouse
