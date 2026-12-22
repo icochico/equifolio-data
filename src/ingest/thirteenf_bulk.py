@@ -115,14 +115,13 @@ def _filing_tables(submission, coverpage):
     return subs, names
 
 
-def standing_accessions(submission, coverpage, summary, infotable) -> set[str]:
-    """The filings of a window that stand, as `thirteenf.resolve_amendments`
-    decides: per manager and quarter the latest original or restatement with
-    the NEW HOLDINGS amendments after it, less any table several times its own
-    cover page (`thirteenf.table_matches_cover`). Pure."""
+def window_filings(submission, coverpage, summary, infotable) -> list[dict]:
+    """A window's filings as `thirteenf.resolve_amendments` takes them, less any
+    whose table is several times its own cover page
+    (`thirteenf.table_matches_cover`). Pure."""
     import polars as pl
 
-    from src.ingest.thirteenf import resolve_amendments, table_matches_cover
+    from src.ingest.thirteenf import table_matches_cover
 
     sizes = {a: (n, v) for a, n, v in infotable.group_by("ACCESSION_NUMBER").agg(
         pl.len(), pl.col("VALUE").cast(pl.Float64, strict=False).sum()).rows()}
@@ -143,7 +142,16 @@ def standing_accessions(submission, coverpage, summary, infotable) -> set[str]:
             continue
         filings.append({"cik": cik, "period_end": period, "filed": filed, "accession": acc,
                         "amendment": amend.get(acc, "")})
-    kept, _ = resolve_amendments(filings)
+    return filings
+
+
+def standing_accessions(submission, coverpage, summary, infotable) -> set[str]:
+    """The filings of a window that stand, as `thirteenf.resolve_amendments`
+    decides: per manager and quarter the latest original or restatement with
+    the NEW HOLDINGS amendments after it. Pure."""
+    from src.ingest.thirteenf import resolve_amendments
+
+    kept, _ = resolve_amendments(window_filings(submission, coverpage, summary, infotable))
     return {f["accession"] for f in kept}
 
 
@@ -356,6 +364,9 @@ class ThirteenFBulkScraper(BaseScraper):
 
         import polars as pl
 
+        from src.ingest import thirteenf_standing
+        from src.ingest.thirteenf import resolve_amendments
+
         frames = []
         for zpath in sorted(bronze_dir.glob("*_form13f.zip")):
             with zipfile.ZipFile(zpath) as z:
@@ -386,11 +397,14 @@ class ThirteenFBulkScraper(BaseScraper):
                 # Restatements replace, NEW HOLDINGS amendments add, and a
                 # table that is not the filer's own is dropped — before the
                 # rows are summed, or an original and its restatement add up.
-                standing = standing_accessions(
+                filings = window_filings(
                     submission, coverpage,
                     _tsv("SUMMARYPAGE.tsv",
                          ["ACCESSION_NUMBER", "TABLEENTRYTOTAL", "TABLEVALUETOTAL"]),
                     infotable)
+                standing = {f["accession"] for f in resolve_amendments(filings)[0]}
+                # Across windows too: the load leaves out what a later one replaced.
+                thirteenf_standing.record(self.data_dir, filings)
                 frames.append(frame_fn(
                     submission.filter(pl.col("ACCESSION_NUMBER").is_in(list(standing))),
                     coverpage.select("ACCESSION_NUMBER", "FILINGMANAGER_NAME"),
