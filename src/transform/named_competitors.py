@@ -30,6 +30,7 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from pathlib import Path
 
 #: Legal and structural words at the end of a registered name.
 _SUFFIX = frozenset("""
@@ -255,12 +256,17 @@ def _another_name(index, s: str, tokens: list[str], i: int, n: int) -> bool:
     return False
 
 
-def mentions(text: str, index: dict[tuple[str, ...], int], longest: int = 5) -> Counter:
+def _kept(text: str | list[str]) -> list[str]:
+    """The competition sentences of a report, or those already taken from it."""
+    return sentences(text) if isinstance(text, str) else text
+
+
+def mentions(text: str | list[str], index: dict[tuple[str, ...], int], longest: int = 5) -> Counter:
     """{cik: times named} across the competition sentences of `text`. The
     longest spelling at each position wins, so "Crane NXT" is not also read
     as "Crane". Pure."""
     found: Counter = Counter()
-    for s in sentences(text):
+    for s in _kept(text):
         tokens = _TOKEN.findall(s)
         i = 0
         while i < len(tokens):
@@ -290,15 +296,31 @@ def mentions(text: str, index: dict[tuple[str, ...], int], longest: int = 5) -> 
     return found
 
 
-def common_words(texts: Iterable[str], share: float = COMMON_SHARE) -> set[str]:
+def common_words(texts: Iterable[str | list[str]], share: float = COMMON_SHARE) -> set[str]:
     """Words written in lower case in more than `share` of the texts'
     competition sentences."""
     df: Counter = Counter()
     n = 0
     for t in texts:
         n += 1
-        df.update({w for s in sentences(t) for w in re.findall(r"\b[a-z]{4,}\b", s)})
+        df.update({w for s in _kept(t) for w in re.findall(r"\b[a-z]{4,}\b", s)})
     return {w for w, d in df.items() if d > share * n}
+
+
+def newest_reports(files: Iterable[Path]) -> dict[int, tuple[str, str, list[str]]]:
+    """{cik: (accession, filed, competition sentences)} of each company's newest
+    report. Only the sentences are kept: the texts are 4 GB together, and held
+    for the two passes over them they had the job killed for memory."""
+    out: dict[int, tuple[str, str, list[str]]] = {}
+    for f in files:
+        head, _, body = f.read_text(encoding="utf-8").partition("\n")
+        parts = head.split("\t")
+        if len(parts) < 3 or not parts[0].isdigit():
+            continue
+        cik, accession, filed = int(parts[0]), parts[1], parts[2]
+        if cik not in out or filed > out[cik][1]:
+            out[cik] = (accession, filed, sentences(body))
+    return out
 
 
 def build(ch, as_of: str, data_dir: str | None = None) -> int:  # pragma: no cover - ClickHouse
@@ -306,7 +328,6 @@ def build(ch, as_of: str, data_dir: str | None = None) -> int:  # pragma: no cov
     and load who it names as competitors."""
     import os
     from datetime import UTC, datetime
-    from pathlib import Path
 
     import polars as pl
 
@@ -317,15 +338,7 @@ def build(ch, as_of: str, data_dir: str | None = None) -> int:  # pragma: no cov
     for d in sorted((root / "bronze" / "sec" / "company_narrative").glob("dt=*")):
         for f in d.glob("*.txt"):
             newest[f.stem] = f  # later dt directories overwrite earlier ones
-    filings: dict[int, tuple[str, str, str]] = {}  # cik -> (accession, filed, text)
-    for f in newest.values():
-        head, _, body = f.read_text(encoding="utf-8").partition("\n")
-        parts = head.split("\t")
-        if len(parts) < 3 or not parts[0].isdigit():
-            continue
-        cik, accession, filed = int(parts[0]), parts[1], parts[2]
-        if cik not in filings or filed > filings[cik][1]:
-            filings[cik] = (accession, filed, body)
+    filings = newest_reports(newest.values())
     # Not blank checks: a SPAC is no business's competitor, and its name is
     # borrowed — "Starlink AI Acquisition Corp" took every mention of SpaceX's
     # Starlink.
