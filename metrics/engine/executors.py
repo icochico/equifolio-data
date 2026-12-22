@@ -517,6 +517,35 @@ _QUARTER_PAIRS = (
 )
 
 
+#: What the prior quarter's share count is multiplied by to be on this one's
+#: basis, as `k`, for the quarters a split fell in; other quarters have no row.
+#:
+#: 13F counts are as reported, so Netflix's 10-for-1 read as institutions
+#: buying 70% of the company in one quarter. The recorded date cannot say which
+#: quarter that was: CrowdStrike's 4-for-1 is dated 2026-06-03, yet its holders
+#: reported four times the shares only in September. The holders can: a recorded
+#: split within reach of the quarter counts where the median holder's change is
+#: nearer to it than to no change at all.
+SPLIT_REACH_DAYS = 130
+_SPLIT_STEP = (
+    "(SELECT m.symbol AS symbol, m.period_end AS period_end, argMin(c.amount, abs(log(m.med / c.amount))) AS k\n"
+    "     FROM (SELECT q.symbol AS symbol, q.period_end AS period_end, any(q.prior) AS prior,\n"
+    "               quantileExact(0.5)(n.shares / b.shares) AS med\n"
+    f"           FROM {_QUARTER_PAIRS} AS q\n"
+    f"           INNER JOIN {_HOLD} AS n ON n.symbol = q.symbol AND n.period_end = q.period_end\n"
+    f"           INNER JOIN {_HOLD} AS b\n"
+    "             ON b.symbol = q.symbol AND b.period_end = q.prior AND b.holder_cik = n.holder_cik\n"
+    "           WHERE n.shares > 0 AND b.shares > 0\n"
+    "             AND q.symbol IN (SELECT symbol FROM corporate_actions WHERE kind = 'split')\n"
+    "           GROUP BY q.symbol, q.period_end) AS m\n"
+    "     INNER JOIN (SELECT symbol, dt, amount FROM corporate_actions FINAL\n"
+    "                 WHERE kind = 'split' AND amount > 0) AS c ON c.symbol = m.symbol\n"
+    f"     WHERE c.dt BETWEEN m.prior - {SPLIT_REACH_DAYS} AND m.period_end + {SPLIT_REACH_DAYS}\n"
+    "       AND abs(log(m.med / c.amount)) < abs(log(m.med))\n"
+    "     GROUP BY m.symbol, m.period_end)"
+)
+
+
 def _side(held_in: str, filed_in: str) -> str:
     """Shares held at quarter `held_in` ('period_end' or 'prior') by filers that
     also reported a 13F at `filed_in`, per symbol and quarter pair."""
@@ -539,10 +568,12 @@ def _side(held_in: str, filed_in: str) -> str:
 #: rule `/v1/holder-changes` follows, so the names it gives agree with the figure.
 #: No row for the first quarter on file or across a missing quarter.
 _MATCHED_FLOW = (
-    "SELECT q.symbol AS symbol, q.period_end AS period_end, coalesce(nw.s, 0) - coalesce(bf.s, 0) AS insh\n"
+    "SELECT q.symbol AS symbol, q.period_end AS period_end, \n"
+    "        coalesce(nw.s, 0) - coalesce(bf.s, 0) * if(sp.k > 0, sp.k, 1) AS insh\n"
     f"    FROM {_QUARTER_PAIRS} AS q\n"
     f"    LEFT JOIN {_side('period_end', 'prior')} AS nw ON nw.symbol = q.symbol AND nw.period_end = q.period_end\n"
-    f"    LEFT JOIN {_side('prior', 'period_end')} AS bf ON bf.symbol = q.symbol AND bf.period_end = q.period_end"
+    f"    LEFT JOIN {_side('prior', 'period_end')} AS bf ON bf.symbol = q.symbol AND bf.period_end = q.period_end\n"
+    f"    LEFT JOIN {_SPLIT_STEP} AS sp ON sp.symbol = q.symbol AND sp.period_end = q.period_end"
 )
 
 
@@ -1322,7 +1353,10 @@ def smart_money_score() -> str:
         "    GROUP BY symbol, period_end\n"
         "),\n"
         "flow AS (\n"
-        f"    SELECT symbol, period_end, sh - lagInFrame(sh) OVER ({_ORD}) AS nf FROM agg\n"
+        "    SELECT t.symbol AS symbol, t.period_end AS period_end,\n"
+        "        t.sh - t.prev * if(sp.k > 0, sp.k, 1) AS nf\n"
+        f"    FROM (SELECT symbol, period_end, sh, lagInFrame(sh) OVER ({_ORD}) AS prev FROM agg) AS t\n"
+        f"    LEFT JOIN {_SPLIT_STEP} AS sp ON sp.symbol = t.symbol AND sp.period_end = t.period_end\n"
         ")\n"
         "SELECT symbol, period_end,\n"
         "    round(100 * (rank() OVER (PARTITION BY period_end ORDER BY nf) - 1)\n"

@@ -20,6 +20,8 @@ _DDL = [
     "ENGINE=ReplacingMergeTree(ingested_at) ORDER BY symbol",
     "CREATE TABLE class_shares (symbol String, cik UInt64 DEFAULT 0, shares Float64, total_shares Float64, as_of Date, filed Date, "
     "ingested_at DateTime DEFAULT now()) ENGINE=ReplacingMergeTree(ingested_at) ORDER BY (symbol, as_of)",
+    "CREATE TABLE corporate_actions (symbol String, dt Date, kind String, amount Float64, "
+    "ingested_at DateTime DEFAULT now()) ENGINE=ReplacingMergeTree(ingested_at) ORDER BY (symbol, dt, kind)",
 ]
 
 
@@ -60,6 +62,19 @@ def flows():
     s.query("INSERT INTO class_shares (symbol, shares, total_shares, as_of, filed) VALUES "
             "('CLS', 8e7, 1e8, '2026-05-01', '2026-05-05')")
     s.query("INSERT INTO adr_ratios (symbol, ratio) VALUES ('ADR', 5)")
+    # SPL split 10:1 inside the June quarter. LATE's 4:1 is recorded in June but
+    # its holders' counts only move in September (CrowdStrike, 2026). REV is a
+    # 1:4 reverse split. GRW's holders did buy, and a split was recorded two
+    # years before.
+    s.query("INSERT INTO institutional_holdings (symbol, holder_cik, period_end, shares, value, filed) VALUES "
+            + ",".join([_hold("SPL", "2026-03-31", 1e6, 2e6), _hold("SPL", "2026-06-30", 1e7, 2.1e7),
+                        _hold("LATE", "2026-03-31", 1e6, 1e6), _hold("LATE", "2026-06-30", 1e6, 1.1e6),
+                        _hold("LATE", "2026-09-30", 4e6, 4.4e6),
+                        _hold("REV", "2026-03-31", 4e6, 8e6), _hold("REV", "2026-06-30", 1e6, 1.9e6),
+                        _hold("GRW", "2026-03-31", 1e6, 1e6), _hold("GRW", "2026-06-30", 2e6, 2e6)]))
+    s.query("INSERT INTO corporate_actions (symbol, dt, kind, amount) VALUES "
+            "('SPL','2026-06-11','split',10),('LATE','2026-06-03','split',4),"
+            "('REV','2026-05-01','split',0.25),('GRW','2024-05-01','split',2)")
     rows = {}
     for metric in ("institutional_net_flow_pct", "institutional_net_flow"):
         out = str(s.query(E.render(metric), "TabSeparated")).strip()
@@ -96,3 +111,18 @@ def test_only_filers_that_reported_both_quarters_count(flows):
 def test_a_multi_class_companys_flow_is_measured_against_its_listed_class(flows):
     # +0.8M of the 80M listed Class A is 1%, not 0.8% of all 100M shares.
     assert flows[("institutional_net_flow_pct", "CLS", "2026-06-30")] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("symbol,quarter,flow", [
+    ("SPL", "2026-06-30", 1e6),       # 30M held on 31M, not +28M
+    ("REV", "2026-06-30", -1e5),      # 3M held on 2.9M, not -9.1M
+    ("GRW", "2026-06-30", 2e6),       # a real purchase; the split is old
+])
+def test_a_split_inside_the_quarter_is_not_a_flow(flows, symbol, quarter, flow):
+    assert flows[("institutional_net_flow", symbol, quarter)] == pytest.approx(flow)
+
+
+def test_a_split_counts_in_the_quarter_the_holders_counts_moved(flows):
+    # Recorded 2026-06-03, reported by 13F filers from September.
+    assert flows[("institutional_net_flow", "LATE", "2026-06-30")] == pytest.approx(1e5)
+    assert flows[("institutional_net_flow", "LATE", "2026-09-30")] == pytest.approx(0)

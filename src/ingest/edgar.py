@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, date, datetime
 from pathlib import Path
+from statistics import median
 from typing import TYPE_CHECKING
 
 from src.ingest.base import BaseScraper
@@ -207,10 +208,51 @@ def bulk_companyfacts(data_dir=None, max_age_hours: float = 20.0):
 #: company — whose filings are the same business's history. Marvell
 #: Technology, Inc. (1835632) took over from Marvell Technology Group Ltd
 #: (1058057) in April 2021; read alone, the new CIK's history began with the
-#: comparatives in its first 10-K. Curated: a CIK change is just as often a
+#: comparatives in its first 10-K; Exxon's, from June 2026, at two quarters,
+#: with no trailing year and so no P/E. Curated: a CIK change is just as often a
 #: different business (a spin-off, an acquirer), where splicing would be wrong.
+#: Found by scripts/find_successors.py, which matches the figures themselves.
 PREDECESSORS: dict[str, list[str]] = {
-    "0001835632": ["0001058057"],
+    "0001835632": ["0001058057"],  # Marvell
+    "0001902733": ["0001566895"],  # nCino
+    "0001915657": ["0000048039"],  # HF Sinclair
+    "0001930419": ["0001087022"],  # ALR Technologies SG
+    "0001937653": ["0001403752"],  # Zymeworks
+    "0001943802": ["0001769267"],  # First Seacoast Bancorp
+    "0001946746": ["0001586495"],  # LEET
+    "0001953021": ["0001036848"],  # Mega Matrix
+    "0001958086": ["0001000229"],  # Core Laboratories
+    "0001958713": ["0001491487"],  # NFT Ltd, once Takung Art
+    "0001962738": ["0000895051"],  # CASI Pharmaceuticals
+    "0001971213": ["0000912752"],  # Sinclair
+    "0001973832": ["0001067428"],  # AngloGold Ashanti
+    "0001981535": ["0001025561"],  # SharpLink
+    "0001981792": ["0001498828"],  # Howard Hughes
+    "0001992243": ["0001844224"],  # T1 Energy
+    "0001993004": ["0000073088"],  # NorthWestern Energy Group
+    "0001993727": ["0000896494"],  # Senstar Technologies
+    "0001996862": ["0001144519"],  # Bunge
+    "0001999001": ["0000811532"],  # Six Flags, from Cedar Fair
+    "0002007919": ["0001739614"],  # Inhibrx Biosciences
+    "0002011641": ["0001832433"],  # Ferguson Enterprises
+    "0002012383": ["0001364742"],  # BlackRock
+    "0002013745": ["0001340122"],  # Calumet
+    "0002020795": ["0001620280"],  # Uniti Group
+    "0002024218": ["0001549922"],  # Summit Midstream
+    "0002037400": ["0001157762"],  # China Automotive Systems
+    "0002041610": ["0000813828"],  # Paramount Skydance
+    "0002059653": ["0001341318"],  # Lake Shore Bancorp
+    "0002064307": ["0001822250"],  # ContextLogic Holdings
+    "0002074176": ["0001602065"],  # Viper Energy
+    "0002081043": ["0001840904"],  # AtaiBeckley
+    "0002110423": ["0001631282"],  # Datasea Intelligent Technology
+    "0002115119": ["0001723596"],  # Columbia Financial
+    "0002115436": ["0000034088"],  # ExxonMobil Holdings
+    "0002119322": ["0001438231"],  # Digimarc
+    "0002124478": ["0001978528"],  # Smart Kreate Group
+    "0002126198": ["0001575828"],  # Expro
+    "0002136387": ["0001862461"],  # Real REMAX Group
+    "0002152623": ["0001593538"],  # Navient
 }
 
 #: A former CIK's companyfacts in bronze. Not `CIK*.json`, which a reparse
@@ -223,18 +265,31 @@ def _with_predecessors(std: list[dict], cik: str, fetch, fx=None) -> list[dict]:
 
     The current filer's figure stands wherever both report a period: its
     comparatives are the restated ones. A former CIK that cannot be fetched
-    costs nothing but its own years."""
-    have = {(r["field"], r["period_end"], r["period_type"]) for r in std}
+    costs nothing but its own years.
+
+    A former filer often lives on as a subsidiary that still reports, its shares
+    all held by the new parent, so nothing of it counts from the current filer's
+    first cover page on. And where the shares were exchanged at some other rate
+    than one for one, as when a mutual holding company converts, its per-share
+    figures and counts are on a basis of their own and are left out."""
+    have = {(r["field"], r["period_end"], r["period_type"]): r["value"] for r in std}
+    taken_over = min((r["period_end"] for r in std if r["field"] == "shares_outstanding"), default="9999")
     out = list(std)
     for old in PREDECESSORS.get(cik, []):
         try:
             rows = normalize.standardize_company(fetch(old), fx=fx)
         except Exception:  # noqa: BLE001 - the current filer's rows still stand
             continue
+        by_share = normalize._PER_SHARE_FIELDS | {"shares_outstanding"}
+        both = [(r["value"], have[k]) for r in rows if r["field"] in ("shares_basic", "shares_diluted")
+                and (k := (r["field"], r["period_end"], r["period_type"])) in have]
+        other_basis = bool(both) and not 0.95 <= median(a / b if b else 1.0 for a, b in both) <= 1.05
         for r in rows:
             key = (r["field"], r["period_end"], r["period_type"])
+            if r["period_end"] >= taken_over or (other_basis and r["field"] in by_share):
+                continue
             if key not in have:
-                have.add(key)
+                have[key] = r["value"]
                 out.append({**r, "tag": f"{r.get('tag', '')} [CIK {int(old)}]"})
     return out
 

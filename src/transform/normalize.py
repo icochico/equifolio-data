@@ -204,7 +204,74 @@ def _duration_ok(p: dict, period_type: str) -> bool:
     return 300 <= days <= 400       # a full year (drops partial-year)
 
 
-def _ytd_to_quarters(points: list[dict]) -> list[dict]:
+#: How far a quarter may differ between the figures first filed and the latest,
+#: and still be a correction rather than a recast onto another basis.
+_CORRECTION = 0.10
+
+
+def _by_version(points: list[dict]) -> dict[str, dict[str, list[dict]]]:
+    """start -> end -> every version of that cumulative figure, oldest first."""
+    out: dict[str, dict[str, list[dict]]] = {}
+    for p in sorted(points, key=lambda p: p.get("filed") or ""):
+        if p.get("start") and p.get("end"):
+            out.setdefault(p["start"], {}).setdefault(p["end"], []).append(p)
+    return out
+
+
+def _as_filed(prev: list[dict], cur: list[dict]) -> tuple[float, float]:
+    """Two successive cumulative figures as they stood when the second was
+    first filed, from their versions, oldest first."""
+    then = cur[0].get("filed") or ""
+    before = next((p for p in reversed(prev) if (p.get("filed") or "") <= then), prev[0])
+    return before["val"], cur[0]["val"]
+
+
+def _recast_one_sided(revenue: list[dict]) -> set[tuple[str, str]]:
+    """The (start, end) of the cumulative revenue whose latest version is not on
+    the basis of the latest version of the figure before it.
+
+    A company that sells a business recasts what it reports again, and only
+    that. IFF's Q3 2026 10-Q took the nine months of 2025 from $8,301M to
+    $5,838M while the year stood at the 10-K's $10,890M: the latest of each made
+    a $5,052M fourth quarter out of a $2,589M one. The other way round,
+    Occidental's 2025 10-K recast the year 2024 and nothing recast its nine
+    months.
+
+    The filing order cannot say it: Bank of America's 2025 10-K was already on
+    the accounting its nine months moved to a year later. The pace can: the
+    quarter is on the basis of the months before it, as first filed or latest,
+    whichever it is more like. A difference of a tenth or less is a correction,
+    and where both figures were recast they go together.
+
+    Read from revenue alone, whose pace is steady, for the whole income
+    statement: the sale of a business recasts every line of it, down to
+    operating income. Elsewhere the latest versions stand, whose quarters add
+    up to the latest year.
+    """
+    def off_pace(pair: tuple[float, float], ratio: float) -> float:
+        so_far, through = pair
+        return abs(math.log((through - so_far) * ratio / so_far)) if 0 < so_far < through else math.inf
+
+    out: set[tuple[str, str]] = set()
+    for start, series in _by_version(revenue).items():
+        ends = sorted(series)
+        for prev_end, end in zip(ends, ends[1:], strict=False):
+            gap = _days_between(prev_end, end)
+            if not 45 <= gap <= 120:
+                continue
+            prev, cur = series[prev_end], series[end]
+            filed, latest = _as_filed(prev, cur), (prev[-1]["val"], cur[-1]["val"])
+            if cur[-1]["val"] != filed[1] and prev[-1]["val"] != filed[0]:
+                continue
+            if abs((latest[1] - latest[0]) - (filed[1] - filed[0])) <= _CORRECTION * abs(filed[1] - filed[0]):
+                continue
+            ratio = _days_between(start, prev_end) / gap
+            if off_pace(filed, ratio) < off_pace(latest, ratio):
+                out.add((start, end))
+    return out
+
+
+def _ytd_to_quarters(points: list[dict], as_filed: set[tuple[str, str]] = frozenset()) -> list[dict]:
     """Discrete quarters differenced out of a cumulative year-to-date series.
 
     A 10-Q's cash flow statement is cumulative: Q2 reports six months from the
@@ -232,6 +299,9 @@ def _ytd_to_quarters(points: list[dict]) -> list[dict]:
     The results are returned as derived points, so the existing rule applies:
     they fill gaps and never replace a figure the filer reported. Where a filer
     does tag discrete quarters, its own numbers win.
+
+    `as_filed` names the cumulative figures to difference as first filed rather
+    than in their latest versions (`_recast_one_sided`).
     """
     by_start: dict[str, dict[str, dict]] = {}
     #: When each cumulative figure was first filed, whichever version wins.
@@ -249,6 +319,7 @@ def _ytd_to_quarters(points: list[dict]) -> list[dict]:
         if f and (not earliest.get((start, end)) or f < earliest[(start, end)]):
             earliest[(start, end)] = f
 
+    versions = _by_version(points) if as_filed else {}
     out: list[dict] = []
     for series in by_start.values():
         ends = sorted(series)
@@ -261,6 +332,9 @@ def _ytd_to_quarters(points: list[dict]) -> list[dict]:
                 continue
             prev, cur = series[prev_end], series[end]
             start = cur["start"]
+            before, through = prev["val"], cur["val"]
+            if (start, end) in as_filed:
+                before, through = _as_filed(versions[start][prev_end], versions[start][end])
             out.append({
                 **cur,
                 # Known once both figures were: the 10-K that first filed the
@@ -273,10 +347,10 @@ def _ytd_to_quarters(points: list[dict]) -> list[dict]:
                 # The derived point spans the gap, which is what makes
                 # `_period_type` and `_duration_ok` read it as a quarter.
                 "start": prev_end,
-                "val": cur["val"] - prev["val"],
+                "val": through - before,
                 # The cumulative figure it came out of: its sign is the
                 # filer's sign convention for the line (see standardize_company).
-                "cum": cur["val"],
+                "cum": through,
                 # Position in the year, not the label on the filing that
                 # carried it: the fourth quarter comes out of a row stamped
                 # `fp=FY`, and calling it FY would collide with the annual
@@ -1253,6 +1327,12 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     raw: list[dict] = []
     derived_rows: list[dict] = []
     report_ends = _report_ends(facts)
+    #: The spans a sale recast on one side only, for the whole income statement.
+    sales = next((f for f in gmap if f["field"] == "revenue"), {})
+    recast: set[tuple[str, str]] = set()
+    for src, tags in ((usgaap, sales.get("tags", [])), (ifrs, sales.get("ifrs_tags") or [])):
+        for tag in tags:
+            recast |= _recast_one_sided(_points(src, tag, "USD"))
     #: Fields whose `components` are an accounting identity rather than a
     #: decomposition, and so must be checked against the filer's own reported
     #: values before being trusted. Declared in the registry, not inferred.
@@ -1355,7 +1435,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 lent = _predecessors_across_a_tag_switch(
                     pts, [per_tag[k] for k in other_keys],
                     frozenset(i for i, k in enumerate(other_keys) if _continuing_twins(tag, k[0])))
-                ytd += [(tag, rank, d) for d in _ytd_to_quarters(pts + lent)
+                as_filed = recast if field.get("statement") == "income" else frozenset()
+                ytd += [(tag, rank, d) for d in _ytd_to_quarters(pts + lent, as_filed)
                         if not d.get("lent")]
         # Money only: a per-share figure or a weighted share count does not
         # add across quarters, and H1 - Q2 of either is not a first quarter
@@ -1559,14 +1640,13 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                     key=lambda x: (not x.get("arithmetic"),
                                    year_tag.get((x["field"], x["period_end"])) != x["tag"],
                                    x.get("tag_rank", 0), x["filed"])):
-        # A negative quarter of a field that cannot be negative is a cumulative
-        # series that does not difference (Sentinel: -$143K of D&A), not a quarter.
-        if r.get("arithmetic") and r["field"] in _NON_NEGATIVE and r["value"] < 0:
+        if not _possible(r):
             continue
         best.setdefault((r["field"], r["period_end"], r["period_type"]), r)
     # Again for the quarters differenced from it.
     _pretax_under_an_ebit_name(best, raw, usgaap)
     _year_its_quarters_add_to(best, raw)
+    _year_or_part_tagged_as_the_fourth_quarter(best)
     # After the quarters are differenced, so every quarter has its income.
     _income_to_common_on_scale(best)
     _eps_against_its_own_income(best, raw)
@@ -1895,6 +1975,88 @@ def _iso(s: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _possible(row: dict) -> bool:
+    """A negative quarter of a field that cannot be negative is a cumulative
+    series that does not difference (Sentinel: -$143K of D&A) or a sum of parts
+    on different bases (AppLovin's Q4 2023 revenue: -$488M), not a quarter."""
+    return not (row["field"] in _NON_NEGATIVE and row["value"] < 0)
+
+
+#: How far from the mean of a year's other three quarters a fourth quarter of
+#: revenue may be and still pass for one of them.
+_IN_LINE = (0.6, 1.6)
+
+
+def _year_or_part_tagged_as_the_fourth_quarter(best: dict) -> None:
+    """Replaces a tagged fourth quarter that the year contradicts with the year
+    less its three quarters.
+
+    A filer's own three-month fact beats a derived one, but some are dated
+    wrong: Tractor Supply's 10-K puts the year's $1,096M of net income on the
+    fourth quarter, L3Harris and NiSource the year's revenue. The year over
+    again beside three quarters that are not nothing is no fourth quarter,
+    whatever the field. And a revenue line far out of line with the other three,
+    where the year less those is in line, is one part of the total: Teva's
+    $1,500M under `Revenues` beside quarters of about $4,200M.
+    """
+    def in_line_with(value: float, three: list[float]) -> bool:
+        return sum(three) > 0 and _IN_LINE[0] <= value * 3 / sum(three) <= _IN_LINE[1]
+
+    # L3Harris's 10-K tags 2025's revenue with the fourth quarter's dates and
+    # nothing with the year's: the figure is the year's, and is given to it.
+    for (fld, end, pt), r in list(best.items()):
+        if (fld == "revenue" and pt == "quarterly" and (fld, end, "annual") not in best
+                and ("net_income", end, "annual") in best
+                and (three := _three_quarters_before(best, fld, end))
+                and in_line_with(r["value"] - sum(three), three) and not in_line_with(r["value"], three)):
+            best[(fld, end, "annual")] = {**r, "period_type": "annual", "fp": "FY"}
+
+    # Where the year's revenue is a quarter like the three before it, it is the
+    # year that is mislabelled, and nothing of that date is a year.
+    no_year = {end for (fld, end, pt), r in best.items()
+               if fld == "revenue" and pt == "quarterly" and (y := best.get((fld, end, "annual")))
+               and _same_figure(r["value"], y["value"])
+               and (three := _three_quarters_before(best, fld, end)) and in_line_with(r["value"], three)}
+    for (fld, end, pt), q4 in list(best.items()):
+        year = best.get((fld, end, "annual"))
+        if (pt != "quarterly" or year is None or end in no_year or fld in _PER_SHARE_FIELDS or not year["value"]
+                or q4.get("statement") not in ("income", "cashflow")):
+            continue
+        if fld != "revenue" and not _same_figure(q4["value"], year["value"]):
+            continue
+        three = _three_quarters_before(best, fld, end)
+        if three is None:
+            continue
+        rest = year["value"] - sum(three)
+        is_the_year = (_same_figure(q4["value"], year["value"])
+                       and abs(sum(three)) > 0.05 * abs(year["value"]))
+        in_line = fld == "revenue" and in_line_with(rest, three)
+        is_a_part = in_line and not in_line_with(q4["value"], three)
+        if not (is_the_year or is_a_part):
+            continue
+        fixed = {**q4, "value": float(rest), "tag": f"{year['tag']}-Q1..Q3", "arithmetic": True}
+        if _possible(fixed) and (fld != "revenue" or in_line):
+            best[(fld, end, pt)] = fixed
+        else:
+            del best[(fld, end, pt)]
+
+
+def _three_quarters_before(best: dict, fld: str, end: str) -> list[float] | None:
+    """The three quarters of the fiscal year ending `end` before its last, or
+    None where they are not all there, about a quarter apart."""
+    try:
+        last = date.fromisoformat(end)
+    except ValueError:
+        return None
+    inside = sorted((d, r["value"]) for (f, pe, pt), r in best.items()
+                    if f == fld and pt == "quarterly"
+                    and 45 <= (last - (d := date.fromisoformat(pe))).days <= 300)
+    ends = [d for d, _ in inside] + [last]
+    if len(inside) != 3 or not all(60 <= (b - a).days <= 120 for a, b in zip(ends, ends[1:], strict=False)):
+        return None
+    return [v for _, v in inside]
 
 
 def _fourth_quarters_from_quarters(best: dict, flows: set[str]) -> list[tuple]:

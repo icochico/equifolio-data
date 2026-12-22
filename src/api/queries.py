@@ -647,6 +647,9 @@ def holder_changes(symbol: str, direction: str = "up", limit: int = 3) -> tuple[
     the quarter it skips they would read as a sale. A filer whose report for
     the newest quarter has not arrived yet is likewise left out, rather than
     named as having sold everything.
+
+    The prior quarter's counts are on this one's share basis: a 10-for-1 split
+    otherwise names every holder as a buyer of nine times its position.
     """
     order = "DESC" if direction == "up" else "ASC"
     sql = (
@@ -674,10 +677,24 @@ def holder_changes(symbol: str, direction: str = "up", limit: int = 3) -> tuple[
         "    AND period_end IN ((SELECT * FROM reported), (SELECT * FROM prior)) "
         "    AND holder_cik IN (SELECT holder_cik FROM filed_both) "
         "    GROUP BY holder_cik, period_end"
+        "), med AS ("
+        # A split between the quarters multiplies every count: the median
+        # holder's change says whether a recorded one fell here (as
+        # `_SPLIT_STEP` in metrics/engine/executors.py).
+        "    SELECT quantileExact(0.5)(n / b) AS m FROM ("
+        "        SELECT sumIf(sh, period_end = (SELECT * FROM reported)) AS n, "
+        "               sumIf(sh, period_end = (SELECT * FROM prior)) AS b "
+        "        FROM pos GROUP BY holder_cik HAVING n > 0 AND b > 0)"
+        "), split AS ("
+        "    SELECT if(count() = 0, 1, argMin(amount, abs(log((SELECT m FROM med) / amount)))) AS k "
+        "    FROM corporate_actions FINAL "
+        "    WHERE symbol = {symbol:String} AND kind = 'split' AND amount > 0 "
+        "    AND dt BETWEEN (SELECT * FROM prior) - 130 AND (SELECT * FROM reported) + 130 "
+        "    AND abs(log((SELECT m FROM med) / amount)) < abs(log((SELECT m FROM med)))"
         ") "
         "SELECT argMax(nm, period_end) AS name, holder_cik, "
         "       sumIf(sh, period_end = (SELECT * FROM reported)) AS shares_now, "
-        "       sumIf(sh, period_end = (SELECT * FROM prior)) AS shares_prior, "
+        "       sumIf(sh, period_end = (SELECT * FROM prior)) * (SELECT k FROM split) AS shares_prior, "
         "       countIf(period_end = (SELECT * FROM reported)) > 0 AS held_now, "
         "       countIf(period_end = (SELECT * FROM prior)) > 0 AS held_prior, "
         "       (SELECT * FROM reported) AS period, (SELECT * FROM prior) AS prior_period "

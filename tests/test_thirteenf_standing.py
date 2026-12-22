@@ -116,3 +116,10 @@ def test_the_filing_crawl_records_what_it_reads(tmp_path, monkeypatch):
         [{"cik": "9", "accession": "a", "filed": "2026-11-19", "company": "C"}],
         as_of="2026-11-19", data_dir=tmp_path)
     assert standing.read(tmp_path) == {(9, "2026-09-30"): "2026-11-19"}
+
+
+def test_a_compact_date_is_recorded_as_the_iso_date_it_is(tmp_path):
+    """Two October 2026 repairs wrote `filed` as 20260721. Compared as text
+    that is later than every ISO date, and would hold back all that follow."""
+    standing.record(tmp_path, [_f(1, "20260331", "20260721", "RESTATEMENT")])
+    assert standing.read(tmp_path) == {(1, "2026-03-31"): "2026-07-21"}

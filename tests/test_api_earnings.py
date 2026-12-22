@@ -92,3 +92,54 @@ def test_a_quarter_is_dated_by_its_earnings_release_when_that_came_first(monkeyp
     assert filed["2026-08-02"] == "2026-08-26"
     # A release after the 10-Q does not re-date the quarter to later.
     assert filed["2026-05-03"] == "2026-06-05"
+
+
+def _split_rows(monkeypatch, guidance, reported, splits):
+    from src.api.routes import data
+
+    def rows(_client, sql, _params):
+        for table, out in (("eps_guidance", guidance), ("eps_reported", reported),
+                           ("corporate_actions", splits)):
+            if f"FROM {table}" in sql:
+                return out
+        return []
+    monkeypatch.setattr(data, "_rows", rows)
+    return data
+
+
+def test_guidance_given_before_a_split_is_put_on_todays_share_basis(monkeypatch):
+    """Amphenol guided $1.14-1.16 in April 2026 and split 2:1 in September: the
+    June quarter it earned $0.685 in was expected at $0.575, not $1.15."""
+    from datetime import date
+    data = _split_rows(monkeypatch, [(date(2026, 4, 29), "quarter", "non-gaap", 1.14, 1.16, "")],
+                       [], [(date(2026, 9, 2), 2.0)])
+    got = data._guidance_by_quarter(None, "APH", ["2026-06-30"], actuals=[0.685])
+    assert got["2026-06-30"][0] == 0.575
+
+
+def test_a_large_split_does_not_make_older_guidance_implausible(monkeypatch):
+    """KLA guided about $9 a quarter before its 10:1: over three times today's
+    quarterly EPS, so it was dropped as a mislabelled year."""
+    from datetime import date
+    data = _split_rows(monkeypatch, [(date(2026, 4, 29), "quarter", "gaap", 8.9, 9.1, "")],
+                       [], [(date(2026, 6, 11), 10.0)])
+    assert data._guidance_by_quarter(None, "KLAC", ["2026-06-30"], actuals=[0.92])["2026-06-30"][0] == 0.9
+
+
+def test_guidance_after_the_split_stands_as_given(monkeypatch):
+    from datetime import date, timedelta
+    ahead = date.today() + timedelta(days=30)   # announced, not in effect yet
+    data = _split_rows(monkeypatch, [(date(2026, 10, 28), "quarter", "gaap", 0.81, 0.83, "")],
+                       [], [(date(2026, 9, 2), 2.0), (ahead, 3.0)])
+    got = data._guidance_by_quarter(None, "APH", ["2026-12-31"], actuals=[0.7])
+    assert round(got["2026-12-31"][0], 4) == 0.82
+
+
+def test_a_releases_adjusted_eps_is_put_on_todays_share_basis(monkeypatch):
+    from datetime import date
+    data = _split_rows(monkeypatch, [], [(date(2026, 4, 29), "non-gaap", 1.06, "a"),
+                                         (date(2026, 4, 29), "gaap", 0.72, "a")],
+                       [(date(2026, 9, 2), 2.0)])
+    got = data._adjusted_by_quarter(None, "APH", [
+        {"period_end": "2026-03-31", "eps_diluted": 0.36, "eps_basic": None}])
+    assert got == {"2026-03-31": 0.53}

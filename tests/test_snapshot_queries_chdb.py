@@ -393,6 +393,20 @@ def test_holder_changes_read_only_the_symbols_rows(s):
     assert new < table / 5, f"read {new} rows of {table}"
 
 
+def test_holder_changes_are_on_one_share_basis_across_a_split(s):
+    """NFLX split 10-for-1 in November 2025: every holder read as a buyer."""
+    s.query("INSERT INTO institutional_holdings (holder_cik, holder_name, symbol, period_end, shares, filed) "
+            "SELECT holder_cik, any(holder_name), 'SPLT', period_end, "
+            f"       if(period_end >= '{Q3}', 10, 1) * 1000, max(filed) "
+            "FROM institutional_holdings WHERE symbol = 'AAPL' GROUP BY holder_cik, period_end")
+    kept, _ = _run(s, *queries.holder_changes("SPLT", "up", 100))
+    stayed = [r for r in kept if r["held_now"] and r["held_prior"]]
+    assert stayed, "without a recorded split the tenfold change stands"
+    s.query(f"INSERT INTO corporate_actions (symbol, dt, kind, amount) VALUES ('SPLT', '{Q3 - timedelta(days=20)}', 'split', 10)")
+    now, _ = _run(s, *queries.holder_changes("SPLT", "up", 100))
+    assert not [r for r in now if r["held_now"] and r["held_prior"]]
+
+
 def _peers_fixture(s):
     _apply(s, "019_fails_to_deliver.sql", "022_business_peers.sql", "023_business_peers_misfit.sql",
            "037_named_competitors.sql")

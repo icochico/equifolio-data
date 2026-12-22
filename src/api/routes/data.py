@@ -658,6 +658,24 @@ def earnings(symbol: str, limit: int = Query(24, le=60),
 _RECONCILE_TOLERANCE = 0.02
 
 
+def _share_basis(client, symbol: str):
+    """filed date -> what a per-share figure given then is divided by to be on
+    today's share basis, as `queries.earnings` puts the filed EPS: the splits
+    in effect since."""
+    from datetime import date
+
+    done = [(str(dt), ratio) for dt, ratio in _rows(client, *queries.splits(symbol)) if str(dt) <= str(date.today())]
+
+    def factor(filed) -> float:
+        out = 1.0
+        for dt, ratio in done:
+            if dt > str(filed):
+                out *= ratio
+        return out
+
+    return factor
+
+
 def _adjusted_by_quarter(client, symbol: str, quarters: list[dict]) -> dict:
     """{period_end: adjusted EPS} from the company's own earnings releases.
 
@@ -683,10 +701,15 @@ def _adjusted_by_quarter(client, symbol: str, quarters: list[dict]) -> dict:
         by_release.setdefault(key, {})[basis] = eps
 
     out: dict[str, float] = {}
+    if not by_release:
+        return out
+    factor = _share_basis(client, symbol)
     for filed, bases in by_release.items():
         adjusted, gaap = bases.get("non-gaap"), bases.get("gaap")
         if adjusted is None or gaap is None:
             continue  # no GAAP figure to gate on
+        # The filed EPS is on today's share basis, so the release's must be.
+        adjusted, gaap = adjusted / factor(filed), gaap / factor(filed)
         filed_on = parsed(filed)
         target = next((e for e in ends if parsed(e) <= filed_on
                        and (filed_on - parsed(e)).days <= _GUIDANCE_WINDOW_DAYS), None)
@@ -736,10 +759,13 @@ def _guidance_by_quarter(client, symbol: str, period_ends: list[str],
     scale = max((abs(a) for a in (actuals or []) if a is not None), default=None)
     ends = sorted(period_ends)
     out: dict[str, tuple[float, str, str]] = {}
-    for filed, scope, basis, low, high, _evidence in _rows(client, *queries.eps_guidance(symbol)):
-        if scope != "quarter":
-            continue
-        eps = (low + high) / 2
+    guided = [r for r in _rows(client, *queries.eps_guidance(symbol)) if r[1] == "quarter"]
+    if not guided:
+        return out
+    factor = _share_basis(client, symbol)
+    for filed, _scope, basis, low, high, _evidence in guided:
+        # On the basis the actual is served on, before it is judged against it.
+        eps = (low + high) / 2 / factor(filed)
         if scale and abs(eps) > _QUARTER_PLAUSIBILITY * max(scale, 0.25):
             continue
         filed_on = filed if isinstance(filed, date) else parsed(str(filed))

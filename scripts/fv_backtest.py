@@ -754,6 +754,26 @@ def convertible_share(series, s, d, sh, sh_end):
     return min(conv, sh - basic) / sh
 
 
+#: What the company owes. `total`, as equifolio-api's `financials::total_debt`:
+#: the filed total where it is larger than the two lines and as recent. `lines`
+#: is what the live model read through v28, blind to a debt filed only as a
+#: total (RH: $14M on the line, $2.38bn in the note). `empty` is the total only
+#: where both lines are nothing, which this script assumed until then.
+FV_DEBT = os.environ.get("FV_DEBT", "total")
+
+
+def debt_at(lines: list[tuple], total: tuple, mode: str = "total") -> float:
+    """Debt from the (value, period end) of each line and of the total."""
+    on_lines = sum(v or 0 for v, _ in lines)
+    value, end = total
+    if mode == "lines" or not value:
+        return on_lines
+    if mode == "empty":
+        return on_lines or value
+    lines_end = max((e for v, e in lines if v is not None), default=None)
+    return max(on_lines, value) if lines_end is None or end >= lines_end else on_lines
+
+
 def fundamentals_at(series, s, d):
     rev = ttm(series, s, "revenue", d)
     ni = ttm(series, s, "net_income", d)
@@ -768,10 +788,9 @@ def fundamentals_at(series, s, d):
         gp = rev - cor if (rev is not None and cor is not None) else None
     sh, sh_end = latest(series, s, "shares_diluted", d)
     conv_share = convertible_share(series, s, d, sh, sh_end)
-    bal = {f: latest(series, s, f, d)[0] for f in BAL}
-    debt = (bal["debt_current"] or 0) + (bal["debt_noncurrent"] or 0)
-    if debt == 0 and bal["debt_total"]:
-        debt = bal["debt_total"]
+    dated = {f: latest(series, s, f, d) for f in BAL}
+    bal = {f: v for f, (v, _) in dated.items()}
+    debt = debt_at([dated["debt_current"], dated["debt_noncurrent"]], dated["debt_total"], FV_DEBT)
     net_debt = debt - (bal["cash_and_equivalents"] or 0) - (bal["short_term_investments"] or 0)
     ebitda = (oi + (da or 0)) if oi is not None else None
     rev_prior = ttm_prior(series, s, "revenue", d)
