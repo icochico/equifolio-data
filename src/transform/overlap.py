@@ -14,6 +14,8 @@ UNSPLIT = "Unsplit"
 OTHER = "Other"
 #: A range narrower than this is shown as one figure (its low end).
 MIN_RANGE = 0.01
+#: A range this wide ("0 to 95%") says nothing: no figure.
+MAX_RANGE = 0.9
 #: With this much of a company unsplit, nothing can be said about its overlap.
 ALL_UNSPLIT = 0.99
 
@@ -86,7 +88,7 @@ def mix_overlap(a: Mapping[str, float], b: Mapping[str, float],
                 spans: Mapping[str, frozenset[str]] | None = None) -> dict | None:
     """{"low", "value", "upper_bound"}: the share both certainly have in
     common, the most it could be, and whether those differ. None when either
-    mix is empty or wholly unsplit."""
+    mix is empty or wholly unsplit, or the range too wide to say anything."""
     if not a or not b or max(a.get(UNSPLIT, 0.0), b.get(UNSPLIT, 0.0)) >= ALL_UNSPLIT:
         return None
     spans = spans or {}
@@ -97,6 +99,8 @@ def mix_overlap(a: Mapping[str, float], b: Mapping[str, float],
     high = _max_flow([a[k] for k in ka], [b[k] for k in kb],
                      [[x is None or y is None or bool(x & y) for y in rb] for x in ra])
     high = min(high, 1.0)
+    if high - low >= MAX_RANGE:
+        return None
     if high - low < MIN_RANGE:
         return {"low": low, "value": low, "upper_bound": False}
     return {"low": low, "value": high, "upper_bound": True}

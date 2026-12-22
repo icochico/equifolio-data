@@ -54,9 +54,13 @@ def test_a_broad_region_excludes_the_groups_its_company_names():
 
 def test_the_most_that_fits_is_found_whatever_the_order():
     # APAC could take Japan, but only it can take Korea's place beside Europe & co.
-    a = {"Outside the United States": .5, "Asia Pacific": .5}
-    b = {"Europe": .5, "Japan": .5}
+    a = {"United States": .2, "Outside the United States": .4, "Asia Pacific": .4}
+    b = {"United States": .2, "Europe": .4, "Japan": .4}
     assert mix_overlap(a, b, REGION_SPANS)["value"] == pytest.approx(1.0)
+
+
+def test_a_range_too_wide_to_say_anything_is_no_figure():
+    assert mix_overlap({"Rest of world": .95, "Europe": .05}, {"Japan": 1.0}, REGION_SPANS) is None
 
 
 def test_empty_or_wholly_unsplit_mix_is_none():
@@ -66,8 +70,8 @@ def test_empty_or_wholly_unsplit_mix_is_none():
 
 
 def test_both_unsplit_never_exceeds_one():
-    m = mix_overlap({"Unsplit": .6, "X": .4}, {"Unsplit": .7, "Y": .3})
-    assert m["upper_bound"] and m["value"] <= 1.0
+    m = mix_overlap({"Unsplit": .6, "X": .4}, {"Unsplit": .7, "X": .3})
+    assert m["upper_bound"] and m["low"] == .3 and m["value"] <= 1.0
 
 
 def test_holders():

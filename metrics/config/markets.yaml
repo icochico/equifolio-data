@@ -69,7 +69,7 @@ broad:
     labels: [emea, europe middle east and africa, europe middle east africa]
     spans: [Europe, Other]
   Americas:
-    labels: [americas, north america, other americas, the americas]
+    labels: [americas, north america, other americas, the americas, united states and canada, us and canada, u.s. and canada, usa and canada]
     spans: [United States, Other]
   Outside the United States:
     labels: [outside the united states, international, foreign, foreign countries, other foreign countries, other international, non us, non-us, all other foreign]

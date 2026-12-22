@@ -14,6 +14,7 @@ from src.transform.market_map import (
     ("UNITED STATES", "United States"),
     ("China Including Hong Kong [Member]", "China and Hong Kong"),
     ("TAIWAN", "Taiwan"), ("Domestic", "United States"), ("Canada", "Other"),
+    ("United States and Canada", "Americas"),
     ("Asia Pacific [Member]", "Asia Pacific"), ("Americas", "Americas"),
     ("Outside the United States", "Outside the United States"),
     ("International", "Outside the United States"),
