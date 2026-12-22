@@ -1,8 +1,10 @@
-"""Map each company's revenue labels onto the shared market list.
+"""Map each company's revenue lines onto the shared market list.
 
-The newest annual filing's product (or segment) split is shown to a small
-model with the company's business description; it answers {label: market}.
-The answer is kept only if `mapping_checks` passes, then hand-set overrides
+The lines are the ones the revenue-breakdown page shows for the latest fiscal
+year (`annual_split`): its more telling split, products or segments, with
+subtotals, repeats and eliminations already out. A small model is shown them
+with the company's business description and answers {line: market}. The answer
+is kept only if `mapping_checks` passes, then hand-set overrides
 (metrics/config/market_overrides.yaml) are applied on top.
 """
 from __future__ import annotations
@@ -13,36 +15,75 @@ import re
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import yaml
 
-from src.transform.market_map import MARKETS, choose_split, mapping_checks
+from src.transform.market_map import MARKET_GLOSS, MARKETS, mapping_checks
 
 log = logging.getLogger(__name__)
 MODEL = "claude-haiku-5-5"
 _OVERRIDES = Path(__file__).resolve().parents[2] / "metrics" / "config" / "market_overrides.yaml"
+#: The one line of a company whose filing gives no usable split.
+WHOLE = "All revenue"
+#: Revenue the split leaves unnamed counts as Unsplit past this share.
+UNNAMED = 0.02
 
-PROMPT = """You map a company's reported revenue lines onto a fixed list of markets.
+PROMPT = """You map a company's reported revenue lines onto a fixed list of markets, so that
+companies can be compared by the markets they earn in.
 
-Markets: {markets}
-"Unsplit" means a line that spans several markets and cannot be placed in one.
+Markets (name: what it covers):
+{markets}
 
 Company: {company}
 Business description: {description}
 
-Revenue lines:
+Revenue lines (share of revenue):
 {labels}
 
-Answer with only a JSON object mapping every revenue line, spelled exactly as
-given, to one market from the list."""
+Rules:
+- Judge a line by what is sold and to whom, using the description. A line that names a place,
+  a customer group or a kind of sale ("Americas", "Products", "Royalty") takes the market the
+  company's business there is in.
+- Use "Unsplit" for a line that adds together sizeable businesses in different markets (a chip
+  maker's one segment selling data center, phone and broadband chips). When about three quarters
+  or more of a line is in one market, use that market.
+- Use "Other" only for a line that fits no listed market.
+
+Answer with only a JSON object mapping every revenue line, spelled exactly as given (without
+its share), to one market name from the list."""
 
 
-def propose(company: str, description: str, labels: list[str], markets: list[str],
+class Split(NamedTuple):
+    """One fiscal year's revenue by line. `kind` is product, segment, or whole
+    (no usable split: one line, `WHOLE`)."""
+    kind: str
+    lines: list[tuple[str, float]]
+    total: float
+    period_end: date
+    currency: str
+
+
+def annual_split(year: dict | None) -> Split | None:
+    """The split to map, from `revenue_breakdown.summary`'s latest `year`."""
+    if not year or not year["revenue"] or year["revenue"] <= 0:
+        return None
+    total, kind = float(year["revenue"]), year["business"]
+    if kind is None:
+        return Split("whole", [(WHOLE, total)], total, year["period_end"], year["currency"])
+    lines: dict[str, float] = {}
+    for i in year["splits"][kind]["items"]:
+        lines[i["name"]] = lines.get(i["name"], 0.0) + float(i["revenue"])
+    return Split(kind, list(lines.items()), total, year["period_end"], year["currency"])
+
+
+def propose(company: str, description: str, lines: list[tuple[str, float]],
             llm: Callable[[str], str]) -> dict[str, str]:
-    """{label: market} as the model answers; {} when the answer is not JSON."""
-    prompt = PROMPT.format(markets=", ".join(markets), company=company,
-                           description=description[:3000],
-                           labels="\n".join(f"- {x}" for x in labels))
+    """{line: market} as the model answers; {} when the answer is not JSON."""
+    total = sum(v for _, v in lines) or 1.0
+    prompt = PROMPT.format(markets="\n".join(f"- {m}: {g}" for m, g in MARKET_GLOSS.items()),
+                           company=company, description=description[:6000],
+                           labels="\n".join(f"- {x} ({v / total:.0%})" for x, v in lines))
     text = re.sub(r"^```(?:json)?|```$", "", llm(prompt).strip(), flags=re.M).strip()
     try:
         data = json.loads(text)
@@ -62,7 +103,7 @@ def anthropic_llm() -> Callable[[str], str]:  # pragma: no cover - network
 
     def call(prompt: str) -> str:
         resp = api.messages.create(
-            model=MODEL, max_tokens=2000, temperature=0,
+            model=MODEL, max_tokens=8000,
             messages=[{"role": "user", "content": prompt}])
         return next((b.text for b in resp.content if b.type == "text"), "")
 
@@ -74,61 +115,58 @@ def load_overrides(path: Path | None = None) -> dict[int, dict[str, str]]:
     return {int(c): {str(k): str(v) for k, v in m.items()} for c, m in raw.items()}
 
 
-def _split(ch, cik: int) -> tuple[str, list[dict], float] | None:
-    """The chosen split of the newest annual filing's latest period, and its total."""
-    got = latest_split(ch, cik)
-    return got[:3] if got is not None else None
+def read_years(rows: list[tuple]) -> dict[int, dict]:
+    """{cik: the latest fiscal year of `revenue_breakdown.summary`} from rows
+    of `queries.overlap_annual_breakdown`."""
+    from src.transform.revenue_breakdown import Filing, Row, summary
+
+    filings: dict[int, dict[str, Filing]] = {}
+    labels: dict[int, dict[str, str]] = {}
+    for cik, acc, form, filed, label, *fields in rows:
+        row = Row(*fields)
+        by_acc = filings.setdefault(int(cik), {})
+        by_acc.setdefault(acc, Filing(acc, form, filed, [])).rows.append(row)
+        if label:
+            labels.setdefault(int(cik), {}).setdefault(row.member, label)
+    out = {cik: summary(list(f.values()), labels.get(cik, {}))["year"]
+           for cik, f in filings.items()}
+    return {cik: y for cik, y in out.items() if y}
 
 
-def latest_split(ch, cik: int) -> tuple[str, list[dict], float, date] | None:
-    """As `_split`, with the period's end: what the compare-overlap endpoint
-    reads, so it uses exactly the labels the mapping job maps."""
-    head = ch.query(
-        "SELECT accession, period_end FROM revenue_breakdown FINAL "
-        "WHERE cik = %(cik)s AND months = 12 ORDER BY filed DESC, period_end DESC LIMIT 1",
-        parameters={"cik": cik}).result_rows
-    if not head:
-        return None
-    accession, period_end = head[0]
-    rows = [{"kind": k, "label": label, "value": float(v)} for k, label, v in ch.query(
-        "SELECT kind, label, value FROM revenue_breakdown FINAL WHERE cik = %(cik)s "
-        "AND accession = %(acc)s AND period_end = %(pe)s AND months = 12",
-        parameters={"cik": cik, "acc": accession, "pe": period_end}).result_rows]
-    chosen = choose_split(rows)
-    if chosen is None:
-        return None
-    kind, split = chosen
-    totals = [r["value"] for r in rows if r["kind"] == "total"]
-    total = totals[0] if totals else sum(r["value"] for r in split)
-    if isinstance(period_end, str):
-        period_end = date.fromisoformat(period_end)
-    return kind, split, total, period_end
+def _split(ch, cik: int) -> Split | None:
+    from src.api import queries
+
+    sql, params = queries.overlap_annual_breakdown([cik])
+    return annual_split(read_years(ch.query(sql, parameters=params).result_rows).get(cik))
 
 
 def map_company(ch, cik: int, llm: Callable[[str], str],
-                overrides_path: Path | None = None) -> str:
+                overrides_path: Path | None = None, split: Split | None = None) -> str:
     """"mapped", "no_segment_data" or "failed" (nothing written)."""
-    got = _split(ch, cik)
-    if got is None:
+    split = split or _split(ch, cik)
+    if split is None:
         return "no_segment_data"
-    kind, split, total = got
-    labels = [r["label"] for r in split]
+    labels = [x for x, _ in split.lines]
     info = ch.query(
         "SELECT symbol, description FROM company_narrative FINAL WHERE cik = %(cik)s "
         "ORDER BY filed DESC LIMIT 1", parameters={"cik": cik}).result_rows
     symbol, description = info[0] if info else (str(cik), "")
-    mapping = propose(symbol, description, labels, MARKETS, llm)
-    if not mapping_checks(split, mapping, total):
+    # A second try: the model now and then misspells a line or a market.
+    for _ in range(2):
+        mapping = propose(symbol, description, split.lines, llm)
+        if mapping_checks(labels, mapping):
+            break
+    else:
         log.warning("segment-markets: cik %s: proposal failed the checks, nothing written", cik)
         return "failed"
     source = {label: "llm" for label in labels}
     for label, market in load_overrides(overrides_path).get(cik, {}).items():
-        if label in mapping and market in MARKETS:
+        if label in source and market in MARKETS:
             mapping[label] = market
             source[label] = "override"
     ts = datetime.now(UTC).replace(tzinfo=None)
     ch.insert("segment_markets",
-              [[cik, label, kind, mapping[label], source[label], ts] for label in labels],
+              [[cik, label, split.kind, mapping[label], source[label], ts] for label in labels],
               column_names=["cik", "label", "kind", "market", "source", "computed_at"])
     return "mapped"
 
@@ -138,19 +176,22 @@ def map_changed(ch, llm: Callable[[str], str], max_consecutive_failures: int = 2
 
     One company's error (an API error, a rate limit) is logged and counted as
     failed; the run stops after `max_consecutive_failures` failures in a row."""
-    done: dict[int, set[str]] = {}
-    for cik, label in ch.query("SELECT cik, label FROM segment_markets FINAL").result_rows:
-        done.setdefault(int(cik), set()).add(label)
+    done: dict[int, set[tuple[str, str]]] = {}
+    for cik, kind, label in ch.query(
+            "SELECT cik, kind, label FROM segment_markets FINAL").result_rows:
+        done.setdefault(int(cik), set()).add((kind, label))
     counts = {"mapped": 0, "failed": 0, "no_segment_data": 0}
     streak = 0
     for (cik,) in ch.query(
-            "SELECT DISTINCT cik FROM revenue_breakdown WHERE months = 12").result_rows:
+            "SELECT DISTINCT cik FROM revenue_breakdown WHERE months = 12 "
+            "AND filed >= today() - 800").result_rows:
         cik = int(cik)
         try:
-            got = _split(ch, cik)
-            if got is not None and all(r["label"] in done.get(cik, ()) for r in got[1]):
+            split = _split(ch, cik)
+            if split is not None and all(
+                    (split.kind, x) in done.get(cik, ()) for x, _ in split.lines):
                 continue
-            outcome = map_company(ch, cik, llm)
+            outcome = map_company(ch, cik, llm, split=split) if split else "no_segment_data"
         except Exception as e:
             log.warning("segment-markets: cik %s: %s: %s", cik, type(e).__name__, e)
             outcome = "failed"

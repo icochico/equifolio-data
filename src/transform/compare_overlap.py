@@ -15,9 +15,17 @@ from datetime import date
 from itertools import combinations
 
 from src.transform import business_peers
-from src.transform.market_map import region_group
-from src.transform.overlap import UNSPLIT, holders_overlap, mix_overlap, same_company, shares
+from src.transform.market_map import REGION_SPANS, region_group
+from src.transform.overlap import (
+    ALL_UNSPLIT,
+    UNSPLIT,
+    holders_overlap,
+    mix_overlap,
+    same_company,
+    shares,
+)
 from src.transform.risk_profile import _corr, _log_returns
+from src.transform.segment_markets import UNNAMED, Split
 
 Bar = tuple[date, float]
 #: Fewer paired daily returns than this and a correlation is noise.
@@ -33,23 +41,23 @@ def _iso(d) -> str | None:
 
 
 def region_mix(items: list[tuple[str, float]]) -> dict[str, float]:
-    """Share of revenue per country group. A broad region (Asia Pacific)
-    belongs to no single group, so it is `Unsplit`: possibly in any group of
-    the other company, and an overlap using it is an upper bound."""
-    return shares([(region_group(label) or UNSPLIT, value) for label, value in items])
+    """Share of revenue per country group or broad region (`REGION_SPANS`)."""
+    return shares([(region_group(label), value) for label, value in items])
 
 
-def company_entry(symbol: str, cik: int | None,
-                  split: tuple[str, list[dict], float, date] | None,
+def company_entry(symbol: str, cik: int | None, split: Split | None,
                   mapping: dict[tuple[str, str], str],
-                  regions: tuple[date, list[tuple[str, float]]] | None) -> dict:
+                  regions: tuple[date, list[tuple[str, float]]] | None,
+                  usd: float | None = 1.0) -> dict:
     """One company's mixes and mapping status.
 
-    `split` is its current split (`segment_markets.latest_split`); `mapping`
-    its stored (kind, label) -> market rows, newest per label. Only the
-    labels of the current split count: rows for a label the filing no longer
-    reports, or for the other kind of split, are stale. "pending" when any
-    current label has no market yet."""
+    `split` is its latest year (`segment_markets.annual_split`); `mapping` its
+    stored (kind, label) -> market rows, newest per label. Only the lines of
+    the current split count: rows for a line the filing no longer reports, or
+    for the other kind of split, are stale. "pending" when any current line has
+    no market yet; "no_segment_data" also when the filing gives no split and
+    its one line spans markets. `usd` is dollars per unit of the filing's
+    currency; without a rate the shares stand and `dollars` is null."""
     out = {"symbol": symbol, "cik": cik, "status": "no_segment_data", "split_kind": None,
            "fiscal_period_end": None, "markets": {}, "regions": {}, "regions_period_end": None}
     if regions is not None:
@@ -57,18 +65,23 @@ def company_entry(symbol: str, cik: int | None,
         out["regions_period_end"] = _iso(regions[0]) if out["regions"] else None
     if cik is None or split is None:
         return out
-    kind, rows, _total, period_end = split
-    out["split_kind"], out["fiscal_period_end"] = kind, _iso(period_end)
-    markets = [mapping.get((kind, r["label"])) for r in rows]
-    if not rows or any(m is None for m in markets):
-        out["status"] = "pending"
+    out["split_kind"], out["fiscal_period_end"] = split.kind, _iso(split.period_end)
+    amounts: dict[str, float] = {}
+    for label, value in split.lines:
+        market = mapping.get((split.kind, label))
+        if market is None:
+            out["status"] = "pending"
+            return out
+        amounts[market] = amounts.get(market, 0.0) + value
+    gap = split.total - sum(amounts.values())
+    if gap > UNNAMED * split.total:
+        amounts[UNSPLIT] = amounts.get(UNSPLIT, 0.0) + gap
+    share = shares(list(amounts.items()))
+    if share.get(UNSPLIT, 0.0) >= ALL_UNSPLIT:
         return out
-    dollars: dict[str, float] = {}
-    for m, r in zip(markets, rows, strict=True):
-        dollars[m] = dollars.get(m, 0.0) + float(r["value"])
-    share = shares(list(dollars.items()))
     out["status"] = "mapped"
-    out["markets"] = {m: {"share": share.get(m, 0.0), "dollars": v} for m, v in dollars.items()}
+    out["markets"] = {m: {"share": share[m], "dollars": v * usd if usd else None}
+                      for m, v in amounts.items()}
     return out
 
 
@@ -132,9 +145,16 @@ def description_terms(docs: dict[int, str]) -> set[str]:
     return {t for d in docs.values() for t in business_peers.terms(business_peers.clean(d))}
 
 
-def _mix(a: dict[str, float], b: dict[str, float]) -> dict | None:
-    value, upper = mix_overlap(a, b)
-    return None if value is None else {"value": value, "upper_bound": upper}
+def _named(ka: int | None, kb: int | None, named: dict[tuple[int, int], int],
+           built: set[int]) -> dict | None:
+    """Mentions each way. One way is null when that company has no rows in the
+    latest `named_competitors` build (not read, or it names no one we
+    resolved): unknown, not 0. Null altogether when neither way is known."""
+    def one(x: int | None, y: int | None) -> int | None:
+        return named.get((x, y), 0) if x and y and x in built else None
+
+    out = {"a_names_b": one(ka, kb), "b_names_a": one(kb, ka)}
+    return None if out["a_names_b"] is None and out["b_names_a"] is None else out
 
 
 def build_pairs(companies: list[dict], *, holders: dict[tuple[str, str], dict | None],
@@ -148,9 +168,7 @@ def build_pairs(companies: list[dict], *, holders: dict[tuple[str, str], dict | 
     as 100%.
 
     `named_built` holds the issuers with rows in the latest `named_competitors`
-    build. A company without a CIK or without rows there was not read (or
-    names no one we resolved), so whether either names the other is unknown:
-    `named` is null rather than 0 and 0."""
+    build (see `_named`)."""
     out = []
     for ca, cb in combinations(companies, 2):
         a, b, ka, kb = ca["symbol"], cb["symbol"], ca["cik"], cb["cik"]
@@ -160,14 +178,14 @@ def build_pairs(companies: list[dict], *, holders: dict[tuple[str, str], dict | 
             sim = business_peers.pair_similarity(docs[ka], docs[kb], df, n_docs)
         out.append({
             "a": a, "b": b, "same_company": same,
-            "markets": None if same else _mix(
+            "markets": None if same else mix_overlap(
                 {m: v["share"] for m, v in ca["markets"].items()},
                 {m: v["share"] for m, v in cb["markets"].items()}),
-            "regions": None if same else _mix(ca["regions"], cb["regions"]),
+            "regions": None if same else mix_overlap(
+                ca["regions"], cb["regions"], REGION_SPANS),
             "holders": holders.get((a, b)),
             "correlation": correlation(closes.get(a, []), closes.get(b, [])),
-            "named": {"a_names_b": named.get((ka, kb), 0), "b_names_a": named.get((kb, ka), 0)}
-            if ka and kb and ka in named_built and kb in named_built else None,
+            "named": None if same else _named(ka, kb, named, named_built),
             "etfs": etf_overlap(etfs.get(a, {}), etfs.get(b, {})),
             "similarity": sim,
         })

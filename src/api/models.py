@@ -1417,7 +1417,8 @@ class AuditFindingPost(BaseModel):
 
 class OverlapMarket(BaseModel):
     share: float
-    dollars: float
+    #: US dollars at the fiscal year's average rate; null without a rate
+    dollars: float | None
 
 
 class OverlapCompany(BaseModel):
@@ -1426,18 +1427,22 @@ class OverlapCompany(BaseModel):
     #: mapped | pending (its labels are being mapped; poll again) | no_segment_data
     #: | unmapped (a mapping failed; retried after a day)
     status: Literal["mapped", "pending", "no_segment_data", "unmapped"]
-    #: product | segment: which of the filing's splits the markets come from
+    #: product | segment: which of the filing's splits the markets come from;
+    #: whole: it gives none, and all its revenue is in one market
     split_kind: str | None
     fiscal_period_end: str | None
     markets: dict[str, OverlapMarket]
-    #: country group -> share of revenue; "Unsplit" for a broad region (Asia Pacific)
+    #: country group or broad region (Asia Pacific) -> share of revenue
     regions: dict[str, float]
     regions_period_end: str | None
 
 
 class OverlapMix(BaseModel):
+    #: the share both certainly have in common
+    low: float
+    #: the most it could be; equal to `low` unless `upper_bound`
     value: float
-    #: an Unsplit segment or broad region could sit in several entries
+    #: an Unsplit line, a broad region or "Other" may or may not be shared
     upper_bound: bool
 
 
@@ -1458,8 +1463,9 @@ class OverlapCorrelation(BaseModel):
 
 
 class OverlapNamed(BaseModel):
-    a_names_b: int
-    b_names_a: int
+    #: null: that company has no rows in the latest named_competitors build
+    a_names_b: int | None
+    b_names_a: int | None
 
 
 class OverlapEtf(BaseModel):
@@ -1477,8 +1483,7 @@ class OverlapPair(BaseModel):
     regions: OverlapMix | None
     holders: OverlapHolders | None
     correlation: OverlapCorrelation | None
-    #: null when either company has no CIK or no rows in the latest
-    #: named_competitors build (unknown, not zero)
+    #: null when neither way is known
     named: OverlapNamed | None
     etfs: list[OverlapEtf]
     similarity: float | None

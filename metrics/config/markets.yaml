@@ -1,26 +1,46 @@
-# The one list of markets every company's revenue segments are mapped onto, and
+# The one list of markets every company's revenue lines are mapped onto, and
 # the country groups its geography rows are mapped onto, so two companies'
 # businesses can be laid side by side. Maintained config, not derived data.
-# `Unsplit` is for a company that reports no usable split: its whole revenue is
-# possibly in any market, so overlap against it is an upper bound.
+# Each market has a gloss, shown to the model that proposes the mapping: a
+# market is who the revenue comes from selling what, and must be narrow enough
+# that two companies in it plausibly compete (Walmart and Coca-Cola do not).
 markets:
-  - AI & data center
-  - PC & gaming
-  - Embedded & auto
-  - Infrastructure software
-  - Mobile & wireless
-  - Networking & broadband
-  - Industrial
-  - Consumer
-  - Financial services
-  - Healthcare
-  - Energy
-  - Media & advertising
-  - Transport
-  - Real estate
-  - Materials
-  - Other
-  - Unsplit
+  AI & data center: chips, systems and networking gear sold into data centers and AI clusters; not cloud services
+  PC & gaming: PCs, PC and console chips, consoles and video games
+  Embedded & auto chips: chips for cars, factories, IoT and other embedded devices
+  Mobile chips & licensing: phone chips, modems and wireless or processor patent and design licences
+  Chip manufacturing & equipment: contract chip manufacturing and the machines and services that make chips
+  Consumer devices: phones, tablets, wearables, TVs and home electronics sold to people
+  Cloud & infrastructure software: cloud computing, databases, security, developer and IT infrastructure software
+  Business applications: office, CRM, ERP, HR, design and industry-specific software for organisations
+  Networking & telecom equipment: network, broadband and telecom gear outside the data center
+  Telecom & internet access: mobile, broadband, cable and satellite service
+  Advertising: search, social, video and other ads
+  Media & entertainment: streaming, film, TV, music, publishing and content or app subscriptions
+  Retail & e-commerce: stores, online stores, marketplaces and retail memberships
+  Food & beverage: packaged food, drinks and tobacco makers
+  Household & personal goods: household, beauty, apparel, furniture and leisure goods makers
+  Restaurants, travel & leisure: restaurants, hotels, airlines, cruises, casinos and travel booking
+  Ride-hailing & delivery: ride-hailing, food and local delivery platforms
+  Autos: vehicles, parts and dealers
+  Transport & logistics: rail, trucking, shipping, parcels and freight
+  Banking: consumer, business and investment banking, lending
+  Payments: card networks, payment processing and money transfer
+  Insurance: life, health, property and casualty insurance and brokers
+  Asset management & exchanges: funds, wealth, brokerage, exchanges and financial data
+  Crypto & digital assets: bitcoin mining, crypto trading and custody
+  Pharma & biotech: medicines and vaccines
+  Medical devices & diagnostics: devices, equipment, supplies, tests and research tools
+  Health services: hospitals, clinics, pharmacies, drug distribution and benefit managers
+  Oil & gas: exploration, production, refining, pipelines and oilfield services
+  Power & utilities: electricity, gas and water supply, and power generation equipment
+  Industrial machinery: machinery, tools, electrical and building equipment
+  Aerospace & defense: aircraft, space and defense systems
+  Materials & mining: chemicals, metals, mining, packaging and building materials
+  Real estate: property rental, REITs, homebuilding and data center leasing
+  Business services: consulting, staffing, outsourcing, waste and education
+  Other: a real line that fits none of the above
+  Unsplit: a line that materially spans several of these markets
 
 # Label aliases per group, matched case-insensitively with " [Member]" removed.
 regions:
@@ -33,12 +53,27 @@ regions:
   Japan: [japan]
   Korea: [korea, south korea, republic of korea]
   Europe:
-    [europe, germany, france, united kingdom, uk, u.k., italy, spain, netherlands, ireland, switzerland, sweden, belgium, european union, eu, europe middle east and africa excluding united kingdom]
+    [europe, germany, france, united kingdom, uk, u.k., italy, spain, netherlands, ireland, switzerland, sweden, belgium, european union, eu, europe middle east and africa excluding united kingdom, austria, denmark, finland, norway, portugal, poland, czechia, romania, luxembourg, hungary, greece]
+  # Places outside the groups above. Two companies' "Other" need not be the same place.
   Other:
-    [other, other countries, all other countries, all other, rest of world, rest of the world, other regions]
+    [canada, mexico, brazil, argentina, chile, colombia, peru, puerto rico, costa rica, panama, latin america, south america, latin america and caribbean, australia, new zealand, india, israel, malaysia, thailand, vietnam, indonesia, philippines, united arab emirates, saudi arabia, turkey, south africa, middle east, africa, middle east and africa, bermuda, cayman islands, russia]
 
-# Broad regions that span several groups: a filer reporting only these is
-# mapped to no single group (the overlap is then an upper bound). "International"
-# and "foreign" are everything outside the home country, so broad too.
+# Broad regions: revenue that may fall in any of the groups in `spans` (less
+# those the same company reports on their own), so an overlap that needs it is
+# a range. A label in no list is `Rest of world`.
 broad:
-  [international, foreign, other foreign countries, other international, asia pacific, asia, apac, americas, emea, europe middle east and africa, europe middle east africa, north america, latin america, middle east, africa, rest of asia pacific, asia pacific excluding china]
+  Asia Pacific:
+    labels: [asia pacific, asia, apac, asia/pacific, rest of asia pacific, asia pacific excluding china, other asia pacific, other asia, greater china]
+    spans: [China and Hong Kong, Taiwan, Singapore, Japan, Korea, Other]
+  Europe, Middle East & Africa:
+    labels: [emea, europe middle east and africa, europe middle east africa]
+    spans: [Europe, Other]
+  Americas:
+    labels: [americas, north america, other americas, the americas]
+    spans: [United States, Other]
+  Outside the United States:
+    labels: [outside the united states, international, foreign, foreign countries, other foreign countries, other international, non us, non-us, all other foreign]
+    spans: [China and Hong Kong, Taiwan, Singapore, Japan, Korea, Europe, Other]
+  Rest of world:
+    labels: [other, other countries, all other countries, all other, rest of world, rest of the world, other regions]
+    spans: [United States, China and Hong Kong, Taiwan, Singapore, Japan, Korea, Europe, Other]

@@ -439,24 +439,28 @@ fiscal fourth quarter is the year less its first nine months.
 
 `?symbols=A,B,...` (2 to 8 distinct tickers, else 422). For each company: the
 markets its latest annual product (or segment) split earns in, on one shared
-market list (`markets` as share and dollars), its regions, the fiscal period
+market list (`markets` as share and US dollars, null without an exchange rate;
+`split_kind` is `whole` when the filing splits nothing and all revenue is in one
+market), its regions, the fiscal period
 end, and a `status`:
 
 - `mapped`: every revenue line of the current split has a market.
 - `pending`: some line has none yet. Its mapping (what `derive:segment-markets`
   does, for this one company) is started in the background, at most once per 10 minutes
   per issuer, and the answer is not cached, so a caller can poll.
-- `no_segment_data`: no annual split to map.
+- `no_segment_data`: no annual revenue, or the filing gives no split and its
+  revenue spans several markets.
 - `unmapped`: the last mapping failed (an LLM error, or a proposal that failed
   the checks). It reads this way, with no markets, for 24 hours before one more
   attempt, so a failure is not retried on every poll. Treat it as final.
 
-For each pair: markets and regions overlap (`upper_bound` where an Unsplit line
-or a broad region could sit in several entries), institutions holding both in
+For each pair: markets and regions overlap (`low` is certainly shared, `value`
+the most it could be; they differ, with `upper_bound`, where an Unsplit line, a
+broad region or "Other" may or may not be shared), institutions holding both in
 the latest quarter both have 13F filers for, a year's daily-return correlation
 from IEX closes (hence `attribution` and `attribution_url`), whether either
-names the other a competitor (`named`, null when either company has no CIK or
-no rows in the latest `named_competitors` build), ETFs holding both, and how alike their business
+names the other a competitor (`named`; one way is null when that company has no
+rows in the latest `named_competitors` build), ETFs holding both, and how alike their business
 descriptions read. Companies and pairs come in symbol order whatever order was
 asked. Answers without a pending company are cached 10 minutes.
 

@@ -17,28 +17,25 @@ from src.api.main import app  # noqa: E402
 from src.api.routes import data as data_routes  # noqa: E402
 from src.ingest import iex_hist  # noqa: E402
 from src.transform import compare_overlap as co  # noqa: E402
+from src.transform.segment_markets import WHOLE, Split  # noqa: E402
 
 # ── pure assembly ────────────────────────────────────────────────────────────
 
-NVDA_SPLIT = ("product", [{"kind": "product", "label": "Data Center", "value": 897.0},
-                          {"kind": "product", "label": "Gaming", "value": 89.0},
-                          {"kind": "product", "label": "Automotive", "value": 14.0}],
-              1000.0, date(2026, 1, 25))
+NVDA_SPLIT = Split("product", [("Data Center", 897.0), ("Gaming", 89.0), ("Automotive", 14.0)],
+                   1000.0, date(2026, 1, 25), "USD")
 NVDA_MAP = {("product", "Data Center"): "AI & data center", ("product", "Gaming"): "PC & gaming",
-            ("product", "Automotive"): "Embedded & auto"}
+            ("product", "Automotive"): "Embedded & auto chips"}
 
 
 def test_company_entry_mapped_sums_dollars_by_market():
-    split = ("segment", [{"kind": "segment", "label": "Client", "value": 300.0},
-                         {"kind": "segment", "label": "Gaming", "value": 120.0},
-                         {"kind": "segment", "label": "Data Center", "value": 580.0}],
-             1000.0, date(2025, 12, 27))
+    split = Split("segment", [("Client", 300.0), ("Gaming", 120.0), ("Data Center", 580.0)],
+                  1000.0, date(2025, 12, 27), "USD")
     mapping = {("segment", "Client"): "PC & gaming", ("segment", "Gaming"): "PC & gaming",
                ("segment", "Data Center"): "AI & data center",
                # a stale row for a label the filing no longer reports, and the
                # other split's row: neither may count
-               ("segment", "Enterprise"): "Infrastructure software",
-               ("product", "Client"): "Consumer"}
+               ("segment", "Enterprise"): "Cloud & infrastructure software",
+               ("product", "Client"): "Consumer devices"}
     c = co.company_entry("AMD", 2488, split, mapping, None)
     assert c["status"] == "mapped" and c["split_kind"] == "segment"
     assert c["fiscal_period_end"] == "2025-12-27"
@@ -59,11 +56,42 @@ def test_company_entry_without_split_or_mapping():
     assert unknown["status"] == "no_segment_data" and unknown["cik"] is None
 
 
-def test_region_mix_groups_labels_and_broad_regions_are_unsplit():
+def _entry(split, mapping, usd=1.0):
+    return co.company_entry("X", 1, split, {(split.kind, k): v for k, v in mapping.items()},
+                            None, usd)
+
+
+def test_revenue_the_split_leaves_unnamed_is_unsplit_past_two_percent():
+    lines = [("A", 60.0), ("B", 33.0)]
+    m = {"A": "Banking", "B": "Insurance"}
+    c = _entry(Split("segment", lines, 100.0, date(2025, 12, 31), "USD"), m)
+    assert c["markets"]["Unsplit"]["share"] == pytest.approx(0.07)
+    assert "Unsplit" not in _entry(Split("segment", lines, 94.0, date(2025, 12, 31), "USD"),
+                                   m)["markets"]
+
+
+def test_a_company_with_no_split_counts_when_it_is_in_one_market():
+    whole = Split("whole", [(WHOLE, 100.0)], 100.0, date(2025, 12, 31), "USD")
+    c = _entry(whole, {WHOLE: "Advertising"})
+    assert (c["status"], c["split_kind"]) == ("mapped", "whole")
+    c = _entry(whole, {WHOLE: "Unsplit"})
+    assert c["status"] == "no_segment_data" and c["markets"] == {}
+
+
+def test_dollars_are_converted_or_absent_never_in_local_currency():
+    """TSMC reports 3.8 trillion in Taiwan dollars."""
+    twd = Split("product", [("Wafer", 3000.0)], 3000.0, date(2025, 12, 31), "TWD")
+    m = {"Wafer": "Chip manufacturing & equipment"}
+    assert _entry(twd, m, 0.03)["markets"]["Chip manufacturing & equipment"] == {
+        "share": 1.0, "dollars": pytest.approx(90.0)}
+    assert _entry(twd, m, None)["markets"]["Chip manufacturing & equipment"]["dollars"] is None
+
+
+def test_region_mix_keeps_broad_regions_by_name():
     mix = co.region_mix([("United States", 40.0), ("China", 20.0), ("Hong Kong", 10.0),
                          ("Asia Pacific", 30.0)])
     assert mix == {"United States": pytest.approx(0.4), "China and Hong Kong": pytest.approx(0.3),
-                   "Unsplit": pytest.approx(0.3)}
+                   "Asia Pacific": pytest.approx(0.3)}
 
 
 def test_common_quarter_skips_a_quarter_still_being_filed():
@@ -119,42 +147,42 @@ CIK = {"NVDA": 1045810, "AMD": 2488, "GOOG": 1652044, "GOOGL": 1652044, "JPM": 1
        "XYZ": 999, "XYZB": 999}
 PE = "2026-01-25"
 SPLITS = {
-    1045810: [("product", "Data Center", 897.0), ("product", "Gaming", 89.0),
-              ("product", "Automotive", 14.0), ("total", "Revenue", 1000.0)],
-    2488: [("segment", "Data Center", 480.0), ("segment", "Client", 300.0),
-           ("segment", "Gaming", 120.0), ("segment", "Embedded", 100.0),
-           ("total", "Revenue", 1000.0)],
-    1652044: [("segment", "Google Services", 700.0), ("segment", "Google Cloud", 300.0),
-              ("total", "Revenue", 1000.0)],
-    999: [("segment", "Widgets", 600.0), ("segment", "Gadgets", 400.0),
-          ("total", "Revenue", 1000.0)],
+    1045810: ("product", {"Data Center": 897.0, "Gaming": 89.0, "Automotive": 14.0}),
+    2488: ("segment", {"Data Center": 480.0, "Client": 300.0, "Gaming": 120.0, "Embedded": 100.0}),
+    1652044: ("segment", {"Google Services": 700.0, "Google Cloud": 300.0}),
+    999: ("segment", {"Widgets": 600.0, "Gadgets": 400.0}),
 }
 MAPPINGS = [
     (1045810, "product", "Data Center", "AI & data center"),
     (1045810, "product", "Gaming", "PC & gaming"),
-    (1045810, "product", "Automotive", "Embedded & auto"),
+    (1045810, "product", "Automotive", "Embedded & auto chips"),
     (2488, "segment", "Data Center", "AI & data center"),
     (2488, "segment", "Client", "PC & gaming"),
     (2488, "segment", "Gaming", "PC & gaming"),
-    (2488, "segment", "Embedded", "Embedded & auto"),
-    (1652044, "segment", "Google Services", "Media & advertising"),
-    (1652044, "segment", "Google Cloud", "Infrastructure software"),
+    (2488, "segment", "Embedded", "Embedded & auto chips"),
+    (1652044, "segment", "Google Services", "Advertising"),
+    (1652044, "segment", "Google Cloud", "Cloud & infrastructure software"),
 ]
 
 
-def _geo(cik, parts):
-    total = sum(v for _, v in parts)
-    rows = [(cik, "acc-geo", "10-K", date(2026, 2, 20), "Revenue", "total", "", "", "",
-             total, "Revenues", date(2025, 1, 27), date(2026, 1, 25), 12, "USD", 1e6)]
-    for label, v in parts:
-        rows.append((cik, "acc-geo", "10-K", date(2026, 2, 20), label, "geography",
-                     label.replace(" ", "") + "Member", "", "", v, "Revenues",
-                     date(2025, 1, 27), date(2026, 1, 25), 12, "USD", 1e6))
-    return rows
+GEO = {1045810: {"United States": 500.0, "Taiwan": 300.0, "China": 200.0},
+       2488: {"United States": 400.0, "Taiwan": 350.0, "Japan": 250.0}}
 
 
-GEOGRAPHY = (_geo(1045810, [("United States", 500e6), ("Taiwan", 300e6), ("China", 200e6)])
-             + _geo(2488, [("United States", 400e6), ("Taiwan", 350e6), ("Japan", 250e6)]))
+def _year(cik):
+    """One issuer's rows as `queries.overlap_annual_breakdown` selects them."""
+    if cik not in SPLITS:
+        return []
+    kind, parts = SPLITS[cik]
+
+    def row(k, label, v):
+        return (cik, "acc-1", "10-K", date(2026, 2, 20), label, k,
+                f"x:{label.replace(' ', '')}Member" if label else "", "", "", v * 1e6, "Revenues",
+                date(2025, 1, 27), date(2026, 1, 25), 12, "USD", 1e6)
+
+    return ([row("total", "", 1000.0)] + [row(kind, x, v) for x, v in parts.items()]
+            + [row("geography", x, v) for x, v in GEO.get(cik, {}).items()])
+
 
 FILERS = [("NVDA", date(2026, 9, 30), 6026), ("NVDA", date(2026, 6, 30), 6000),
           ("AMD", date(2026, 9, 30), 4113), ("AMD", date(2026, 6, 30), 4000)]
@@ -198,12 +226,8 @@ class _FakeCH:
             return _Res([b for b in BARS if b[0] in set(p["syms"])])
         if "corporate_actions" in sql:
             return _Res([])
-        if "SELECT accession, period_end FROM revenue_breakdown" in sql:
-            return _Res([("acc-1", PE)] if p["cik"] in SPLITS else [])
-        if "SELECT kind, label, value FROM revenue_breakdown" in sql:
-            return _Res(SPLITS.get(p["cik"], []))
         if "FROM revenue_breakdown" in sql:
-            return _Res([r for r in GEOGRAPHY if r[0] in set(p["ciks"])])
+            return _Res([r for c in p["ciks"] for r in _year(c)])
         if "FROM company_profiles" in sql:
             return _Res([(s, CIK[s]) for s in p["syms"] if s in CIK])
         if "FROM segment_markets" in sql:
@@ -294,21 +318,21 @@ def test_no_segment_data_gives_null_markets(ch):
     p = _pair(body, "NVDA", "JPM")
     assert p["markets"] is None and p["regions"] is None
     assert p["holders"] is None and p["correlation"] is None and p["etfs"] == []
-    assert p["named"] is None and p["similarity"] is None
+    assert p["similarity"] is None
 
 
 def test_named_is_unknown_without_a_named_competitors_build(ch):
     """JPM names no one in the latest build and S0 has no CIK: whether either
     names the other is unknown (null), not a count of 0."""
     body = _get("NVDA,JPM").json()
-    assert _pair(body, "NVDA", "JPM")["named"] is None
-    body = _get("NVDA,S0").json()
-    assert _pair(body, "NVDA", "S0")["named"] is None
+    assert _pair(body, "JPM", "NVDA")["named"] == {"a_names_b": None, "b_names_a": 0}
+    body = _get("JPM,S0").json()
+    assert _pair(body, "JPM", "S0")["named"] is None
     assert _pair(_get("NVDA,AMD").json(), "AMD", "NVDA")["named"] == {
         "a_names_b": 0, "b_names_a": 4}
 
 
-def test_build_pairs_named_null_unless_both_built():
+def test_a_known_mention_survives_the_other_company_being_unread():
     base = {"markets": {}, "regions": {}}
     companies = [{"symbol": "A", "cik": 1, **base}, {"symbol": "B", "cik": 2, **base},
                  {"symbol": "C", "cik": None, **base}]
@@ -316,10 +340,10 @@ def test_build_pairs_named_null_unless_both_built():
                            named_built={1, 2}, etfs={}, docs={}, df={}, n_docs=0)
     by = {(p["a"], p["b"]): p["named"] for p in pairs}
     assert by[("A", "B")] == {"a_names_b": 3, "b_names_a": 0}
-    assert by[("A", "C")] is None and by[("B", "C")] is None
+    assert by[("A", "C")] is None  # C has no CIK: a mention of it cannot be told
     pairs = co.build_pairs(companies[:2], holders={}, closes={}, named={(1, 2): 3},
                            named_built={1}, etfs={}, docs={}, df={}, n_docs=0)
-    assert pairs[0]["named"] is None
+    assert pairs[0]["named"] == {"a_names_b": 3, "b_names_a": None}
 
 
 def test_pending_starts_one_mapping_per_ten_minutes(ch, monkeypatch):

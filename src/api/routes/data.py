@@ -1171,26 +1171,22 @@ def _optional_rows(client, sql: str, params: dict) -> list[tuple]:
         return []
 
 
-def _overlap_regions(client, ciks: list[int]) -> dict[int, tuple]:
-    """Each issuer's latest fiscal year's revenue by region, as the
-    revenue-breakdown route splits it: {cik: (period_end, [(label, revenue)])}."""
-    from src.transform.revenue_breakdown import Filing, Row, summary
-
-    filings: dict[int, dict[str, Filing]] = {}
-    labels: dict[int, dict[str, str]] = {}
-    for cik, acc, form, filed, label, *fields in _optional_rows(
-            client, *queries.overlap_annual_breakdown(ciks)):
-        row = Row(*fields)
-        by_acc = filings.setdefault(int(cik), {})
-        by_acc.setdefault(acc, Filing(acc, form, filed, [])).rows.append(row)
-        if label:
-            labels.setdefault(int(cik), {}).setdefault(row.member, label)
-    out = {}
-    for cik, by_acc in filings.items():
-        year = summary(list(by_acc.values()), labels.get(cik, {}))["year"]
-        geo = year["splits"].get("geography") if year else None
-        if geo:
-            out[cik] = (year["period_end"], [(i["name"], i["revenue"]) for i in geo["items"]])
+def _usd_rates(client, years: dict[int, tuple[str, date]]) -> dict[int, float | None]:
+    """{cik: US dollars per unit of its reporting currency, the average over
+    the fiscal year ended then}. None when we hold no rate."""
+    foreign = {c: y for c, y in years.items() if y[0] and y[0] != "USD"}
+    out: dict[int, float | None] = {c: 1.0 for c in years if c not in foreign}
+    if not foreign:
+        return out
+    from src.transform.fx import load_from_clickhouse
+    try:
+        fx = load_from_clickhouse(client)
+    except Exception:  # noqa: BLE001 - no dollars, but the shares stand
+        logging.getLogger(__name__).warning("compare-overlap: no FX rates", exc_info=True)
+        return out | dict.fromkeys(foreign)
+    for cik, (ccy, end) in foreign.items():
+        conv = fx.to_usd(1.0, ccy, end.isoformat(), (end - timedelta(days=364)).isoformat())
+        out[cik] = conv[0] if conv and conv[0] else None
     return out
 
 
@@ -1204,8 +1200,8 @@ def _compare_overlap(client, syms: list[str]) -> dict:
     cik_of = {s: int(c) for s, c in _rows(client, *queries.overlap_ciks(syms)) if c}
     ciks = sorted(set(cik_of.values()))
     mapping: dict[int, dict[tuple[str, str], str]] = {}
-    regions: dict[int, tuple] = {}
-    splits: dict[int, tuple | None] = {}
+    years: dict[int, dict] = {}
+    usd: dict[int, float | None] = {}
     named: dict[tuple[int, int], int] = {}
     named_built: set[int] = set()
     docs: dict[int, str] = {}
@@ -1213,8 +1209,9 @@ def _compare_overlap(client, syms: list[str]) -> dict:
         for cik, kind, label, market in _optional_rows(
                 client, *queries.overlap_market_labels(ciks)):
             mapping.setdefault(int(cik), {})[(kind, label)] = market
-        regions = _overlap_regions(client, ciks)
-        splits = {cik: segment_markets.latest_split(client, cik) for cik in ciks}
+        years = segment_markets.read_years(
+            _optional_rows(client, *queries.overlap_annual_breakdown(ciks)))
+        usd = _usd_rates(client, {c: (y["currency"], y["period_end"]) for c, y in years.items()})
         named = {(int(c), int(k)): int(m)
                  for c, k, m in _rows(client, *queries.overlap_named(ciks))}
         named_built = {int(c) for (c,) in _rows(client, *queries.overlap_named_built(ciks))}
@@ -1223,7 +1220,12 @@ def _compare_overlap(client, syms: list[str]) -> dict:
     companies, status_of = [], {}
     for s in syms:
         cik = cik_of.get(s)
-        c = co.company_entry(s, cik, splits.get(cik), mapping.get(cik, {}), regions.get(cik))
+        year = years.get(cik)
+        geo = year["splits"].get("geography") if year else None
+        c = co.company_entry(
+            s, cik, segment_markets.annual_split(year), mapping.get(cik, {}),
+            (year["period_end"], [(i["name"], i["revenue"]) for i in geo["items"]])
+            if geo else None, usd.get(cik))
         if c["status"] == "pending":
             if cik not in status_of:
                 status_of[cik] = _mapping_status(s, cik)

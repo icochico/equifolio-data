@@ -2081,13 +2081,13 @@ def overlap_market_labels(ciks: list[int]) -> tuple[str, dict]:
 
 
 def overlap_annual_breakdown(ciks: list[int]) -> tuple[str, dict]:
-    """Annual revenue totals, segments and regions of these issuers' recent
+    """Annual revenue totals, segments, products and regions of these issuers' recent
     10-Ks, newest filing first, in `revenue_breakdown.summary`'s row shape
     after the leading cik."""
     return ("SELECT cik, accession, form, filed, label, kind, member, parent, scope, value, tag, "
             "period_start, period_end, toInt32(months), currency, step "
             "FROM revenue_breakdown FINAL WHERE cik IN {ciks:Array(UInt64)} AND months = 12 "
-            "AND kind IN ('total', 'segment', 'geography') AND filed >= today() - 800 "
+            "AND kind IN ('total', 'segment', 'product', 'geography') AND filed >= today() - 800 "
             "ORDER BY cik, filed DESC, accession, seq"), {"ciks": ciks}
 
 

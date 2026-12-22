@@ -1,4 +1,6 @@
-# Hand-set segment-to-market mappings that win over the LLM's proposal:
+# Hand-set line-to-market mappings that win over the LLM's proposal:
 #   <cik>:
-#     "<revenue label exactly as filed>": <market from markets.yaml>
-{}
+#     "<revenue line as the revenue-breakdown page names it>": <market from markets.yaml>
+# Broadcom: one segment for AI, networking, broadband, wireless and storage chips.
+1730168:
+  "Semiconductor Solutions": Unsplit
