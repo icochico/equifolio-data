@@ -59,3 +59,44 @@ def test_a_reparse_from_bronze_keeps_the_former_cik_years(tmp_path):
     df = pl.read_parquet(tmp_path / "silver" / "financials_std" / "dt=2026-10-30" / "*.parquet")
     assert set(df.filter(pl.col("field") == "revenue")["period_end"]) == {"2019-01-31", "2026-01-31"}
     assert set(df["symbol"]) == {"MRVL"}
+
+
+def _row(field, end, value, ptype="quarterly"):
+    return {"field": field, "period_end": end, "period_type": ptype, "value": value, "tag": "t",
+            "filed": end, "first_filed": end}
+
+
+def _spliced(monkeypatch, current, former):
+    from src.ingest import edgar
+    monkeypatch.setattr(edgar.normalize, "standardize_company", lambda cf, fx=None: former)
+    monkeypatch.setitem(edgar.PREDECESSORS, "0000000002", ["0000000001"])
+    out = edgar._with_predecessors(current, "0000000002", lambda old: {})
+    return {(r["field"], r["period_end"]): r["value"] for r in out}
+
+
+def test_a_former_filer_that_lives_on_as_a_subsidiary_adds_nothing_after_the_change(monkeypatch):
+    """Navient LLC still files beside Navient Holdings, with one owner holding
+    all its shares."""
+    got = _spliced(monkeypatch,
+                   [_row("shares_outstanding", "2026-08-01", 100e6), _row("revenue", "2026-06-30", 5.0)],
+                   [_row("shares_outstanding", "2026-05-01", 101e6), _row("shares_outstanding", "2026-08-02", 1000.0),
+                    _row("revenue", "2026-03-31", 4.0), _row("revenue", "2026-09-30", 3.0)])
+    assert got == {("shares_outstanding", "2026-08-01"): 100e6, ("shares_outstanding", "2026-05-01"): 101e6,
+                   ("revenue", "2026-06-30"): 5.0, ("revenue", "2026-03-31"): 4.0}
+
+
+def test_share_figures_on_another_exchange_ratio_are_left_out(monkeypatch):
+    """A mutual holding company's second step swaps each old share for about
+    two new ones: the old filer's EPS is on a basis nothing else uses."""
+    current = [_row("eps_diluted", "2025-12-31", 0.20), _row("shares_diluted", "2025-12-31", 200e6)]
+    former = [_row("eps_diluted", "2025-12-31", 0.40), _row("shares_diluted", "2025-12-31", 100e6),
+              _row("eps_diluted", "2025-09-30", 0.38), _row("shares_outstanding", "2025-10-31", 100e6),
+              _row("revenue", "2025-09-30", 9.0)]
+    got = _spliced(monkeypatch, current, former)
+    assert got[("revenue", "2025-09-30")] == 9.0
+    assert ("eps_diluted", "2025-09-30") not in got and ("shares_outstanding", "2025-10-31") not in got
+
+
+def test_exxon_keeps_its_history_under_the_new_holding_company():
+    assert PREDECESSORS["0002115436"] == ["0000034088"]
+    assert PREDECESSORS["0002115119"] == ["0001723596"]
