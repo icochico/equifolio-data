@@ -3440,3 +3440,121 @@ def test_a_fact_a_later_filing_slips_a_thousand_times_keeps_its_scale():
     assert "rescaled x1000" in got["2025-03-31"]["tag"]
     assert got["2026-03-31"]["value"] == 37_000_000
 
+
+
+def _nine_and_year(nine, year):
+    """The fourth quarter `_ytd_to_quarters` gives for versions [(filed, $M)]."""
+    pts = ([_pt("2025-01-01", "2025-09-30", v, "Q3", filed=f) for f, v in nine]
+           + [_pt("2025-01-01", "2025-12-31", v, "FY", filed=f) for f, v in year])
+    out = norm._ytd_to_quarters(pts, norm._recast_one_sided(pts))
+    return next(r["val"] for r in out if r["end"] == "2025-12-31")
+
+
+def test_a_year_is_not_differenced_against_nine_months_recast_after_it():
+    """IFF sold a business in 2026: its Q3 10-Q recast 2025's nine months from
+    $8,301M to $5,838M, and the $10,890M year became a $5,052M quarter."""
+    assert _nine_and_year([("2025-11-04", 8301), ("2026-11-03", 5838)], [("2026-02-27", 10890)]) == 2589
+
+
+def test_a_recast_year_is_differenced_against_nine_months_recast_too():
+    nine = [("2025-11-04", 8301), ("2026-11-03", 5838)]
+    assert _nine_and_year(nine, [("2026-02-27", 10890), ("2027-02-26", 7700)]) == 1862
+
+
+def test_a_recast_year_is_not_differenced_against_the_nine_months_as_first_filed():
+    """Occidental's 2024 year was recast without its chemicals business, its
+    nine months never were: 22,019 - 19,965 gave a $2,054M quarter."""
+    assert _nine_and_year([("2024-11-12", 19965)], [("2025-02-18", 26725), ("2026-02-18", 22019)]) == 6760
+
+
+def test_a_year_already_on_the_new_accounting_keeps_the_nine_months_recast_to_it():
+    """Bank of America adopted an accounting change in its 2025 10-K; the nine
+    months followed in the 10-Q of a year later, and make a quarter in line."""
+    assert _nine_and_year([("2025-10-31", 75000), ("2026-10-30", 84000)], [("2026-02-25", 112000)]) == 28000
+
+
+def test_a_recast_in_revenue_carries_the_income_statement_but_not_cash_flow():
+    """Revenue shows the sale; operating income is recast with it. A cash flow
+    line restated on its own is a reclassification: its latest quarters add up
+    to its latest year."""
+    def pts(nine, recast, year):
+        return {"units": {"USD": [_q("2025-01-01", "2025-09-30", nine * 1e6, "Q3", "2025-11-04"),
+                                  _q("2025-01-01", "2025-09-30", recast * 1e6, "Q3", "2026-11-03"),
+                                  _q("2025-01-01", "2025-12-31", year * 1e6, "FY", "2026-02-27")]}}
+
+    def fourth(revenue):
+        cf = {"cik": 51253, "facts": {"us-gaap": {
+            "Revenues": revenue, "OperatingIncomeLoss": pts(900, 300, 1200),
+            "NetCashProvidedByUsedInOperatingActivities": pts(600, 200, 800)}}}
+        return {r["field"]: r["value"] / 1e6 for r in norm.standardize_company(cf)
+                if r["period_end"] == "2025-12-31" and r["period_type"] == "quarterly"}
+    sold = fourth(pts(8301, 5838, 10890))
+    assert (sold["revenue"], sold["operating_income"], sold["operating_cash_flow"]) == (2589, 300, 600)
+    kept = fourth(pts(8301, 8301, 10890))
+    assert (kept["revenue"], kept["operating_income"]) == (2589, 900)
+
+
+def test_a_year_corrected_by_a_little_still_corrects_its_fourth_quarter():
+    assert _nine_and_year([("2025-11-04", 750)], [("2026-02-27", 1000), ("2027-02-26", 1005)]) == 255
+
+
+def test_a_year_tagged_as_its_fourth_quarter_gives_way_to_the_year_less_three():
+    """Tractor Supply's 10-K dates the year's $1,096M of net income to the
+    fourth quarter: P/E read 10 instead of 19."""
+    def run(q4):
+        pts = [_q("2024-12-29", "2025-03-29", 179e6, "Q1", "2025-05-08"),
+               _q("2025-03-30", "2025-06-28", 430e6, "Q2", "2025-08-07"),
+               _q("2025-06-29", "2025-09-27", 259e6, "Q3", "2025-11-06"),
+               _q("2025-09-28", "2025-12-27", q4, "FY", "2026-02-19"),
+               _q("2024-12-29", "2025-12-27", 1096e6, "FY", "2026-02-19")]
+        cf = {"cik": 916365, "facts": {"us-gaap": {"NetIncomeLoss": {"units": {"USD": pts}}}}}
+        return {(r["period_end"], r["period_type"]): r["value"] for r in norm.standardize_company(cf)
+                if r["field"] == "net_income"}[("2025-12-27", "quarterly")]
+    assert run(1096e6) == 228e6
+    assert run(231e6) == 231e6, "a reported quarter that is not the year stands"
+
+
+def test_a_partial_revenue_line_is_not_the_fourth_quarter():
+    """Teva tags a $1,500M item `Revenues` for the fourth quarter beside a
+    $17,258M year whose other quarters were about $4,200M each."""
+    def run(q4, year=17258e6):
+        return _revenue_rows([
+            _q("2025-01-01", "2025-03-31", 3891e6, "Q1", "2025-05-07"),
+            _q("2025-04-01", "2025-06-30", 4176e6, "Q2", "2025-07-30"),
+            _q("2025-07-01", "2025-09-30", 4480e6, "Q3", "2025-11-05"),
+            _q("2025-10-01", "2025-12-31", q4, "FY", "2026-02-03"),
+            _q("2025-01-01", "2025-12-31", year, "FY", "2026-02-03")])[("2025-12-31", "quarterly")]["value"]
+    assert run(1500e6) == 4711e6
+    assert run(4500e6) == 4500e6, "in line with the others: the filer's own figure"
+    # The year does not cover the quarters either: nothing better to offer.
+    assert run(1500e6, year=13000e6) == 1500e6
+
+
+def test_no_derived_quarter_of_revenue_is_negative():
+    """AppLovin's fourth quarter of 2023 was summed from parts to -$488M."""
+    row = {"field": "revenue", "value": -488e6, "tag": "x", "filed": "2024-02-26"}
+    assert not norm._possible(row) and norm._possible({**row, "field": "net_income"})
+
+
+def test_a_balance_that_is_the_same_for_the_year_and_its_last_quarter_stands():
+    best = {("total_assets", e, t): {"field": "total_assets", "statement": "balance", "value": v, "tag": "Assets"}
+            for e, t, v in [("2025-03-31", "quarterly", 9.0), ("2025-06-30", "quarterly", 9.5),
+                            ("2025-09-30", "quarterly", 9.7), ("2025-12-31", "quarterly", 10.0),
+                            ("2025-12-31", "annual", 10.0)]}
+    norm._year_or_part_tagged_as_the_fourth_quarter(best)
+    assert best[("total_assets", "2025-12-31", "quarterly")]["value"] == 10.0
+
+
+def test_a_quarter_labelled_a_year_does_not_cost_the_quarter():
+    """Air Industries' March 2026 quarter ($11.6M) is also there as a year. The
+    quarter is like the three before it, so it is the year that is wrong, for
+    every line of that date."""
+    def best(rows):
+        return {(f, e, t): {"field": f, "statement": "income", "value": v, "tag": "T"} for f, e, t, v in rows}
+    ends = ["2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31"]
+    b = best([("revenue", e, "quarterly", v) for e, v in zip(ends, [12.7, 10.3, 12.8, 11.6], strict=True)]
+             + [("net_income", e, "quarterly", v) for e, v in zip(ends, [0.4, 0.3, 0.5, 0.2], strict=True)]
+             + [("revenue", "2026-03-31", "annual", 11.6), ("net_income", "2026-03-31", "annual", 0.2)])
+    before = {k: r["value"] for k, r in b.items()}
+    norm._year_or_part_tagged_as_the_fourth_quarter(b)
+    assert {k: r["value"] for k, r in b.items()} == before
