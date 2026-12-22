@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime
 
 import pyarrow.parquet as pq
 
-from src.scheduler import JOBS, Recorder, Runner, _weekly
+from src.scheduler import FAST_LANE, JOBS, LIVE_LANE, Recorder, Runner
 
 
 def _today() -> str:
@@ -1686,36 +1686,26 @@ def unwired_jobs(runners: dict[str, Runner], jobs: dict = JOBS) -> list[str]:
     return sorted(set(jobs) - set(runners))
 
 
-#: Jobs the scheduler runs in a process of their own, which exits with them.
-#:
-#: The scheduler is one long-lived process, and CPython rarely hands memory
-#: back to the OS: the Polars frames of the ratings and the market snapshot,
-#: and the TF-IDF matrices of the peer builds, left it at their high-water
-#: mark. On 9 November 2026 it sat at 5.7 GiB resident (6.6 GiB peak) in an
-#: 11.7 GiB Docker VM, and ClickHouse, left ~4.5 GiB, failed 831 queries for
-#: memory. A child's memory goes back to the OS when it exits.
-#:
-#: Not compute:price-analytics or compute:metrics: they are INSERT ... SELECTs
-#: that hold their data in ClickHouse, not here. `SCHEDULER_ISOLATED_JOBS`
-#: (comma-separated, empty for none) replaces the list.
-ISOLATED_JOBS = ("compute:ratings", "compute:market-snapshot",
-                 "derive:business-peers", "derive:named-competitors",
-                 # Reads the whole 13F, N-PORT and fails silver. Killed for
-                 # memory in the scheduler's own process, it took the scheduler
-                 # down unrecorded, and the catch-up restarted into it about once
-                 # a minute (75 times on 11 November 2026).
-                 "derive:price-marks",
-                 # Reads the same fails and 13F silver.
-                 "bootstrap:cusip")
-
-
 def isolated_jobs() -> list[str]:
+    """Jobs the scheduler runs in a process of their own: all but the polls.
+
+    The scheduler is one long-lived process, and CPython rarely hands memory
+    back to the OS: on 9 November 2026 it sat at 5.7 GiB resident in an
+    11.7 GiB Docker VM, and ClickHouse, left ~4.5 GiB, failed 831 queries for
+    memory. A child's memory goes back to the OS when it exits.
+
+    And a job killed for memory in the scheduler's own process takes the
+    scheduler with it, unrecorded: the container restarts, and the catch-up
+    goes straight back into the job. derive:price-marks did that 75 times on
+    11 November 2026, backfill:ownership-symbols on 22 December. Naming the
+    heavy jobs one by one found each only after it had done so; the polls are
+    small, run every few minutes, and are not caught up on.
+
+    `SCHEDULER_ISOLATED_JOBS` (comma-separated, empty for none) replaces the
+    list."""
     raw = os.environ.get("SCHEDULER_ISOLATED_JOBS")
     if raw is None:
-        # And every weekly job. They read whole histories, and one killed for
-        # memory in the scheduler's process restarts it into the same job.
-        weekly = [n for n, sched in JOBS.items() if _weekly(sched)]
-        return list(dict.fromkeys([*ISOLATED_JOBS, *weekly]))
+        return [n for n in JOBS if n not in FAST_LANE and n not in LIVE_LANE]
     return [j.strip() for j in raw.split(",") if j.strip()]
 
 
@@ -1761,10 +1751,22 @@ def run_isolated(name: str, target: Callable | None = None) -> int:
     return value
 
 
+def volunteer_for_oom_kill(path: str = "/proc/self/oom_score_adj") -> None:
+    """Have the kernel kill this process first when the container is out of
+    memory. It takes the highest score, by size: with a job in each of several
+    lanes that could otherwise be the scheduler, and its death ends them all."""
+    try:
+        with open(path, "w") as f:
+            f.write("1000")
+    except OSError:
+        pass  # not Linux
+
+
 def _isolated_job(name: str, send) -> None:  # pragma: no cover - runs in a child process
     """The child's side of `run_isolated`: one job, own connections."""
     from src.observability import configure_logging, init_sentry
 
+    volunteer_for_oom_kill()
     configure_logging()
     init_sentry("scheduler")
     conn = None

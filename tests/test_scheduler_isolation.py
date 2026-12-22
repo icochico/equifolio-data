@@ -56,8 +56,8 @@ def test_isolate_wraps_only_the_named_jobs(monkeypatch):
         return 2
 
     monkeypatch.delenv("SCHEDULER_ISOLATED_JOBS", raising=False)
-    out = runtime.isolate({"compute:ratings": heavy, "ingest:fx": light})
-    assert out["ingest:fx"] is light
+    out = runtime.isolate({"compute:ratings": heavy, "ops:health": light})
+    assert out["ops:health"] is light
     assert out["compute:ratings"].func is runtime.run_isolated
     assert out["compute:ratings"].args == ("compute:ratings",)
 
@@ -75,12 +75,12 @@ def test_the_price_marks_build_runs_in_a_process_of_its_own():
     """Killed for memory in the scheduler's own process, it took the scheduler
     with it, unrecorded: the catch-up owed its Sunday fire for a week and
     restarted into it about once a minute (75 times on 11 November 2026)."""
-    assert "derive:price-marks" in runtime.ISOLATED_JOBS
+    assert "derive:price-marks" in runtime.isolated_jobs()
 
 
 def test_every_default_isolated_job_is_a_wired_scheduled_job():
     wired = runtime.default_runners(pg_conn=object(), ch_client=object())
-    assert set(runtime.ISOLATED_JOBS) <= set(wired)
+    assert set(runtime.isolated_jobs()) <= set(wired)
 
 
 def test_the_real_child_builds_its_own_runners_and_reports_back(monkeypatch):
@@ -90,16 +90,37 @@ def test_the_real_child_builds_its_own_runners_and_reports_back(monkeypatch):
         runtime.run_isolated("nope:job")
 
 
-def test_every_weekly_job_runs_in_a_process_of_its_own(monkeypatch):
+def test_only_the_polling_lanes_run_in_the_schedulers_own_process(monkeypatch):
     """On 22 December 2026 backfill:ownership-symbols, last run in September,
     passed 4 GB inside the scheduler: the kill took the scheduler with it, and
-    each restart caught up straight into the same job."""
-    from src.runtime import ISOLATED_JOBS, isolated_jobs
-    from src.scheduler import JOBS, _weekly
+    each restart caught up straight into the same job. Any job but a poll can
+    grow into that, so none of them runs here."""
+    from src.scheduler import FAST_LANE, JOBS, LIVE_LANE
 
     monkeypatch.delenv("SCHEDULER_ISOLATED_JOBS", raising=False)
-    names = isolated_jobs()
-    assert {n for n, s in JOBS.items() if _weekly(s)} <= set(names)
-    assert set(ISOLATED_JOBS) <= set(names) and len(names) == len(set(names))
-    monkeypatch.setenv("SCHEDULER_ISOLATED_JOBS", "")
-    assert isolated_jobs() == []
+    assert set(JOBS) - set(runtime.isolated_jobs()) == set(FAST_LANE | LIVE_LANE)
+
+
+def test_a_child_offers_itself_to_the_oom_killer_before_the_scheduler(tmp_path):
+    at = tmp_path / "oom_score_adj"
+    at.write_text("0")
+    runtime.volunteer_for_oom_kill(str(at))
+    assert at.read_text() == "1000"
+    runtime.volunteer_for_oom_kill(str(tmp_path / "no" / "such"))  # macOS: no /proc
+
+
+def test_the_real_child_volunteers_before_it_runs_its_job(monkeypatch):
+    order = []
+
+    class Pipe:
+        def send(self, outcome):
+            order.append(outcome[0])
+
+        def close(self):
+            pass
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(runtime, "volunteer_for_oom_kill", lambda: order.append("volunteer"))
+    monkeypatch.setattr(runtime, "default_runners", lambda **k: {"x": lambda: 1})
+    runtime._isolated_job("x", Pipe())
+    assert order == ["volunteer", "ok"]
