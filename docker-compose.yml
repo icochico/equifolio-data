@@ -129,7 +129,7 @@ services:
     environment: *app-env
     volumes: ["./data:/app/data"]
     # The scheduler and the jobs it runs, children included (runtime.
-    # ISOLATED_JOBS). Unbounded, the one process reached 5.7 GiB and left
+    # isolated_jobs). Unbounded, the one process reached 5.7 GiB and left
     # ClickHouse ~4.5 GiB of an 11.7 GiB VM; with ClickHouse at 7g this keeps
     # the two inside it. A child over the limit is killed and its job recorded
     # as failed; the loop lives on.

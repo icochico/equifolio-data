@@ -632,8 +632,8 @@ if __name__ == "__main__":  # pragma: no cover
         # retry, and a real outage into a recorded job failure that is visible in
         # `job_runs` rather than a job that quietly does not exist.
         ch = lazy_ch_client()
-        # The heaviest batch jobs run in a child process each, so their memory
-        # goes back to the OS when they finish (runtime.ISOLATED_JOBS).
+        # Every job but the polls runs in a child process, so that one killed
+        # for memory does not take the scheduler with it (runtime.isolated_jobs).
         runners = isolate(default_runners(pg_conn=conn, ch_client=ch))
         unwired = unwired_jobs(runners)
         if unwired:
@@ -659,7 +659,7 @@ if __name__ == "__main__":  # pragma: no cover
         slow, _ = split_lanes()
         last: dict = pg.last_success_map(conn)
         main_lane = LaneQueue(slow, runners, pg_recorder(conn))
-        price_conn, price_runners = lane_runners()
+        price_conn, price_runners = lane_runners(own_process=True)
         prices = LaneQueue(price_lane(), price_runners, pg_recorder(price_conn), loader=main_lane)
         owed = main_lane.seed(last) + prices.seed(last)
         if owed:

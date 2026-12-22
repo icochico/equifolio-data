@@ -47,9 +47,9 @@ docker compose up -d      # migrate (once) -> api + scheduler + dbs
   (831 failed metric inserts on 9 November 2026). The compute inserts carry
   their own spill thresholds (`compute._MEMORY_SETTINGS`).
 
-  The scheduler runs its heaviest Python jobs (`runtime.ISOLATED_JOBS`: ratings,
-  market snapshot, business peers, named competitors) in a child process each,
-  so their memory goes back to the OS when they finish;
+  The scheduler runs every job but the polls (`runtime.isolated_jobs`) in a
+  child process, so their memory goes back to the OS when they finish and one
+  killed for memory cannot take the scheduler with it;
   `SCHEDULER_ISOLATED_JOBS` (comma-separated, empty for none) replaces the
   list. Its `mem_limit` covers those children: one over it is killed and its
   job recorded as failed.

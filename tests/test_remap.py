@@ -163,3 +163,28 @@ def test_a_remapped_part_keeps_its_place_in_write_order(tmp_path):
     assert remap_file(path, {"037833100": "AAPL"}) == 1
     assert os.path.getmtime(path) == 1_000
     assert not os.path.exists(marker)
+
+
+def test_an_untouched_part_is_checked_without_reading_it_whole(tmp_path, monkeypatch):
+    """Most parts have nothing to fill. Reading and grouping each in full took
+    3.2 GB for the largest, near all the scheduler's container has."""
+    path = _write(tmp_path, "institutional_holdings", "2026-08-01", [
+        {"symbol": "AAPL", "cusip": "037833100", "holder_cik": 1, "period_end": "2026-06-30",
+         "filed": "2026-08-01", "shares": 10.0, "value": 5.0}])
+    monkeypatch.setattr(pl, "read_parquet", lambda *a, **k: pytest.fail("read the part whole"))
+    assert remap_file(path, {"037833100": "AAPL"}) == 0
+
+
+def test_a_part_with_no_repeated_lines_is_filled_without_regrouping_it(tmp_path, monkeypatch):
+    """Grouping nine million rows to sum lines that do not repeat took the
+    rewrite of the largest part to 3.5 GB."""
+    from src.transform import remap
+
+    path = _write(tmp_path, "institutional_holdings", "2026-08-02", [
+        {"symbol": s, "cusip": c, "holder_cik": 1, "period_end": "2026-06-30",
+         "filed": "2026-08-01", "shares": 10.0, "value": 5.0}
+        for s, c in (("", "037833100"), ("MSFT", "594918104"))])
+    monkeypatch.setattr(remap, "consolidate", lambda df: pytest.fail("regrouped"))
+    assert remap_file(path, {"037833100": "AAPL"}) == 1
+    assert pl.read_parquet(path)["symbol"].to_list() == ["AAPL", "MSFT"]
+    assert pl.read_parquet(f"{path}.remap-pending")["symbol"].to_list() == ["AAPL"]
