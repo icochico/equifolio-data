@@ -103,3 +103,40 @@ def test_the_payload_size_is_recorded_so_a_thin_day_stays_identifiable():
     assert row["contracts"] == 2
     assert row["payload_bytes"] == len(payload)
     assert row["source"] == "cboe"
+
+
+def _refusing(monkeypatch, code):
+    import urllib.error
+
+    calls, slept = [], []
+
+    def urlopen(req, timeout):
+        calls.append(req.full_url)
+        raise urllib.error.HTTPError(req.full_url, code, "no", None, None)
+
+    monkeypatch.setattr(osent.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(osent.time, "sleep", slept.append)
+    return calls, slept
+
+
+def test_a_source_that_refuses_us_ends_the_run_in_moments(monkeypatch, tmp_path):
+    """CBOE has answered 403 since 18 November 2026. Three tries and twelve
+    seconds of waits for each of 500 names held the daily lane 100 minutes."""
+    import pytest
+
+    calls, slept = _refusing(monkeypatch, 403)
+    scraper = osent.OptionsSentimentScraper([f"S{i}" for i in range(500)], data_dir=tmp_path)
+    with pytest.raises(RuntimeError, match="got nothing for 2026-12-21.*403"):
+        scraper.fetch("2026-12-21")
+    assert len(calls) == osent.MAX_CONSECUTIVE_FAILURES and slept == []
+
+
+def test_a_passing_server_error_is_still_retried(monkeypatch):
+    import urllib.error
+
+    import pytest
+
+    calls, _ = _refusing(monkeypatch, 503)
+    with pytest.raises(urllib.error.HTTPError):
+        osent._get("AAPL")
+    assert len(calls) == 3
