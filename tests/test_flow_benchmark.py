@@ -100,3 +100,21 @@ def test_no_covered_quarter_is_an_empty_benchmark_not_an_error():
     finally:
         app.dependency_overrides.pop(deps.get_client, None)
     assert r.status_code == 200 and r.json()["period"] is None and r.json()["median_pct"] is None
+
+
+def test_the_holders_route_says_the_quarter_and_each_holders_change():
+    from datetime import date
+    q, p = date(2026, 9, 30), date(2026, 6, 30)
+    rows = [("BERKSHIRE", 1067983, 227.0, 75.0, 24.95, 227.0, q, p, 6197),
+            ("NORGES BANK", 1374170, 10.0, 5.0, 2.0, None, q, p, 6197)]
+    app.dependency_overrides[deps.get_client] = lambda: _FakeCH(rows)
+    try:
+        b = TestClient(app).get("/v1/holders/aapl", headers=_key("internal")).json()
+        app.dependency_overrides[deps.get_client] = lambda: _FakeCH([])
+        none = TestClient(app).get("/v1/holders/zzz", headers=_key("internal")).json()
+    finally:
+        app.dependency_overrides.pop(deps.get_client, None)
+    assert (b["symbol"], b["period"], b["prior_period"], b["filers"]) == ("AAPL", "2026-09-30", "2026-06-30", 6197)
+    assert b["holders"][0]["portfolio_pct"] == 24.95 and b["holders"][0]["shares_prior"] == 227.0
+    assert b["holders"][1]["shares_prior"] is None
+    assert none == {"symbol": "ZZZ", "period": None, "prior_period": None, "filers": 0, "holders": []}
