@@ -272,11 +272,16 @@ An unknown `period` is a **400**.
 ### `GET /holders/{symbol}` — top institutional holders
 
 Latest reported quarter's largest 13F holders. `?limit=` (default 25, ≤ 100).
+`filers` counts every filer holding the stock; `portfolio_pct` is the position's
+share of the filer's reported holdings, in percent. `shares_prior` is on this
+quarter's share basis: 0 is a new position, null a filer that did not report
+the prior quarter.
 
 ```json
-{ "symbol": "AAPL",
+{ "symbol": "AAPL", "period": "2026-06-30", "prior_period": "2026-03-31", "filers": 6210,
   "holders": [ { "name": "VANGUARD GROUP INC", "cik": 102909,
-                 "shares": 1300000000.0, "value": 260000000000.0 } ] }
+                 "shares": 1300000000.0, "value": 260000000000.0,
+                 "portfolio_pct": 5.1, "shares_prior": 1290000000.0 } ] }
 ```
 
 ### `GET /eod/{symbol}` — end-of-day price bars

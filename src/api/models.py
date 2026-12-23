@@ -163,10 +163,19 @@ class Holder(BaseModel):
     cik: int | None = None
     shares: float | None = None
     value: float | None = None
+    #: The position as a percentage of the filer's reported holdings.
+    portfolio_pct: float | None = None
+    #: Shares a quarter earlier, on this quarter's share basis: 0 for a new
+    #: position, null where the filer did not report that quarter.
+    shares_prior: float | None = None
 
 
 class HoldersResponse(BaseModel):
     symbol: str
+    period: str | None = None
+    prior_period: str | None = None
+    #: Every filer holding the stock in `period`, of which `holders` are the largest.
+    filers: int = 0
     holders: list[Holder]
 
 

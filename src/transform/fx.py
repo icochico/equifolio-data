@@ -38,7 +38,7 @@ HYPERINFLATIONARY: dict[str, date] = {
 }
 
 
-def _is_hyperinflationary(ccy: str, period_end: date) -> bool:
+def is_hyperinflationary(ccy: str, period_end: date) -> bool:
     since = HYPERINFLATIONARY.get(ccy)
     return since is not None and period_end >= since
 
@@ -138,7 +138,7 @@ class FxRates:
         # translates at the closing rate. The filer has already restated its
         # figures to period-end purchasing power under IAS 29; averaging would
         # divide restated pesos by rates from months when a peso bought far more.
-        if _is_hyperinflationary(ccy, end_d):
+        if is_hyperinflationary(ccy, end_d):
             start_d = None
 
         if ccy in self._usd_dates:

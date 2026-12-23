@@ -782,8 +782,13 @@ def holders(symbol: str, limit: int = Query(25, le=100),
             plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     sql, params = queries.holders(symbol, limit)
     rows = _rows(client, sql, params)
-    return {"symbol": symbol.upper(),
-            "holders": [{"name": n, "cik": c, "shares": s, "value": v} for n, c, s, v in rows]}
+    out: dict = {"symbol": symbol.upper(), "period": None, "prior_period": None, "filers": 0, "holders": []}
+    for name, cik, shares, value, pct, before, period, prior, filers in rows:
+        out["period"], out["filers"] = str(period), int(filers)
+        out["prior_period"] = str(prior) if prior else None
+        out["holders"].append({"name": name, "cik": cik, "shares": shares, "value": value,
+                               "portfolio_pct": pct, "shares_prior": before})
+    return out
 
 
 @router.get("/holder-changes/{symbol}", response_model=models.HolderChangesResponse)
