@@ -20,6 +20,8 @@ from datetime import date, timedelta
 
 import yaml
 
+from src.transform.fx import is_hyperinflationary
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 GAAP_MAP = os.path.join(ROOT, "src", "transform", "gaap_map.yaml")
 
@@ -124,6 +126,23 @@ def _points_any_currency(source: dict, tag: str, unit_key: str, fx) -> list[tupl
                     if (p.get("start"), p.get("end"), p.get("filed")) not in covered]
             break
     return usd
+
+
+def _by_currency(points: list[tuple[dict, str]]) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = {}
+    for p, ccy in points:
+        out.setdefault(ccy, []).append(p)
+    return out
+
+
+def _subtracts(ccy: str, p: dict) -> bool:
+    """Whether one year-to-date figure in `ccy` can be taken from the next.
+    Not under IAS 29: each is restated to the money of its own date, so the
+    difference is a quarter plus the inflation on the months before it."""
+    try:
+        return not is_hyperinflationary(ccy, date.fromisoformat(p["end"]))
+    except ValueError:
+        return False
 
 
 #: Per-share figures and the weighted counts behind them.
@@ -417,6 +436,22 @@ def _predecessors_across_a_tag_switch(points: list[dict],
                 out.append({**p, "lent": True})
                 mine[(start, end)] = p["val"]
     return out
+
+
+def _one_sign(points: list[dict]) -> list[dict]:
+    """A payment's points with one sign wherever the filer has used both.
+
+    The same span filed as 466 one year and -466 the next is the filer's
+    convention changing, not the payment: Fresenius's nine months of 2018
+    (732) less a half year re-filed as -466 made a quarter of 1,198. Settled
+    for every figure counted from the same date, as those are taken from one
+    another: Southwest filed its year both ways and the nine months only as
+    a negative."""
+    seen: dict[tuple, set[float]] = {}
+    for p in points:
+        seen.setdefault((p.get("start"), p.get("end")), set()).add(p["val"])
+    both = {start for (start, _end), vals in seen.items() if any(v and -v in vals for v in vals)}
+    return [{**p, "val": abs(p["val"])} if p.get("start") in both else p for p in points]
 
 
 def _first_quarter_from_half(points: list[dict]) -> list[dict]:
@@ -1332,7 +1367,8 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     recast: set[tuple[str, str]] = set()
     for src, tags in ((usgaap, sales.get("tags", [])), (ifrs, sales.get("ifrs_tags") or [])):
         for tag in tags:
-            recast |= _recast_one_sided(_points(src, tag, "USD"))
+            for pts in _by_currency(_points_any_currency(src, tag, "USD", fx)).values():
+                recast |= _recast_one_sided(pts)
     #: Fields whose `components` are an accounting identity rather than a
     #: decomposition, and so must be checked against the filer's own reported
     #: values before being trusted. Declared in the registry, not inferred.
@@ -1418,7 +1454,13 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         # Only for flow statements: a balance-sheet fact is an instant with no
         # duration to difference, and an income-statement figure is already
         # reported per quarter by most filers.
-        ytd: list[tuple[str, int, dict]] = []
+        #
+        # Each currency's series on its own, in that currency; the quarter is
+        # translated below at its own rate, like one the filer tagged. Only
+        # USD series used to be read, so a filer of 10-Qs in its home currency
+        # (Enbridge, CAD) had its first quarter and its year and no trailing
+        # cash flow.
+        ytd: list[tuple[str, int, dict, str]] = []
         absolute = field.get("sign") == "abs"
         # Income statements too: a 10-Q's income statement carries the
         # year-to-date column beside the quarter, and a 10-K only the year, so
@@ -1426,28 +1468,37 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         # recent fiscal years had no Q4 (4,319 companies), and every quarterly
         # chart had a hole every fourth bar. Money only, as below.
         if field.get("statement") in ("income", "cashflow") and field.get("unit") == "currency":
-            per_tag: dict[tuple[str, int], list[dict]] = {}
+            per_tag: dict[tuple[str, int, str], list[dict]] = {}
             for tag, rank, pt_, ccy in collected:
-                if ccy == "USD":
-                    per_tag.setdefault((tag, rank), []).append(pt_)
-            for (tag, rank), pts in per_tag.items():
-                other_keys = [k for k in per_tag if k != (tag, rank)]
+                per_tag.setdefault((tag, rank, ccy), []).append(pt_)
+            if absolute:
+                per_tag = {k: _one_sign(pts) for k, pts in per_tag.items()}
+            for (tag, rank, ccy), pts in per_tag.items():
+                other_keys = [k for k in per_tag if k != (tag, rank, ccy) and k[2] == ccy]
                 lent = _predecessors_across_a_tag_switch(
                     pts, [per_tag[k] for k in other_keys],
                     frozenset(i for i, k in enumerate(other_keys) if _continuing_twins(tag, k[0])))
                 as_filed = recast if field.get("statement") == "income" else frozenset()
-                ytd += [(tag, rank, d) for d in _ytd_to_quarters(pts + lent, as_filed)
-                        if not d.get("lent")]
+                ytd += [(tag, rank, d, ccy) for d in _ytd_to_quarters(pts + lent, as_filed)
+                        if not d.get("lent") and _subtracts(ccy, d)]
         # Money only: a per-share figure or a weighted share count does not
         # add across quarters, and H1 - Q2 of either is not a first quarter
         # (SpaceX's came out at -985 million shares).
         if field.get("statement") in ("income", "cashflow") and field.get("unit") == "currency":
-            per_tag_h: dict[tuple[str, int], list[dict]] = {}
+            per_tag_h: dict[tuple[str, int, str], list[dict]] = {}
             for tag, rank, pt_, ccy in collected:
-                if ccy == "USD":
-                    per_tag_h.setdefault((tag, rank), []).append(pt_)
-            for (tag, rank), pts in per_tag_h.items():
-                ytd += [(tag, rank, d) for d in _first_quarter_from_half(pts)]
+                per_tag_h.setdefault((tag, rank, ccy), []).append(pt_)
+            for (tag, rank, ccy), pts in per_tag_h.items():
+                ytd += [(tag, rank, d, ccy)
+                        for d in _first_quarter_from_half(_one_sign(pts) if absolute else pts)
+                        if _subtracts(ccy, d)]
+            # The filer's own dollars stand over its home currency for a
+            # quarter too, as in `_points_any_currency`: a company that moves
+            # to USD files its earlier periods again.
+            in_usd = {(tag, d["end"]) for tag, _r, d, ccy in ytd if ccy == "USD"}
+            in_usd |= {(tag, p.get("end")) for tag, _r, p, ccy in collected
+                       if ccy == "USD" and p.get("start") and _duration_ok(p, "quarterly")}
+            ytd = [y for y in ytd if y[3] == "USD" or (y[0], y[2]["end"]) not in in_usd]
 
         label = "+".join(field.get("components") or [])
         # Only where the field's own points carry durations: then an instant
@@ -1458,7 +1509,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         for tag, rank, p, ccy, is_derived in (
             [(t, r, pt_, c, False) for t, r, pt_, c in collected]
             + [(label, len(field["tags"]), d, "USD", True) for d in derived]
-            + [(t, r, d, "USD", "ytd") for t, r, d in ytd]
+            + [(t, r, d, c, "ytd") for t, r, d, c in ytd]
         ):
             pt = _period_type(p.get("fp"), p)
             if pt is None or "end" not in p:
@@ -1639,6 +1690,11 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     for r in sorted(validated,
                     key=lambda x: (not x.get("arithmetic"),
                                    year_tag.get((x["field"], x["period_end"])) != x["tag"],
+                                   # As among reported figures (`_rank`): the
+                                   # largest is total revenue. Not for the other
+                                   # `select: max` fields: for debt issued and
+                                   # repaid it was wrong too often (1 in 4).
+                                   -x["value"] if x["field"] == "revenue" and x.get("arithmetic") else 0,
                                    x.get("tag_rank", 0), x["filed"])):
         if not _possible(r):
             continue
