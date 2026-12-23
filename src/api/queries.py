@@ -540,6 +540,54 @@ def screen(filters: list[tuple[str, str, float]], order_by: str | None = None,
     return sql, params, metrics
 
 
+#: A stock's settled 13F quarter (`reported`), the one before it (`prior`),
+#: each filer's position in both (`pos`, only filers that reported both) and
+#: the split between them (`split`). A filing read again keeps its date, so the
+#: later read wins a tie: 2,440 positions differed by it after the restatement
+#: repair of December 2026.
+_QUARTER_ON_QUARTER = (
+    "WITH q AS ("
+    "    SELECT period_end, count(DISTINCT holder_cik) AS filers "
+    "    FROM institutional_holdings WHERE symbol = {symbol:String} "
+    "    GROUP BY period_end ORDER BY period_end DESC LIMIT 8"
+    "), reported AS ("
+    "    SELECT max(period_end) FROM q "
+    "    WHERE filers >= (SELECT max(filers) FROM q) / 2"
+    "), prior AS ("
+    "    SELECT max(period_end) FROM q WHERE period_end < (SELECT * FROM reported)"
+    "), filed_both AS ("
+    # Each quarter's filers, from a snapshot keyed by quarter: the holdings
+    # table's key starts with the symbol, so asking it which filers
+    # reported a quarter read the whole table.
+    "    SELECT holder_cik FROM snap_13f_filers "
+    "    WHERE period_end IN ((SELECT * FROM reported), (SELECT * FROM prior)) "
+    "    GROUP BY holder_cik HAVING uniqExact(period_end) = 2"
+    "), pos AS ("
+    "    SELECT holder_cik, period_end, argMax(holder_name, (filed, ingested_at)) AS nm, "
+    "           argMax(shares, (filed, ingested_at)) AS sh "
+    "    FROM institutional_holdings "
+    "    WHERE symbol = {symbol:String} "
+    "    AND period_end IN ((SELECT * FROM reported), (SELECT * FROM prior)) "
+    "    AND holder_cik IN (SELECT holder_cik FROM filed_both) "
+    "    GROUP BY holder_cik, period_end"
+    "), med AS ("
+    # A split between the quarters multiplies every count: the median
+    # holder's change says whether a recorded one fell here (as
+    # `_SPLIT_STEP` in metrics/engine/executors.py).
+    "    SELECT quantileExact(0.5)(n / b) AS m FROM ("
+    "        SELECT sumIf(sh, period_end = (SELECT * FROM reported)) AS n, "
+    "               sumIf(sh, period_end = (SELECT * FROM prior)) AS b "
+    "        FROM pos GROUP BY holder_cik HAVING n > 0 AND b > 0)"
+    "), split AS ("
+    "    SELECT if(count() = 0, 1, argMin(amount, abs(log((SELECT m FROM med) / amount)))) AS k "
+    "    FROM corporate_actions FINAL "
+    "    WHERE symbol = {symbol:String} AND kind = 'split' AND amount > 0 "
+    "    AND dt BETWEEN (SELECT * FROM prior) - 130 AND (SELECT * FROM reported) + 130 "
+    "    AND abs(log((SELECT m FROM med) / amount)) < abs(log((SELECT m FROM med)))"
+    ") "
+)
+
+
 def holders(symbol: str, limit: int = 25) -> tuple[str, dict]:
     """The latest reported quarter's largest institutional holders.
 
@@ -571,31 +619,52 @@ def holders(symbol: str, limit: int = 25) -> tuple[str, dict]:
     second, above Vanguard's 8.2M shares. Within one stock and quarter every
     filer's value per share is the same price, so a value more than 10x off the
     quarter's median is restated at shares x that median.
+
+    `portfolio_pct` is the position in the filer's own reported book: both from
+    its filing, so a filer's unit cancels out. `shares_prior` is its count a
+    quarter earlier on this quarter's share basis: 0 where it reported that
+    quarter without the stock, null where it did not report it (see
+    `holder_changes`).
     """
     sql = (
-        "WITH q AS ("
-        "    SELECT period_end, count(DISTINCT holder_cik) AS filers "
-        "    FROM institutional_holdings WHERE symbol = {symbol:String} "
-        "    GROUP BY period_end ORDER BY period_end DESC LIMIT 8"
-        "), reported AS ("
-        "    SELECT max(period_end) FROM q "
-        "    WHERE filers >= (SELECT max(filers) FROM q) / 2"
-        "), per_filer AS ("
-        "    SELECT argMax(holder_name, filed) AS holder_name, holder_cik, "
-        "           argMax(shares, filed) AS shares, argMax(value, filed) AS reported_value "
+        _QUARTER_ON_QUARTER.rstrip() + ", per_filer AS ("
+        "    SELECT argMax(holder_name, (filed, ingested_at)) AS holder_name, holder_cik, "
+        "           argMax(shares, (filed, ingested_at)) AS shares, "
+        "           argMax(value, (filed, ingested_at)) AS reported_value "
         "    FROM institutional_holdings "
         "    WHERE symbol = {symbol:String} "
         "    AND period_end = (SELECT * FROM reported) "
         "    GROUP BY holder_cik"
         "), px AS ("
         "    SELECT median(reported_value / shares) AS p FROM per_filer WHERE shares > 0"
+        "), largest AS ("
+        "    SELECT * FROM per_filer ORDER BY shares DESC, holder_cik LIMIT {lim:UInt32}"
+        "), book AS ("
+        "    SELECT holder_cik, sum(v) AS total FROM ("
+        "        SELECT holder_cik, symbol, argMax(value, (filed, ingested_at)) AS v "
+        "        FROM institutional_holdings "
+        "        WHERE period_end = (SELECT * FROM reported) "
+        "        AND holder_cik IN (SELECT holder_cik FROM largest) "
+        "        GROUP BY holder_cik, symbol) "
+        "    GROUP BY holder_cik"
+        "), before AS ("
+        "    SELECT holder_cik, sumIf(sh, period_end = (SELECT * FROM prior)) * (SELECT k FROM split) AS shares_prior "
+        "    FROM pos GROUP BY holder_cik"
         ") "
-        "SELECT holder_name, holder_cik, shares, "
-        "       if(shares > 0 AND (reported_value / shares > 10 * (SELECT p FROM px) "
-        "                          OR reported_value / shares < (SELECT p FROM px) / 10), "
-        "          shares * (SELECT p FROM px), reported_value) AS value "
-        "FROM per_filer "
-        "ORDER BY shares DESC LIMIT {lim:UInt32}"
+        "SELECT largest.holder_name AS holder_name, largest.holder_cik AS holder_cik, largest.shares AS shares, "
+        "       if(largest.shares > 0 AND (largest.reported_value / largest.shares > 10 * (SELECT p FROM px) "
+        "                              OR largest.reported_value / largest.shares < (SELECT p FROM px) / 10), "
+        "          largest.shares * (SELECT p FROM px), largest.reported_value) AS value, "
+        "       if(book.total > 0, 100 * largest.reported_value / book.total, NULL) AS portfolio_pct, "
+        # `pos` holds every filer of both quarters that has the stock in either.
+        "       if(before.holder_cik = 0, NULL, before.shares_prior) AS shares_prior, "
+        "       (SELECT * FROM reported) AS period, "
+        "       (SELECT if(count() = 0, NULL, max(period_end)) FROM q "
+        "        WHERE period_end < (SELECT * FROM reported)) AS prior_period, "
+        "       (SELECT countIf(shares > 0) FROM per_filer) AS filers "
+        "FROM largest LEFT JOIN book ON book.holder_cik = largest.holder_cik "
+        "LEFT JOIN before ON before.holder_cik = largest.holder_cik "
+        "ORDER BY shares DESC, holder_cik"
     )
     return sql, {"symbol": symbol.upper(), "lim": limit}
 
@@ -653,45 +722,7 @@ def holder_changes(symbol: str, direction: str = "up", limit: int = 3) -> tuple[
     """
     order = "DESC" if direction == "up" else "ASC"
     sql = (
-        "WITH q AS ("
-        "    SELECT period_end, count(DISTINCT holder_cik) AS filers "
-        "    FROM institutional_holdings WHERE symbol = {symbol:String} "
-        "    GROUP BY period_end ORDER BY period_end DESC LIMIT 8"
-        "), reported AS ("
-        "    SELECT max(period_end) FROM q "
-        "    WHERE filers >= (SELECT max(filers) FROM q) / 2"
-        "), prior AS ("
-        "    SELECT max(period_end) FROM q WHERE period_end < (SELECT * FROM reported)"
-        "), filed_both AS ("
-        # Each quarter's filers, from a snapshot keyed by quarter: the holdings
-        # table's key starts with the symbol, so asking it which filers
-        # reported a quarter read the whole table.
-        "    SELECT holder_cik FROM snap_13f_filers "
-        "    WHERE period_end IN ((SELECT * FROM reported), (SELECT * FROM prior)) "
-        "    GROUP BY holder_cik HAVING uniqExact(period_end) = 2"
-        "), pos AS ("
-        "    SELECT holder_cik, period_end, argMax(holder_name, filed) AS nm, "
-        "           argMax(shares, filed) AS sh "
-        "    FROM institutional_holdings "
-        "    WHERE symbol = {symbol:String} "
-        "    AND period_end IN ((SELECT * FROM reported), (SELECT * FROM prior)) "
-        "    AND holder_cik IN (SELECT holder_cik FROM filed_both) "
-        "    GROUP BY holder_cik, period_end"
-        "), med AS ("
-        # A split between the quarters multiplies every count: the median
-        # holder's change says whether a recorded one fell here (as
-        # `_SPLIT_STEP` in metrics/engine/executors.py).
-        "    SELECT quantileExact(0.5)(n / b) AS m FROM ("
-        "        SELECT sumIf(sh, period_end = (SELECT * FROM reported)) AS n, "
-        "               sumIf(sh, period_end = (SELECT * FROM prior)) AS b "
-        "        FROM pos GROUP BY holder_cik HAVING n > 0 AND b > 0)"
-        "), split AS ("
-        "    SELECT if(count() = 0, 1, argMin(amount, abs(log((SELECT m FROM med) / amount)))) AS k "
-        "    FROM corporate_actions FINAL "
-        "    WHERE symbol = {symbol:String} AND kind = 'split' AND amount > 0 "
-        "    AND dt BETWEEN (SELECT * FROM prior) - 130 AND (SELECT * FROM reported) + 130 "
-        "    AND abs(log((SELECT m FROM med) / amount)) < abs(log((SELECT m FROM med)))"
-        ") "
+        _QUARTER_ON_QUARTER +
         "SELECT argMax(nm, period_end) AS name, holder_cik, "
         "       sumIf(sh, period_end = (SELECT * FROM reported)) AS shares_now, "
         "       sumIf(sh, period_end = (SELECT * FROM prior)) * (SELECT k FROM split) AS shares_prior, "

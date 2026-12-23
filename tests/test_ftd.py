@@ -102,8 +102,8 @@ def test_holders_are_aggregated_per_filer_not_selected_raw():
 
     sql, params = queries.holders("aapl", limit=5)
     assert "GROUP BY holder_cik" in sql
-    assert "argMax(shares, filed)" in sql, "the newest filing must win"
-    assert "argMax(holder_name, filed)" in sql, "one filer, however it spells itself"
+    assert "argMax(shares, (filed, ingested_at))" in sql, "the newest filing must win"
+    assert "argMax(holder_name, (filed, ingested_at))" in sql, "one filer, however it spells itself"
     assert params == {"symbol": "AAPL", "lim": 5}
 
 
@@ -128,7 +128,7 @@ def test_holder_changes_use_the_holders_quarter_and_the_newest_filing():
     sql, params = queries.holder_changes("flnc", "up", 3)
     assert params == {"symbol": "FLNC", "lim": 3}
     assert "filers >= (SELECT max(filers) FROM q) / 2" in sql, "the same settled quarter as holders"
-    assert "argMax(shares, filed)" in sql, "a 13F/A replaces what it amends"
+    assert "argMax(shares, (filed, ingested_at))" in sql, "a 13F/A replaces what it amends"
     assert "ORDER BY shares_now - shares_prior DESC" in sql
     assert "ORDER BY shares_now - shares_prior ASC" in queries.holder_changes("FLNC", "down")[0]
 

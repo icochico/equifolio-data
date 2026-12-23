@@ -29,6 +29,10 @@ def s():
     s.query("INSERT INTO institutional_holdings (holder_cik, holder_name, symbol, cusip, issuer, period_end, "
             "shares, value, filed) VALUES " + ",".join(
                 f"({c},'{n}','CRDO','000000000','CREDO','2026-06-30',{sh},{v},'2026-08-14')" for c, n, sh, v in rows))
+    s.query("CREATE TABLE corporate_actions (symbol String, dt Date, kind String, amount Float64, "
+            "ingested_at DateTime DEFAULT now()) ENGINE=ReplacingMergeTree(ingested_at) ORDER BY (symbol, dt, kind)")
+    s.query("CREATE TABLE snap_13f_filers ENGINE=MergeTree ORDER BY (period_end, holder_cik) AS "
+            "SELECT DISTINCT period_end, holder_cik FROM institutional_holdings")
     return s
 
 
@@ -47,3 +51,61 @@ def test_a_value_far_off_the_quarters_price_is_restated(s):
     out = {r["holder_name"]: r for r in _run(s, *queries.holders("CRDO", 10))}
     assert out["BCV"]["value"] == pytest.approx(8907.0 * 272.0)
     assert out["VANGUARD"]["value"] == pytest.approx(8.22e6 * 272.0)
+
+
+@pytest.fixture(scope="module")
+def q():
+    """Two quarters of a stock that split 2-for-1 between them, held by:
+    1 KEEPS (filed both), 2 BUYS (filed March without it), 3 ALTERNATE (files
+    June only), 4 SELLS."""
+    from chdb import session
+    s = session.Session()
+    s.query("DROP DATABASE IF EXISTS holdq")
+    s.query("CREATE DATABASE holdq ENGINE = Atomic")
+    s.query("USE holdq")
+    s.query("CREATE TABLE institutional_holdings (holder_cik UInt64, holder_name LowCardinality(String), "
+            "symbol LowCardinality(String), cusip FixedString(9), issuer String, period_end Date, "
+            "shares Float64, value Float64, filed Date, ingested_at DateTime DEFAULT now()) "
+            "ENGINE = ReplacingMergeTree(ingested_at) ORDER BY (symbol, period_end, holder_cik)")
+    s.query("CREATE TABLE corporate_actions (symbol String, dt Date, kind String, amount Float64, "
+            "ingested_at DateTime DEFAULT now()) ENGINE=ReplacingMergeTree(ingested_at) ORDER BY (symbol, dt, kind)")
+    s.query("INSERT INTO corporate_actions (symbol, dt, kind, amount) VALUES ('ABC','2026-05-15','split',2)")
+    mar, jun = ("2026-03-31", "2026-05-14"), ("2026-06-30", "2026-08-14")
+    rows = [(1, "KEEPS", "ABC", *mar, 100, 2000), (1, "KEEPS", "ABC", *jun, 200, 2000), (1, "KEEPS", "XYZ", *jun, 10, 6000),
+            (2, "BUYS", "XYZ", *mar, 5, 3000), (2, "BUYS", "ABC", *jun, 150, 1500),
+            (3, "ALTERNATE", "ABC", *jun, 120, 1200),
+            (4, "SELLS", "ABC", *mar, 100, 2000), (4, "SELLS", "ABC", *jun, 100, 1000),
+            (5, "ALSO", "ABC", *mar, 40, 800), (5, "ALSO", "ABC", *jun, 80, 800)]
+    ins = ("INSERT INTO institutional_holdings (holder_cik, holder_name, symbol, cusip, issuer, period_end, "
+           "filed, shares, value, ingested_at) VALUES ")
+    s.query(ins + ",".join(f"({c},'{n}','{y}','000000000','I','{p}','{f}',{sh},{v},'2026-08-15 00:00:00')"
+                           for c, n, y, p, f, sh, v in rows))
+    # The same filing read again, its value put right: same `filed`, later read.
+    s.query("SYSTEM STOP MERGES")
+    s.query(ins + "(1,'KEEPS','XYZ','000000000','I','2026-06-30','2026-08-14',10,18000,'2026-12-22 00:00:00')")
+    s.query("CREATE TABLE snap_13f_filers ENGINE=MergeTree ORDER BY (period_end, holder_cik) AS "
+            "SELECT DISTINCT period_end, holder_cik FROM institutional_holdings")
+    return s
+
+
+def test_a_holder_is_set_against_its_own_prior_quarter(q):
+    out = {r["holder_name"]: r for r in _run(q, *queries.holders("ABC", 10))}
+    # On this quarter's share basis: the split doubled every count.
+    assert out["KEEPS"]["shares_prior"] == 200
+    assert out["SELLS"]["shares_prior"] == 200
+    assert out["BUYS"]["shares_prior"] == 0, "filed for March, without this stock"
+    assert out["ALTERNATE"]["shares_prior"] is None, "filed nothing for March: no telling"
+    assert {(r["period"], r["prior_period"], r["filers"]) for r in out.values()} == {("2026-06-30", "2026-03-31", 5)}
+
+
+def test_a_holders_weight_is_of_its_own_book_as_last_read(q):
+    out = {r["holder_name"]: r for r in _run(q, *queries.holders("ABC", 10))}
+    assert out["KEEPS"]["portfolio_pct"] == pytest.approx(10.0)   # 2,000 of 2,000 + 18,000
+    assert out["BUYS"]["portfolio_pct"] == pytest.approx(100.0)
+
+
+def test_the_first_quarter_on_file_has_no_prior(q):
+    q.query("INSERT INTO institutional_holdings (holder_cik, holder_name, symbol, cusip, issuer, period_end, filed, "
+            "shares, value) VALUES (1,'KEEPS','NEW','000000000','I','2026-06-30','2026-08-14',5,50)")
+    [r] = _run(q, *queries.holders("NEW", 10))
+    assert r["shares_prior"] is None and r["prior_period"] is None
