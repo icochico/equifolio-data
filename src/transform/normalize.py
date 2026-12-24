@@ -1705,7 +1705,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     _year_or_part_tagged_as_the_fourth_quarter(best)
     # After the quarters are differenced, so every quarter has its income.
     _income_to_common_on_scale(best)
-    _eps_against_its_own_income(best, raw)
+    _eps_against_its_own_income(best, raw, cf=cf)
     _equity_statement_sbc_last(best, raw, validated)
 
     balance = {f["field"] for f in gmap if f.get("statement") == "balance"}
@@ -1786,7 +1786,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
              for f in ("shares_diluted", "shares_basic")}
     if moved:
         final = {(r["field"], r["period_end"], r["period_type"]): r for r in rows}
-        _eps_against_its_own_income(final, raw, rescaled=moved)
+        _eps_against_its_own_income(final, raw, rescaled=moved, cf=cf)
         rows = list(final.values())
     rows = _drop_cover_page_periods(rows, dei_fields)
     rows = _one_date_per_period(rows, dei_fields, _duration_ends(facts))
@@ -2831,7 +2831,19 @@ def _income_to_common_on_scale(best: dict) -> None:
             del best[key]
 
 
-def _eps_against_its_own_income(best: dict, raw: list[dict], rescaled: set | None = None) -> None:
+def _split_between(cf: dict | None, first: str, last: str) -> float:
+    """The product of the splits made after a filing of `first` and by `last`."""
+    from src.ingest.splits import corroborated
+
+    try:
+        confirmed = corroborated(cf)[0] if cf and first < last else []
+    except Exception:  # noqa: BLE001 - a malformed split tag is no split
+        return 1.0
+    return math.prod(ratio for when, ratio in confirmed if first < when <= last)
+
+
+def _eps_against_its_own_income(best: dict, raw: list[dict], rescaled: set | None = None,
+                                cf: dict | None = None) -> None:
     """Repair or drop a per-share figure its own period contradicts.
 
     EPS referees the share counts (`_rescale_share_counts`), but nothing
@@ -2933,7 +2945,10 @@ def _eps_against_its_own_income(best: dict, raw: list[dict], rescaled: set | Non
             # keyed by it, and only a row of the same key replaces it. When the
             # figure first became public is `first_filed`, set from every version.
             note = f"earlier filing {keep['filed']}; {r['filed']} off"
-            best[key] = {**r, "value": keep["value"], "tag": f"{keep.get('tag', '')} ({note})"}
+            # And so on that filing's share basis: Intercontinental Exchange's
+            # 2.76 of November 2016, dated February 2017, read as already split.
+            value = keep["value"] / _split_between(cf, keep["filed"], r["filed"])
+            best[key] = {**r, "value": value, "tag": f"{keep.get('tag', '')} ({note})"}
             continue
         # No power of a thousand repairs a sign.
         fixed = (_power_of_thousand_fix(eps, implied, _EPS_SCALE_TOLERANCE)

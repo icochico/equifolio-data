@@ -360,3 +360,81 @@ def test_without_a_cover_on_the_new_basis_the_date_stands():
 
 def test_a_reverse_split_keeps_its_tagged_date():
     assert splits.effective_date(monster(), "2026-07-08", 0.5) == "2026-07-08"
+
+
+def test_a_split_dated_only_by_periods_starts_with_the_first_restated_filing():
+    """Fibrobiologics' 1-for-20 of early 2026 is tagged against the quarter, the
+    half and the nine months. Dated 30 September, its EPS filed in April and
+    July, already on the new basis, was adjusted again: $-0.66 read $-13.20."""
+    cf = facts([{"start": "2026-01-01", "end": e, "val": 0.05, "filed": f} for e, f in (
+        ("2026-03-31", "2026-04-30"), ("2026-06-30", "2026-07-31"), ("2026-09-30", "2026-11-16"))],
+        [{"end": "2025-03-31", "val": 36_000_000, "filed": "2025-05-12"},
+         {"end": "2025-06-30", "val": 38_000_000, "filed": "2025-08-12"},
+         {"end": "2025-03-31", "val": 1_800_000, "filed": "2026-04-30"},
+         {"end": "2025-06-30", "val": 1_900_000, "filed": "2026-07-31"},
+         {"end": "2025-09-30", "val": 40_000_000, "filed": "2025-11-12"},
+         {"end": "2025-09-30", "val": 2_000_000, "filed": "2026-11-16"}])
+    assert splits.corroborated(cf)[0] == [("2026-04-30", 0.05)]
+
+
+def test_a_split_is_not_moved_onto_the_restatement_of_an_earlier_one():
+    """Tonix made two 1-for-10s. The second is tagged 29 October to 1 November
+    2019; its 10-K of March restated by ten for the first."""
+    cf = facts([{"start": "2019-10-29", "end": "2019-11-01", "val": 0.1, "filed": "2020-03-24"}],
+               [{"end": "2017-12-31", "val": 7_800, "filed": "2018-03-09"},
+                {"end": "2017-12-31", "val": 780, "filed": "2019-03-18"},
+                {"end": "2018-09-30", "val": 900, "filed": "2019-03-19"},
+                {"end": "2018-09-30", "val": 90, "filed": "2019-11-08"}])
+    assert splits.corroborated(cf)[0] == [("2019-11-01", 0.1)]
+
+
+@pytest.mark.parametrize("second, ratio", [("2024-06-27", 0.029), ("2024-06-26", 0.026)])
+def test_one_split_rounded_two_ways_is_confirmed_once(second, ratio):
+    """Nuwellis' 1-for-35 is tagged 0.028 on 26 June 2024 and 0.029 on the 27th."""
+    cf = facts([{"end": "2024-06-26", "val": 0.028, "filed": "2024-08-13"},
+                {"end": second, "val": ratio, "filed": "2025-08-14"}],
+               [{"end": "2023-06-30", "val": 1_000_000, "filed": "2023-08-10"},
+                {"end": "2023-06-30", "val": 28_571, "filed": "2024-08-13"}])
+    assert len(splits.corroborated(cf)[0]) == 1
+
+
+def test_no_restated_filing_leaves_the_period_date():
+    cf = facts([{"start": "2025-10-01", "end": "2025-12-31", "val": 5, "filed": "2026-01-29"}],
+               [{"end": "2025-09-30", "val": 209_505_000, "filed": "2025-10-30"},
+                {"end": "2026-03-31", "val": 1_039_884_000, "filed": "2026-04-23"}])
+    assert splits.corroborated(cf)[0] == [("2025-12-31", 5.0)]
+
+
+def test_counts_that_did_not_move_confirm_no_split():
+    """BorgWarner tags its 2023 spin-off's price adjustment, 1.13, as a split
+    ratio. Its share count never moved, and 1.0 is within a quarter of 1.13."""
+    cf = facts([{"start": "2023-01-01", "end": "2023-12-31", "val": 1.13, "filed": "2024-02-08"}],
+               [{"end": "2023-06-30", "val": 234_400_000, "filed": "2023-08-02"},
+                {"end": "2024-06-30", "val": 227_200_000, "filed": "2024-07-31"}])
+    assert splits.corroborated(cf) == ([], [("2023-12-31", 1.13)])
+
+
+def test_one_split_repeated_in_later_periods_is_not_two():
+    """Nektar's one 1-for-15 of June 2025 is tagged against December 2024,
+    March 2025 and March 2026; its filing of August 2025 first restated."""
+    cf = facts([{"start": "2024-01-01", "end": "2024-12-31", "val": 0.066667, "filed": "2025-08-08"},
+                {"start": "2026-01-01", "end": "2026-03-31", "val": 0.07, "filed": "2026-05-08"}],
+               [{"end": e, "val": v, "filed": f} for e, v, f in (
+                   ("2024-06-30", 184_000_000, "2024-08-08"), ("2024-06-30", 12_300_000, "2025-08-08"),
+                   ("2024-12-31", 185_000_000, "2025-03-14"), ("2024-12-31", 12_350_000, "2026-03-13"),
+                   ("2025-03-31", 186_000_000, "2025-05-08"), ("2025-03-31", 12_400_000, "2026-05-08"))])
+    assert [d for d, _ in splits.corroborated(cf)[0]] == ["2025-08-08"]
+
+
+def test_two_splits_of_one_ratio_two_years_apart_stay_two():
+    """Flowers Foods, 3-for-2 in June 2011 and again in June 2013."""
+    cf = facts([{"start": "2011-01-02", "end": "2011-12-31", "val": 1.5, "filed": "2012-02-29"},
+                {"start": "2012-12-30", "end": "2013-12-28", "val": 1.5, "filed": "2014-02-19"}],
+               [{"end": e, "val": v, "filed": f} for e, v, f in (
+                   ("2010-07-17", 92, "2010-08-19"), ("2010-07-17", 138, "2011-08-17"),
+                   ("2010-10-09", 92, "2010-11-10"), ("2010-10-09", 138, "2011-11-10"),
+                   ("2011-01-01", 92, "2011-02-23"), ("2011-01-01", 138, "2012-02-29"),
+                   ("2012-07-14", 138, "2012-08-15"), ("2012-07-14", 207, "2013-08-13"),
+                   ("2012-10-06", 138, "2012-11-08"), ("2012-10-06", 207, "2013-11-13"),
+                   ("2012-12-29", 138, "2013-02-20"), ("2012-12-29", 207, "2014-02-19"))])
+    assert [d for d, _ in splits.corroborated(cf)[0]] == ["2011-08-17", "2013-08-13"]

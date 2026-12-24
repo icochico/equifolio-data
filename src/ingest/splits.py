@@ -23,6 +23,7 @@ CLI:  python -m src.ingest.splits NOW AAPL
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 SILVER_COLUMNS = ("symbol", "dt", "kind", "amount", "ingested_at")
@@ -64,6 +65,11 @@ def _points(cf: dict, tag: str) -> list[dict]:
 #: Declarations of the same ratio within this window are one event.
 SAME_EVENT_DAYS = 180
 
+
+#: Two confirmed splits this close with nearly one ratio are one split. Nuwellis'
+#: 1-for-35 is tagged 0.028 on 26 June 2024 and 0.029 on the 27th, and
+#: Rockwell Medical's 1-for-11 as both 0.1 and 0.09 on one day.
+ONE_SPLIT_DAYS = 60
 
 #: How far either side of a split the share counts compared are filed.
 SHARE_WINDOW_DAYS = 400
@@ -214,10 +220,37 @@ def restated_ratio(cf: dict, date: str) -> float | None:
     return median(ratios) if ratios else None
 
 
+def _first_restated(cf: dict, date: str, ratio: float) -> str | None:
+    """When the first filing came that gives most of the share counts it repeats
+    from earlier filings multiplied by `ratio`, within a year or so of `date`.
+
+    A split tagged only against periods is dated by the last of them, and every
+    figure filed on the new basis since then would be adjusted again."""
+    if abs(ratio - 1) <= 0.2:
+        return None  # "restated" and "repeated" look the same
+    counts: dict[tuple, dict[str, float]] = {}
+    for tag in _SHARE_TAGS:
+        for p in _points(cf, tag):
+            if p.get("end") and p.get("filed") and isinstance(p.get("val"), (int, float)) and p["val"] > 0:
+                counts.setdefault((tag, p.get("start"), p["end"]), {})[p["filed"]] = float(p["val"])
+    votes: dict[str, list[bool]] = {}
+    for by_filing in counts.values():
+        filed = sorted(by_filing)
+        for old, new in zip(filed, filed[1:], strict=False):
+            if _days(new, date) <= SHARE_WINDOW_DAYS:
+                votes.setdefault(new, []).append(abs(by_filing[new] / by_filing[old] / ratio - 1) <= 0.1)
+    return min((f for f, moved in votes.items() if sum(moved) * 2 > len(moved)), default=None)
+
+
 def corroborated(cf: dict) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
     """(confirmed, rejected) splits — those the filed share counts agree with:
     a restated period where there is one, else the counts either side."""
     confirmed, rejected = [], []
+    # Days, not reporting periods. Tonix's second 1-for-10 of 2019 is tagged 29
+    # October to 1 November; a filing that restated by ten in March did so for
+    # the split before.
+    instants = {p["end"] for tag in SPLIT_TAGS for p in _points(cf, tag)
+                if p.get("end") and (not p.get("start") or _days(p["start"], p["end"]) <= 31)}
     for date, ratio in declared_splits(cf):
         observed = restated_ratio(cf, date)
         if observed is None:
@@ -228,11 +261,24 @@ def corroborated(cf: dict) -> tuple[list[tuple[str, float]], list[tuple[str, flo
         # Compared as a proportion, so a 5 confirmed by a 4.6 passes and a 5
         # "confirmed" by a 0.2 does not.
         off = abs(observed - ratio) / ratio
-        if off <= _TOLERANCE:
-            confirmed.append((effective_date(cf, date, ratio), ratio))
+        # And nearer the ratio than no split at all: counts that never moved are
+        # within a quarter of any ratio from 0.8 to 1.33.
+        if off <= _TOLERANCE and abs(math.log(observed / ratio)) < abs(math.log(observed)):
+            if date not in instants:
+                date = _first_restated(cf, date, ratio) or date
+            date = effective_date(cf, date, ratio)
+            # One split rounded two ways, or tagged against several periods and
+            # restated by one filing (Nektar's 1-for-15 of June 2025, in the
+            # notes of three): recorded once, at the ratio nearer the counts.
+            twin = next((k for k, (d, r) in enumerate(confirmed)
+                         if _days(d, date) <= ONE_SPLIT_DAYS and abs(r - ratio) <= 0.15 * max(r, ratio)), None)
+            if twin is None:
+                confirmed.append((date, ratio))
+            elif abs(math.log(observed / ratio)) < abs(math.log(observed / confirmed[twin][1])):
+                confirmed[twin] = (confirmed[twin][0], ratio)
         else:
             rejected.append((date, ratio))
-    return confirmed, rejected
+    return sorted(confirmed), rejected
 
 
 #: How long after its tagged date a cover still on the old basis can move a
@@ -253,7 +299,8 @@ def effective_date(cf: dict, date: str, ratio: float) -> str:
     (CrowdStrike filed the day after its split, its cover a week earlier) says
     nothing either way.
     """
-    from datetime import date as day, timedelta
+    from datetime import date as day
+    from datetime import timedelta
 
     node = (cf.get("facts") or {}).get("dei", {}).get("EntityCommonStockSharesOutstanding") or {}
     covers: dict[str, list] = {}  # filing -> [filed, latest end, total]; classes are summed
@@ -277,8 +324,6 @@ def effective_date(cf: dict, date: str, ratio: float) -> str:
     # adjustment) the counts cannot tell the bases apart.
     if not before or ratio < 1.5:
         return date
-    import math
-
     base = max(before, key=lambda c: c[0])[2]
     last_old, first_new = "", ""
     for filed, end, total in covers.values():

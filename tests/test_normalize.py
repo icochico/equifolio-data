@@ -3580,3 +3580,30 @@ def test_a_year_tagged_only_as_its_fourth_quarter_is_both():
     assert run(21865) == {"quarterly": 5648, "annual": 21865}
     assert run(5700) == {"quarterly": 5700}
     assert run(21865, year_income=False) == {"quarterly": 21865}, "no year ends there"
+
+
+def test_an_earlier_filings_eps_takes_the_later_filings_split_basis():
+    """Intercontinental Exchange split 5-for-1 in November 2016. Its 10-K of
+    February 2017 garbled 2015's quarterly EPS, the 10-Q's 2.76 was kept under
+    the 10-K's date, and read as already split: $2.76 beside $0.57."""
+    def fact(val, filed, **k):
+        return {"start": "2015-07-01", "end": "2015-09-30", "val": val, "filed": filed, "fy": 2016, "fp": "Q3",
+                "form": "10-Q", **k}
+    cf = {"facts": {"us-gaap": {
+        "StockholdersEquityNoteStockSplitConversionRatio1": {"units": {"pure": [
+            {"end": "2016-11-02", "val": 5, "filed": "2017-02-07"}]}},
+        "WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": [
+            fact(111_000_000, "2016-11-01"), fact(555_000_000, "2017-02-07")]}}}}}
+    raw = [{"field": "eps_diluted", "period_end": "2015-09-30", "period_type": "quarterly", "value": v, "filed": f,
+            "tag": "EarningsPerShareDiluted"} for v, f in ((2.76, "2016-11-01"), (620_000.0, "2017-02-07"))]
+    def row(field, value, filed):
+        return {"field": field, "period_end": "2015-09-30", "period_type": "quarterly", "value": value,
+                "filed": filed, "tag": field}
+    best = {(r["field"], r["period_end"], r["period_type"]): r for r in (
+        raw[1], row("net_income", 344e6, "2017-02-07"), row("shares_diluted", 111e6, "2016-11-01"),
+        row("shares_outstanding", 110e6, "2016-11-01"))}
+    # Neighbouring quarters vouch for the income's scale.
+    for end in ("2014-12-31", "2015-03-31", "2015-06-30", "2015-12-31"):
+        best["net_income", end, "quarterly"] = {**row("net_income", 350e6, "2017-02-07"), "period_end": end}
+    norm._eps_against_its_own_income(best, raw, cf=cf)
+    assert best["eps_diluted", "2015-09-30", "quarterly"]["value"] == pytest.approx(0.552)

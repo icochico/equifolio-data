@@ -1636,8 +1636,13 @@ def earnings(symbol: str, since: str | None = None, limit: int = 24) -> tuple[st
         "      WHERE symbol = {symbol:String} AND kind = 'split' AND amount > 0 "
         "      AND dt <= today()) AS splits "
     )
-    _applicable = "arrayMap(x -> x.2, arrayFilter(x -> x.1 > f.last_filed, splits))"
-    split_factor = f"if(empty({_applicable}), 1, arrayProduct({_applicable}))"
+    #
+    # Each per-share figure by its OWN latest filing: a quarter's revenue is
+    # repeated for years after its EPS last was, and dating the EPS by it left
+    # Broadcom's two oldest 2023 quarters at $8.80 and $8.15 beside $0.77.
+    def split_since(filed: str) -> str:
+        applicable = f"arrayMap(x -> x.2, arrayFilter(x -> x.1 > f.{filed}, splits))"
+        return f"if(empty({applicable}), 1, arrayProduct({applicable}))"
     sql = (
         # toNullable, because argMaxIf over no matching rows returns 0 for a
         # plain Float64 — and a quarter that reported no EPS would then serve
@@ -1655,7 +1660,8 @@ def earnings(symbol: str, since: str | None = None, limit: int = 24) -> tuple[st
         # September 2026. The latest filing is still what the split factor
         # needs, since the value served is the one struck in it.
         "       min(first_filed) AS released,"
-        "       max(filed) AS last_filed "
+        "       maxIf(filed, field = 'eps_diluted') AS diluted_filed,"
+        "       maxIf(filed, field = 'eps_basic') AS basic_filed "
         "FROM financials_std FINAL "
         "WHERE symbol = {symbol:String} AND period_type = 'quarterly' "
         "  AND field IN ('eps_diluted', 'eps_basic', 'net_income', 'revenue')"
@@ -1670,10 +1676,10 @@ def earnings(symbol: str, since: str | None = None, limit: int = 24) -> tuple[st
     sql = (
         splits_cte +
         "SELECT period_end,"
-        f"       eps_diluted / {split_factor} AS eps_diluted,"
-        f"       eps_basic / {split_factor} AS eps_basic,"
+        f"       eps_diluted / {split_since('diluted_filed')} AS eps_diluted,"
+        f"       eps_basic / {split_since('basic_filed')} AS eps_basic,"
         "       net_income, revenue, released,"
-        f"       {split_factor} AS split_factor "
+        f"       {split_since('diluted_filed')} AS split_factor "
         f"FROM ({sql}) AS f "
         "ORDER BY period_end DESC"
     )

@@ -13,7 +13,7 @@ def test_query_reads_the_filed_figure_and_the_original_filing_date():
     # the original date has to come from first_filed, not min(filed).
     assert "min(first_filed) AS released" in sql
     # The split factor keys on the filing the served value was struck in.
-    assert "x.1 > f.last_filed" in sql
+    assert "x.1 > f.diluted_filed" in sql
     assert "ORDER BY period_end DESC" in sql
 
 
@@ -57,7 +57,11 @@ def test_the_adjustment_keys_on_when_the_figure_was_filed():
     """Not on the period it covers: a pre-split quarter restated after the
     split is already on the new basis and must not be divided again."""
     sql, _ = queries.earnings("NOW")
-    assert "x.1 > f.last_filed" in sql
+    # By each figure's own filing: Broadcom's April 2023 revenue was filed again
+    # after its 10-for-1 split and the EPS was not, and it was served at $8.15.
+    assert "maxIf(filed, field = 'eps_diluted') AS diluted_filed" in sql
+    assert "maxIf(filed, field = 'eps_basic') AS basic_filed" in sql
+    assert "x.1 > f.diluted_filed" in sql and "x.1 > f.basic_filed" in sql
 
 
 def test_net_income_and_revenue_are_not_touched_by_a_split():
