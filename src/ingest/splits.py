@@ -220,6 +220,51 @@ def restated_ratio(cf: dict, date: str) -> float | None:
     return median(ratios) if ratios else None
 
 
+def _counts_by_filing(cf: dict) -> list[dict[str, float]]:
+    """Each share count the company filed, as {filing date: value}."""
+    counts: dict[tuple, dict[str, float]] = {}
+    for tag in _SHARE_TAGS:
+        for p in _points(cf, tag):
+            if (p.get("end") and p.get("filed") and isinstance(p.get("val"), (int, float))
+                    and p["val"] > 0):
+                key = (tag, p.get("start"), p["end"])
+                counts.setdefault(key, {})[p["filed"]] = float(p["val"])
+    return list(counts.values())
+
+
+def _moved_once(cf: dict, first: str, last: str, ratio: float) -> bool:
+    """Whether the counts filed before `first` and again from `last` on moved by
+    `ratio` once rather than twice. False when none was filed on both sides."""
+    moves = []
+    for by_filing in _counts_by_filing(cf):
+        old = [f for f in by_filing if f < first and _days(f, first) <= SHARE_WINDOW_DAYS]
+        new = [f for f in by_filing if f >= last and _days(f, last) <= SHARE_WINDOW_DAYS]
+        if old and new:
+            moves.append(math.log(by_filing[min(new)] / by_filing[max(old)]))
+    if not moves:
+        return False
+    moved, step = sorted(moves)[len(moves) // 2], math.log(ratio)
+    return abs(moved - step) < abs(moved - 2 * step)
+
+
+def _each_once(cf: dict, confirmed: list[tuple[str, float]]) -> list[tuple[str, float]]:
+    """`confirmed` without one split recorded at two dates months apart.
+
+    Forum Energy's 1-for-20 is tagged on the day it was approved, 12 May 2020,
+    and the day it was made, 9 November. Both are confirmed, by the same move.
+    The later date stands, unless a filing had restated before it."""
+    out: list[tuple[str, float]] = []
+    for date, ratio in confirmed:
+        if out and abs(out[-1][1] - ratio) <= 0.15 * max(out[-1][1], ratio):
+            first = out[-1][0]
+            if _days(first, date) <= SHARE_WINDOW_DAYS and _moved_once(cf, first, date, ratio):
+                restated = _first_restated(cf, date, ratio) or date
+                out[-1] = (max(first, min(date, restated)), out[-1][1])
+                continue
+        out.append((date, ratio))
+    return out
+
+
 def _first_restated(cf: dict, date: str, ratio: float) -> str | None:
     """When the first filing came that gives most of the share counts it repeats
     from earlier filings multiplied by `ratio`, within a year or so of `date`.
@@ -228,13 +273,8 @@ def _first_restated(cf: dict, date: str, ratio: float) -> str | None:
     figure filed on the new basis since then would be adjusted again."""
     if abs(ratio - 1) <= 0.2:
         return None  # "restated" and "repeated" look the same
-    counts: dict[tuple, dict[str, float]] = {}
-    for tag in _SHARE_TAGS:
-        for p in _points(cf, tag):
-            if p.get("end") and p.get("filed") and isinstance(p.get("val"), (int, float)) and p["val"] > 0:
-                counts.setdefault((tag, p.get("start"), p["end"]), {})[p["filed"]] = float(p["val"])
     votes: dict[str, list[bool]] = {}
-    for by_filing in counts.values():
+    for by_filing in _counts_by_filing(cf):
         filed = sorted(by_filing)
         for old, new in zip(filed, filed[1:], strict=False):
             if _days(new, date) <= SHARE_WINDOW_DAYS:
@@ -278,7 +318,7 @@ def corroborated(cf: dict) -> tuple[list[tuple[str, float]], list[tuple[str, flo
                 confirmed[twin] = (confirmed[twin][0], ratio)
         else:
             rejected.append((date, ratio))
-    return sorted(confirmed), rejected
+    return _each_once(cf, sorted(confirmed)), rejected
 
 
 #: How long after its tagged date a cover still on the old basis can move a
