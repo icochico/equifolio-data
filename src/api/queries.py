@@ -11,6 +11,7 @@ import re
 from datetime import date
 
 from src.ingest import sic_overrides
+from src.limits import MAX_EPS
 from src.transform import security_lines
 
 
@@ -219,6 +220,10 @@ def metric_series(symbol: str, metric: str, since: str | None = None,
     return sql, params
 
 
+def _plausible_eps(expr: str) -> str:
+    return f"if(abs({expr}) > {MAX_EPS}, NULL, {expr})"
+
+
 def statements(symbol: str, statement: str, period_type: str,
                since: str | None = None) -> tuple[str, dict]:
     params = {"symbol": symbol.upper(), "statement": statement, "ptype": period_type}
@@ -276,6 +281,7 @@ def statements(symbol: str, statement: str, period_type: str,
            "            WHERE symbol = {symbol:String} AND statement = {statement:String} "
            "            AND period_type = {ptype:String}"
            f"{floor}{anchored} GROUP BY period_end, field)) "
+           f"WHERE NOT (field IN ('eps_diluted', 'eps_basic') AND abs(v / factor) > {MAX_EPS}) "
            "ORDER BY period_end DESC, field")
     return sql, params
 
@@ -1676,8 +1682,8 @@ def earnings(symbol: str, since: str | None = None, limit: int = 24) -> tuple[st
     sql = (
         splits_cte +
         "SELECT period_end,"
-        f"       eps_diluted / {split_since('diluted_filed')} AS eps_diluted,"
-        f"       eps_basic / {split_since('basic_filed')} AS eps_basic,"
+        f"       {_plausible_eps('f.eps_diluted / ' + split_since('diluted_filed'))} AS eps_diluted,"
+        f"       {_plausible_eps('f.eps_basic / ' + split_since('basic_filed'))} AS eps_basic,"
         "       net_income, revenue, released,"
         f"       {split_since('diluted_filed')} AS split_factor "
         f"FROM ({sql}) AS f "

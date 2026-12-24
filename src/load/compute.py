@@ -36,6 +36,7 @@ from executors import _EBIT, _NCI_EV, EXECUTORS, FCF, MIN_LISTED_SHARES  # noqa:
 from plan import classify  # noqa: E402
 from price_executors import PRICE_EXECUTORS  # noqa: E402
 
+from src.limits import MAX_EPS  # noqa: E402
 from src.transform import security_lines  # noqa: E402
 
 
@@ -142,13 +143,17 @@ def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
     # (0.0), which silently turns a MISSING fact into a ZERO fact — breaking
     # coalesce chains (`gross_profit ?? revenue - cost_of_revenue` picks the 0) and
     # reporting unknowns as real values. OrNull yields NULL so the metric is NULL.
-    cols = ",\n".join(f"    anyIfOrNull(v, field = '{f}') AS {f}" for f in facts)
+    # An EPS no company earns (`limits.MAX_EPS`) is a mistagged share count.
+    cols = ",\n".join(
+        f"    anyIfOrNull(v, field = '{f}'"
+        + (f" AND abs(v) <= {MAX_EPS}" if f in ("eps_diluted", "eps_basic") else "")
+        + f") AS {f}" for f in facts)
     # EPS and the diluted count again, on today's share basis, for per-share
     # GROWTH: a split after the filing that supplied the figure is applied, as
     # /statements does. Alphabet's 2019 EPS was filed at $49.16, before its
     # 20-for-1, and its 3-year EPS CAGR read -50%. The as-filed columns stay
     # what valuation reads: they pair with the price as it traded.
-    cols += (",\n    anyIfOrNull(v / factor, field = 'eps_diluted') AS eps_diluted_on_basis"
+    cols += (f",\n    anyIfOrNull(v / factor, field = 'eps_diluted' AND abs(v / factor) <= {MAX_EPS}) AS eps_diluted_on_basis"
              ",\n    anyIfOrNull(v * factor, field = 'shares_diluted') AS shares_diluted_on_basis"
              ",\n    anyIfOrNull(v * factor, field = 'shares_basic') AS shares_basic_on_basis")
     # A fiscal Q4's balance sheet is filed only in the 10-K, as annual rows at

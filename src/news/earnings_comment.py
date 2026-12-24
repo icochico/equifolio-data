@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
+from src.limits import MAX_EPS
 from src.news.writer import Fact
 
 _log = logging.getLogger(__name__)
@@ -181,6 +182,8 @@ def latest_quarter(ch, symbol: str, today: date | None = None) -> QuarterFacts |
     by_end: dict[date, dict[str, tuple]] = {}
     for pe, fld, val, filed, fy, fp in rows:
         if today is not None and _d(pe) > today:
+            continue
+        if fld == "eps_diluted" and abs(val) > MAX_EPS:
             continue
         by_end.setdefault(_d(pe), {})[fld] = (float(val), _d(filed), int(fy), fp)
     if not by_end:
