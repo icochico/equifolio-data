@@ -29,8 +29,15 @@ class _FakeClient:
         return _FakeResult([("2024-12-31", 0.32, "quarterly")])  # /metrics
 
 
-app.dependency_overrides[deps.get_client] = lambda: _FakeClient()
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _fake_clickhouse():
+    """Set per test: another file's cleanup would remove one set at import."""
+    app.dependency_overrides[deps.get_client] = lambda: _FakeClient()
+    yield
+    app.dependency_overrides.pop(deps.get_client, None)
 
 
 def _key() -> dict:
