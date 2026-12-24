@@ -957,6 +957,15 @@ class UsageResponse(BaseModel):
     history_years: int | None = None
 
 
+class NewestFilingResponse(BaseModel):
+    """What the company has filed since a day; all null when nothing."""
+
+    symbol: str
+    form: str | None = None
+    filed: str | None = None
+    url: str | None = None
+
+
 class ResearchYear(BaseModel):
     year: int
     categories: int

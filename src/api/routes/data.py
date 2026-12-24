@@ -2033,6 +2033,18 @@ def usage(x_api_key: str = Header(None, alias="X-API-Key"),
             "history_years": plan.history_years}
 
 
+@router.get("/filings/newest/{symbol}", response_model=models.NewestFilingResponse)
+def newest_filing(symbol: str, after: date = Query(..., description="Filed later than this day"),
+                  plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Whether the company has filed a report or an 8-K since a day."""
+    sym = symbol.strip().upper()
+    rows = _rows(client, *queries.newest_filing(sym, after.isoformat()))
+    if not rows:
+        return {"symbol": sym}
+    form, filed, url = rows[0]
+    return {"symbol": sym, "form": form, "filed": filed, "url": url or None}
+
+
 @router.get("/research/{symbol}", response_model=models.ResearchResponse)
 def research(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     """Market categories a company is named a Leader in, by year.

@@ -12,7 +12,7 @@ from src.transform.policy_read import NoAnswer
 TEXT = ("NVIDIA CORPORATION. Total revenue $ 115,844 $ 57,006 103 %. At the end of fiscal year 2026, we had "
         "approximately 42,000 employees in 38 countries. Colette Kress will step down as Chief Financial Officer "
         "on January 31, 2027. Gross margin was 74.8 percent of revenue in the quarter.")
-DOC = d.Doc("10-Q", "2026-12-09", "2026-10-25", "https://sec/q", TEXT, TEXT, False)
+DOC = d.Doc("10-Q", "2026-12-09", "2026-10-25", "https://sec/q", TEXT)
 
 
 def item(value, label="Revenue", unit="USD", period="2026-10-25", **more):
@@ -125,10 +125,9 @@ def test_a_broken_13f_report_is_not_a_trade():
     assert "1,625 companies one quarter and 1 the next" in got["1374170"]["reason"]
 
 
-def test_two_official_readings_that_disagree_are_not_shown_as_right():
+def test_the_secs_data_and_the_words_make_one_verdict():
     i = item(115_844e6)
     ok, bad = d.verdict(i, "confirmed", source="SEC"), d.verdict(i, "wrong", value=1.0, source="SEC")
-    assert d.combine(i, ok, d.verdict(i, "wrong", value=2.0))["verdict"] == "doubtful"
     assert d.combine(i, ok, d.verdict(i, "not_found"))["verdict"] == "confirmed"
     assert d.combine(i, bad, d.verdict(i, "confirmed"))["verdict"] == "confirmed"
     assert d.combine(i, bad, d.verdict(i, "not_found"))["value"] == 1.0
@@ -136,31 +135,112 @@ def test_two_official_readings_that_disagree_are_not_shown_as_right():
 
 
 def test_items_are_asked_in_batches_and_an_unanswered_batch_is_unchecked():
-    items = [{**item(115_844e6), "id": str(n)} for n in range(d.BATCH + 5)]
+    items = [{**item(115_844e6), "id": str(n), "period": "2026-10-25" if n < d.BATCH else "2026-07-26"} for n in range(d.BATCH + 5)]
     asked = []
 
-    def ask(given, question, schema):
+    def ask(given, question, schema, model):
         asked.append(question)
         assert REV in given
-        if f"items {d.BATCH + 1} to" in question:
+        if "[2026-07-26]" in question:
             raise NoAnswer("refusal")
         return {"answers": [answer("confirmed", REV, n=n) for n in range(1, d.BATCH + 1)]}
 
     got = {v["id"]: v["verdict"] for v in d.audit("NVIDIA", items, None, {}, [DOC], ask, yes)}
     assert [got[str(n)] for n in (0, d.BATCH - 1, d.BATCH, d.BATCH + 4)] == [
         "confirmed", "confirmed", "unchecked", "unchecked"]
-    assert len(asked) == 3  # the failed batch is asked twice
+    assert len(asked) == 4  # the failed batch: the first reader once, the second twice
 
 
-@pytest.mark.parametrize("doc, period, expected", [
-    (DOC, "2026-10-25", "not_found"),
-    (DOC._replace(cut=True), "2026-10-25", "unchecked"),
-    (DOC, "2027-01-31", "unchecked"),
-])
-def test_missing_means_missing_only_when_the_filing_was_read_whole(doc, period, expected):
-    i = item(5e9, period=period)
-    got = d.audit("N", [i], None, {}, [doc], lambda *a: {"answers": [answer("not_found")]}, yes)
-    assert got[0]["verdict"] == expected
+def test_what_is_not_found_is_looked_for_once_more_and_a_later_period_is_unchecked():
+    asked = []
+
+    def ask(given, q, schema, model):
+        asked.append(q)
+        return {"answers": [answer("not_found")]}
+
+    for period, expected, times in (("2026-10-25", "not_found", 2), ("2027-01-31", "unchecked", 0)):
+        asked.clear()
+        got = d.audit("N", [item(5e9, period=period)], None, {}, [DOC], ask, yes)
+        assert (got[0]["verdict"], len(asked)) == (expected, times)
+
+
+def test_nothing_is_called_wrong_on_the_first_readers_word():
+    q = "we had approximately 42,000 employees in 38 countries"
+
+    def ask(given, _q, schema, model):
+        asked.append(model)
+        return {"answers": [answer("wrong", q, "42000", "Other.") if model == d.FIRST else answer("not_found")]}
+
+    asked = []
+    assert d.audit("N", [item(44_000, "Employees", "count")], None, {}, [DOC], ask, yes)[0]["verdict"] == "not_found"
+    assert asked == [d.FIRST, d.MODEL]
+
+
+def test_only_a_figure_printed_nowhere_is_missing():
+    say = lambda *a: {"answers": [answer("not_found")]}  # noqa: E731
+    got = [d.audit("N", [i], None, {}, [DOC], say, yes)[0]["verdict"] for i in (
+        item(42_000, "Employees", "count"), item(36_500, "Employees", "count"), item("A. Person", "Chief executive", "text"))]
+    assert got == ["unchecked", "not_found", "unchecked"]
+
+
+def test_the_passages_given_hold_the_item_and_leave_the_rest():
+    pad = "Unrelated words about nothing at all. " * 400
+    doc = DOC._replace(form="10-K", text="COVER PAGE " + pad + "We had approximately 42,000 employees worldwide. " + pad
+                       + "Data center segment 88,120 and gaming 4,010 in millions. " + pad)
+    shown = d.Passages(doc).shown([item(42_000, "Employees", "count"), item(4_010e6, "Revenue from Gaming")], 3)
+    assert "COVER PAGE" in shown and "42,000 employees" in shown and "gaming 4,010" in shown
+    assert len(shown) < len(doc.text) / 2
+    # A wrong figure is found by its name.
+    assert "42,000 employees" in d.Passages(doc).shown([item(36_000, "Employees", "count")], 3)
+
+
+def test_a_figure_is_looked_for_as_a_report_prints_it():
+    assert {"115,844", "115.8"} <= d.renderings(115_844e6)
+    assert "42,000" in d.renderings(42_000) and "5.57" in d.renderings(5.57)
+    assert not {"4", "0"} & d.renderings(4e6)
+
+
+def test_what_the_secs_data_confirms_is_not_put_to_the_model():
+    asked = []
+
+    def ask(given, q, schema, model):
+        asked.append(q)
+        return {"answers": [answer("confirmed", "approximately 42,000 employees in 38 countries")]}
+
+    items = [item(115_844e6, fact=fact()), item(42_000, "Employees", "count")]
+    got = d.audit("N", items, [official(115_844e6)], {}, [DOC], ask, yes)
+    assert [v["verdict"] for v in got] == ["confirmed", "confirmed"]
+    assert len(asked) == 1 and "Employees" in asked[0] and "Revenue" not in asked[0]
+
+
+class Held:
+    def __init__(self):
+        self.kept = {}
+
+    def get(self, keys):
+        return {k: self.kept[k] for k in keys if k in self.kept}
+
+    def put(self, answers):
+        self.kept |= answers
+
+
+def test_an_answer_is_paid_for_once_until_the_item_or_the_filings_change():
+    asked, store = [], Held()
+
+    def ask(given, q, schema, model):
+        asked.append(q)
+        return {"answers": [answer("confirmed", "approximately 42,000 employees in 38 countries")]}
+
+    def press(value=42_000, doc=DOC, ident="a"):
+        asked.clear()
+        got = d.audit("N", [{**item(value, "Employees", "count"), "id": ident}], None, {}, [doc], ask, yes, store=store)
+        return got[0]["id"], got[0]["verdict"], len(asked)
+
+    assert press() == ("a", "confirmed", 1)
+    assert press(ident="b") == ("b", "confirmed", 0)
+    assert press(doc=DOC._replace(url="https://sec/new"))[2] == 1
+    # Not settled: a second look now, and asked again next time.
+    assert press(value=36_000)[1:] == ("not_found", 2) and press(value=36_000)[2] == 2
 
 
 def test_with_no_reader_everything_is_unchecked_but_code_still_checks():
@@ -195,8 +275,8 @@ def test_a_split_changes_the_filed_per_share_figure_not_its_rightness():
 def test_a_figure_restated_for_the_site_is_not_looked_up_in_the_filing():
     asked = []
 
-    def ask(given, q, schema):
-        asked.append(given.split("Every item the site shows")[1])
+    def ask(given, q, schema, model):
+        asked.append(q)
         return {"answers": []}
 
     items = [item(1e9, "Revenue"), item(2.5, "EPS", "per_share"), item(74.8, "Gross margin", "percent")]

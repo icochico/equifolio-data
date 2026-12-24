@@ -1577,6 +1577,19 @@ def leadership_filings(symbol: str, limit: int = 6) -> tuple[str, dict]:
             "ORDER BY e.day DESC LIMIT {lim:UInt32}"), {"symbol": symbol.upper(), "lim": limit}
 
 
+def newest_filing(symbol: str, after: str) -> tuple[str, dict]:
+    """The newest report or 8-K filed after a day: (form, filed, url)."""
+    return ("SELECT form, toString(day), url FROM ("
+            "  SELECT '8-K' AS form, max(filed) AS day, argMax(url, filed) AS url FROM eightk_events "
+            "  WHERE symbol = {symbol:String} AND filed > {after:Date} "
+            "  UNION ALL "
+            "  SELECT if(argMax(period_type, (filed, period_type = 'annual')) = 'annual', 'annual report', 'quarterly report'), "
+            "  max(filed), '' FROM financials_std "
+            "  WHERE symbol = {symbol:String} AND filed > {after:Date} AND NOT startsWith(tag, '8-K:')) "
+            # An empty side reads 1970; a report outranks the 8-K of its day.
+            "WHERE day > {after:Date} ORDER BY day DESC, form = '8-K' LIMIT 1"), {"symbol": symbol.upper(), "after": after}
+
+
 def cash_flows(symbol: str) -> tuple[str, dict]:
     return ("SELECT period_type, period_end, field, argMax(value, filed) FROM financials_std FINAL "
             "WHERE symbol = {symbol:String} AND statement = 'cashflow' AND period_end >= today() - 900 "

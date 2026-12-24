@@ -68,3 +68,15 @@ CREATE TABLE IF NOT EXISTS country_risk (
     updated_at  DateTime
 ) ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY (country, month);
+
+-- Verdicts of the audit behind "Analyze with AI", by the exact question asked
+-- (item, value and filings read; `src/audit/displayed.py`), so that no one pays
+-- twice for one answer.
+CREATE TABLE IF NOT EXISTS ai_answers (
+    symbol    LowCardinality(String),
+    key       FixedString(32),
+    model     LowCardinality(String),
+    answer    String,
+    asked_at  DateTime64(3)
+) ENGINE = ReplacingMergeTree(asked_at)
+ORDER BY (symbol, key);
