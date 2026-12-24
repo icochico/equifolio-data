@@ -60,6 +60,7 @@ class Schedule:
         return None
 
 
+# No job here may use Claude or Jev: paid AI runs only when a person asks (src/ai.py).
 # name -> when it runs. Ingests staggered before the load; weekly refreshes on Sun.
 JOBS: dict[str, Schedule] = {
     "ingest:symbols": Schedule(hour=6, minute=0, weekdays=frozenset({6})),
@@ -147,6 +148,10 @@ JOBS: dict[str, Schedule] = {
     # 14:00 UTC: after the 08:30 ET release in winter (13:30 UTC) as well as in summer.
     "ingest:claims": Schedule(hour=14, minute=0, weekdays=frozenset({3})),
     "ingest:macro-catchup": Schedule(hour=23, minute=0),
+    # Laws, rules and presidential actions, and where each stands. Reading them takes a
+    # model, so that waits for someone to press "Analyze with AI". The Federal Register posts the day's issue by 11:00 UTC, and the bill
+    # record is updated through the morning.
+    "ingest:policy": Schedule(hour=13, minute=30),
     # GDELT publishes a file pair every 15 minutes, every day. The job catches up on slots it missed.
     "news:gdelt": Schedule(hour=0, every_minutes=15),
     # Why it moved, for the large movers and the top movers among the 500 largest companies, plus
@@ -219,8 +224,6 @@ JOBS: dict[str, Schedule] = {
     "derive:business-peers": Schedule(hour=14, minute=30, weekdays=frozenset({6})),
     # Reads the 10-K text the narrative ingest left in bronze.
     "derive:named-competitors": Schedule(hour=14, minute=40, weekdays=frozenset({6})),
-    # Reads the descriptions and revenue splits the weekly ingests refreshed.
-    "derive:segment-markets": Schedule(hour=14, minute=50, weekdays=frozenset({6})),
     # One 20-F per foreign filer (~700), before Monday's load:all + compute so
     # the week's valuations use the current ratios.
     "ingest:adr-ratios": Schedule(hour=15, minute=0, weekdays=frozenset({6})),
@@ -234,10 +237,6 @@ JOBS: dict[str, Schedule] = {
     # the 8-K feed has caught up, and the whole universe on Sunday night so a
     # company missing from the feed is not missed for good.
     "ingest:company-guidance": Schedule(hour=7, minute=15),
-    # The catch-all 8-Ks (Items 8.01/7.01 only) classified by Jev, once
-    # load:all has brought in the night's 8-K events; filings carrying guidance
-    # go on to the guidance parser. See transform/eightk_classify.py.
-    "classify:8k": Schedule(hour=7, minute=30),
     # After load:all has brought in the night's 8-K events.
     "ingest:deals": Schedule(hour=7, minute=45),
     # After the guidance job has cached the same releases' text.

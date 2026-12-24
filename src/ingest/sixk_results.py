@@ -571,6 +571,10 @@ def _bytes(url: str) -> bytes:  # pragma: no cover - network
     return _get(url)
 
 
+#: In `images.json`: pictures nobody has asked AI to read yet.
+UNREAD = "unread"
+
+
 def results_documents(cik: int, since: date, data_dir: str | None = None, reader=None) -> list[dict]:
     """[{accession, filed, url, html}] for every 6-K results document since
     `since`. With `data_dir`, each accession is classified once: its results
@@ -631,7 +635,7 @@ def results_documents(cik: int, since: date, data_dir: str | None = None, reader
             for name in seen[acc]:
                 out.append({"accession": acc, "filed": date.fromisoformat(filed), "url": f"{base}/{name}",
                             "html": (cache_dir / acc / name).read_text(errors="ignore")})
-            if reader is not None and seen[acc] and imaged.get(acc) != sixk_images.VERSION:
+            if reader is not None and imaged.get(acc) != sixk_images.VERSION and (seen[acc] or imaged.get(acc) == UNREAD):
                 names = [i["name"] for i in _json(f"{base}/index.json")["directory"]["item"]]
                 if read_images(acc, filed, base, names, seen[acc]):
                     imaged[acc] = sixk_images.VERSION
@@ -648,6 +652,8 @@ def results_documents(cik: int, since: date, data_dir: str | None = None, reader
             if not read_images(acc, filed, base, every, kept):
                 continue  # not classified: the next run reads it whole
             imaged[acc] = sixk_images.VERSION
+        elif sixk_images.image_documents(every):
+            imaged[acc] = UNREAD
         seen[acc] = kept
     if cache_dir:
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -899,6 +905,18 @@ def _ciks() -> dict[str, int]:  # pragma: no cover - network
     return {v["ticker"]: int(v["cik_str"]) for v in _json("https://www.sec.gov/files/company_tickers.json").values()}
 
 
+def one(ch, fx, sym: str, cik: int, data_dir: str, as_of: str) -> int:
+    """One company's quarters, statements and outlook; rows written."""
+    n = ingest(ch, fx, sym, cik, data_dir, as_of)
+    # After the year proof, whose quarters anchor the statements' columns.
+    n += _statements(ch, fx, sym, cik, data_dir, as_of)
+    try:
+        guidance(ch, fx, sym, cik, data_dir, as_of)
+    except Exception as exc:  # noqa: BLE001 - an outlook is not the quarter
+        print(f"[sixk-guidance] {sym}: {str(exc)[:120]}", flush=True)
+    return n
+
+
 def run(ch, fx, as_of: str, data_dir: str, *, days: int | None = 3,
         budget_s: float | None = None) -> int:
     """Every target with a 6-K in the last `days` (all of them when None),
@@ -931,16 +949,10 @@ def run(ch, fx, as_of: str, data_dir: str, *, days: int | None = 3,
             print(f"[sixk] time budget spent; {len(todo) - i} left for the next run", flush=True)
             break
         try:
-            n = ingest(ch, fx, sym, cik, data_dir, as_of)
-            # After the year proof, whose quarters anchor the statements' columns.
-            n += _statements(ch, fx, sym, cik, data_dir, as_of)
+            n = one(ch, fx, sym, cik, data_dir, as_of)
         except Exception as exc:  # noqa: BLE001 - one company is not the run
             print(f"[sixk] {sym}: {str(exc)[:120]}", flush=True)
             continue
-        try:
-            guidance(ch, fx, sym, cik, data_dir, as_of)
-        except Exception as exc:  # noqa: BLE001 - an outlook is not the quarter
-            print(f"[sixk-guidance] {sym}: {str(exc)[:120]}", flush=True)
         if n:
             print(f"[sixk] {sym}: {n} rows", flush=True)
         written += n

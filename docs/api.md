@@ -440,6 +440,17 @@ out. `business` names the split that says more about the company. Growth is
 measured inside one filing, so redrawn segments compare on the new lines. The
 fiscal fourth quarter is the year less its first nine months.
 
+### `POST /ai/refresh/{symbol}` — read what is new about one company with AI
+
+Internal keys only (403 otherwise). The only way this service spends on Claude or
+Jev: the app calls it when a person presses "Analyze with AI", or "Compare with AI"
+with `?only=markets`. Steps: `markets` (revenue lines to the shared market list),
+`laws` (new laws and rules, then the company's report against them), `filings`
+(8-Ks under catch-all items: event, securities, guidance), `foreign_reports`
+(6-Ks code cannot read alone). Each reads only what no earlier run has read and
+stores the answer for everyone. Returns `steps` (things newly read), `failed`, and
+`cost_usd`. It can take minutes.
+
 ### `GET /compare-overlap` — how much 2 to 8 companies overlap
 
 `?symbols=A,B,...` (2 to 8 distinct tickers, else 422). For each company: the
@@ -450,14 +461,11 @@ market), its regions, the fiscal period
 end, and a `status`:
 
 - `mapped`: every revenue line of the current split has a market.
-- `pending`: some line has none yet. Its mapping (what `derive:segment-markets`
-  does, for this one company) is started in the background, at most once per 10 minutes
-  per issuer, and the answer is not cached, so a caller can poll.
 - `no_segment_data`: no annual revenue, or the filing gives no split and its
   revenue spans several markets.
-- `unmapped`: the last mapping failed (an LLM error, or a proposal that failed
-  the checks). It reads this way, with no markets, for 24 hours before one more
-  attempt, so a failure is not retried on every poll. Treat it as final.
+- `unmapped`: some line has no market yet. Matching them takes a model, so it waits
+  for someone to press "Compare with AI" or "Analyze with AI" (below), and the
+  answer is not cached meanwhile.
 
 For each pair: markets and regions overlap (`low` is certainly shared, `value`
 the most it could be; they differ, with `upper_bound`, where an Unsplit line, a
@@ -467,7 +475,22 @@ from IEX closes (hence `attribution` and `attribution_url`), whether either
 names the other a competitor (`named`; one way is null when that company has no
 rows in the latest `named_competitors` build), ETFs holding both, and how alike their business
 descriptions read. Companies and pairs come in symbol order whatever order was
-asked. Answers without a pending company are cached 10 minutes.
+asked. Answers without an unmapped company are cached 10 minutes.
+
+### `GET /policy/{symbol}` — laws and rules that reach a company's sales
+
+Bills both chambers have passed, laws, rules and presidential actions, with where each stands
+(`stage`, from the official record) and what it does to this company:
+
+- `status`: `in_force` or `pending` when `revenue_at_risk` counts; otherwise `in_figures`, `helps`,
+  `mixed`, `cost`, `unsized` or `no_effect`, and it is 0.
+- `sized`: `filed` when the company states the size, `judged` when a model read it from the company's
+  words. A judged size is an opinion: use it as a caution, not as an estimate.
+- `company_quote` and `filing_url`: the words it rests on.
+- `country_risk`: the Caldara and Iacoviello geopolitical risk index for the countries the company
+  sells to, as a percentile of the last 20 years. Context only.
+
+US measures only. A company nothing reaches returns empty lists. Updated daily.
 
 ### `GET /short-interest/{symbol}` — semi-monthly short interest
 

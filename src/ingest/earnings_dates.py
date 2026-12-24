@@ -623,6 +623,23 @@ def ingest_foreign(as_of: str, data_dir: str | None = None,
     return len(by_cik)
 
 
+def refresh_one(ch, cik: int, as_of: str, data_dir: str) -> int:  # pragma: no cover - network
+    """One foreign filer's releases, its unread 6-Ks put to Jev; 0 for any other."""
+    from src.ingest import sixk_releases
+
+    today = date.fromisoformat(as_of)
+    name, rows = fetch_one(cik)
+    if sixk_releases.fye_month(rows) is None or not any(r["form"] == "6-K" for r in rows):
+        return 0
+    by_cik = {cik: rows}
+    rel_rows, proj_rows = build(by_cik, _cik_symbols(), today,
+                                classify_six_k(by_cik, {cik: name}, data_dir, today))
+    part = f"{as_of}-{cik}"
+    _write(rel_rows, proj_rows, part, data_dir)
+    _load(ch, part)
+    return len(rel_rows)
+
+
 def _load(ch, part: str) -> None:  # pragma: no cover - needs ClickHouse
     from src.load import clickhouse
 

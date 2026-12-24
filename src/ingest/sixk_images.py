@@ -200,12 +200,11 @@ _MEDIA = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": 
 
 
 def client():  # pragma: no cover - network
-    """An Anthropic client, or None when no key is configured (reader off)."""
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        return None
-    import anthropic
+    """A Claude client, or None when nobody asked for AI or no key is set
+    (reader off; see `src/ai.py`)."""
+    from src import ai
 
-    return anthropic.Anthropic()
+    return ai.claude()
 
 
 def parse_reply(text: str) -> list[list[list[str]]]:
@@ -249,6 +248,12 @@ class Budget:
 
 
 _BUDGET = Budget()
+
+
+def set_budget(pages: int) -> None:
+    """Start a run in a process that outlives it."""
+    global _BUDGET
+    _BUDGET = Budget(pages)
 
 
 class NotRead(Exception):

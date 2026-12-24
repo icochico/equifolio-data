@@ -10,8 +10,8 @@ import pytest
 from src.transform.segment_markets import (
     WHOLE,
     annual_split,
-    map_changed,
     map_company,
+    map_new,
     propose,
     read_years,
 )
@@ -109,7 +109,7 @@ def test_the_llm_call_fits_the_installed_sdk(monkeypatch):
     anthropic = pytest.importorskip("anthropic")
     import inspect
 
-    from src.ingest import sixk_images
+    from src import ai
     from src.transform import segment_markets
 
     sent = {}
@@ -118,7 +118,7 @@ def test_the_llm_call_fits_the_installed_sdk(monkeypatch):
         sent.update(kw)
         return SimpleNamespace(content=[SimpleNamespace(type="text", text="{}")])
 
-    monkeypatch.setattr(sixk_images, "client",
+    monkeypatch.setattr(ai, "claude",
                         lambda: SimpleNamespace(messages=SimpleNamespace(create=create)))
     segment_markets.anthropic_llm()("p")
     allowed = inspect.signature(anthropic.resources.messages.Messages.create).parameters
@@ -126,7 +126,7 @@ def test_the_llm_call_fits_the_installed_sdk(monkeypatch):
 
 
 def test_no_sampling_parameter_is_sent(monkeypatch):
-    from src.ingest import sixk_images
+    from src import ai
     from src.transform import segment_markets
 
     sent = {}
@@ -135,7 +135,7 @@ def test_no_sampling_parameter_is_sent(monkeypatch):
         sent.update(kw)
         return SimpleNamespace(content=[SimpleNamespace(type="text", text="{}")])
 
-    monkeypatch.setattr(sixk_images, "client",
+    monkeypatch.setattr(ai, "claude",
                         lambda: SimpleNamespace(messages=SimpleNamespace(create=create)))
     segment_markets.anthropic_llm()("p")
     assert not {"temperature", "top_p", "top_k"} & set(sent)
@@ -184,56 +184,22 @@ def test_no_annual_figures_is_no_segment_data():
     assert map_company(FakeCH(parts=[]), 2488, llm_of(GOOD)) == "no_segment_data"
 
 
-def test_map_changed_skips_companies_already_mapped():
-    done = [(2488, "segment", label) for label in GOOD]
-    ch = FakeCH(existing=done)
-    assert map_changed(ch, llm_of(GOOD)) == 0
+def test_a_company_already_mapped_is_not_put_to_the_model_again():
+    ch = FakeCH(existing=[("segment", label) for label in GOOD])
+
+    def never(prompt):
+        raise AssertionError("asked again")
+
+    assert map_new(ch, 2488, never) == 0
     assert ch.inserted == []
 
 
-class ManyCH(FakeCH):
-    """Several companies, each with the same split."""
-    def __init__(self, ciks):
-        super().__init__()
-        self.ciks = ciks
-
-    def query(self, sql, parameters=None):
-        if "DISTINCT cik" in sql:
-            return SimpleNamespace(result_rows=[(c,) for c in self.ciks])
-        return super().query(sql, parameters)
-
-    def insert(self, table, rows, column_names=None):
-        self.inserted += [dict(zip(column_names, r, strict=True)) for r in rows]
+def test_a_new_line_has_the_company_mapped():
+    ch = FakeCH(existing=[("segment", label) for label in list(GOOD)[1:]])
+    assert map_new(ch, 2488, llm_of(GOOD)) == 1
+    assert {r["label"] for r in ch.inserted} == set(GOOD)
 
 
-def test_map_changed_continues_past_a_company_whose_llm_raises():
-    ch = ManyCH([1, 2])
-    calls = []
-
-    def llm(prompt):
-        calls.append(1)
-        if len(calls) == 1:
-            raise RuntimeError("rate limited")
-        return json.dumps(GOOD)
-
-    assert map_changed(ch, llm) == 1
-    assert {r["cik"] for r in ch.inserted} == {2}
-
-
-def test_map_changed_stops_after_consecutive_failures():
-    ch = ManyCH(list(range(1, 11)))
-    calls = []
-
-    def llm(prompt):
-        calls.append(1)
-        raise RuntimeError("down")
-
-    assert map_changed(ch, llm, max_consecutive_failures=3) == 0
-    assert len(calls) == 3
-
-
-def test_the_default_stop_is_twenty_failures():
-    import inspect
-
-    from src.transform.segment_markets import map_changed as mc
-    assert inspect.signature(mc).parameters["max_consecutive_failures"].default == 20
+def test_a_refused_proposal_is_reported():
+    with pytest.raises(RuntimeError, match="failed the checks"):
+        map_new(FakeCH(), 2488, llm_of(dict.fromkeys(GOOD, "Nowhere")))

@@ -233,11 +233,11 @@ def classify(cik: int, company: str, rows: list[dict], data_dir: str, client, *,
 
 
 def client():  # pragma: no cover - network
-    import os
-
     import httpx
 
-    key = os.environ.get("TYPESAFE_API_KEY", "")
+    from src import ai
+
+    key = ai.key("TYPESAFE_API_KEY")
     if not key:
         return None
     return httpx.Client(headers={"Authorization": f"Bearer {key}"},

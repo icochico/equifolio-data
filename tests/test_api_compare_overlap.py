@@ -256,11 +256,6 @@ class _FakeCH:
 def ch(monkeypatch):
     fake = _FakeCH()
     app.dependency_overrides[deps.get_client] = lambda: fake
-    started = []
-    monkeypatch.setattr(data_routes, "start_mapping", lambda sym, cik: started.append((sym, cik)))
-    monkeypatch.setattr(data_routes, "_mapping_started", {})
-    monkeypatch.setattr(data_routes, "_mapping_failed", {})
-    fake.started = started
     yield fake
     app.dependency_overrides.pop(deps.get_client, None)
 
@@ -302,7 +297,6 @@ def test_nvda_amd(ch):
     assert p["holders"]["a"] == 4113 and p["holders"]["b"] == 6026
     assert -1 <= p["correlation"]["value"] <= 1 and p["correlation"]["days"] == 139
     assert p["similarity"] is not None and 0 < p["similarity"] <= 1
-    assert ch.started == []
 
 
 def test_etfs_at_most_five_holding_both_by_combined_weight(ch):
@@ -346,18 +340,19 @@ def test_a_known_mention_survives_the_other_company_being_unread():
     assert pairs[0]["named"] == {"a_names_b": 3, "b_names_a": None}
 
 
-def test_pending_starts_one_mapping_per_ten_minutes(ch, monkeypatch):
-    now = [1000.0]
-    monkeypatch.setattr(data_routes, "_clock", lambda: now[0])
+def test_a_company_with_unread_lines_is_unmapped_and_nothing_is_started(ch, monkeypatch):
+    from src import ai
+    from src.transform import segment_markets
+
+    def never(*a, **k):
+        raise AssertionError("a page load must not reach a model")
+
+    monkeypatch.setattr(ai, "claude", never)
+    monkeypatch.setattr(segment_markets, "map_company", never)
     body = _get("NVDA,XYZ").json()
-    xyz = next(c for c in body["companies"] if c["symbol"] == "XYZ")
-    assert xyz["status"] == "pending" and xyz["split_kind"] == "segment"
+    xyz = _xyz(body)
+    assert (xyz["status"], xyz["markets"], xyz["split_kind"]) == ("unmapped", {}, "segment")
     assert _pair(body, "NVDA", "XYZ")["markets"] is None
-    _get("XYZ,NVDA")
-    assert ch.started == [("XYZ", 999)]
-    now[0] += 601
-    _get("NVDA,XYZ")
-    assert ch.started == [("XYZ", 999), ("XYZ", 999)]
 
 
 def test_share_classes_are_the_same_company(ch):
@@ -378,7 +373,7 @@ def test_eight_symbols_give_28_pairs(ch):
     assert len(body["pairs"]) == 28
 
 
-def test_cached_unless_pending(ch, monkeypatch):
+def test_cached_unless_unmapped(ch, monkeypatch):
     store = {}
     monkeypatch.setattr(data_routes.cache, "get", lambda k: store.get(k))
     monkeypatch.setattr(data_routes.cache, "set", lambda k, v, ttl=0: store.update({k: (v, ttl)}))
@@ -397,54 +392,6 @@ def test_iex_attribution(ch):
     body = _get("NVDA,AMD").json()
     assert body["attribution"] == iex_hist.ATTRIBUTION
     assert body["attribution_url"] == iex_hist.ATTRIBUTION_URL
-
-
-def test_failed_mapping_reads_unmapped_for_a_day_then_retries_once(ch, monkeypatch):
-    now = [1000.0]
-    monkeypatch.setattr(data_routes, "_clock", lambda: now[0])
-    assert _xyz(_get("NVDA,XYZ").json())["status"] == "pending"
-    data_routes.mapping_failed(999)  # what the background thread records
-    now[0] += 3600
-    body = _get("NVDA,XYZ").json()
-    xyz = _xyz(body)
-    assert xyz["status"] == "unmapped" and xyz["markets"] == {}
-    assert _pair(body, "NVDA", "XYZ")["markets"] is None
-    assert ch.started == [("XYZ", 999)]
-    now[0] += 24 * 3600
-    assert _xyz(_get("NVDA,XYZ").json())["status"] == "pending"
-    assert ch.started == [("XYZ", 999), ("XYZ", 999)]
-    assert _xyz(_get("NVDA,XYZ").json())["status"] == "pending"
-    assert len(ch.started) == 2
-
-
-def test_a_mapping_that_fails_at_once_reads_unmapped(ch, monkeypatch):
-    calls = []
-
-    def failing(sym, cik):
-        calls.append(sym)
-        data_routes.mapping_failed(cik)
-
-    monkeypatch.setattr(data_routes, "start_mapping", failing)
-    assert _xyz(_get("NVDA,XYZ").json())["status"] == "unmapped"
-    assert _xyz(_get("NVDA,XYZ").json())["status"] == "unmapped"
-    assert calls == ["XYZ"]
-
-
-def test_one_mapping_per_issuer_across_share_classes(ch):
-    _get("NVDA,XYZ")
-    _get("NVDA,XYZB")
-    _get("XYZ,XYZB")
-    assert ch.started == [("XYZ", 999)]
-
-
-def test_unmapped_response_is_cached(ch, monkeypatch):
-    store = {}
-    monkeypatch.setattr(data_routes.cache, "get", lambda k: None)
-    monkeypatch.setattr(data_routes.cache, "set", lambda k, v, ttl=0: store.update({k: v}))
-    data_routes.mapping_failed(999)
-    _get("NVDA,XYZ")
-    assert len(store) == 1
-    assert _xyz(next(iter(store.values())))["status"] == "unmapped"
 
 
 def _xyz(body):

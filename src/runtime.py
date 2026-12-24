@@ -1012,11 +1012,11 @@ def _named_competitors(ch_client, as_of: str) -> int:
     return named_competitors.build(ch_client, as_of)
 
 
-def _segment_markets(ch_client) -> int:
-    """Map each company's revenue labels onto the shared market list."""
-    from src.transform import segment_markets
+def _policy(ch_client) -> int:
+    """Laws, rules and presidential actions, and where each stands."""
+    from src.transform import policy_job
 
-    return segment_markets.map_changed(ch_client, segment_markets.anthropic_llm())
+    return policy_job.run(ch_client)
 
 
 def _ticker_epochs(ch_client, as_of: str) -> int:
@@ -1272,14 +1272,6 @@ def _repair_13f_units(ch_client) -> int:
     # Units first: a class is told by its price, which a unit error distorts.
     return (sum(repair(ch_client, since).values())
             + sum(thirteenf_class.repair(ch_client, since).values()))
-
-
-def _classify_eightk(ch_client, as_of: str) -> int:
-    """What each catch-all 8-K is about, judged by Jev, and the guidance in
-    those that carry it (transform/eightk_classify.py)."""
-    from src.transform import eightk_classify
-
-    return eightk_classify.nightly(ch_client, as_of)
 
 
 def _deals(ch_client, as_of: str) -> int:
@@ -1644,7 +1636,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:options-sentiment"] = lambda: _ingest_options_sentiment(as_of())
         runners["derive:business-peers"] = lambda: _business_peers(ch_client, as_of())
         runners["derive:named-competitors"] = lambda: _named_competitors(ch_client, as_of())
-        runners["derive:segment-markets"] = lambda: _segment_markets(ch_client)
+        runners["ingest:policy"] = lambda: _policy(ch_client)
         runners["derive:ticker-epochs"] = lambda: _ticker_epochs(ch_client, as_of())
         runners["derive:listings"] = lambda: _listings(ch_client, as_of(), pg_conn)
         if pg_conn is not None:
@@ -1654,7 +1646,6 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["derive:segment-financials"] = lambda: _segment_financials(ch_client, as_of())
         runners["repair:13f-units"] = lambda: _repair_13f_units(ch_client)
         runners["ingest:deals"] = lambda: _deals(ch_client, as_of())
-        runners["classify:8k"] = lambda: _classify_eightk(ch_client, as_of())
         runners["ingest:company-guidance"] = lambda: _company_guidance(ch_client, as_of(), recent_days=4)
         runners["ingest:company-guidance-all"] = lambda: _company_guidance(ch_client, as_of(), recent_days=None)
         runners["ingest:organic-growth"] = lambda: _organic_growth(ch_client, as_of(), recent_days=4)

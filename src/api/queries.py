@@ -2210,3 +2210,32 @@ def description_frequencies(terms: list[str]) -> tuple[str, dict]:
     return ("SELECT term, df, docs FROM description_terms FINAL "
             "WHERE computed_at = (SELECT max(computed_at) FROM description_terms) "
             "AND term IN {terms:Array(String)}"), {"terms": terms}
+
+
+def policy_impacts(symbol: str) -> tuple[str, dict]:
+    """The measures read against a company's latest assessment, with what each
+    was found to mean for it."""
+    return ("SELECT e.id, e.source, e.title, e.url, e.published, e.stage, e.stage_date, "
+            "e.effective_date, e.delay_days, e.status, e.mechanism, e.direction, e.novelty, e.summary, e.quote, "
+            "i.country, i.share, i.band, i.stated_pct, i.excluded, i.quote, i.reason, i.filing, "
+            "i.filing_url, i.period_end, i.updated_at "
+            "FROM (SELECT * FROM policy_impacts FINAL WHERE cik IN "
+            "(SELECT cik FROM company_profiles WHERE symbol = {symbol:String})) AS i "
+            "INNER JOIN (SELECT * FROM policy_events FINAL) AS e ON e.id = i.event_id "
+            "WHERE i.basis = (SELECT argMax(basis, updated_at) FROM policy_impacts WHERE cik IN "
+            "(SELECT cik FROM company_profiles WHERE symbol = {symbol:String}))",
+            {"symbol": symbol})
+
+
+def country_risk() -> tuple[str, dict]:
+    """Each country's latest month of the geopolitical risk index."""
+    return ("SELECT country, argMax(percentile, (month, updated_at)), max(month) "
+            "FROM country_risk GROUP BY country"), {}
+
+
+def policy_geography(symbol: str) -> tuple[str, dict]:
+    """A company's revenue by country, for `policy_impact.exposures`."""
+    return ("SELECT cik, accession, filed, toString(kind), member, label, value, period_end, "
+            "toInt32(months) FROM revenue_breakdown FINAL WHERE cik IN "
+            "(SELECT cik FROM company_profiles WHERE symbol = {symbol:String}) "
+            "AND filed >= today() - 450 AND kind IN ('total', 'geography')", {"symbol": symbol})

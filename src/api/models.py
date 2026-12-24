@@ -1192,6 +1192,140 @@ class RevenuePeriod(BaseModel):
     filed: date
 
 
+class PolicyMeasure(BaseModel):
+    """A law, rule or presidential action and what it means for one company."""
+
+    id: str
+    source: str
+    title: str
+    url: str
+    published: date
+    #: passed_both | presented | enacted | proposed_rule | final_rule
+    stage: str
+    stage_date: date
+    effective_date: date | None = None
+    #: The day it took or takes effect, else the day it reached its stage.
+    since: date
+    in_force: bool
+    #: in_force | pending: `revenue_at_risk` counts. in_figures | helps |
+    #: mixed | cost | unsized | no_effect: it is 0.
+    status: str
+    mechanism: str
+    direction: str
+    novelty: str
+    summary: str
+    quote: str
+    country: str
+    #: Share of the company's revenue filed for that country.
+    share: float
+    band: str
+    stated_pct: float | None = None
+    #: Share of total revenue, 0..1.
+    revenue_at_risk: float
+    #: filed (the company states the size) | judged (a reading of its words) | ""
+    sized: str
+    company_quote: str
+    reason: str
+    filing: str
+    filing_url: str
+    period_end: date
+    assessed_at: datetime
+
+
+class CountryRisk(BaseModel):
+    """Caldara and Iacoviello (2022), geopolitical risk by country."""
+
+    country: str
+    share: float
+    #: The latest month's place in the last twenty years, 0..1.
+    percentile: float
+    month: date
+
+
+class PolicyResponse(BaseModel):
+    symbol: str
+    measures: list[PolicyMeasure] = []
+    country_risk: list[CountryRisk] = []
+
+
+class AiRefreshResponse(BaseModel):
+    """What `POST /v1/ai/refresh/{symbol}` read, step by step."""
+
+    symbol: str
+    #: Things newly read or rewritten, by step.
+    steps: dict[str, int] = {}
+    failed: list[str] = []
+    #: Claude's, at list price; Jev's fraction of a cent is left out.
+    cost_usd: float = 0.0
+
+
+class AuditFact(BaseModel):
+    """The statement figure an item is, as `financials_std` keys it."""
+
+    field: str
+    period_end: str
+    period_type: str
+    #: Shown as an amount whichever sign it was filed with (an outflow).
+    unsigned: bool = False
+
+
+class AuditHolder(BaseModel):
+    """The 13F filer an item names, and the two quarters it compares."""
+
+    cik: int
+    period: str
+    prior: str
+
+
+class AuditItem(BaseModel):
+    """One thing the app shows about a company."""
+
+    id: str
+    tab: str
+    label: str
+    value: float | str
+    unit: str = "text"
+    period: str = ""
+    fact: AuditFact | None = None
+    holder: AuditHolder | None = None
+    #: The filing's words the app shows beside a text.
+    quote: str = ""
+    #: Whether Claude reads the filings for it.
+    read: bool = False
+
+
+class AiAuditRequest(BaseModel):
+    items: list[AuditItem] = Field(max_length=20_000)
+
+
+class AuditVerdict(BaseModel):
+    id: str
+    #: confirmed, wrong, doubtful, not_found or unchecked.
+    verdict: str
+    #: The right value, for `wrong`.
+    value: float | str | None = None
+    quote: str = ""
+    source: str = ""
+    source_url: str = ""
+    reason: str = ""
+
+
+class AuditFiling(BaseModel):
+    form: str
+    filed: str
+    period_end: str
+    url: str
+
+
+class AiAuditResponse(BaseModel):
+    symbol: str
+    verdicts: list[AuditVerdict] = []
+    filings: list[AuditFiling] = []
+    #: Readers that did not answer: claude, jev, sec_data, filings, 13f.
+    failed: list[str] = []
+    cost_usd: float = 0.0
+
+
 class RevenueBreakdownResponse(BaseModel):
     """What a company's revenue is made of, from its periodic reports' XBRL."""
 

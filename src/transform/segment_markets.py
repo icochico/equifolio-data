@@ -95,11 +95,11 @@ def propose(company: str, description: str, lines: list[tuple[str, float]],
 
 
 def anthropic_llm() -> Callable[[str], str]:  # pragma: no cover - network
-    from src.ingest import sixk_images
+    from src import ai
 
-    api = sixk_images.client()
+    api = ai.claude()
     if api is None:
-        raise RuntimeError("ANTHROPIC_API_KEY is not set")
+        raise RuntimeError("no AI: nobody asked, or ANTHROPIC_API_KEY is not set")
 
     def call(prompt: str) -> str:
         resp = api.messages.create(
@@ -171,35 +171,17 @@ def map_company(ch, cik: int, llm: Callable[[str], str],
     return "mapped"
 
 
-def map_changed(ch, llm: Callable[[str], str], max_consecutive_failures: int = 20) -> int:
-    """Map every company whose split labels have no row yet; how many were mapped.
-
-    One company's error (an API error, a rate limit) is logged and counted as
-    failed; the run stops after `max_consecutive_failures` failures in a row."""
-    done: dict[int, set[tuple[str, str]]] = {}
-    for cik, kind, label in ch.query(
-            "SELECT cik, kind, label FROM segment_markets FINAL").result_rows:
-        done.setdefault(int(cik), set()).add((kind, label))
-    counts = {"mapped": 0, "failed": 0, "no_segment_data": 0}
-    streak = 0
-    for (cik,) in ch.query(
-            "SELECT DISTINCT cik FROM revenue_breakdown WHERE months = 12 "
-            "AND filed >= today() - 800").result_rows:
-        cik = int(cik)
-        try:
-            split = _split(ch, cik)
-            if split is not None and all(
-                    (split.kind, x) in done.get(cik, ()) for x, _ in split.lines):
-                continue
-            outcome = map_company(ch, cik, llm, split=split) if split else "no_segment_data"
-        except Exception as e:
-            log.warning("segment-markets: cik %s: %s: %s", cik, type(e).__name__, e)
-            outcome = "failed"
-        counts[outcome] += 1
-        streak = streak + 1 if outcome == "failed" else 0
-        if streak >= max_consecutive_failures:
-            log.error("segment-markets: stopped after %d consecutive failures", streak)
-            break
-    log.info("segment-markets: mapped %d, failed %d, no segment data %d",
-             counts["mapped"], counts["failed"], counts["no_segment_data"])
-    return counts["mapped"]
+def map_new(ch, cik: int, llm: Callable[[str], str]) -> int:
+    """Map one company when a line of its split has no market yet; 1 if it was."""
+    split = _split(ch, cik)
+    if split is None:
+        return 0
+    done = {(kind, label) for kind, label in ch.query(
+        "SELECT kind, label FROM segment_markets FINAL WHERE cik = %(cik)s",
+        parameters={"cik": cik}).result_rows}
+    if all((split.kind, x) in done for x, _ in split.lines):
+        return 0
+    outcome = map_company(ch, cik, llm, split=split)
+    if outcome == "failed":
+        raise RuntimeError("the proposal failed the checks")
+    return int(outcome == "mapped")

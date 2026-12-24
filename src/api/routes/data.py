@@ -7,8 +7,6 @@ import json
 import logging
 import math
 import re
-import threading
-import time
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -512,6 +510,41 @@ def revenue_breakdown(symbol: str, plan: auth.Plan = Depends(require_plan), clie
         if label:
             labels.setdefault(row.member, label)
     return {"symbol": sym, **summary(list(filings.values()), labels)}
+
+
+@router.get("/policy/{symbol}", response_model=models.PolicyResponse)
+def policy(symbol: str, plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """US laws, rules and presidential actions that reach the company's sales,
+    each with where it stands today and the share of revenue it puts at risk.
+
+    The stage and dates are the official record's. The reading of each text and
+    of the company's own report is a model's, kept only with a verbatim quote
+    from each; `revenue_at_risk` is 0 where no quote sizes it. The country risk
+    is context: it does not predict returns and sizes nothing.
+    """
+    from src.transform import policy_impact
+
+    sym = symbol.strip().upper()
+    today = date.today()
+    cols = ("id", "source", "title", "url", "published", "stage", "stage_date", "effective_date",
+            "delay_days",
+            "status", "mechanism", "direction", "novelty", "summary", "quote", "country", "share",
+            "band", "stated_pct", "excluded", "company_quote", "reason", "filing", "filing_url",
+            "period_end", "assessed_at")
+    measures = []
+    for r in _optional_rows(client, *queries.policy_impacts(sym)):
+        m = dict(zip(cols, r, strict=True))
+        if policy_impact.is_open(m, today):
+            measures.append({**m, **policy_impact.effect(m, m, today)})
+    measures.sort(key=lambda m: (-m["revenue_at_risk"], m["status"] != "in_force", m["title"]))
+    risk = []
+    if exposed := policy_impact.exposures(_optional_rows(client, *queries.policy_geography(sym))):
+        shares = next(iter(exposed.values())).shares
+        index = {c: (p, m) for c, p, m in _optional_rows(client, *queries.country_risk())}
+        risk = [{"country": c, "share": s, "percentile": index[c][0], "month": index[c][1]}
+                for c, s in sorted(shares.items(), key=lambda x: -x[1])
+                if c in index and c != "United States" and s >= 0.05]
+    return {"symbol": sym, "measures": measures, "country_risk": risk}
 
 
 @router.get("/customer-text/{symbol}", response_model=models.CustomerTextResponse)
@@ -1123,72 +1156,6 @@ def risk_profile(symbols: str = Query(..., description="Comma-separated tickers,
 _OVERLAP_MIN_SYMBOLS, _OVERLAP_MAX_SYMBOLS = 2, 8
 _OVERLAP_TTL = 600
 _OVERLAP_PRICE_DAYS = 365
-#: A company's segment mapping is started at most once per this many seconds.
-_MAPPING_EVERY = 600
-#: After a mapping fails, the company reads "unmapped" this long before one
-#: more attempt: a failure is not retried on every poll.
-_MAPPING_RETRY_AFTER = 24 * 3600
-#: When each issuer's mapping was last started, and when it last failed.
-_mapping_started: dict[int, float] = {}
-_mapping_failed: dict[int, float] = {}
-_mapping_lock = threading.Lock()
-_clock = time.monotonic
-
-
-def _map_in_background(symbol: str, cik: int) -> None:  # pragma: no cover - LLM and ClickHouse
-    """Map one company's segment labels onto the market list (one LLM call)
-    in a daemon thread with its own ClickHouse client, so the request that
-    found it unmapped answers at once with the company "pending"."""
-    from src.api import deps
-    from src.transform import segment_markets
-
-    def run() -> None:
-        try:
-            outcome = segment_markets.map_company(deps._new_client(), cik,
-                                                  segment_markets.anthropic_llm())
-            logging.getLogger(__name__).info("compare-overlap: mapped %s (cik %s): %s",
-                                             symbol, cik, outcome)
-        except Exception:  # noqa: BLE001 - a background job: log, never raise
-            logging.getLogger(__name__).warning("compare-overlap: mapping %s (cik %s) failed",
-                                                symbol, cik, exc_info=True)
-            outcome = "failed"
-        if outcome == "failed":
-            mapping_failed(cik)
-
-    threading.Thread(target=run, name=f"segment-markets-{symbol}", daemon=True).start()
-
-
-#: Starts mapping a company's segment labels; tests replace it.
-start_mapping = _map_in_background
-
-
-def mapping_failed(cik: int) -> None:
-    """Record that a mapping of `cik` ended without writing anything (the
-    proposal failed the checks, the LLM or ClickHouse raised)."""
-    with _mapping_lock:
-        _mapping_failed[cik] = _clock()
-
-
-def _mapping_status(symbol: str, cik: int) -> str:
-    """"unmapped" while a failed mapping of `cik` is under a day old (nothing
-    is started); otherwise "pending", starting `start_mapping` unless it was
-    started for this issuer in the last ten minutes (the page polls while a
-    company is pending; GOOG and GOOGL share one mapping)."""
-    now = _clock()
-    with _mapping_lock:
-        failed = _mapping_failed.get(cik)
-        if failed is not None:
-            if now - failed < _MAPPING_RETRY_AFTER:
-                return "unmapped"
-            del _mapping_failed[cik]
-        last = _mapping_started.get(cik)
-        if last is not None and now - last < _MAPPING_EVERY:
-            return "pending"
-        _mapping_started[cik] = now
-    start_mapping(symbol, cik)
-    # A start_mapping that ran in this thread may already have failed.
-    with _mapping_lock:
-        return "unmapped" if cik in _mapping_failed else "pending"
 
 
 def _optional_rows(client, sql: str, params: dict) -> list[tuple]:
@@ -1248,7 +1215,7 @@ def _compare_overlap(client, syms: list[str]) -> dict:
         named_built = {int(c) for (c,) in _rows(client, *queries.overlap_named_built(ciks))}
         docs = co.issuer_descriptions(_rows(client, *queries.overlap_descriptions(ciks)))
 
-    companies, status_of = [], {}
+    companies = []
     for s in syms:
         cik = cik_of.get(s)
         year = years.get(cik)
@@ -1258,9 +1225,8 @@ def _compare_overlap(client, syms: list[str]) -> dict:
             (year["period_end"], [(i["name"], i["revenue"]) for i in geo["items"]])
             if geo else None, usd.get(cik))
         if c["status"] == "pending":
-            if cik not in status_of:
-                status_of[cik] = _mapping_status(s, cik)
-            c["status"] = status_of[cik]
+            # Its lines are matched to markets when someone asks for AI, never by a page load.
+            c["status"] = "unmapped"
         companies.append(c)
 
     filers: dict[str, dict] = {}
@@ -1314,19 +1280,18 @@ def compare_overlap(symbols: str = Query(..., description="Comma-separated ticke
     alike their business descriptions read (`transform/compare_overlap.py`).
 
     Companies and pairs come in symbol order, whatever order was asked. A
-    company whose segment labels have no market yet is "pending": its
-    mapping is started in the background and the answer is not cached, so the
-    page can poll until it is ready. A company whose mapping failed reads
-    "unmapped" (no markets) for a day before one more attempt.
+    company whose segment labels have no market yet is "unmapped": reading
+    them takes a model, which waits for someone to ask (`POST /ai/refresh`).
 
     Correlation is computed from IEX closes, hence IEX's credit."""
     syms = sorted(dict.fromkeys(s.strip().upper() for s in symbols.split(",") if s.strip()))
     if not _OVERLAP_MIN_SYMBOLS <= len(syms) <= _OVERLAP_MAX_SYMBOLS:
         raise HTTPException(422, f"between {_OVERLAP_MIN_SYMBOLS} and {_OVERLAP_MAX_SYMBOLS} "
                                  "distinct symbols")
+    # Not kept while one is unmapped: the press that maps it shows at once.
     return _cached(["compare-overlap", tuple(syms)], lambda: _compare_overlap(client, syms),
                    ttl=_OVERLAP_TTL,
-                   keep=lambda r: all(c["status"] != "pending" for c in r["companies"]))
+                   keep=lambda r: all(c["status"] != "unmapped" for c in r["companies"]))
 
 
 _GUIDANCE_SOURCE = ("SEC EDGAR: the earnings release furnished under Form 8-K Item 2.02 "

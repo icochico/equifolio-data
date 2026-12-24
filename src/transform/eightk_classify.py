@@ -11,13 +11,14 @@ What it returns is a routing decision: which event this is, whether it carries
 guidance or issues securities, and how much it matters. Figures stay with the
 parsers, which read them from the document.
 
-`nightly` (scheduled as classify:8k) stores the answers in
+`classify` runs for one company when someone presses "Analyze with AI"
+(`on_demand`), never on a schedule. It stores the answers in
 `eightk_classifications` and sends filings carrying guidance to both guidance
 parsers (revenue/EBITDA/FCF, and EPS). `pilot` writes JSONL for evaluation
 instead; on 298 hand-labelled filings the event type was acceptable 92% of the
 time, 98% at confidence >= 0.95.
 
-    python -m src.transform.eightk_classify nightly
+    python -m src.transform.eightk_classify classify  # every company, the last ten days
     python -m src.transform.eightk_classify headlines   # recut stored headlines
     python -m src.transform.eightk_classify pilot --days 30
 """
@@ -334,7 +335,7 @@ def flatten(answers: dict) -> dict:
     }
 
 
-def candidates(ch, days: int) -> list[tuple]:  # pragma: no cover - db
+def candidates(ch, days: int, cik: int | None = None) -> list[tuple]:  # pragma: no cover - db
     """8-Ks filed in the last `days` days by a listed company that cite only
     the catch-all items, or any of the items a capital raise is filed under."""
     any_catch = " OR ".join(f"items LIKE '%{i}%'" for i in CATCH_ALL)
@@ -349,7 +350,8 @@ def candidates(ch, days: int) -> list[tuple]:  # pragma: no cover - db
         f"WHERE filed >= today() - {{d:UInt32}} AND symbol != '' "
         f"AND ((({any_catch}) AND {none_self}) "
         f"OR (({any_raise}) AND items NOT LIKE '%Results of Operations%')) "
-        "GROUP BY accession ORDER BY 5, accession", parameters={"d": days}).result_rows
+        + ("AND cik = {cik:UInt64} " if cik else "")
+        + "GROUP BY accession ORDER BY 5, accession", parameters={"d": days, "cik": cik or 0}).result_rows
 
 
 def filing_docs(cik: int, accession: str, cache: Path) -> list[tuple[str, str]]:  # pragma: no cover
@@ -423,22 +425,21 @@ def silver_row(result: dict) -> dict:
             "model": result.get("model") or "", "questions": QUESTIONS_VERSION}
 
 
-def nightly(ch, as_of: str, *, days: int = 10, data_dir: str | None = None,
-            workers: int = 8) -> int:  # pragma: no cover - network + db
-    """Classify the catch-all 8-Ks of the last `days` days not yet classified,
-    load them, and send those carrying guidance to the guidance parser.
-
-    The window matches ingest:8k's ten days, so a night the scheduler or the
-    API was down is caught up by the next run rather than lost. Returns the
-    number of filings classified. Without TYPESAFE_API_KEY it does nothing.
+def classify(ch, as_of: str, *, days: int = 10, cik: int | None = None, data_dir: str | None = None,
+             workers: int = 8) -> int:  # pragma: no cover - network + db
+    """Classify the catch-all 8-Ks of the last `days` days not yet classified
+    (one company's, given its `cik`), load them, and send those carrying
+    guidance to the guidance parser. Returns the number classified. Does
+    nothing when nobody asked for AI (`src/ai.py`) or TYPESAFE_API_KEY is unset.
     """
     import polars as pl
 
+    from src import ai
     from src.load.clickhouse import load
 
-    key = os.environ.get("TYPESAFE_API_KEY")
+    key = ai.key("TYPESAFE_API_KEY")
     if not key:
-        print("[classify-8k] TYPESAFE_API_KEY is not set; skipped", flush=True)
+        print("[classify-8k] nobody asked, or TYPESAFE_API_KEY is not set; skipped", flush=True)
         return 0
     root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
     # Done means classified with the current questions: a new version
@@ -447,7 +448,9 @@ def nightly(ch, as_of: str, *, days: int = 10, data_dir: str | None = None,
         "SELECT DISTINCT accession FROM eightk_classifications FINAL "
         "WHERE filed >= today() - {d:UInt32} - 1 AND questions = {q:String}",
         parameters={"d": days, "q": QUESTIONS_VERSION}).result_rows}
-    rows = [r for r in candidates(ch, days) if r[3] not in done]
+    rows = [r for r in candidates(ch, days, cik) if r[3] not in done]
+    if cik and not rows:
+        return 0  # its flagged filings were parsed when they were classified
 
     results = []
     if rows:
@@ -483,13 +486,14 @@ def nightly(ch, as_of: str, *, days: int = 10, data_dir: str | None = None,
     print(f"[classify-8k] {len(ok)} classified, {errors} failed, {len(done)} already done",
           flush=True)
 
-    # Guidance from every flagged filing in the window, not only tonight's: the
+    # Guidance from every flagged filing in the window, not only this run's: the
     # filings' text is cached in bronze, so this is cheap, and it makes the
     # partition whole whichever run wrote it.
     flagged = ch.query(
         "SELECT symbol, cik, accession, filed FROM eightk_classifications FINAL "
-        "WHERE filed >= today() - {d:UInt32} AND has_guidance >= {t:Float32}",
-        parameters={"d": days, "t": GUIDANCE_THRESHOLD}).result_rows
+        "WHERE filed >= today() - {d:UInt32} AND has_guidance >= {t:Float32}"
+        + (" AND cik = {cik:UInt64}" if cik else ""),
+        parameters={"d": days, "t": GUIDANCE_THRESHOLD, "cik": cik or 0}).result_rows
     if flagged:
         from src.ingest import company_guidance, eps_guidance
 
@@ -534,9 +538,10 @@ def pilot(days: int = 30, workers: int = 8,
           data_dir: str | None = None) -> Path:  # pragma: no cover - network + db
     """Classify every catch-all 8-K of the last `days` days into a JSONL file.
     Resumable: accessions already in the file are skipped."""
+    from src import ai
     from src.cli import _ch_client
 
-    key = os.environ.get("TYPESAFE_API_KEY")
+    key = ai.key("TYPESAFE_API_KEY")
     if not key:
         raise SystemExit("TYPESAFE_API_KEY is not set")
     root = Path(data_dir or os.environ.get("DATA_DIR", "./data"))
@@ -561,14 +566,18 @@ def pilot(days: int = 30, workers: int = 8,
 
 
 if __name__ == "__main__":  # pragma: no cover
+    from src.ai import on_demand
+
     if len(sys.argv) >= 2 and sys.argv[1] == "pilot":
         d = int(sys.argv[sys.argv.index("--days") + 1]) if "--days" in sys.argv else 30
-        print(pilot(d))
+        with on_demand():
+            print(pilot(d))
     elif len(sys.argv) >= 2 and sys.argv[1] == "headlines":
         from src.cli import _ch_client
         print(refresh_headlines(_ch_client()))
-    elif len(sys.argv) >= 2 and sys.argv[1] == "nightly":
+    elif len(sys.argv) >= 2 and sys.argv[1] == "classify":
         from datetime import date
 
         from src.cli import _ch_client
-        print(nightly(_ch_client(), date.today().isoformat()))
+        with on_demand():
+            print(classify(_ch_client(), date.today().isoformat()))

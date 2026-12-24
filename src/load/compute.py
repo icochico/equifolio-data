@@ -1221,7 +1221,7 @@ _LOCK_WAIT_S = 4 * 3600
 
 
 @contextlib.contextmanager
-def _exclusive(what: str):
+def _exclusive(what: str, wait_s: float | None = None):
     """Hold the cross-process compute lock for the length of a run.
 
     A run points `facts_wide`, `prices` and `financials_q` at the symbols of
@@ -1245,7 +1245,7 @@ def _exclusive(what: str):
             client.ping()
             # Not thread-local: the lease is renewed from a second thread, which
             # must see the token the run's thread acquired it with.
-            lock = client.lock(_LOCK_KEY, timeout=_LOCK_TTL_S, blocking_timeout=_LOCK_WAIT_S,
+            lock = client.lock(_LOCK_KEY, timeout=_LOCK_TTL_S, blocking_timeout=_LOCK_WAIT_S if wait_s is None else wait_s,
                                thread_local=False)
         except Exception:  # noqa: BLE001 - no Redis: nothing shared to guard
             lock = None
@@ -1282,10 +1282,12 @@ def _exclusive(what: str):
 
 def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
                 *, symbols=None, metrics=None, batch_size: int = 400,
-                metrics_per_insert: int = 25, produced: set | None = None) -> int:
+                metrics_per_insert: int = 25, produced: set | None = None,
+                wait_s: float | None = None) -> int:
     """(Re)compute metrics + scores into metric_values. See `_materialize`.
-    `produced`, when given, receives the ids that were written."""
-    with _exclusive("metrics"):
+    `produced`, when given, receives the ids that were written; `wait_s` is how
+    long to wait for another run to end (someone is waiting for this one)."""
+    with _exclusive("metrics", wait_s):
         return _materialize(client, reg, as_of, symbols=symbols, metrics=metrics,
                             batch_size=batch_size, metrics_per_insert=metrics_per_insert,
                             produced_out=produced)
