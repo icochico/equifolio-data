@@ -451,3 +451,51 @@ def test_an_outlook_table_range_is_not_a_reported_row():
     assert parse_reported(
         "Fourth Quarter 2026 Estimated Adjusted (non-GAAP) diluted earnings per share (a)(b)(c) $(0.15) to $0.05"
     ) == []
+
+
+def test_a_loss_is_negative_however_it_is_printed():
+    """487 releases' losses were stored as profits: the bracket before the
+    dollar sign was left out, and "net loss per share was $0.12" has none."""
+    from src.ingest.eps_guidance import parse_reported
+
+    def eps(text):
+        return {r["basis"]: r["eps"] for r in parse_reported(text)}
+
+    assert eps("GAAP net loss per share for the third quarter of 2026 was $0.12 compared to $0.13. Non-GAAP net "
+               "loss per share for the third quarter of 2026 was $0.11 compared to $0.12") == {
+                   "gaap": -0.12, "non-gaap": -0.11}
+    assert eps("Diluted earnings per share ($2.30) ($1.10)") == {"gaap": -2.30}
+    assert eps("Diluted earnings per share $ (0.12) $ 0.10") == {"gaap": -0.12}
+    # A label that covers both signs leaves the figure's own.
+    assert eps("Diluted earnings (loss) and income per share $ 0.42 $ (0.10)") == {"gaap": 0.42}
+    assert eps("Diluted earnings per share $ 1.90 $ 1.19") == {"gaap": 1.90}
+
+
+def test_guidance_for_a_loss_keeps_its_sign_and_both_ends():
+    from src.ingest.eps_guidance import parse_guidance
+
+    def rng(text):
+        return [(r["eps_low"], r["eps_high"]) for r in parse_guidance(text)]
+
+    assert rng("For the full year 2026 we expect adjusted loss per share of ($5.50) to ($5.00).") == [(-5.5, -5.0)]
+    assert rng("For the third quarter we expect non-GAAP net income (loss) per diluted share in the range of "
+               "($0.12) to $0.02.") == [(-0.12, 0.02)]
+    assert rng("Non-GAAP net loss per share is expected to be between $0.03 and $0.07 for the full year.") == [
+        (-0.07, -0.03)]
+    assert rng("We expect full year 2026 adjusted EPS of $1.10 -$1.20.") == [(1.10, 1.20)]
+    # The size of a charge inside the guidance is not the guidance.
+    assert rng("Our full year 2026 GAAP and non-GAAP diluted loss per share guidance includes the impact of "
+               "approximately $9.88 due to acquired IPR&D charges.") == []
+
+
+def test_a_release_with_an_unread_exhibit_is_left_for_the_next_run(monkeypatch):
+    from src.ingest import earnings_release, eps_guidance, sec
+
+    monkeypatch.setattr(earnings_release, "exhibit_hrefs", lambda index: ["/a.htm", "/b.htm"])
+
+    def get(url):
+        if url.endswith("b.htm"):
+            raise OSError("cut")
+        return "text"
+    monkeypatch.setattr(sec, "get_text", get)
+    assert eps_guidance.release_text(1, "0000000001-26-000001") == ""
