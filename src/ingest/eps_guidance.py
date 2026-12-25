@@ -621,6 +621,11 @@ def _stale(words: str, filed: str | None, *, last: bool = False) -> bool:
     return year < (filed_year if month >= 5 else filed_year - 1)
 
 
+#: A change column after the two years': "$ 0.10 $ 1.93 (95) %". Such a table
+#: sets this period first, whatever years the nearest heading names.
+_CHANGE_COLUMN = re.compile(r"\s*(?:\(?\s*[-−]?[\d,.]+\s*\)?\s*%|N/?M\b|up\b|down\b)", re.I)
+
+
 def _older_year_first(text: str, at: int, end: int) -> bool:
     """Whether the table holding the row at `at` prints last year's column
     before this one's (Alphabet, Rivian): "2023 2024", once or twice over. A
@@ -634,6 +639,8 @@ def _older_year_first(text: str, at: int, end: int) -> bool:
     cells, pos = 1, end
     while cells < 6 and (m := _CELL.match(text, pos)):
         cells, pos = cells + 1, m.end()
+    if _CHANGE_COLUMN.match(text, pos):
+        return False
     return cells == len(years) in (2, 4) and years[1] == years[0] + 1 and years == years[:2] * (len(years) // 2)
 
 

@@ -617,3 +617,8 @@ def test_the_next_sections_heading_does_not_make_a_quarter_a_year():
 def test_an_outlook_range_printed_with_a_hyphen_is_not_a_result():
     """Republic Services."""
     assert _eps("Adjusted diluted earnings per share $ 7.23 - 7.28 We believe", "2026-08-06", "non-gaap") is None
+
+
+def test_a_change_column_means_this_period_comes_first():
+    """Finance of America."""
+    assert _eps("2025 2026 Revenue Basic earnings per share $ 0.10 $ 1.93 (95) % $ 3.16 (97) %", "2026-08-04") == 0.10
