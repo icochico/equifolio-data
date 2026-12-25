@@ -350,26 +350,39 @@ def extract_turnover(text: str) -> float | None:
 #: A company stating its own headcount: "we employed approximately 19,700
 #: people", "a workforce of approximately 109,000 people", "and its subsidiaries
 #: had approximately 10,300 employees".
-_ABOUT = r"(?:(?:approximately|about|over|more\s+than|nearly|roughly|around|a\s+total\s+of|an\s+aggregate\s+of|some)\s+){0,2}"
+_ABOUT = r"(?:(?:approximately|about|o\s?ver|more\s+than|nearly|roughly|around|a\s+total\s+of|an\s+aggregate\s+of|some)\s+){0,2}"
 _STATED = re.compile(
-    r"\b(?:had|have|has|employ(?:s|ed)?|(?:team|workforce|staff|headcount)\s+(?:of|was|totall?ed|consist(?:s|ed)\s+of)"
-    r"|employees\s+totall?ed|our)\s+" + _ABOUT + r"(?P<n>\d[\d,]*(?:\.\d+)?)\s*(?P<scale>million|thousand)?\s+"
+    r"\b(?:h\s?ad|have|has|(?-i:With)|employ(?:s|ed)?|(?:team|workforce|staff|headcount)\s+(?:of|was|totall?ed|consist(?:s|ed)\s+of)"
+    r"|(?:employees|associates|team\s+members)\s+(?:totall?ed|(?:was|were)?\s*(?:consisted|comprised)\s+of)|our)\s+" + _ABOUT + r"(?P<n>\d[\d,]*(?:\.\d+)?)\s*(?P<scale>million|thousand)?\s+"
     r"(?P<kind>(?:[A-Za-z][A-Za-z-]*,?\s+){0,5}?)"
-    r"(?:employees|associates|team\s*members|teammates|colleagues|people|persons|individuals)\b(?!\s+stock)", re.I)
+    r"(?:employees|associates|team\s*members|teammates|colleagues|people|persons|individuals)\b(?!\s+(?:stock|visit\w*|who\s+purchased|and\s+preferred\s+customer))", re.I)
 #: "Boeing's total workforce was approximately 182,000", with no noun after it, and
 #: "our workforce from 29,957 to 123,670 employees".
 _WORKFORCE_WAS = re.compile(
     r"\b(?:workforce|headcount|number\s+of\s+employees)\s+(?:(?:was|of|is|totall?ed)\s+" + _ABOUT
     + r"|from\s+(?:approximately\s+)?\d[\d,]*\s+to\s+(?:approximately\s+)?)(\d{1,3}(?:,\d{3})+)\b"
-    r"(?!\s*(?:%|percent|million|thousand))", re.I)
+    r"(?!\s*(?:%|percent|million|thousand|with\s+strengths))", re.I)
+#: "Total worldwide employment at the end of 2025 was approximately 25,430", and
+#: Unisys, which "employed approximately 15,000 professionals".
+_EMPLOYMENT_WAS = re.compile(
+    r"\btotal\s+(?:worldwide\s+|global\s+)?employment\b[^.$]{0,40}?\bwas\s+" + _ABOUT + r"(\d{1,3}(?:,\d{3})+)\b"
+    r"|\bemployed\s+" + _ABOUT + r"(\d{1,3}(?:,\d{3})+)\s+professionals\b", re.I)
+#: "1,800 employees who are represented by unions ... and approximately 26,700
+#: employees who are not represented by unions": the two together.
+_UNION_AND_NOT = re.compile(
+    r"(\d[\d,]*)\s+employees\s+who\s+(?:are|were)\s+represented\s+by\b[^.]{0,120}?\band\s+(?:approximately\s+)?"
+    r"(\d[\d,]*)\s+employees\s+who\s+(?:are|were)\s+not\s+represented", re.I)
 #: "53,859 full-time and 1,474 part-time employees": the two together.
 _FULL_AND_PART = re.compile(
     r"(\d[\d,]*)\s+(?:regular\s+)?full[-\s]?time\s+(?:employees\s+)?and\s+(?:approximately\s+)?(\d[\d,]*)\s+"
     r"(?:regular\s+)?part[-\s]?time\s+(?:employees|associates|team\s*members|colleagues)", re.I)
+#: Prudential's "Region Number of Employees ... U.S. 13,879 13,687 ... Total 36,824".
+_TABLE_TOTAL = re.compile(
+    r"\bnumber\s+of\s+(?:employees|associates)\b(?:(?!\bTotal\b)[^$]){0,250}?\bTotal\s+(\d{1,3}(?:,\d{3})+)\b(?!\s*%)", re.I)
 #: Someone else's employees, or people who no longer are.
 _NOT_OURS = re.compile(
     r"\b(?:customers?|clients?|portfolio\s+compan\w+|worksite|employers|employer\s+groups?|participants?|members\s+of|(?<!non-)union|"
-    r"terminat\w+|laid\s+off|reduc\w+|eliminat\w+|sever\w+|layoffs?|franchisees?|tenants?|contractors?|experience)\b",
+    r"terminat\w+|laid\s+off|reduc\w+|eliminat\w+|sever\w+|layoffs?|franchisees?|tenants?|contractors?|experience|RSUs?|units|shares|options|audience|readers|subscribers|visitors|reach\w*)\b",
     re.I)
 
 
@@ -398,8 +411,11 @@ def extract_employees(text: str) -> int | None:
             stated.append(_headcount(m.group("n"), m.group("scale")))
     stated += [_headcount(m.group(1), None) for m in _WORKFORCE_WAS.finditer(text)
                if not _NOT_OURS.search(text[max(0, m.start() - 60):m.start()].rsplit(". ", 1)[-1])]
-    for m in _FULL_AND_PART.finditer(text):
+    stated += [_headcount(m.group(1) or m.group(2), None) for m in _EMPLOYMENT_WAS.finditer(text)
+               if not _NOT_OURS.search(text[max(0, m.start() - 60):m.start()].rsplit(". ", 1)[-1])]
+    for m in [*_FULL_AND_PART.finditer(text), *_UNION_AND_NOT.finditer(text)]:
         stated.append(_headcount(m.group(1), None) + _headcount(m.group(2), None))
+    stated += [_headcount(m.group(1), None) for m in _TABLE_TOTAL.finditer(text)]
     if good := [n for n in stated if 100 <= n <= 5_000_000]:
         return max(good)
 

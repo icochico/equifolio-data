@@ -1,6 +1,8 @@
 """Business description and headcount extracted from the 10-K."""
 from __future__ import annotations
 
+import pytest
+
 from src.ingest.company_narrative import (
     MIN_SECTION,
     extract_business,
@@ -248,3 +250,25 @@ def test_a_company_states_its_own_headcount():
              "employees, or 40%, were union represented. Spirit employs approximately 15,000 people.") == 182_000
     assert n("an employer of choice for our approximately 62,000 associates") == 62_000
     assert n("the IBM 2014 Employees Stock Purchase Plan") is None
+
+
+@pytest.mark.parametrize("text, n", [
+    ("Our global team of associates consisted of approximately 67,000 persons.", 67000),
+    ("A team of more than 340 full-time team members. As of December 31, 2025, we employed o ver 1,700 full-time "
+     "team members, all in the United States.", 1700),
+    ("Region Number of Employees(1) Full-time Equivalent Positions(2) U.S. 13,879 13,687 Non-U.S. 22,945 22,920 "
+     "Total 36,824 36,607", 36824),
+    ("Total worldwide employment at the end of 2025 was approximately 25,430 employees in 23 countries.", 25430),
+    ("We have approximately 1,800 employees who are represented by unions and covered by collective bargaining "
+     "agreements and approximately 26,700 employees who are not represented by unions.", 28500),
+    ("As of July 31, 2026, the Company h ad approximately 15,500 full time employees.", 15500),
+    ("At December 31, 2025, Unisys employed approximately 15,000 professionals across the globe.", 15000),
+    ("Outcomes aligned to client needs. With approximately 7,500 employees and a presence in 20 countries.", 7500),
+    ("Policies were sold to 795 business clients with 22,515 employees.", None),
+    ("As of December 31, 2025, we had 748,796 persons who purchased directly from the company.", None),
+    ("As of December 31, 2025, the Company had 255,160 awarded and unvested RSUs to employees and directors.", None),
+    ("We had approximately 114,000 active associates and preferred customer positions held.", None),
+    ("The county has a workforce of approximately 400,000 with strengths in manufacturing.", None),
+])
+def test_a_headcount_is_read_in_the_ways_large_employers_state_it(text, n):
+    assert extract_employees(text) == n

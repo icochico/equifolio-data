@@ -420,7 +420,7 @@ _COMPILED = {k: [(f, re.compile(p, re.I)) for f, p in v] for k, v in LINES.items
 #: Lines financials_std holds as positive amounts however a statement signs
 #: them: "Purchases of property and equipment (20,737)" is capex 20,737, and
 #: "Interest expense (1,945)" is interest expense 1,945.
-_OUTFLOWS = {"capex", "dividends_paid", "interest_expense", "cost_of_revenue", 
+_OUTFLOWS = {"capex", "dividends_paid", "interest_expense", "cost_of_revenue",
              "selling_general_admin", "research_and_development"}
 
 
