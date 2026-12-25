@@ -49,7 +49,7 @@ def test_provider_registry_default_and_unknown(monkeypatch):
         get_provider("kraken")
 
 
-def test_scraper_drives_provider_and_filters_to_date(tmp_path):
+def test_scraper_drives_provider_and_keeps_the_recent_days(tmp_path):
     pytest.importorskip("polars")
     import polars as pl
 
@@ -61,6 +61,9 @@ def test_scraper_drives_provider_and_filters_to_date(tmp_path):
              "ts": "2026-07-16 00:00:00", "open": 1.0, "high": 2.0, "low": 0.5,
              "close": 1.5, "volume": 10.0},
             {"exchange": "fake", "pair": pair, "interval": interval,
+             "ts": "2026-03-01 00:00:00", "open": 1.0, "high": 2.0, "low": 0.5,
+             "close": 9.0, "volume": 10.0},
+            {"exchange": "fake", "pair": pair, "interval": interval,
              "ts": "2026-07-17 00:00:00", "open": 1.5, "high": 2.5, "low": 1.4,
              "close": 2.0, "volume": 20.0},
         ],
@@ -70,5 +73,7 @@ def test_scraper_drives_provider_and_filters_to_date(tmp_path):
     assert (tmp_path / "bronze" / "fake" / "crypto_ohlcv" / "dt=2026-07-17"
             / "BTC-USD.json").exists()
     df = pl.read_parquet(silver)
-    assert df.height == 1 and df["ts"][0] == "2026-07-17 00:00:00"  # incremental filter
-    assert df["close"][0] == 2.0 and df["pair"][0] == "BTC/USD"
+    # The day before is complete now, and replaces the part-formed bar stored
+    # on its own day; a bar months old is not reloaded.
+    assert df["ts"].to_list() == ["2026-07-16 00:00:00", "2026-07-17 00:00:00"]
+    assert df["close"].to_list() == [1.5, 2.0] and df["pair"][0] == "BTC/USD"

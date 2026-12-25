@@ -1,11 +1,11 @@
 """ECB euro foreign-exchange reference rates — public domain, redistributable.
 
-    daily (latest):  https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml
+    last 90 days:    https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml
     full history:    https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml
 
 Rates are EUR-referenced (1 EUR = `rate` units of `quote`), so every row is
-base=EUR. The daily file holds one publishing day (~30 currencies); the history
-file holds the full series. `parse_ecb_xml` is pure and fixture-tested; `_get`
+base=EUR. The daily run reads the last 90 days (~30 currencies a day), so a missed
+day fills itself; the history file holds the full series. `parse_ecb_xml` is pure and fixture-tested; `_get`
 hits the network. No key, no ccxt. Single canonical source, so no provider
 registry (unlike eod/crypto). Attribution to the ECB is required.
 """
@@ -20,7 +20,8 @@ from src.ingest.base import BaseScraper
 if TYPE_CHECKING:
     import polars as pl
 
-DAILY_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
+#: The last 90 days: one daily file a run left every missed day empty for good.
+RECENT_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml"
 HIST_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml"
 
 
@@ -62,7 +63,7 @@ class EcbFxScraper(BaseScraper):
     def fetch(self, date: str) -> Path:
         bdir = self.bronze_dir(date)
         bdir.mkdir(parents=True, exist_ok=True)
-        url = HIST_URL if self.full_history else DAILY_URL
+        url = HIST_URL if self.full_history else RECENT_URL
         (bdir / "eurofxref.xml").write_text(_get(url))
         return bdir
 
