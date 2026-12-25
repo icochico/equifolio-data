@@ -11,11 +11,21 @@ return in excess of SPY.
     python scripts/fv_backtest.py track-record OUT_DIR
     python scripts/fv_backtest.py rate-gate BASE_DIR CAND_DIR   # macro spec §6.2
     python scripts/fv_backtest.py method-gate BASE_DIR CAND_DIR # a fair-value method change
+    python scripts/fv_backtest.py gap-record OUT_DIR
+    python scripts/fv_backtest.py final-exam BASE_DIR CAND_DIR NAME
 
 `track-record` prints what each verdict went on to deliver over three years,
 relative to the average stock on the same date — the constants
 `fair_value::track_record` in equifolio-api carries. Re-run it after any
 model change.
+
+`gap-record` prints the same by the size of the gap between fair value and
+price: `fair_value::gap_record`.
+
+`method-gate` reads no date from HOLDOUT_FROM on. A candidate that passed it sits
+`final-exam` on those dates, once; the result is appended to
+docs/fv_final_exams.jsonl. Models up to v31 were tuned with those dates in
+view, so they are only a fair test of later ones.
 
 What "as could have been known" means here, and where it falls short:
 
@@ -25,6 +35,11 @@ What "as could have been known" means here, and where it falls short:
   later, and would hide most recent quarters.
 * Values are the latest restatement, not the figure first filed. Restatements
   are mostly reclassifications, but this is a small lookahead.
+* Dividends (FV_RETURNS=total, the default). An outcome is the price return
+  plus the dividends the company filed as paid, spread over the year; no
+  vendor's dividend record is read. `price` leaves them out, as every record
+  before 2026-12-25 did. SPY files no statements here, so its return is its
+  price's: read differences between stocks, not the level against SPY.
 * Survivorship. A company whose prices stop inside the forward window is
   scored on its last price, which is not its delisting return.
 * Prices (FV_PRICES=resellable, the default). Entry prices and outcomes are
@@ -69,8 +84,9 @@ FLOW_Q = ["revenue", "gross_profit", "cost_of_revenue", "operating_income", "net
           "contract_liability_change"]
 FLOW_A = ["revenue", "operating_cash_flow", "capex", "sbc", "interest_expense",
           "income_tax_expense", "pretax_income"]
-#: The book lens's flows (transform/book_lens.py), quarterly and annual.
-FLOW_LENS = ["net_income", "net_income_to_common", "preferred_dividends", "claims_incurred_net",
+#: The book lens's flows (transform/book_lens.py), quarterly and annual, and
+#: the dividends the outcomes count (`total_returns`).
+FLOW_LENS = ["dividends_paid", "net_income", "net_income_to_common", "preferred_dividends", "claims_incurred_net",
              "premiums_earned_net"]
 BAL = ["stockholders_equity", "cash_and_equivalents", "short_term_investments", "total_assets",
        "total_liabilities", "current_assets", "receivables", "inventory", "goodwill",
@@ -327,6 +343,53 @@ def fwd_return(idx: dict, sym: str, d: date, months: int = 12, require_full: boo
     if i1 <= i0 or (require_full and (end - mos[i1]).days > ENTRY_MAX_AGE_DAYS):
         return None
     return math.exp(cum[i1] - cum[i0]) - 1
+
+
+#: total: outcomes count filed dividends. price: they do not.
+FV_RETURNS = os.environ.get("FV_RETURNS", "total")
+#: A yearly dividend above this share of the price is a unit error (a share
+#: count or currency on another basis) or a one-off return of capital.
+MAX_DIVIDEND_YIELD = 0.25
+
+
+def total_returns(rets, series):
+    """`rets` with each month's dividends added to its log return.
+
+    The dividend is the trailing year filed by that month, common only, over
+    the market value at that month's price, a twelfth for each month since the
+    symbol's previous close. Nothing is added where none is filed."""
+    import polars as pl
+
+    payers = {s for s, _, f in series if f == "dividends_paid"}
+    idx = index_returns(rets.filter(pl.col("symbol").is_in(list(payers))))
+    ret_of, odd = {}, 0
+    for (sym,), g in rets.sort("symbol", "mo").group_by(["symbol"], maintain_order=True):
+        if sym not in payers:
+            continue
+        prev = None
+        for mo, px, r in zip(g["mo"], g["px"], g["ret"]):
+            months = 0 if prev is None else (mo.year - prev.year) * 12 + mo.month - prev.month
+            prev = mo
+            if not months or r is None or not math.isfinite(r) or not px or px <= 0:
+                continue
+            paid = ttm(series, sym, "dividends_paid", mo)
+            sh, sh_end = latest(series, sym, "shares_diluted", mo)
+            if not paid or not sh or sh <= 0:
+                continue
+            common = abs(paid) - abs(ttm(series, sym, "preferred_dividends", mo) or 0.0)
+            y = common / (sh * splits_between(idx, sym, sh_end, mo) * px)
+            if y > MAX_DIVIDEND_YIELD:
+                odd += 1
+            elif y > 0:
+                ret_of[(sym, mo)] = r + math.log1p(y / 12 * min(months, 12))
+    print(f"dividends: {len(ret_of):,} months of {len(payers):,} payers; {odd:,} left out as impossible yields",
+          file=sys.stderr)
+    if not ret_of:
+        return rets
+    add = pl.DataFrame([(s, m, v) for (s, m), v in ret_of.items()],
+                       schema={"symbol": pl.Utf8, "mo": pl.Date, "_t": pl.Float64}, orient="row")
+    return (rets.join(add, on=["symbol", "mo"], how="left", maintain_order="left")
+            .with_columns(pl.coalesce("_t", "ret").alias("ret")).drop("_t"))
 
 
 def splits_between(idx: dict, sym: str, a, b) -> float:
@@ -1366,6 +1429,85 @@ def rate_gate(base_dir: str, cand_dir: str):
 
 # ---------------------------------------------------------------- method gate (Phase 3)
 
+#: `method-gate` stops before these dates; `final-exam` reads them. Their three-year outcomes
+#: had not closed when the records were last measured.
+HOLDOUT_FROM = pd.Timestamp("2024-01-01")
+EXAMS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "fv_final_exams.jsonl")
+#: The ranking a candidate may lose and still be called no worse: an eighth of
+#: the model's own IC (0.039).
+IC_MARGIN = 0.005
+#: A year's outcome is shared by this many neighbouring quarter ends.
+IC_LAGS = 3
+
+
+def split_holdout(df):
+    """(the dates a gate may read, the dates kept back)."""
+    held = df.date >= HOLDOUT_FROM
+    return df[~held], df[held]
+
+
+def _ic_by_date(df) -> pd.Series:
+    f = df.dropna(subset=["upside"])
+    return pd.Series({d: _spearman(g.upside, g.y) for d, g in f.groupby("date") if len(g) >= 30},
+                     dtype=float).dropna()
+
+
+def _overlap_se(x: pd.Series, lags: int) -> float | None:
+    """Standard error of a mean over quarter ends whose outcomes overlap for
+    `lags` more (Newey-West)."""
+    n = len(x)
+    if n < 2 * lags + 2:
+        return None
+    d = x.to_numpy() - x.mean()
+    var = d @ d / n + sum(2 * (1 - k / (lags + 1)) * (d[k:] @ d[:-k]) / n for k in range(1, lags + 1))
+    return math.sqrt(max(var, 0.0) / (n - 1))
+
+
+def ic_difference(base: pd.Series, cand: pd.Series) -> dict:
+    """The candidate's IC less the base's, date by date, against its own noise.
+
+    The standard error allows for outcomes that overlap (Newey-West). better:
+    two standard errors above zero. no worse: the 95% one-sided bound is inside
+    IC_MARGIN. worse: two standard errors below zero, and not that small.
+    unclear: the sample cannot tell."""
+    d = (cand - base).dropna()
+    n, se = len(d), _overlap_se(d, IC_LAGS)
+    if se is None:
+        return {"diff": float(d.mean()) if n else None, "se": None, "t": None, "dates": n, "call": "unclear"}
+    diff = float(d.mean())
+    t = diff / se if se > 0 else 0.0 if diff == 0 else math.copysign(math.inf, diff)
+    call = ("better" if t >= 2 else "no worse" if diff - 1.645 * se > -IC_MARGIN
+            else "worse" if t <= -2 else "unclear")
+    return {"diff": diff, "se": se, "t": t, "dates": n, "call": call}
+
+
+def _far_off(df):
+    """Share of fair values more than double, or less than half, the price."""
+    f = df[(df.fair_value > 0) & (df.price > 0)]
+    r = f.fair_value / f.price
+    return float(((r > 2) | (r < 0.5)).mean()) if len(f) else None
+
+
+def record_exam(path: str, name: str, result: dict) -> None:
+    """Append a final exam; a candidate sits it once."""
+    if os.path.exists(path):
+        with open(path) as fh:
+            if any(json.loads(x)["name"] == name for x in fh if x.strip()):
+                raise ValueError(f"{name} has already sat the final exam: {path}")
+    with open(path, "a") as fh:
+        fh.write(json.dumps({"name": name, "on": str(date.today()), **result}) + "\n")
+
+
+def final_exam(base_dir: str, cand_dir: str, name: str):
+    if os.path.exists(EXAMS) and any(json.loads(x)["name"] == name for x in open(EXAMS) if x.strip()):
+        raise ValueError(f"{name} has already sat the final exam: {EXAMS}")
+    _, b = split_holdout(pd.read_parquet(os.path.join(base_dir, "scored.parquet")))
+    _, c = split_holdout(pd.read_parquet(os.path.join(cand_dir, "scored.parquet")))
+    rep = {"ic_base": _date_ic(b), "ic_cand": _date_ic(c), **ic_difference(_ic_by_date(b), _ic_by_date(c))}
+    record_exam(EXAMS, name, rep)
+    print(json.dumps(rep, indent=1))
+
+
 def date_halves(df):
     """The rows of the earlier and the later half of the distinct dates."""
     dates = sorted(df.date.unique())
@@ -1381,23 +1523,32 @@ def _median_ratio(df, col):
 
 
 def method_gate_report(base, cand, tr_base: dict, tr_cand: dict) -> dict:
-    """A change to how the fair value is computed ships only if it ranks stocks at least
-    as well as the model it replaces over the whole sample AND in each half of the
-    dates (a gain in one era only is a fitted accident), the median fair value stays
-    as close to the price as before (within 0.03), and each verdict's three-year
-    outcome keeps the order undervalued > fair > expensive."""
+    """A change to how the fair value is computed ships when it ranks stocks better by
+    more than luck (`ic_difference`), or ranks them no worse and leaves at least a
+    point fewer values far from the price. Either way it may not be worse in either
+    half of the dates (a gain in one era only is a fitted accident), the median fair
+    value stays as close to the price as before (within 0.03), and each verdict's
+    three-year outcome keeps the order undervalued > fair > expensive.
+
+    Until 2026-12-25 any rise in IC passed and any fall failed, however small."""
+    base, cand = split_holdout(base)[0], split_holdout(cand)[0]
     (b1, b2), (c1, c2) = date_halves(base), date_halves(cand)
+    d = ic_difference(_ic_by_date(base), _ic_by_date(cand))
+    halves = [ic_difference(_ic_by_date(b), _ic_by_date(c)) for b, c in ((b1, c1), (b2, c2))]
     rep = {"ic_base": _date_ic(base), "ic_cand": _date_ic(cand),
+           "ic_diff": d["diff"], "ic_se": d["se"], "ic_t": d["t"], "ic_call": d["call"],
            "halves_base": [_date_ic(b1), _date_ic(b2)], "halves_cand": [_date_ic(c1), _date_ic(c2)],
+           "halves_call": [h["call"] for h in halves],
+           "far_off_base": _far_off(base), "far_off_cand": _far_off(cand),
            "dcf_fit_base": _median_ratio(base, "dcf"), "dcf_fit_cand": _median_ratio(cand, "dcf"),
            "fit_base": _median_ratio(base, "fair_value"), "fit_cand": _median_ratio(cand, "fair_value"),
            "spreads_base": _spreads(base) if "verdict" in base.columns else None,
            "spreads_cand": _spreads(cand) if "verdict" in cand.columns else None,
            "track_base": tr_base, "track_cand": tr_cand}
-    nums = [rep["ic_base"], rep["ic_cand"], *rep["halves_base"], *rep["halves_cand"]]
-    known = all(v is not None for v in nums)
-    rep["ic_ok"] = known and rep["ic_cand"] >= rep["ic_base"]
-    rep["halves_ok"] = known and all(c >= b for b, c in zip(rep["halves_base"], rep["halves_cand"]))
+    fo_b, fo_c = rep["far_off_base"], rep["far_off_cand"]
+    nearer = fo_b is not None and fo_c is not None and fo_c <= fo_b - 0.01
+    rep["ic_ok"] = d["call"] == "better" or (d["call"] == "no worse" and nearer)
+    rep["halves_ok"] = "worse" not in rep["halves_call"]
     fb, fc = rep["fit_base"], rep["fit_cand"]
     rep["fit_ok"] = fb is None or fc is None or abs(fc - 1) <= abs(fb - 1) + 0.03
     rep["track_ok"] = bool(tr_cand.get("undervalued", 0) > tr_cand.get("fair", 0) > tr_cand.get("expensive", 0))
@@ -1419,8 +1570,19 @@ def _resellable_returns(out_dir: str):
     if not os.path.exists(cache):
         return None
     import pickle
+    total = os.path.join(out_dir, "total_returns.parquet")
+    if FV_RETURNS == "total" and os.path.exists(total):
+        import polars as pl
+        return index_returns(pl.read_parquet(total))
     with open(cache, "rb") as fh:
-        return index_returns(pickle.load(fh)[7])
+        load_ = pickle.load(fh)
+    if FV_RETURNS != "total":
+        return index_returns(load_[7])
+    if not any(f == "dividends_paid" for _, _, f in load_[0]):
+        raise ValueError(f"{out_dir} was built without dividends: build it again, or set FV_RETURNS=price")
+    rets = total_returns(load_[7], load_[0])
+    rets.write_parquet(total)
+    return index_returns(rets)
 
 
 def score(out_dir: str):
@@ -1496,7 +1658,7 @@ def score(out_dir: str):
         t = f.groupby(["date", "q"]).y.mean().unstack().mean()
         return {f"Q{int(k) + 1}": round(v, 4) for k, v in t.items()} | {"Q5-Q1": round(t.iloc[-1] - t.iloc[0], 4)}
 
-    rep = {"obs": len(df), "dates": df.date.nunique(),
+    rep = {"returns": FV_RETURNS if ret_idx is not None else "price", "obs": len(df), "dates": df.date.nunique(),
            "span": f"{df.date.min().date()} .. {df.date.max().date()}",
            "median_mcap_bn": round(df.mcap.median() / 1e9, 2),
            "with_fair_value": int(df.upside.notna().sum())}
@@ -1620,6 +1782,34 @@ def track_record_rel(out_dir: str, years: int = 3) -> dict[str, float]:
     prints it (the rate gate compares these)."""
     df = _track_frame(out_dir, years)
     return df.groupby(["date", "group"]).rel.mean().unstack().mean().to_dict()
+
+
+#: Lower edges of the gap's groups, fair value / price - 1.
+GAP_EDGES = [-1.0, -0.5, -0.1, 0.1, 0.5, 1.0, 2.0]
+
+
+def gap_records(df: pd.DataFrame, years: int = 3) -> list[dict]:
+    """What a gap of each size went on to be worth: averaged within a date, then
+    across dates, like the verdicts' record. `clear`: two standard errors from
+    the average stock's, allowing for outcomes that overlap."""
+    f = df[(df.fair_value > 0) & (df.price > 0)]
+    f = f.assign(g=pd.cut(f.fair_value / f.price - 1, GAP_EDGES + [math.inf], labels=GAP_EDGES, right=False))
+    out = []
+    for lo, g in f.groupby("g", observed=True):
+        per = g.groupby("date")[["rel", "beat"]].mean()
+        se = _overlap_se(per.rel, 4 * years - 1)
+        out.append({"from": float(lo), "vs_average_pct": float(per.rel.mean() * 100),
+                    "beat_median": float(per.beat.mean()), "sample": len(g),
+                    "clear": bool(se and abs(per.rel.mean()) >= 2 * se)})
+    return out
+
+
+def gap_record(out_dir: str, years: int = 3):
+    df = split_holdout(_track_frame(out_dir, years))[0]
+    print(f"{years}y outcomes ({FV_RETURNS}), {df.date.min().date()}..{df.date.max().date()}, {df.date.nunique()} dates")
+    for r in gap_records(df, years):
+        print(f"    ({r['from'] * 100:.1f}, {r['vs_average_pct']:.1f}, {r['beat_median']:.3f}, {r['sample']:_}, "
+              f"{str(r['clear']).lower()}),")
 
 
 def track_record(out_dir: str, years: int = 3):
@@ -1753,3 +1943,7 @@ if __name__ == "__main__":
         rate_gate(sys.argv[2], sys.argv[3])
     elif cmd == "method-gate":
         method_gate(sys.argv[2], sys.argv[3])
+    elif cmd == "gap-record":
+        gap_record(sys.argv[2])
+    elif cmd == "final-exam":
+        final_exam(sys.argv[2], sys.argv[3], sys.argv[4])

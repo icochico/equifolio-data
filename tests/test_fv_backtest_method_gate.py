@@ -38,6 +38,31 @@ def test_a_gain_in_one_half_only_fails():
     assert not rep["passes"]
 
 
+def test_a_gain_that_luck_explains_does_not_pass_as_better():
+    base = frame(2.0, 2.0)
+    cand = base.assign(upside=base.upside + np.random.default_rng(5).normal(size=len(base)) * 0.05)
+    rep = BT.method_gate_report(base, cand, TR, TR)
+    assert rep["ic_call"] != "better"
+    assert not rep["passes"]
+
+
+def test_no_worse_passes_when_fewer_values_are_far_from_the_price():
+    base = frame(2.0, 2.0)
+    base.loc[base.index % 2 == 0, "fair_value"] = 50.0
+    cand = base.assign(fair_value=10.0)
+    rep = BT.method_gate_report(base, cand, TR, TR)
+    assert rep["ic_call"] == "no worse"
+    assert rep["far_off_base"] == 0.5 and rep["far_off_cand"] == 0.0
+    assert rep["passes"]
+
+
+def test_the_gate_never_reads_the_held_back_dates():
+    late = frame(2.0, 2.0).assign(date=pd.Timestamp("2024-06-30"))
+    a = BT.method_gate_report(frame(2.0, 2.0), frame(1.5, 1.5), TR, TR)
+    b = BT.method_gate_report(pd.concat([frame(2.0, 2.0), late]), pd.concat([frame(1.5, 1.5), late]), TR, TR)
+    assert a["ic_base"] == b["ic_base"] and a["ic_diff"] == b["ic_diff"]
+
+
 def test_a_flipped_verdict_order_fails_even_when_ic_rises():
     flipped = {"undervalued": -0.01, "fair": 0.0, "expensive": 0.02}
     rep = BT.method_gate_report(frame(2.0, 2.0), frame(1.5, 1.5), TR, flipped)
