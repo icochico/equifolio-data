@@ -141,3 +141,30 @@ def test_health_endpoint_admin_gated(monkeypatch):
     by_job = {c["job"]: c["state"] for c in d["checks"]}
     assert by_job["ingest:realtime"] == "ok"
     assert d["healthy"] is False and set(d["counts"]) <= {"ok", "unknown"}
+
+
+def test_a_weekly_job_is_not_stale_between_its_runs():
+    from datetime import UTC, datetime
+
+    from src.api.health import evaluate
+
+    def state(now, ok):
+        rep = evaluate([{"job": "ingest:narrative", "status": "ok"}], {"ingest:narrative": ok}, now=now)
+        return rep["checks"][0]["state"]
+
+    sunday = datetime(2026, 12, 20, 15, 0, tzinfo=UTC)
+    assert state(datetime(2026, 12, 25, 12, 0, tzinfo=UTC), sunday) == "ok"        # Friday
+    assert state(datetime(2026, 12, 27, 20, 0, tzinfo=UTC), sunday) == "ok"        # due today, still running
+    assert state(datetime(2026, 12, 29, 12, 0, tzinfo=UTC), sunday) == "stale"     # Sunday's run was missed
+
+
+def test_an_alert_that_did_not_go_out_is_sent_again(monkeypatch):
+    up = [False]
+    sent = []
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", "https://hooks.example/x")
+    monkeypatch.setattr(alerts, "post_webhook", lambda text, url=None, timeout=10: up[0] and (sent.append(text) or True))
+    alerts.save_state({"ingest:eod": "ok"})
+    report = {"checks": [{"job": "ingest:eod", "state": "failing", "detail": "x"}]}
+    assert alerts.dispatch(report) == []
+    up[0] = True
+    assert len(alerts.dispatch(report)) == 1 and alerts.dispatch(report) == []

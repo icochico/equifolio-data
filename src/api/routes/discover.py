@@ -228,8 +228,9 @@ def events(days: int = Query(7, ge=1, le=90), types: str | None = None,
 
     def producer():
         # Classification happens after the query, so read enough to fill
-        # `limit` once the unwanted categories are dropped.
-        rows = _rows(client, *dq.events(days, min_cap, min(limit * 8, 4000)))
+        # `limit` once the unwanted categories are dropped. A named category
+        # can be rare (bankruptcies), so all the window's filings are read.
+        rows = _rows(client, *dq.events(days, min_cap, 30_000 if wanted else min(limit * 8, 4000)))
         out = []
         for sym, name, sector, filed, accepted, items, url, acc, mc in rows:
             kinds = dq.classify_items(items)

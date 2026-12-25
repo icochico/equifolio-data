@@ -70,7 +70,7 @@ def ch(monkeypatch):
     s.query("DROP DATABASE IF EXISTS news_r")
     s.query("CREATE DATABASE news_r ENGINE = Atomic")
     s.query("USE news_r")
-    for f in ("001_core.sql", "002_gold.sql", "008_etf_holdings.sql", "022_business_peers.sql",
+    for f in ("001_core.sql", "002_gold.sql", "006_company_profiles.sql", "008_etf_holdings.sql", "022_business_peers.sql",
               "023_business_peers_misfit.sql", "024_company_guidance.sql",
               "034_market_snapshot.sql", "035_market_snapshot_split_factor.sql",
               "036_market_snapshot_book_lens.sql", "045_news.sql", "049_news_on_request.sql"):
