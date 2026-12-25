@@ -22,7 +22,7 @@ model change.
 `gap-record` prints the same by the size of the gap between fair value and
 price: `fair_value::gap_record`.
 
-The gates read no date from HOLDOUT_FROM on. A candidate that passed them sits
+`method-gate` reads no date from HOLDOUT_FROM on. A candidate that passed it sits
 `final-exam` on those dates, once; the result is appended to
 docs/fv_final_exams.jsonl. Models up to v31 were tuned with those dates in
 view, so they are only a fair test of later ones.
@@ -1429,7 +1429,7 @@ def rate_gate(base_dir: str, cand_dir: str):
 
 # ---------------------------------------------------------------- method gate (Phase 3)
 
-#: Dates from here on are read by `final-exam` only. Their three-year outcomes
+#: `method-gate` stops before these dates; `final-exam` reads them. Their three-year outcomes
 #: had not closed when the records were last measured.
 HOLDOUT_FROM = pd.Timestamp("2024-01-01")
 EXAMS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "fv_final_exams.jsonl")
@@ -1452,6 +1452,17 @@ def _ic_by_date(df) -> pd.Series:
                      dtype=float).dropna()
 
 
+def _overlap_se(x: pd.Series, lags: int) -> float | None:
+    """Standard error of a mean over quarter ends whose outcomes overlap for
+    `lags` more (Newey-West)."""
+    n = len(x)
+    if n < 2 * lags + 2:
+        return None
+    d = x.to_numpy() - x.mean()
+    var = d @ d / n + sum(2 * (1 - k / (lags + 1)) * (d[k:] @ d[:-k]) / n for k in range(1, lags + 1))
+    return math.sqrt(max(var, 0.0) / (n - 1))
+
+
 def ic_difference(base: pd.Series, cand: pd.Series) -> dict:
     """The candidate's IC less the base's, date by date, against its own noise.
 
@@ -1460,12 +1471,10 @@ def ic_difference(base: pd.Series, cand: pd.Series) -> dict:
     IC_MARGIN. worse: two standard errors below zero, and not that small.
     unclear: the sample cannot tell."""
     d = (cand - base).dropna()
-    n = len(d)
-    if n < 8:
+    n, se = len(d), _overlap_se(d, IC_LAGS)
+    if se is None:
         return {"diff": float(d.mean()) if n else None, "se": None, "t": None, "dates": n, "call": "unclear"}
-    x = d.to_numpy() - d.mean()
-    var = x @ x / n + sum(2 * (1 - k / (IC_LAGS + 1)) * (x[k:] @ x[:-k]) / n for k in range(1, IC_LAGS + 1))
-    diff, se = float(d.mean()), math.sqrt(max(var, 0.0) / (n - 1))
+    diff = float(d.mean())
     t = diff / se if se > 0 else 0.0 if diff == 0 else math.copysign(math.inf, diff)
     call = ("better" if t >= 2 else "no worse" if diff - 1.645 * se > -IC_MARGIN
             else "worse" if t <= -2 else "unclear")
@@ -1779,24 +1788,28 @@ def track_record_rel(out_dir: str, years: int = 3) -> dict[str, float]:
 GAP_EDGES = [-1.0, -0.5, -0.1, 0.1, 0.5, 1.0, 2.0]
 
 
-def gap_records(df: pd.DataFrame) -> list[dict]:
+def gap_records(df: pd.DataFrame, years: int = 3) -> list[dict]:
     """What a gap of each size went on to be worth: averaged within a date, then
-    across dates, like the verdicts' record."""
+    across dates, like the verdicts' record. `clear`: two standard errors from
+    the average stock's, allowing for outcomes that overlap."""
     f = df[(df.fair_value > 0) & (df.price > 0)]
     f = f.assign(g=pd.cut(f.fair_value / f.price - 1, GAP_EDGES + [math.inf], labels=GAP_EDGES, right=False))
     out = []
     for lo, g in f.groupby("g", observed=True):
-        per = g.groupby("date")[["rel", "beat"]].mean().mean()
-        out.append({"from": float(lo), "vs_average_pct": float(per.rel * 100),
-                    "beat_median": float(per.beat), "sample": len(g)})
+        per = g.groupby("date")[["rel", "beat"]].mean()
+        se = _overlap_se(per.rel, 4 * years - 1)
+        out.append({"from": float(lo), "vs_average_pct": float(per.rel.mean() * 100),
+                    "beat_median": float(per.beat.mean()), "sample": len(g),
+                    "clear": bool(se and abs(per.rel.mean()) >= 2 * se)})
     return out
 
 
 def gap_record(out_dir: str, years: int = 3):
     df = split_holdout(_track_frame(out_dir, years))[0]
     print(f"{years}y outcomes ({FV_RETURNS}), {df.date.min().date()}..{df.date.max().date()}, {df.date.nunique()} dates")
-    for r in gap_records(df):
-        print(f"        ({r['from']:.1f}, {r['vs_average_pct']:.1f}, {r['beat_median']:.3f}, {r['sample']:_}),")
+    for r in gap_records(df, years):
+        print(f"    ({r['from'] * 100:.1f}, {r['vs_average_pct']:.1f}, {r['beat_median']:.3f}, {r['sample']:_}, "
+              f"{str(r['clear']).lower()}),")
 
 
 def track_record(out_dir: str, years: int = 3):

@@ -137,3 +137,25 @@ def test_the_gap_record_groups_by_upside_and_is_relative_to_the_average():
     assert rec[-1.0]["vs_average_pct"] == pytest.approx(-10.0)
     assert rec[2.0]["vs_average_pct"] == pytest.approx(6.0) and rec[2.0]["sample"] == 2
     assert rec[2.0]["beat_median"] == 1.0
+
+
+def quarters(rel, n=48):
+    d = pd.date_range("2012-03-31", periods=n, freq="QE")
+    return pd.DataFrame({"date": d, "price": 10.0, "fair_value": 13.0, "rel": rel, "beat": True})
+
+
+def test_a_gap_whose_outcome_flips_between_eras_is_not_clear():
+    # +20 points on average, but -20 for the first half and +60 for the second.
+    rec, = BT.gap_records(quarters([-0.2] * 24 + [0.6] * 24))
+    assert rec["vs_average_pct"] == pytest.approx(20.0) and not rec["clear"]
+
+
+def test_a_gap_that_paid_steadily_is_clear():
+    rng = np.random.default_rng(2)
+    rec, = BT.gap_records(quarters(0.05 + rng.normal(0, 0.02, 48)))
+    assert rec["clear"]
+
+
+def test_one_date_is_never_clear():
+    rec, = BT.gap_records(quarters([0.05], 1))
+    assert not rec["clear"]
