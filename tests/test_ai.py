@@ -75,12 +75,21 @@ def test_a_press_adds_up_what_its_calls_cost(monkeypatch):
     with ai.on_demand() as spent:
         ai.claude().messages.create(model="claude-opus-5-6")
         ai.claude().messages.create(model="claude-haiku-5-5")
-    assert spent.usd == pytest.approx(6.0 + 0.15)
+    assert spent.usd == pytest.approx(6.0 + 5 * 0.15)
 
 
 class CH:
     def query(self, sql, parameters=None):
         return SimpleNamespace(result_rows=[(7,)] if parameters["symbol"] == "ACME" else [])
+
+
+def test_a_long_haiku_prompt_costs_five_times_as_much():
+    use = lambda fresh, cached: SimpleNamespace(
+        input_tokens=fresh, output_tokens=1_000, cache_read_input_tokens=cached, cache_creation_input_tokens=0)
+    cost = lambda model, u: (spent := ai.Spent(), spent.add(model, u), spent.usd)[2]
+    assert cost("claude-haiku-5-5", use(100_000, 0)) == pytest.approx(0.0105)
+    assert cost("claude-haiku-5-5", use(100_000, 100_000)) == pytest.approx(0.0575)
+    assert cost("claude-opus-5-6", use(200_000, 0)) == pytest.approx(0.82)
 
 
 def test_a_step_that_fails_does_not_stop_the_others():

@@ -20,6 +20,8 @@ PRICES = {
     "claude-opus-5-6": (4.00, 20.00, 0.20, 5.00),
     "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125),
 }
+# Haiku charges five times as much for a prompt over 100K tokens, cached ones counted.
+LONG_PROMPT = {"claude-haiku-5-5": (100_000, 5)}
 
 
 class Spent:
@@ -32,12 +34,13 @@ class Spent:
 
     def add(self, model: str, usage) -> None:
         inp, out, read, write = PRICES[model]
-        usd = (
-            (usage.input_tokens or 0) * inp
-            + (usage.output_tokens or 0) * out
-            + (getattr(usage, "cache_read_input_tokens", 0) or 0) * read
-            + (getattr(usage, "cache_creation_input_tokens", 0) or 0) * write
-        ) / 1e6
+        fresh = usage.input_tokens or 0
+        cached = getattr(usage, "cache_read_input_tokens", 0) or 0
+        stored = getattr(usage, "cache_creation_input_tokens", 0) or 0
+        usd = (fresh * inp + (usage.output_tokens or 0) * out + cached * read + stored * write) / 1e6
+        limit, times = LONG_PROMPT.get(model, (0, 1))
+        if fresh + cached + stored > limit:
+            usd *= times
         with self._lock:
             self.usd += usd
             self.calls += 1
