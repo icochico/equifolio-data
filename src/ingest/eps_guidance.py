@@ -41,7 +41,12 @@ RESULTS_ITEM = "Results of Operations"
 
 #: Thousands separators included: without them "$1,250 million" reads as "$1",
 #: a plausible-looking EPS built out of a revenue figure.
-_AMOUNT = r"\$\s*\(?-?\d[\d,]*(?:\.\d+)?\)?"
+#: A loss's bracket or minus may sit before the dollar sign, "($0.12)" as well as
+#: "$(0.12)": read from the "$" on, 487 releases' losses were stored as profits.
+#: The bracket is the amount's own only when it closes on it: in "$5 million
+#: ($0.12 per share)" it is an aside. A minus after a figure is a range's dash.
+_AMOUNT = (r"(?:\(\s*\$\s*\d[\d,]*(?:\.\d+)?\s*\)|(?<![\d)])(?<![\d)]\s)[-−]\s?\$\s*\d[\d,]*(?:\.\d+)?"
+           r"|\$\s*\(?[-−]?\d[\d,]*(?:\.\d+)?\)?)")
 #: A magnitude word after the figure means it was never a per-share number.
 _MAGNITUDE = re.compile(r"^\s*(?:million|billion|thousand|bn|mm)\b", re.I)
 #: "$0.53 +/- $0.05" (Marvell), "$1.20 to $1.30", "$1.20 - $1.30",
@@ -106,7 +111,7 @@ _RECONCILIATION = re.compile(r"^\s*reconciliation\b|\breconciliation of\b.{0,200
 #: against the words immediately before the amount.
 _COMPONENT = re.compile(
     r"(?:impact|charge|benefit|headwind|tailwind|expense|cost|gain|loss|dilution|"
-    r"contribution|amortization)\s+of\s*$"
+    r"contribution|amortization)\s+of\s*(?:(?:approximately|about|roughly)\s*)?$"
     r"|(?:includ\w+|related\s+to|comprising|consisting\s+of|reflect\w+|excluding)\s*$",
     re.I,
 )
@@ -126,7 +131,7 @@ _COLUMNS = re.compile(
 
 def _money(text: str) -> float | None:
     raw = text.strip()
-    negative = raw.startswith("(") or "(" in raw or raw.lstrip("$ ").startswith("-")
+    negative = "(" in raw or raw.lstrip("$ ").startswith(("-", "−"))
     digits = re.sub(r"[^\d.]", "", raw)
     if not digits or digits.count(".") > 1:
         return None
@@ -135,6 +140,24 @@ def _money(text: str) -> float | None:
     except ValueError:
         return None
     return -value if negative else value
+
+
+#: The words that make a figure a loss though it is printed bare: "GAAP net
+#: loss per share for the third quarter was $0.12". Not "net income (loss) per
+#: share", whose figure carries its own sign.
+_LOSS_LABEL = re.compile(
+    r"(?<!or )(?<!/ )(?<!/)(?<!\()\bloss(?:es)?\s+per\s+(?:diluted\s+|basic\s+|common\s+|ordinary\s+)*share"
+    r"|(?<!or )(?<!/ )(?<!/)(?<!\()\bloss(?:es)?\s+(?:of|(?:to\s+be\s+)?(?:in\s+the\s+range\s+of|between))\s*$", re.I)
+_PROFIT_LABEL = re.compile(r"\b(?:income|earnings|profit|EPS)\b", re.I)
+
+
+def _is_loss(lead: str) -> bool:
+    """Whether the words leading up to a bare amount call it a loss: the last
+    of loss and profit named in them."""
+    losses = list(_LOSS_LABEL.finditer(lead))
+    if not losses:
+        return False
+    return not _PROFIT_LABEL.search(lead, losses[-1].end())
 
 
 def sentences(text: str) -> list[str]:
@@ -372,6 +395,8 @@ def _anchored(sentence: str, scope: str, *, forward_from_heading: bool) -> list[
         if rng is None:
             continue
         low, high = min(rng), max(rng)
+        if low > 0 and _is_loss(sentence[max(0, min(a.start(), at) - 60):at]):
+            low, high = -high, -low
         if not (_MIN_EPS <= low <= _MAX_EPS and _MIN_EPS <= high <= _MAX_EPS):
             continue
         after = window[m.end():]
@@ -492,7 +517,7 @@ _EPS_ROW = re.compile(
     r"(?P<label>(?:non-?gaap\s+|adjusted\s+(?:\(\s*non-?gaap\s*\)\s+)?)?(?:[a-z-]+\s+){0,2}?"
     r"(?:net\s+(?:income|loss)|earnings|income)\s+per\s+(?:potential\s+common\s+)?share"
     r"[^$]{0,60}?)"
-    r"\$\s*(?P<amt>\(?-?[\d,]+\.\d{2}\)?)",
+    r"(?P<amt>\(\s*\$\s*[\d,]+\.\d{2}\s*\)|\$\s*\(?[-−]?[\d,]+\.\d{2}\)?)",
     re.I,
 )
 
@@ -538,6 +563,8 @@ def parse_reported(text: str) -> list[dict]:
         if _RANGE_AFTER.match(text, m.end()):
             continue  # "$1.15 to $1.30": an outlook table's range, never a result
         value = _money(m.group("amt"))
+        if value is not None and value > 0 and _is_loss(lead + label):
+            value = -value
         if value is None or not _MIN_EPS <= value <= _MAX_EPS:
             continue
         basis = _basis_of(label)
@@ -569,6 +596,9 @@ def parse_reported(text: str) -> list[dict]:
         if len(amounts) != 1:
             continue  # "$0.90, compared with $0.77 a year ago" names two quarters
         value = _money(amounts[0].group(0))
+        at = amounts[0].start()
+        if value is not None and value > 0 and _is_loss(sentence[max(0, min(eps_at, at) - 60):at]):
+            value = -value
         if value is None or not _MIN_EPS <= value <= _MAX_EPS:
             continue
         found[basis] = {"basis": basis, "eps": value, "diluted": True,
@@ -585,7 +615,9 @@ _MAX_RELEASES = 8
 
 
 def release_text(cik: int, accession: str) -> str:  # pragma: no cover - network
-    """The EX-99 exhibits of one 8-K, stripped to text."""
+    """The EX-99 exhibits of one 8-K, stripped to text; "" when any of them
+    cannot be read. Callers keep what this returns for good, and a release
+    whose EX-99.1 failed once was kept as its EX-99.2 alone."""
     import html as _html
 
     from src.ingest import sec
@@ -600,8 +632,8 @@ def release_text(cik: int, accession: str) -> str:  # pragma: no cover - network
     for url in exhibit_hrefs(index)[:3]:
         try:
             raw = sec.get_text(url)
-        except Exception:  # noqa: BLE001
-            continue
+        except Exception:  # noqa: BLE001 - tried again on the next run
+            return ""
         out += " " + re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", raw)))
     return out
 
@@ -610,7 +642,7 @@ def earnings_releases(cik: int, limit: int = _MAX_RELEASES) -> list[dict]:  # pr
     """Recent 8-K filings reporting results, newest first."""
     from src.ingest import sec
 
-    recent = sec.submissions(str(cik)).get("filings", {}).get("recent", {})
+    recent = sec.submissions(str(cik), max_age_hours=sec.SAME_RUN_HOURS).get("filings", {}).get("recent", {})
     forms = recent.get("form", [])
     items = recent.get("items", [""] * len(forms))
     out = []

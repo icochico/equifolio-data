@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import executors as E
+import pytest
 
 TIER2 = [
     "market_cap", "enterprise_value", "pe_ratio", "ev_ebitda", "ev_revenue",
@@ -182,3 +183,17 @@ def test_a_stale_cover_gives_way_only_to_a_higher_count_that_exists() -> None:
     assert shares(240e6, 253016971, 240e6, "1") == 253016971          # buybacks: the cover
     assert shares(100e6, 50e6, 99e6, "1") == 100e6                    # partial: the diluted
     assert E._STALE_COVER in E._SH
+
+
+def test_a_filer_with_no_share_count_has_no_market_value():
+    """PDD, BIDU and BP were worth 0: the missing cover joined as 0 and stood."""
+    chdb = pytest.importorskip("chdb")
+    from metrics.engine import executors as E
+
+    def shares(diluted, cover, basic):
+        sql = E._value_shares(f"CAST({diluted} AS Nullable(Float64))", f"nullIf(toFloat64({cover}), 0)",
+                              f"CAST({basic} AS Nullable(Float64))")
+        return str(chdb.query(f"SELECT {sql}", "CSV")).strip()
+    assert shares("NULL", 0, "NULL") == "\\N"
+    assert shares(100, 0, "NULL") == "100" and shares("NULL", 0, 90) == "90"
+    assert shares("NULL", 95, "NULL") == "95" and shares(120, 95, 100) == "95"

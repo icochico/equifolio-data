@@ -304,3 +304,38 @@ def test_net_assets_are_kept_per_fund_and_period():
     assert out.to_dicts() == [{"fund_series_id": "CIK0002085091", "fund_name": "Robinhood Ventures Fund I",
                                "period_end": "2026-06-30", "net_assets": 681768890.13,
                                "total_assets": 686489558.83}]
+
+
+def _twice(second: dict, series=("S1", "S1"), names=("Monetta Fund", "Monetta Fund"),
+           second_cusip="037833100"):
+    base = {"FILING_DATE": "25-AUG-2026", "SUB_TYPE": "NPORT-P", "REPORT_DATE": "30-JUN-2026",
+            "REPORT_ENDING_PERIOD": "31-DEC-2026"}
+    sub = pl.DataFrame([{"ACCESSION_NUMBER": "A1", **base}, {"ACCESSION_NUMBER": "A2", **base, **second}])
+    info = pl.DataFrame([{"ACCESSION_NUMBER": a, "SERIES_ID": s, "SERIES_NAME": n, "NET_ASSETS": v}
+                         for a, s, n, v in zip(("A1", "A2"), series, names, ("100", "109"), strict=True)])
+    reg = pl.DataFrame([{"ACCESSION_NUMBER": a, "CIK": "77", "REGISTRANT_NAME": "Trust"} for a in ("A1", "A2")])
+    ids = pl.DataFrame([{"HOLDING_ID": "H1", "IDENTIFIER_TICKER": ""}])
+    held = pl.DataFrame([_holding(BALANCE="22000"), _holding(ACCESSION_NUMBER="A2", BALANCE="23000",
+                                                               ISSUER_CUSIP=second_cusip)])
+    return holdings_frame(sub, info, held, ids, {}, reg), nport.filings_frame(sub, info, reg)
+
+
+@pytest.mark.parametrize("second", [
+    {"FILING_DATE": "27-AUG-2026"}, {"SUB_TYPE": "NPORT-P/A"}])
+def test_a_fund_that_files_twice_for_a_period_is_counted_once(second):
+    """The Monetta Fund was served 199.9% invested: a report and its second
+    filing were summed."""
+    held, filings = _twice(second)
+    assert held["shares"].to_list() == [23000.0] and filings["net_assets"].to_list() == [109.0]
+
+
+def test_portfolios_under_one_cik_without_a_series_are_not_each_others_amendments():
+    held, _ = _twice({"FILING_DATE": "27-AUG-2026"}, series=("", ""), names=("Fund A", "Fund B"))
+    assert held["shares"].to_list() == [45000.0]
+
+
+def test_a_portfolio_split_over_two_reports_is_kept_whole():
+    """Stone Ridge's lending fund files its 200,000 loans in parts."""
+    held, filings = _twice({"FILING_DATE": "27-AUG-2026"}, second_cusip="594918104")
+    assert sorted(held["shares"].to_list()) == [22000.0, 23000.0]
+    assert filings.height == 1

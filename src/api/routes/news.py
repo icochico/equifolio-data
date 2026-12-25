@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 
+from src.db.funds import FUND_TICKERS_SQL
 from src.api import auth, cache, licensing, models
 from src.api.deps import get_client, require_plan
 from src.api.routes.data import _rows
@@ -152,7 +153,7 @@ def _cites(row: tuple) -> set[str]:
 
 _WHY_COLS = ("symbol, session, ret, spx_ret, peer_ret, large, explained, sentences, cited_items, "
              "candidates, model, written_at")
-_NOT_FUND = "symbol NOT IN (SELECT ticker FROM fund_tickers)"
+_NOT_FUND = f"symbol NOT IN {FUND_TICKERS_SQL}"
 
 
 def _latest_why(client, sym: str) -> tuple | None:
@@ -162,7 +163,7 @@ def _latest_why(client, sym: str) -> tuple | None:
 
 
 def _is_fund(client, sym: str) -> bool:
-    return bool(_rows(client, "SELECT 1 FROM fund_tickers WHERE ticker = {s:String} LIMIT 1", {"s": sym}))
+    return bool(_rows(client, f"SELECT 1 FROM {FUND_TICKERS_SQL} WHERE ticker = {{s:String}} LIMIT 1", {"s": sym}))
 
 
 def _macro_on(client, day: date) -> list[Item]:

@@ -1004,7 +1004,7 @@ def releases(cik: int, limit: int = _RELEASES
     """The 8-Ks to read for guidance (`select_filings`) and the fiscal year end."""
     from src.ingest import sec
 
-    sub = sec.submissions(str(cik))
+    sub = sec.submissions(str(cik), max_age_hours=sec.SAME_RUN_HOURS)
     recent = sub.get("filings", {}).get("recent", {})
     return select_filings(recent, limit), sub.get("fiscalYearEnd") or "1231"
 
@@ -1014,6 +1014,7 @@ def release_text(cik: int, accession: str, cache_dir) -> str:  # pragma: no cove
     a weekly run fetches only what is new."""
     from pathlib import Path
 
+    from src.ingest.base import write_atomic
     from src.ingest.eps_guidance import release_text as fetch
 
     path = Path(cache_dir) / f"{accession}.txt"
@@ -1021,8 +1022,7 @@ def release_text(cik: int, accession: str, cache_dir) -> str:  # pragma: no cove
         return path.read_text()
     text = fetch(cik, accession)
     if text:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        write_atomic(path, text)
     return text
 
 

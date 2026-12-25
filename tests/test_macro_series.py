@@ -294,3 +294,22 @@ def test_backfill_loads_treasury_from_its_first_years():
     years = {(d, int(y)) for d, y in asked}
     assert ("daily_treasury_yield_curve", 1990) in years and ("daily_treasury_real_yield_curve", 2003) in years
     assert ("daily_treasury_real_yield_curve", 2002) not in years
+
+
+def test_ar539_holds_back_a_week_still_missing_states():
+    """The week of 7 November 2026 stood for eight days as 4,557, from the few
+    states in the file."""
+    full = "".join(f"{s},2026-10-31,100\n{s},2026-11-07,110\n" for s in ("AL", "AK", "AZ"))
+    text = "st,rptdate,c3\n" + full + "AL,2026-11-14,5\n"
+    assert [(o.period, o.value) for o in ms.parse_ar539(text, date(2026, 11, 1))] == [(date(2026, 11, 7), 330.0)]
+    whole = text + "AK,2026-11-14,6\nAZ,2026-11-14,7\n"
+    assert ms.parse_ar539(whole, date(2026, 11, 14))[0].value == 18.0
+
+
+def test_a_monday_run_fills_fed_funds_days_the_page_no_longer_holds(monkeypatch):
+    old = ms.Obs("effr", date(2026, 11, 24), 3.88, datetime(2026, 11, 25, 14), True)
+    monkeypatch.setattr(ms, "fetch_effr_recent", lambda fetch: [])
+    monkeypatch.setattr(ms, "fetch_effr_history", lambda since, get: [old])
+    ch = _MemCH()
+    assert ms.run_h15(ch, date(2026, 12, 29)) == 0       # a Tuesday
+    assert ms.run_h15(ch, date(2026, 12, 28)) == 1

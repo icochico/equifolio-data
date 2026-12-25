@@ -65,7 +65,7 @@ def ch():
     s.query("DROP DATABASE IF EXISTS news_m")
     s.query("CREATE DATABASE news_m ENGINE = Atomic")
     s.query("USE news_m")
-    for f in ("001_core.sql", "008_etf_holdings.sql", "022_business_peers.sql", "023_business_peers_misfit.sql",
+    for f in ("001_core.sql", "006_company_profiles.sql", "008_etf_holdings.sql", "022_business_peers.sql", "023_business_peers_misfit.sql",
               "034_market_snapshot.sql", "035_market_snapshot_split_factor.sql",
               "036_market_snapshot_book_lens.sql", "045_news.sql", "047_news_marks.sql", "049_news_on_request.sql"):
         for stmt in migrate.statements(f"{migrate.DDL_DIR}/{f}"):
@@ -425,3 +425,14 @@ def test_a_job_never_overwrites_text_written_after_it_read_its_priors(ch, monkey
     moves.run(ch, CLOSE_RUN, "close")
     assert ch.query("SELECT model, explained FROM news_why FINAL WHERE symbol = 'NVDA'").result_rows == [
         ("gemini-x", 1)]
+
+
+def test_a_company_on_a_ticker_a_fund_gave_up_is_a_company(ch):
+    """SPCX was a SPAC ETF's before it was SpaceX's, and stayed in the fund list."""
+    _market(ch)
+    _snapshot(ch, "SPCX", 2e12)
+    ch.insert("fund_tickers", [["SPCX", "S2", "C2", 2]], ["ticker", "series_id", "class_id", "cik"])
+    ch.insert("company_profiles", [["SPCX", 3, "SPACE EXPLORATION TECHNOLOGIES CORP", "7370"],
+                                   ["QQQ", 1, "INVESCO QQQ TRUST", "6726"]], ["symbol", "cik", "name", "sic"])
+    got = moves._universe(ch, date(2026, 10, 20))
+    assert "SPCX" in got and "QQQ" not in got

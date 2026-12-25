@@ -27,7 +27,7 @@ import re
 from pathlib import Path
 
 from src.ingest import sec
-from src.ingest.base import BaseScraper
+from src.ingest.base import BaseScraper, reuse, write_atomic
 
 SILVER_COLUMNS = ("symbol", "cik", "description", "employees", "accession",
                   "filed", "fetched_at")
@@ -347,29 +347,92 @@ def extract_turnover(text: str) -> float | None:
     return None
 
 
+#: A company stating its own headcount: "we employed approximately 19,700
+#: people", "a workforce of approximately 109,000 people", "and its subsidiaries
+#: had approximately 10,300 employees".
+_ABOUT = r"(?:(?:approximately|about|over|more\s+than|nearly|roughly|around|a\s+total\s+of|an\s+aggregate\s+of|some)\s+){0,2}"
+_STATED = re.compile(
+    r"\b(?:had|have|has|employ(?:s|ed)?|(?:team|workforce|staff|headcount)\s+(?:of|was|totall?ed|consist(?:s|ed)\s+of)"
+    r"|employees\s+totall?ed|our)\s+" + _ABOUT + r"(?P<n>\d[\d,]*(?:\.\d+)?)\s*(?P<scale>million|thousand)?\s+"
+    r"(?P<kind>(?:[A-Za-z][A-Za-z-]*,?\s+){0,5}?)"
+    r"(?:employees|associates|team\s*members|teammates|colleagues|people|persons|individuals)\b(?!\s+stock)", re.I)
+#: "Boeing's total workforce was approximately 182,000", with no noun after it, and
+#: "our workforce from 29,957 to 123,670 employees".
+_WORKFORCE_WAS = re.compile(
+    r"\b(?:workforce|headcount|number\s+of\s+employees)\s+(?:(?:was|of|is|totall?ed)\s+" + _ABOUT
+    + r"|from\s+(?:approximately\s+)?\d[\d,]*\s+to\s+(?:approximately\s+)?)(\d{1,3}(?:,\d{3})+)\b"
+    r"(?!\s*(?:%|percent|million|thousand))", re.I)
+#: "53,859 full-time and 1,474 part-time employees": the two together.
+_FULL_AND_PART = re.compile(
+    r"(\d[\d,]*)\s+(?:regular\s+)?full[-\s]?time\s+(?:employees\s+)?and\s+(?:approximately\s+)?(\d[\d,]*)\s+"
+    r"(?:regular\s+)?part[-\s]?time\s+(?:employees|associates|team\s*members|colleagues)", re.I)
+#: Someone else's employees, or people who no longer are.
+_NOT_OURS = re.compile(
+    r"\b(?:customers?|clients?|portfolio\s+compan\w+|worksite|employers|employer\s+groups?|participants?|members\s+of|(?<!non-)union|"
+    r"terminat\w+|laid\s+off|reduc\w+|eliminat\w+|sever\w+|layoffs?|franchisees?|tenants?|contractors?|experience)\b",
+    re.I)
+
+
+def _headcount(num: str, scale: str | None) -> int:
+    return int(float(num.replace(",", "")) * {"million": 1_000_000, "thousand": 1_000}.get((scale or "").lower(), 1))
+
+
+def _is_year(num: str) -> bool:
+    return bool(re.fullmatch(r"(?:19|20)\d\d", num))
+
+
 def extract_employees(text: str) -> int | None:
     """Headcount from the human-capital disclosure, or `None`.
 
-    The largest match wins. A 10-K mentions employee numbers in several places —
-    a segment's headcount, a plan's participants — and the company-wide figure is
-    the biggest of them. Absurd values are rejected: no filer employs more than
-    a few million people, and a match that large is a currency figure that
-    happened to precede the word.
+    A sentence in which the company states its own headcount comes first, the
+    largest of them: parts of a workforce (a region, a union) are stated the
+    same way. Only with none does any number beside the word count, again the
+    largest. Taking the largest number anywhere served Principal its
+    customers' 3.3 million employees, Flowers a cost of $1,430,136 thousand
+    and IBM the year of its 2014 Employees Stock Purchase Plan.
     """
+    stated: list[int] = []
+    for m in _STATED.finditer(text):
+        around = text[max(0, m.start() - 60):m.start()] + " " + m.group("kind")
+        if not _is_year(m.group("n")) and not _NOT_OURS.search(around.rsplit(". ", 1)[-1]):
+            stated.append(_headcount(m.group("n"), m.group("scale")))
+    stated += [_headcount(m.group(1), None) for m in _WORKFORCE_WAS.finditer(text)
+               if not _NOT_OURS.search(text[max(0, m.start() - 60):m.start()].rsplit(". ", 1)[-1])]
+    for m in _FULL_AND_PART.finditer(text):
+        stated.append(_headcount(m.group(1), None) + _headcount(m.group(2), None))
+    if good := [n for n in stated if 100 <= n <= 5_000_000]:
+        return max(good)
+
     best: int | None = None
-    scale = {"million": 1_000_000, "thousand": 1_000}
     for m in list(_EMPLOYEES.finditer(text)) + list(_EMPLOYED_VERB.finditer(text)):
-        try:
-            value = float(m.group(1).replace(",", ""))
-        except ValueError:
+        around = text[max(0, m.start() - 60):m.start()]
+        after = text[m.end():m.end() + 20]
+        if (_is_year(m.group(1)) or "$" in around[-3:] or _NOT_OURS.search(around)
+                or re.match(r"[-\s]related|\s+(?:stock|costs?|compensation)\b", after, re.I)):
             continue
-        n = int(value * scale.get((m.group(2) or "").lower(), 1))
+        n = _headcount(m.group(1), m.group(2))
         # A bare number under 100 next to "employees" is a percentage, a plan
         # participant count or a footnote reference far more often than a
         # workforce, and taking the maximum means one bad match wins outright.
         if 100 <= n <= 5_000_000 and (best is None or n > best):
             best = n
     return best
+
+
+def latest_annual(cik: int) -> tuple[str, dict] | None:
+    """(form, filing) of a company's newest 10-K, else its newest prospectus;
+    None with neither. One submissions read answers both."""
+    subs = sec.submissions(str(cik), max_age_hours=sec.SAME_RUN_HOURS)
+    for form in ("10-K", "424B4"):
+        if filings := sec.filings_in(subs, form, limit=1):
+            return form, filings[0]
+    return None
+
+
+def _head(path: Path) -> list[str]:
+    """A cached report's metadata line: cik, accession, filing date, form."""
+    with path.open(encoding="utf-8") as fh:
+        return fh.readline().rstrip("\n").split("\t")
 
 
 class CompanyNarrativeScraper(BaseScraper):
@@ -382,10 +445,28 @@ class CompanyNarrativeScraper(BaseScraper):
         self.symbols = symbols
         self.fetch_errors = 0
 
+    @staticmethod
+    def _on_disk(bdir: Path) -> dict[str, Path]:
+        """{accession: cached report} from the newest earlier folder and this one.
+        The folder is per run, so every Sunday downloaded every company's 10-K
+        again: 7,557 of 7,665 on 22 December 2026 were the week before's. (The
+        text is stored stripped: after a change to `strip_html`, move the old
+        folders away so the reports are read again.)"""
+        earlier = sorted(d for d in bdir.parent.glob("dt=*") if d.is_dir() and d < bdir)
+        out: dict[str, Path] = {}
+        for d in [*earlier[-1:], bdir]:
+            for f in d.glob("*.txt"):
+                parts = _head(f)
+                if len(parts) == 4:
+                    out[parts[1]] = f
+        return out
+
     def fetch(self, date: str) -> Path:
         bdir = self.bronze_dir(date)
         bdir.mkdir(parents=True, exist_ok=True)
         errors = 0
+        have = self._on_disk(bdir)
+        latest: dict[int, tuple[str, dict] | None] = {}
         for ticker, cik in sorted(self.symbols.items()):
             out = bdir / f"{ticker}.txt"
             if out.exists():          # idempotent: a re-run resumes
@@ -393,23 +474,24 @@ class CompanyNarrativeScraper(BaseScraper):
             try:
                 # A listed company without an annual report yet (a recent IPO)
                 # is described by its prospectus instead.
-                form = "10-K"
-                filings = sec.recent_filings(str(cik).zfill(10), "10-K", limit=1)
-                if not filings:
-                    form = "424B4"
-                    filings = sec.recent_filings(str(cik).zfill(10), "424B4", limit=1)
-                if not filings:
+                if cik not in latest:   # one lookup for all a company's tickers
+                    latest[cik] = latest_annual(cik)
+                if latest[cik] is None:
                     continue
-                f = filings[0]
+                form, f = latest[cik]
+                if (old := have.get(f["accession"])) is not None and _head(old) == [
+                        str(cik), f["accession"], f["filing_date"], form]:
+                    reuse(old, out)
+                    continue
                 raw = sec.get_text(
                     sec.doc_url(str(cik), f["accession"], f["primary_doc"]))
             except Exception:  # noqa: BLE001 - one company must not stop the run
                 errors += 1
                 continue
             # First line is metadata, the rest is the stripped filing.
-            out.write_text(
-                f"{cik}\t{f['accession']}\t{f['filing_date']}\t{form}\n{strip_html(raw)}",
-                encoding="utf-8")
+            write_atomic(
+                out, f"{cik}\t{f['accession']}\t{f['filing_date']}\t{form}\n{strip_html(raw)}")
+            have[f["accession"]] = out
         self.fetch_errors = errors
         return bdir
 

@@ -189,3 +189,77 @@ def test_compressed_responses_are_decoded(monkeypatch):
     assert sec._decode(gzip.compress(b"payload"), "gzip") == b"payload"
     assert sec._decode(zlib.compress(b"payload"), "deflate") == b"payload"
     assert sec._decode(b"payload", None) == b"payload"
+
+
+class _Body:
+    """A response with a body and headers, read once."""
+
+    def __init__(self, body, headers=None, error=None):
+        self.body, self.headers, self.error = body, headers or {}, error
+
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+    def read(self, n=-1):
+        if self.error:
+            raise self.error
+        out, self.body = self.body, b""
+        return out
+
+
+def _serve(monkeypatch, responses):
+    monkeypatch.setattr(sec, "_throttle", lambda: None)
+    monkeypatch.setattr(sec.time, "sleep", lambda s: None)
+    left = list(responses)
+    monkeypatch.setattr(sec.urllib.request, "urlopen", lambda req, timeout=30: left.pop(0))
+    return left
+
+
+def test_a_response_cut_on_the_wire_is_asked_for_again(monkeypatch):
+    """28 live polls failed whole on a cut gzip stream in one month: only
+    URLError and TimeoutError were retried."""
+    import gzip
+    import http.client
+
+    whole = gzip.compress(b"the filing" * 500)
+    gz = {"Content-Encoding": "gzip"}
+    left = _serve(monkeypatch, [
+        _Body(whole[:40], gz),                                       # EOFError
+        _Body(b"", error=ConnectionResetError()),
+        _Body(b"", error=http.client.IncompleteRead(b"x")),
+        _Body(whole, gz)])
+    assert sec._get("https://x") == b"the filing" * 500 and not left
+
+
+def test_a_body_shorter_than_announced_is_not_a_filing(monkeypatch):
+    left = _serve(monkeypatch, [_Body(b"half", {"Content-Length": "8"}),
+                                _Body(b"half+end", {"Content-Length": "8"})])
+    assert sec._get("https://x") == b"half+end" and not left
+
+
+def test_a_bad_url_is_not_retried(monkeypatch):
+    import http.client
+
+    monkeypatch.setattr(sec, "_throttle", lambda: None)
+    with pytest.raises(http.client.InvalidURL):
+        sec._get("https://www.sec.gov/a path")
+
+
+def test_the_sunday_jobs_share_one_submissions_read(monkeypatch, tmp_path):
+    import os
+    import time
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    asked = []
+    monkeypatch.setattr(sec, "_get", lambda url: asked.append(url) or b'{"name": "ACME"}')
+    for _ in range(3):
+        assert sec.submissions("42", max_age_hours=12) == {"name": "ACME"}
+    assert len(asked) == 1
+    sec.submissions("42")                       # the live paths always ask
+    assert len(asked) == 2
+    copy = next(tmp_path.rglob("*.json.gz"))
+    os.utime(copy, (time.time() - 13 * 3600,) * 2)
+    sec.submissions("42", max_age_hours=12)     # too old
+    assert len(asked) == 3
+    copy.write_bytes(b"cut")                    # unreadable
+    assert sec.submissions("42", max_age_hours=12) == {"name": "ACME"}

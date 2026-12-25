@@ -100,7 +100,7 @@ def valuation_sql(as_of: str, non_common: str | None = C.NON_COMMON_SQL) -> str:
                            for c, m in COLUMNS)
     # When the count the market value is struck on became known: a split after
     # it is not yet in the filed count (`apply_pending_splits`).
-    stands = E._cover_stands('f.shares_outstanding', 'c.shares', 'f.weighted_basic', E._STALE_COVER)
+    stands = E._cover_stands('f.shares_outstanding', E.COVER, 'f.weighted_basic', E._STALE_COVER)
     known = (f"if({stands}, "
              "c.known, f.filed) AS shares_known")
     return (f"SELECT p.symbol AS symbol, p.close AS price, p.dt AS price_date, "
@@ -146,6 +146,22 @@ def flag_pending_splits(val, jumps):
         *(pl.when(pending).then(None).otherwise(pl.col(c)).alias(c) for c in _ON_SHARE_COUNT))
 
 
+def drop_impossible(val):
+    """Withhold the valuation of a company whose market value no company has: a
+    share count is wrong. The metrics already refuse one outside the registry's
+    range, while Berkshire's A shares were served here at $1.05 quadrillion."""
+    import polars as pl
+
+    from metrics.engine import registry
+
+    rng = registry.load().metrics["market_cap"].valid_range
+    if not rng:
+        return val
+    wrong = pl.col("market_cap").is_not_null() & ~pl.col("market_cap").is_between(*rng)
+    return val.with_columns(
+        *(pl.when(wrong).then(None).otherwise(pl.col(c)).alias(c) for c in _ON_SHARE_COUNT))
+
+
 def lens_or_empty(ch, as_of, val):
     """The book lens's columns, or none at all when building them fails: the
     lens is one input among many, and a failure in its panel must not cost
@@ -175,7 +191,7 @@ def build(ch, as_of: date) -> int:  # pragma: no cover - db
     val = pl.from_arrow(ch.query_arrow(sql)).with_columns(
         pl.col("shares_known").cast(pl.Date), pl.col("price_date").cast(pl.Date))
     jumps, _ = prices.load_jumps(ch, as_of - timedelta(days=200))
-    val = flag_pending_splits(val, jumps)
+    val = drop_impossible(flag_pending_splits(val, jumps))
     rets, mkt = features.load_returns_store(ch, as_of - timedelta(days=400)).returns()
     vol = prices.price_features(rets, as_of, mkt).select(
         "symbol", pl.col("sigma_1y").alias("volatility_1y"))

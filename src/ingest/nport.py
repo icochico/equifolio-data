@@ -179,6 +179,56 @@ def _periods(submission):
     ).filter(pl.col("period_end") != "")
 
 
+def _standing(submission, funds, holdings=None):
+    """The filings that stand: per fund and report date the latest filed (an
+    amendment before an original of the same day), with any earlier one it does
+    not repeat. The archive carries both a report and its amendment, and
+    summing the two doubled the Monetta Fund's holdings to 199.9% of its net
+    assets, with 40 funds' in 2026 Q3.
+
+    Without `holdings` the latest alone stands (each part states the whole
+    fund's net assets). With them, an earlier filing stands too when a later
+    one holds less than half of its lines: Stone Ridge's and AIP's lending
+    funds split 200,000 loans over several reports, and file some of the parts
+    twice. A trust without series ids is told apart by fund name as well."""
+    import polars as pl
+
+    names = submission.collect_schema().names()
+    if "FILING_DATE" not in names:
+        return funds
+    from src.ingest.thirteenf_bulk import parse_sec_date
+
+    filed = submission.select(
+        pl.col("ACCESSION_NUMBER").alias("accession"),
+        pl.col("FILING_DATE").map_elements(parse_sec_date, return_dtype=pl.Utf8).alias("_filed"),
+        (pl.col("SUB_TYPE").fill_null("").str.ends_with("/A") if "SUB_TYPE" in names
+         else pl.lit(False)).alias("_amends"),
+    )
+    ranked = (funds.join(_periods(submission), on="accession", how="inner")
+              .join(filed, on="accession", how="left")
+              .with_columns(pl.when(pl.col("fund_series_id").str.starts_with("CIK"))
+                            .then(pl.col("fund_name")).otherwise(pl.lit("")).alias("_name"))
+              .sort(["_filed", "_amends", "accession"], descending=True, nulls_last=True))
+    key = ["fund_series_id", "_name", "period_end"]
+    repeats = ranked.filter(pl.len().over(key) > 1)
+    dropped: set[str] = set()
+    lines: dict[str, set] = {}
+    if holdings is not None and repeats.height:
+        cols = [c for c in ("ISSUER_NAME", "ISSUER_TITLE", "ISSUER_CUSIP") if c in holdings.collect_schema().names()]
+        rows = holdings.filter(pl.col("ACCESSION_NUMBER").is_in(repeats["accession"].to_list()))
+        for acc, *line in rows.select("ACCESSION_NUMBER", *cols).iter_rows():
+            lines.setdefault(acc, set()).add(tuple(line))
+    for group in repeats.partition_by(key, maintain_order=True):
+        kept: list[str] = []
+        for acc in group["accession"]:
+            mine = lines.get(acc, set())
+            if kept and (not mine or any(2 * len(mine & lines.get(k, set())) >= len(mine) for k in kept)):
+                dropped.add(acc)
+            else:
+                kept.append(acc)
+    return funds.filter(~pl.col("accession").is_in(list(dropped)))
+
+
 def _funds(fund_info, registrant=None):
     """accession -> which fund (series id, or CIK for a trust), its name, and
     its net and total assets."""
@@ -245,7 +295,7 @@ def filings_frame(submission, fund_info, registrant=None):
     the net assets, as of every month end it files, from here.
     """
     return (
-        _funds(fund_info, registrant)
+        _standing(submission, _funds(fund_info, registrant))
         .join(_periods(submission), on="accession", how="inner")
         .unique(subset=["fund_series_id", "period_end"], keep="last")
         .select(list(FILING_COLUMNS))
@@ -262,7 +312,7 @@ def holdings_frame(submission, fund_info, holdings, identifiers,
     import polars as pl
 
     periods = _periods(submission)
-    funds = _funds(fund_info, registrant).select("accession", "fund_series_id", "fund_name")
+    funds = _standing(submission, _funds(fund_info, registrant), holdings).select("accession", "fund_series_id", "fund_name")
 
     def col(name: str):
         # Older test frames and archives may lack the descriptive columns.

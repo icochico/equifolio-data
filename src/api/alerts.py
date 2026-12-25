@@ -86,6 +86,7 @@ def dispatch(report: dict) -> list[str]:
     checks = report.get("checks", [])
     previous = load_state()
     sent: list[str] = []
+    unsent: set[str] = set()
     for c in changed_states(checks, previous):
         # don't announce "recovered" for a job we never alerted on
         if c["state"] == "ok" and c["job"] not in previous:
@@ -93,5 +94,10 @@ def dispatch(report: dict) -> list[str]:
         msg = format_alert(c)
         if post_webhook(msg):
             sent.append(msg)
-    save_state({c["job"]: c["state"] for c in checks})
+        elif os.environ.get("ALERT_WEBHOOK_URL"):
+            # A post that failed is not an alert sent: with the new state saved
+            # the next run saw no change and the incident was never announced.
+            unsent.add(c["job"])
+    state = {c["job"]: c["state"] for c in checks if c["job"] not in unsent}
+    save_state(state | {j: previous[j] for j in unsent if j in previous})
     return sent

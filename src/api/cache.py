@@ -32,7 +32,8 @@ def _redis():
     if _CLIENT is None:
         import redis
 
-        _CLIENT = redis.from_url(url, decode_responses=True)
+        _CLIENT = redis.from_url(url, decode_responses=True,
+                                 socket_timeout=0.5, socket_connect_timeout=0.5)
     return _CLIENT
 
 

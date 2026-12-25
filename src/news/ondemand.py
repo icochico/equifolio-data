@@ -20,13 +20,14 @@ from dataclasses import dataclass, field
 from collections.abc import Callable
 from datetime import date, datetime
 
+from src.db.funds import FUND_TICKERS_SQL
 from src.news import earnings_comment, filings, items, moves, writer
 from src.news.writer import Fact, Sentence
 
 TASKS = ("filing_summary", "earnings_comment", "why")
 
 _EMPTY = "empty: the facts did not support a text"
-_NOT_FUND = "symbol NOT IN (SELECT ticker FROM fund_tickers)"
+_NOT_FUND = f"symbol NOT IN {FUND_TICKERS_SQL}"
 
 
 class NothingToWrite(Exception):
@@ -147,7 +148,7 @@ def _why_stored(symbol: str, row: dict) -> Stored:
 
 
 def _why(ch, symbol: str, now: datetime) -> Stored | _Task:
-    if ch.query("SELECT 1 FROM fund_tickers WHERE ticker = {s:String} LIMIT 1",
+    if ch.query(f"SELECT 1 FROM {FUND_TICKERS_SQL} WHERE ticker = {{s:String}} LIMIT 1",
                 parameters={"s": symbol}).result_rows:
         raise NothingToWrite("a fund has no why")
     session = market_session(ch)

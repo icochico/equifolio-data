@@ -140,3 +140,16 @@ def test_paging_asks_postgres_about_each_pages_accessions():
     assert len(got) == 200 and len(asked) == 2
     assert seen == {"A150"}, "what Postgres knew is kept for new_filings"
     assert [f["accession"] for f in realtime.new_filings(got, seen)].count("A150") == 0
+
+
+def test_a_form_name_with_a_space_is_quoted(monkeypatch):
+    """"SCHEDULE 13D" went into the URL as it was: refused, and never read."""
+    asked = []
+    monkeypatch.setattr("src.ingest.sec.get_text", lambda url: asked.append(url) or "")
+    realtime.fetch_current("SCHEDULE 13D")
+    assert "SCHEDULE+13D" in asked[0] and " " not in asked[0]
+
+
+def test_only_form_4_itself_is_an_insider_filing():
+    got = realtime.route([{"form": f} for f in ("4", "4/A", "424B2", "485BXT", "497", "40-F")])
+    assert [f["form"] for f in got["insider_transactions"]] == ["4", "4/A"]

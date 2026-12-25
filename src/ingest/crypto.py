@@ -18,7 +18,8 @@ import json
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from datetime import date as date_cls
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -64,6 +65,9 @@ def parse_coinbase(text: str, pair: str, interval: str) -> list[dict]:
 
 # --- raw fetch (network) ----------------------------------------------------
 
+#: Days a daily run re-reads, so a missed or part-formed day heals.
+RECENT_DAYS = 30
+
 _TF_BINANCE = {"1d": "1d", "1h": "1h"}
 _TF_COINBASE = {"1d": 86400, "1h": 3600}
 
@@ -76,7 +80,7 @@ def _binance_symbol(pair: str) -> str:
 def _binance_raw(pair: str, interval: str, full_history: bool) -> str:
     import httpx
 
-    limit = 1000 if full_history else 2
+    limit = 1000 if full_history else RECENT_DAYS + 1
     url = (f"https://api.binance.com/api/v3/klines?symbol={_binance_symbol(pair)}"
            f"&interval={_TF_BINANCE[interval]}&limit={limit}")
     r = httpx.get(url, timeout=30, headers={"User-Agent": "findata/0.1"})
@@ -152,7 +156,11 @@ class CryptoScraper(BaseScraper):
             pair = f.stem.replace("-", "/")
             bars = self.provider.parse(f.read_text(), pair, self.interval)
             if not self.full_history and self._date:
-                bars = [b for b in bars if b["ts"][:10] == self._date]
+                # The run date's bar is still trading. Keeping it alone stored
+                # every day part-formed and never went back for a missed one;
+                # the days before it are complete and replace what was stored.
+                since = (date_cls.fromisoformat(self._date) - timedelta(days=RECENT_DAYS)).isoformat()
+                bars = [b for b in bars if since <= b["ts"][:10] <= self._date]
             rows += bars
         schema = {"exchange": pl.Utf8, "pair": pl.Utf8, "interval": pl.Utf8,
                   "ts": pl.Utf8, "open": pl.Float64, "high": pl.Float64,

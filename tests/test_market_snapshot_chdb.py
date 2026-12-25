@@ -277,3 +277,16 @@ def test_enterprise_value_adds_redeemable_noncontrolling_interest(snap):
     assert snap["IEXCO"]["enterprise_value"] == pytest.approx(5e9 + 2e9 - 1e9)
     # An Up-C's units are its Class B shares, already in the cover count.
     assert snap["UPC"]["enterprise_value"] == pytest.approx(5e9 + 2e9 - 1e9)
+
+
+def test_a_market_value_no_company_has_is_withheld():
+    """Berkshire's A shares were served at $1.05 quadrillion, P/E 12,267."""
+    import polars as pl
+
+    from src.transform import market_snapshot as ms
+
+    val = pl.DataFrame({"symbol": ["BRK-A", "OK"], "price": [747005.0, 10.0]}).with_columns(
+        *(pl.Series(c, [1.05e15, 5e9]) for c in ms._ON_SHARE_COUNT))
+    got = ms.drop_impossible(val)
+    assert got["market_cap"].to_list() == [None, 5e9] and got["pe"].to_list() == [None, 5e9]
+    assert got["price"].to_list() == [747005.0, 10.0]

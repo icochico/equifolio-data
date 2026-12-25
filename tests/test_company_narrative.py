@@ -211,3 +211,40 @@ def test_a_mention_of_the_risk_factors_does_not_end_the_business():
     body = "We make chips for data centers and sell them to cloud companies. " * 30
     text = f"Item 1. Business {body} Refer to “Item 1A. Risk Factors” for more. Our turnover rate was 4%. Item 1A. Risk Factors"
     assert business_section(text).endswith("Our turnover rate was 4%.")
+
+
+def test_an_unchanged_annual_report_is_not_downloaded_again(monkeypatch, tmp_path):
+    from src.ingest import company_narrative as cn
+
+    acc = ["0000000001-26-000001"]
+    monkeypatch.setattr(cn.sec, "submissions", lambda cik, max_age_hours=0: {"filings": {"recent": {
+        "form": ["8-K", "10-K"], "accessionNumber": ["x", acc[0]], "filingDate": ["2026-05-01", "2026-02-01"],
+        "primaryDocument": ["x.htm", "k.htm"], "reportDate": ["", ""]}}})
+    asked = []
+    monkeypatch.setattr(cn.sec, "get_text", lambda url: asked.append(url) or "<p>Report</p>")
+    # Two tickers of one company, then the next week.
+    for day in ("2026-12-13", "2026-12-20"):
+        d = cn.CompanyNarrativeScraper({"BRK-A": 1, "BRK-B": 1}, data_dir=tmp_path).fetch(day)
+        assert sorted(f.name for f in d.glob("*.txt")) == ["BRK-A.txt", "BRK-B.txt"]
+    assert len(asked) == 1
+    acc[0] = "0000000001-27-000001"          # a new report is
+    cn.CompanyNarrativeScraper({"BRK-A": 1}, data_dir=tmp_path).fetch("2026-12-27")
+    assert len(asked) == 2
+
+
+def test_a_company_states_its_own_headcount():
+    from src.ingest.company_narrative import extract_employees as n
+
+    # Each is a real 10-K's, with the figure once served beside it.
+    assert n("We serve plans providing coverage to more than 3,300,000 employees. As of December 31, 2025, we "
+             "employed approximately 19,700 people across the globe.") == 19_700
+    assert n("costs of 1,430,136 Workforce-related costs. Flowers and its subsidiaries had approximately 10,300 "
+             "employees located throughout the U.S.") == 10_300
+    assert n("operates in more than 100 countries with a workforce of approximately 109,000 people") == 109_000
+    assert n("the Company terminated approximately 1,760 employees. As of August 4, 2026, we had approximately "
+             "23,300 regular full-time employees") == 23_300
+    assert n("This total included 53,859 full-time and 1,474 part-time employees") == 55_333
+    assert n("Boeing’s total workforce was approximately 182,000 with 14% outside the U.S. Approximately 72,000 "
+             "employees, or 40%, were union represented. Spirit employs approximately 15,000 people.") == 182_000
+    assert n("an employer of choice for our approximately 62,000 associates") == 62_000
+    assert n("the IBM 2014 Employees Stock Purchase Plan") is None

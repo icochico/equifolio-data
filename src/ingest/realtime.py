@@ -16,6 +16,7 @@ throttled `sec._get`.
 from __future__ import annotations
 
 import re
+import urllib.parse
 import xml.etree.ElementTree as ET
 
 from src.ingest import sec
@@ -70,8 +71,12 @@ def parse_current_feed(xml: str) -> list[dict]:
 def fetch_current(form: str = "", count: int = 100, start: int = 0) -> list[dict]:
     """Live filings for a form type (blank = all forms). Empty on fetch failure."""
     try:
-        return parse_current_feed(sec.get_text(FEED_URL.format(form=form, count=count, start=start)))
-    except Exception:  # noqa: BLE001 - a transient feed error must not kill the poller
+        # Quoted: "SCHEDULE 13D" went into the URL with its space, the request
+        # was refused before it was sent, and no 13D or 13G ever came this way.
+        url = FEED_URL.format(form=urllib.parse.quote_plus(form), count=count, start=start)
+        return parse_current_feed(sec.get_text(url))
+    except Exception as exc:  # noqa: BLE001 - a transient feed error must not kill the poller
+        print(f"[realtime] feed {form or 'all'} unread: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
         return []
 
 
@@ -121,7 +126,10 @@ def route(filings: list[dict]) -> dict[str, list[dict]]:
         form = f["form"].upper()
         if form in FUNDAMENTAL_FORMS:
             buckets["fundamentals"].append(f)
-        elif form.startswith("4"):
+        # Exactly: EDGAR's type=4 is a prefix match, so the feed carries 424B2,
+        # 485BXT and 497 filings too. They hold no ownership document, were
+        # never marked seen, and were downloaded again on every poll.
+        elif form in ("4", "4/A"):
             buckets["insider_transactions"].append(f)
         elif form.startswith("13F-HR"):
             buckets["institutional_holdings"].append(f)

@@ -105,7 +105,7 @@ def ftd_marks(df, horizon=None):
     # millions of rows into every valuation metric.
     if horizon is None:
         horizon = daily.select(pl.col("dt").max()).item()
-    cutoff = horizon.replace(year=horizon.year - 2) if horizon else None
+    cutoff = horizon.replace(year=horizon.year - 2, day=min(horizon.day, 28)) if horizon else None
     last_of_month = (
         daily.filter(pl.col("dt") >= cutoff) if cutoff else daily
     ).with_columns(pl.col("dt").dt.truncate("1mo").alias("_m")).sort("dt").group_by(["symbol", "_m"]).last().drop("_m")

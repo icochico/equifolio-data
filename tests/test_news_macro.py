@@ -564,3 +564,10 @@ def test_an_observation_write_failure_never_blocks_the_news_item(ch, monkeypatch
     assert macro.run(ch, NOW, fetch=fetch) == 1
     (it,) = items.read_items(ch, kinds=("macro",))
     assert it.meta["status"] == "released"
+
+
+def test_a_release_missed_in_an_outage_is_tried_again_once_a_day(ch):
+    _seed(ch, _sched("cpi", "2026-09", at=datetime(2026, 10, 14, 12, 30), ref="2026-09"))
+    fetch = _fetch_for(**{"api.bls.gov": _json("bls_cpi.json")})
+    assert macro.run(ch, datetime(2026, 10, 20, 14, 0), fetch=fetch) == 0 and fetch.calls == []
+    assert macro.run(ch, datetime(2026, 10, 20, 13, 0), fetch=fetch) == 1

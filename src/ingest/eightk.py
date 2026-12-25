@@ -25,8 +25,8 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from src.ingest import sec
-from src.ingest.base import BaseScraper
-from src.ingest.daily_index import parse_daily_index
+from src.ingest.base import BaseScraper, reuse, write_atomic
+from src.ingest.daily_index import fetch_daily_index
 
 SILVER_COLUMNS = ("symbol", "cik", "company", "accession", "filed", "period",
                   "accepted_at", "items", "url", "fetched_at")
@@ -115,17 +115,22 @@ class EightKScraper(BaseScraper):
                               for k, v in (cik_to_symbol or {}).items()}
         self.fetch_errors = 0
 
+    def _on_disk(self, bdir: Path) -> dict[str, Path]:
+        """{accession: header} from the earlier days' folders. A filing's header
+        never changes, and each day re-reads ten days of them: 1,590 of the
+        1,769 fetched on 24 December 2026 were already here."""
+        return {f.stem: f for d in sorted(bdir.parent.glob("dt=*"))
+                if d.is_dir() and d != bdir for f in d.glob("*.html")}
+
     def fetch(self, date_str: str) -> Path:
         bdir = self.bronze_dir(date_str)
         bdir.mkdir(parents=True, exist_ok=True)
+        have = self._on_disk(bdir)
         errors = 0
         for day in self.days:
-            try:
-                rows = parse_daily_index(
-                    sec.get_text(index_url(day.year, (day.month - 1) // 3 + 1, day)))
-            except Exception:  # noqa: BLE001 - a holiday has no index
-                continue
-            for r in rows:
+            # With the quarter's full index behind it, for a day whose daily
+            # file is missing (none came out from 7 December 2026 on).
+            for r in fetch_daily_index(day):
                 if r["form"] != "8-K":
                     continue
                 if self.cik_to_symbol and str(int(r["cik"])) not in self.cik_to_symbol:
@@ -133,12 +138,15 @@ class EightKScraper(BaseScraper):
                 out = bdir / f"{r['accession']}.html"
                 if out.exists():          # bronze is immutable; a re-run resumes
                     continue
+                if (old := have.get(r["accession"])) is not None:
+                    reuse(old, out)
+                    continue
                 try:
                     header = sec.get_text(header_url(r["cik"], r["accession"]))
                 except Exception:  # noqa: BLE001 - one filing must not stop the day
                     errors += 1
                     continue
-                out.write_text(f"{r['cik']}\t{r['date']}\n{header}", encoding="utf-8")
+                write_atomic(out, f"{r['cik']}\t{r['date']}\n{header}")
         self.fetch_errors = errors
         return bdir
 

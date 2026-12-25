@@ -14,7 +14,9 @@ route supplies them and the alerter consumes the result.
 """
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+
+from src.scheduler import JOBS
 
 # job -> max acceptable age of its last SUCCESS, in minutes.
 # The real-time poller runs every 5 min, so 30 min of silence is a real incident;
@@ -49,6 +51,28 @@ SLA_MINUTES: dict[str, int] = {
 }
 DEFAULT_SLA_MINUTES = 36 * 60
 
+#: How long after it falls due a run may take to finish: the sequential lanes
+#: queue behind jobs of hours.
+RUN_SLACK_MINUTES = 24 * 60
+
+
+def budget_minutes(job: str, now: datetime) -> int:
+    """How old a job's last success may be: what SLA_MINUTES says, or the time
+    since the fire before its latest one, plus slack. A flat 36 hours called
+    every Sunday job stale five days a week, and jobs that had really stopped
+    were lost among thirty that had not."""
+    if job in SLA_MINUTES:
+        return SLA_MINUTES[job]
+    sched = JOBS.get(job)
+    last = sched.previous_fire(now) if sched else None
+    if last is None:
+        return DEFAULT_SLA_MINUTES
+    # Up to the slack after it fires, the run before it is still the newest due.
+    if (now - last).total_seconds() / 60 < RUN_SLACK_MINUTES:
+        last = sched.previous_fire(last - timedelta(minutes=1)) or last
+    return max(DEFAULT_SLA_MINUTES, int((now - last).total_seconds() // 60) + 1)
+
+
 _SEVERITY = {"failing": 3, "stale": 2, "unknown": 1, "ok": 0}
 
 
@@ -73,7 +97,6 @@ def evaluate(job_rows: list[dict], last_success: dict, now: datetime | None = No
     no history is reported 'unknown' rather than silently omitted, so a scheduler that never started doesn't look healthy.
     Returns a health report."""
     now = now or datetime.now(UTC)
-    slas = slas or SLA_MINUTES
     checks: list[dict] = []
 
     if expected is not None:
@@ -87,7 +110,7 @@ def evaluate(job_rows: list[dict], last_success: dict, now: datetime | None = No
 
     for row in rows:
         job = row["job"]
-        budget = slas.get(job, DEFAULT_SLA_MINUTES)
+        budget = slas.get(job, DEFAULT_SLA_MINUTES) if slas else budget_minutes(job, now)
         age = _age_minutes(last_success.get(job), now)
 
         if age is None:

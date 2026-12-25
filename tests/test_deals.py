@@ -121,3 +121,52 @@ def test_a_past_acquisition_mentioned_in_a_loan_is_not_this_filings_deal():
             "$500 million revolving facility for general corporate purposes. " * 6
             + "In 2023 the Company completed its acquisition of Acme Widgets, Inc.")
     assert parse_deal(text, "Example Corp") is None
+
+
+def test_a_buyer_called_parent_is_not_the_target():
+    """CrowdStrike, Vertex, Gilead and six more stood as the targets of their
+    own acquisitions: "the Company" was the other party."""
+    d = parse_deal(
+        "Item 1.01. Entry into a Material Definitive Agreement. On November 22, 2026, CrowdStrike Holdings, "
+        "Inc., a Delaware corporation (“ Parent ”), entered into an Agreement and Plan of Merger (the “ Merger "
+        "Agreement ”) among Parent, Neon Speedway, Inc., a Delaware corporation and a wholly owned direct "
+        "Subsidiary of Parent (“ Merger Sub ”), and Zscaler, Inc., a Delaware corporation (the “ Company ”), "
+        "pursuant to which Merger Sub will merge with and into the Company (the “ Merger ”), with the Company "
+        "surviving as a direct, wholly owned Subsidiary of Parent.", "CrowdStrike Holdings, Inc.")
+    assert (d["role"], d["counterparty"]) == ("acquirer", "Zscaler, Inc.")
+
+
+def test_the_target_of_a_merger_is_still_the_target():
+    d = parse_deal(
+        "Item 1.01. Entry into a Material Definitive Agreement. On August 6, 2026, Zscaler, Inc., a Delaware "
+        "corporation (the “Company”), entered into an Agreement and Plan of Merger with CrowdStrike Holdings, "
+        "Inc., a Delaware corporation (“Parent”), and Neon Speedway, Inc. (“Merger Sub”). Merger Sub will merge "
+        "with and into the Company (the “Merger”), with the Company surviving as a wholly owned subsidiary of "
+        "Parent.", "Zscaler, Inc.")
+    assert d["role"] == "target" and "Merger Sub" not in d["counterparty"]
+
+
+def test_a_purchase_through_a_subsidiary_named_purchaser():
+    d = parse_deal(
+        "Item 1.01 Entry into a Material Definitive Agreement. On December 19, 2026, Trane Technologies plc (the "
+        "“Company”) and its wholly owned indirect subsidiary, Trane Camden Holding Company LLC, a Delaware limited "
+        "liability company (the \"Purchaser\"), entered into an Equity Purchase Agreement with Amsted Industries "
+        "Incorporated, a Delaware corporation (the \"Seller Parent\"), and Baltimore Aircoil Company, Inc., a "
+        "Delaware corporation (\"BAC\"). The Purchaser will acquire from the Seller 100% of the shares of BAC, based "
+        "on an enterprise base purchase price of $6,750,000,000.", "Trane Technologies plc")
+    assert (d["role"], d["consideration"]) == ("acquirer", 6.75e9)
+
+
+def test_a_termination_fee_and_a_slip_are_not_the_price():
+    def price(words):
+        d = parse_deal(
+            "Item 1.01 Entry into a Material Definitive Agreement. On June 10, 2026, Figure Technology Solutions, "
+            "Inc., a Nevada corporation (the “Company”), entered into an Agreement and Plan of Merger with Kiavi, "
+            "Inc., a Delaware corporation (“Kiavi”). The Company agreed to acquire Kiavi. " + words,
+            "Figure Technology Solutions, Inc.")
+        return d["consideration"], d["cash"]
+    assert price("The Company would pay Kiavi a termination fee of $650,000,000 in cash.") == (None, None)
+    assert price("The Company will pay $532,426,000 million in cash.") == (None, None)
+    assert price("The Company will pay $30,000,000 in cash.") == (30e6, 30e6)
+    # With shares paid as well the cash is a part of the price.
+    assert price("It will pay $14.1 billion in cash and 144.5 million shares of common stock.") == (None, 14.1e9)

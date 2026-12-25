@@ -185,9 +185,15 @@ def cash(rows: list[tuple[str, date, str, float]]) -> dict | None:
         (q if ptype == "quarterly" else y).setdefault(end, {})[field] = value
     ends = sorted((e for e, v in q.items() if "operating_cash_flow" in v), reverse=True)[:4]
     year = max((e for e, v in y.items() if "operating_cash_flow" in v), default=None)
-    if len(ends) == 4 and (ends[0] - ends[3]).days < 290 and (year is None or ends[0] >= year):
+    # Every quarter has its capex, or none ever does: a quarter filed without
+    # it counted as zero spent, and Valero's free cash flow was its whole
+    # operating cash flow.
+    spends = any("capex" in v for v in (*q.values(), *y.values()))
+    whole = not spends or all("capex" in q[e] for e in ends)
+    if (len(ends) == 4 and whole and (ends[0] - ends[3]).days < 290
+            and (year is None or ends[0] >= year)):
         parts, end = [q[e] for e in ends], ends[0]
-    elif year:
+    elif year and (not spends or "capex" in y[year]):
         parts, end = [y[year]], year
     else:
         return None

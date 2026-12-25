@@ -15,11 +15,35 @@ from __future__ import annotations
 
 import abc
 import os
+import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # keep polars out of import path for lightweight tests
     import polars as pl
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """Write a bronze file whole or not at all. An existing file is trusted as
+    fetched, so one cut off by a kill would be read as the document for good."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def reuse(old: Path, new: Path) -> None:
+    """Put a document already on disk at `new`: linked, or copied where the
+    file system has no links. Bronze is never edited in place, so sharing the
+    bytes is safe."""
+    if old == new:
+        return
+    try:
+        os.link(old, new)
+    except OSError:
+        tmp = new.with_name(f"{new.name}.{os.getpid()}.tmp")
+        shutil.copyfile(old, tmp)
+        os.replace(tmp, new)
 
 
 class BaseScraper(abc.ABC):

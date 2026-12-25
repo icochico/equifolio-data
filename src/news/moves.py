@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from src.db.funds import FUND_TICKERS_SQL
 from src.news import filings, items
 from src.news.items import Item
 from src.news.writer import Fact
@@ -318,7 +319,7 @@ def _universe(ch, session: date) -> list[str]:
     rows = ch.query(
         "SELECT symbol, argMax(market_cap, as_of) AS mc FROM market_snapshot FINAL "
         "WHERE as_of >= {since:Date} AND as_of <= {d:Date} AND market_cap IS NOT NULL "
-        "AND NOT startsWith(symbol, '^') AND symbol NOT IN (SELECT ticker FROM fund_tickers) "
+        f"AND NOT startsWith(symbol, '^') AND symbol NOT IN {FUND_TICKERS_SQL} "
         "GROUP BY symbol ORDER BY mc DESC, symbol LIMIT {n:UInt32}",
         parameters={"since": session - timedelta(days=SNAPSHOT_DAYS), "d": session, "n": UNIVERSE}).result_rows
     return [r[0] for r in rows]
@@ -341,7 +342,7 @@ def _peers(ch, symbols: list[str]) -> dict[str, list[str]]:
 
 def _bars(ch, symbols: list[str] | None, since: date, until: date) -> dict[str, list[tuple[date, float]]]:
     """{symbol: [(dt, adj_close)] oldest first} in one query; `symbols` None means every fund."""
-    who = ("symbol IN (SELECT ticker FROM fund_tickers)" if symbols is None
+    who = (f"symbol IN {FUND_TICKERS_SQL}" if symbols is None
            else "symbol IN {s:Array(String)}")
     rows = ch.query(
         f"SELECT symbol, dt, adj_close FROM eod_bars FINAL WHERE {who} "
@@ -484,7 +485,7 @@ def _premarket(ch, now: datetime, session: date) -> int:
     prev = _prev_session(ch, session)
     rows = ch.query(
         f"SELECT {', '.join(_COLUMNS)}, ingested_at FROM news_why FINAL WHERE session = {{d:Date}} "
-        "AND symbol NOT IN (SELECT ticker FROM fund_tickers)", parameters={"d": session}).result_rows
+        f"AND symbol NOT IN {FUND_TICKERS_SQL}", parameters={"d": session}).result_rows
     stored = {r[0]: dict(zip((*_COLUMNS, "ingested_at"), r)) for r in rows}
     due: list[str] = []
     if stored:
@@ -506,7 +507,7 @@ def _premarket(ch, now: datetime, session: date) -> int:
     if got:
         have = {r[0] for r in ch.query(
             "SELECT symbol FROM news_why FINAL WHERE session = {d:Date} "
-            "AND symbol IN (SELECT ticker FROM fund_tickers)", parameters={"d": session}).result_rows}
+            f"AND symbol IN {FUND_TICKERS_SQL}", parameters={"d": session}).result_rows}
         rows += _fund_rows(ch, session, got[0], got[1], skip=have)
     n = _write(ch, rows)
     _log.info("why premarket: session %s, %d symbols with new items, %d movers without a row, %d rows written",

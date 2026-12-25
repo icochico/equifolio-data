@@ -872,7 +872,10 @@ def _cover_stands(diluted: str, cover: str, basic: str = "NULL", stale: str = "0
             f" AND NOT ({stale} AND ifNull({basic} > {cover}, 0)))")
 
 
-_SH = _value_shares(f"f.shares_outstanding * {_K('f.shares_filed')}", f"c.shares * {_K('c.shares_filed')}",
+# A filer with no cover joins as 0, and with no other count on the row "the
+# cover stood": PDD, BIDU, BP and Sea were worth nothing. No count is no value.
+COVER = "nullIf(c.shares, 0)"
+_SH = _value_shares(f"f.shares_outstanding * {_K('f.shares_filed')}", f"{COVER} * {_K('c.shares_filed')}",
                     f"f.weighted_basic * {_K('f.shares_filed')}", _STALE_COVER)
 _MC = f"(p.close * {_SH} / {_R})"  # market cap
 # A filer with no debt line is debt-free, not of unknown value: the bare

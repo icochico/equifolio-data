@@ -34,6 +34,13 @@ from pathlib import Path
 from src.ingest.base import BaseScraper
 
 BASE = "https://www.sec.gov/files/structureddata/data/form-13f-data-sets"
+#: Where the SEC has put new windows since June 2026; the older stay under
+#: `BASE`. The 404 there read as "not published yet", and two quarters of
+#: option positions never arrived.
+NEW_BASE = "https://www.sec.gov/files/datastandardsinnovation/data/form-13f-data-sets"
+#: A window is published within days of closing; one still missing this long
+#: after has moved again.
+OVERDUE_DAYS = 30
 
 #: A fiscal quarter's filings arrive in the three months after it ends (13F-HR is
 #: due 45 days out), and SEC names each ZIP for that filing window.
@@ -54,6 +61,14 @@ def window_name(year: int, quarter: int) -> str:
         raise ValueError(f"quarter must be 1-4, got {quarter}")
     start_month, end, year_carry = _WINDOWS[quarter]
     return f"01{start_month}{year}-{end}{year + year_carry}_form13f.zip"
+
+
+def window_end(year: int, quarter: int):
+    """The last day of a window's filing dates."""
+    from datetime import date, timedelta
+
+    first_after = {1: (0, 6), 2: (0, 9), 3: (0, 12), 4: (1, 3)}[quarter]
+    return date(year + first_after[0], first_after[1], 1) - timedelta(days=1)
 
 
 def parse_sec_date(value: str) -> str:
@@ -337,6 +352,8 @@ class ThirteenFBulkScraper(BaseScraper):
         self.cusip_map = cusip_map or {}
         self.kind = kind
         self.dataset = self.KINDS[kind][0]
+        #: Windows asked for and not found.
+        self.missing: list[tuple[int, int]] = []
 
     def bronze_dir(self, date: str) -> Path:
         # Kept apart from the per-filer crawl's bronze: same dataset, different
@@ -353,8 +370,9 @@ class ThirteenFBulkScraper(BaseScraper):
             target = bdir / name
             if target.exists():
                 continue  # bronze is immutable; a re-run re-reads it
-            blob = _download(f"{BASE}/{name}")
+            blob = _download(f"{NEW_BASE}/{name}") or _download(f"{BASE}/{name}")
             if blob is None:
+                self.missing.append((year, quarter))
                 continue  # window not published yet
             target.write_bytes(blob)
         return bdir
@@ -449,9 +467,21 @@ def ingest_bulk_13f(quarters=None, cusip_map=None, as_of=None,
                                    kind=kind)
     # `fetch` is a no-op when bronze already holds the window, so running both
     # kinds costs one download.
-    df = scraper.parse(scraper.fetch(as_of))
+    bronze = scraper.fetch(as_of)
+    df = scraper.parse(bronze)
     scraper.write_silver(df, as_of)
-    return len(df)
+    n = len(df)
+    if kind == "holdings":
+        # The option positions, from the same archives: nothing scheduled read
+        # them, so they moved only when someone ran this by hand.
+        del df
+        options = ThirteenFBulkScraper(quarters, cusip_map=cusip_map, data_dir=data_dir, kind="options")
+        options.write_silver(options.parse(bronze), as_of)
+    today = datetime.now(UTC).date()
+    if late := [q for q in scraper.missing if (today - window_end(*q)).days > OVERDUE_DAYS]:
+        # After the write, so what was found is kept.
+        raise RuntimeError(f"13F windows closed over {OVERDUE_DAYS} days ago and not found: {late}")
+    return n
 
 
 if __name__ == "__main__":  # pragma: no cover - operator entry point
