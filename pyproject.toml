@@ -5,6 +5,7 @@ description = "Financial data platform: SEC/EDGAR + market data -> normalized me
 requires-python = ">=3.12"
 dependencies = [
     "polars>=1.0",
+    "pandas>=2",
     "pyarrow>=16",
     "pydantic>=2.7",
     "pyyaml>=6",
