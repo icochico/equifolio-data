@@ -31,3 +31,14 @@ def test_only_the_transposed_and_thousands_filings_come_back_corrected():
         (4, "037833100"): (10_000, 2_890_000),
         (4, "925550105"): (2_000, 92_000),
     }
+
+
+def test_a_row_already_in_dollars_is_not_scaled_with_its_filing():
+    """Pacer's BRKB was corrected, then respelled BRK-B; a reload brought the
+    rest of the filing back in thousands and the repair made it $68bn."""
+    prices = {"084670702": 500.0, "682680103": 87.0, "037833100": 289.0, "925550105": 46.0}
+    rows = [_row(c, k, 1000, 1000 * px) for c in (1, 2, 5) for k, px in prices.items()]
+    rows += [_row(9, k, 1000, px) for k, px in prices.items() if k != "084670702"]     # in thousands
+    rows.append(_row(9, "084670702", 1000, 500_000.0))                                  # already right
+    got = {r["cusip"]: r["value"] for r in corrected(pl.DataFrame(rows)).to_dicts()}
+    assert got == {k: 1000 * px for k, px in prices.items() if k != "084670702"}

@@ -282,17 +282,23 @@ def _normalise_units(holdings, key: str | list[str] = "accession"):
         (pl.col("thousands") >= _FIT_SHARE) & (pl.col("swapped") < _FIT_SHARE)).select(keys)
     if swap.is_empty() and scale.is_empty():
         return holdings
+    # A row already in dollars stays: after a reload a thousands filer's table
+    # holds fresh rows beside corrected ones under a ticker since respelled
+    # (BRKB, now BRK-B), and scaling the filing whole made Pacer's Berkshire
+    # $68bn on 25 December 2026.
     marked = (holdings
+              .join(market, on="cusip", how="left")
               .join(swap.with_columns(pl.lit(True).alias("_flip")), on=keys, how="left")
               .join(scale.with_columns(pl.lit(True).alias("_grow")), on=keys, how="left"))
     flip = pl.col("_flip").fill_null(False)
-    grow = pl.col("_grow").fill_null(False)
+    in_dollars = (pl.col("value") / pl.col("shares") / pl.col("px")).is_between(0.2, 5)
+    grow = pl.col("_grow").fill_null(False) & ~in_dollars.fill_null(False)
     return marked.with_columns(
         pl.when(flip).then(pl.col("shares"))
           .when(grow).then(pl.col("value") * 1000)
           .otherwise(pl.col("value")).alias("value"),
         pl.when(flip).then(pl.col("value")).otherwise(pl.col("shares")).alias("shares"),
-    ).drop("_flip", "_grow")
+    ).drop("_flip", "_grow", "px")
 
 
 def options_frame(submission, coverpage, infotable, cusip_map: dict[str, str]):
