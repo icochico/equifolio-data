@@ -78,6 +78,42 @@ def self_names(text: str, filer: str) -> list[str]:
     return names
 
 
+#: The terms a merger agreement gives the side that buys.
+_BUYER_TERM = re.compile(r"(?:Ultimate\s+)?Parent|Buyer|Purchaser|Acquir[eo]r", re.I)
+_TERMS = re.compile(r"\(([^()]{0,120})\)")
+_QUOTED = re.compile(r"[“\"]\s*([^”\"]{2,40}?)\s*[”\"]")
+
+
+def _defined(text: str, filer: str) -> list[set[str]]:
+    """The terms each bracket after the filer's own name defines for it:
+    "CrowdStrike Holdings, Inc., a Delaware corporation (“Parent”)"."""
+    core = self_names(text, filer)[len(_GENERIC_SELF):][:1]
+    if not core:
+        return []
+    out = []
+    # Up to the bracket there may be the rest of the name and where it is
+    # incorporated, but no other party.
+    for m in re.finditer(re.escape(core[0]) + r"(?:[^()“\";]{0,140}?)(?=\()", text, re.I):
+        if re.search(r"\band\b|\bsubsidiary\b|\b(?:Merger|Acquisition)\s+Sub", m.group(0)[len(core[0]):], re.I):
+            continue
+        if b := _TERMS.match(text, m.end()):
+            out.append({t.lower() for t in _QUOTED.findall(b.group(1))})
+    return out
+
+
+def company_is_other(text: str, filer: str) -> bool:
+    """Whether "the Company" in this filing is the other party. A buyer's 8-K
+    often keeps its merger agreement's terms, in which it is "Parent" and the
+    company it buys "the Company": read as the filer, "Merger Sub will merge
+    with and into the Company" made CrowdStrike, Vertex and Gilead the targets
+    of their own acquisitions."""
+    terms = _defined(text, filer)
+    return (any(_BUYER_TERM.fullmatch(t) for ts in terms for t in ts)
+            and not any("company" in ts for ts in terms)
+            and any("company" in {t.lower() for t in _QUOTED.findall(b.group(1))}
+                    for b in _TERMS.finditer(text)))
+
+
 def _patterns(names: tuple[str, ...]) -> dict[str, re.Pattern]:
     # Case-sensitive: "the Company" is the filer, "a Delaware limited
     # liability company (“Seller”)" is not.
@@ -118,7 +154,12 @@ def _patterns(names: tuple[str, ...]) -> dict[str, re.Pattern]:
         # (“Buyer”)", "Spire Midstream LLC, a wholly owned subsidiary of the
         # Company (the “Seller”)".
         "our_sub_buys": re.compile(
-            r"subsidiar\w+\s+of\s+" + me + r"\b[^()]{0,40}\(\s*(?:the\s+)?[“\"]\s*"
+            # "Trane Technologies plc (the “Company”) and its wholly owned
+            # indirect subsidiary, Trane Camden Holding Company LLC, ... (the
+            # “Purchaser”)".
+            me + r"[”\"\s]*\)?\s*(?:and|,\s+through)\s+its\s+(?:[\w-]+\s+){0,4}subsidiary,?\s[^()]{0,160}"
+            r"\(\s*(?:the\s+)?[“\"]\s*(?:Buyer|Purchaser|Acquir\w*|Merger\s*Sub[^”\"]{0,12})\s*[”\"]"
+            r"|subsidiar\w+\s+of\s+" + me + r"\b[^()]{0,40}\(\s*(?:the\s+)?[“\"]\s*"
             r"(?:Buyer|Purchaser|"
             r"Acquir\w*|Merger\s*Sub[^”\"]{0,12}|Bid\s*Co)\s*[”\"]", re.I),
         "our_sub_sells": re.compile(
@@ -133,6 +174,7 @@ def _patterns(names: tuple[str, ...]) -> dict[str, re.Pattern]:
             r"aggregate\s+of\s+(?:approximately\s+)?(\d[\d,]{3,})\s+(?:newly\s+issued\s+)?shares\s+of\s+"
             + me + r"(?:’|')s\s+(?:Class\s+[A-Z]\s+)?(?:common|ordinary)\s+(?:stock|shares)", re.I),
         "stock_paid": re.compile(
+            r"\bin\s+cash\s+and\s+(?:approximately\s+)?[\d.,]+\s*(?:million\s+)?(?:newly\s+issued\s+)?shares\b|"
             r"(?:paid|payable|consideration)\s+in\s+(?:the\s+form\s+of\s+)?shares|right\s+to\s+receive\s+"
             r"(?:an\s+aggregate\s+of\s+[\d,]+\s+)?shares|(?:issue|issued|issuance\s+of)\s+"
             r"(?:an\s+aggregate\s+of\s+)?[\d,]*\s*(?:newly\s+issued\s+)?shares\s+of\s+" + me, re.I),
@@ -169,6 +211,10 @@ _PARTY = re.compile(
 _NOT_A_PARTY = re.compile(r"merger\s*sub|purchaser|buyer|parent|seller|company|registrant|issuer"
                           r"|agent|trustee|lender|investor|holder|sponsor|representative", re.I)
 
+#: Words no party's name holds: a piece of a sentence caught before a bracket,
+#: "Merger Sub will merge with and into the Company (the “Merger”)".
+_FRAGMENT = re.compile(r"\bmerger\s*sub\b|\bmerged?\b|\bthe\s+Company\b|^Section\b|\bAgreement\b", re.I)
+
 #: The headline value, in the words deals are priced in.
 _HEADLINE = re.compile(
     r"(?P<basis>(?:implied\s+)?(?:equity|enterprise|transaction)\s+value|(?:aggregate|total)\s+"
@@ -201,6 +247,14 @@ _HEADING = re.compile(r"\bItem\s+(\d\.\d\d)\.?\s*[—–:\-]?\s*(?=[A-Z])", re.I
 _INTRO = re.compile(r"\b(?:Introductory|Explanatory)\s+Note\b", re.I)
 
 
+#: A fee for walking away is not the price: Paramount Skydance's purchase of
+#: Warner Bros. Discovery was stored at its $7.0bn regulatory termination fee.
+_WALK_AWAY = re.compile(r"terminat\w+\s+(?:fee|payment)|break-?\s?up\s+fee|\bterminat\w+[^.]{0,80}\bpay\b", re.I)
+#: Nor is a payment that waits on a later event: "$50 million in cash (the
+#: “First Commercial Sale Milestone Payment”)".
+_MILESTONE = re.compile(r"^[^.;$]{0,40}\bmilestone\b", re.I)
+#: No deal has been this large; a filing's "$532,426,000 million" is a slip.
+_MAX_TOTAL = 500e9
 #: Below this a "price" is per share or nominal ("for $1"), not a deal value.
 _MIN_TOTAL = 100_000.0
 
@@ -211,7 +265,18 @@ def _amount(num: str, scale: str | None) -> float:
 
 
 def _total(v: float | None) -> float | None:
-    return v if v is not None and v >= _MIN_TOTAL else None
+    return v if v is not None and _MIN_TOTAL <= v <= _MAX_TOTAL else None
+
+
+def _priced(pattern: re.Pattern, body: str):
+    """The pattern's matches in sentences that are not about ending the deal."""
+    for m in pattern.finditer(body):
+        lo = body.rfind(". ", 0, m.start()) + 1
+        hi = body.find(". ", m.end())
+        if _MILESTONE.search(body[m.end():m.end() + 80]):
+            continue
+        if not _WALK_AWAY.search(body[lo:hi if hi >= 0 else len(body)]):
+            yield m
 
 
 def item_sections(text: str) -> dict[str, str]:
@@ -243,7 +308,10 @@ def parse_deal(text: str, filer: str = "") -> dict | None:
     for it is found ("Parker" for Parker-Hannifin Corporation).
     """
     sec = item_sections(text)
-    pats = _patterns(tuple(self_names(text, filer)))
+    theirs = company_is_other(text, filer)
+    own_names = [n for n in self_names(text, filer)
+                 if not (theirs and n in ("the Company", "Company"))]
+    pats = _patterns(tuple(own_names))
     intro = sec.get("intro", "")
     # Completion first; then the agreement; then an unregistered issue that
     # IS the announcement — AMD reported World Labs under Item 3.02 alone.
@@ -287,7 +355,9 @@ def parse_deal(text: str, filer: str = "") -> dict | None:
     # Most specific first: the filer is acquired; then a subsidiary of the
     # filer named as the buyer or seller; then the filer as the subject of
     # "acquire" or "sell"; then a completion sentence with no subject.
-    if pats["acquired"].search(body):
+    if theirs and _AGREEMENT.search(body):
+        role = "acquirer"
+    elif pats["acquired"].search(body):
         role = "target"
     elif (pats["our_sub_buys"].search(body) or pats["ours"].search(body)
           or _INTO_OUR_SUB.search(body)):
@@ -320,14 +390,14 @@ def parse_deal(text: str, filer: str = "") -> dict | None:
             return None  # the filer itself, as the subject of a sale
         return name
 
-    names_raw = [n for n in self_names(text, filer) if n not in ("we", "us")]
-    names = {n.lower() for n in self_names(text, filer)}
+    names_raw = [n for n in own_names if n not in ("we", "us")]
+    names = {n.lower() for n in own_names}
     # A closing told beside its financing defines the deal, not the party:
     # "... from Keysight Technologies, Inc. (the “Transaction”)" is the seller.
     party = named_in_completion() if completed and item != "2.01" else None
     for m in ([] if party else _PARTY.finditer(body[:3000])):
         term = m.group(2).strip()
-        if _NOT_A_PARTY.fullmatch(term) or re.search(r"merger\s*sub|\bsub\b", term, re.I) \
+        if (_NOT_A_PARTY.fullmatch(term) and not (theirs and term.lower() == "company")) or re.search(r"merger\s*sub|\bsub\b", term, re.I) \
                 or term.lower() in names \
                 or m.group(1).lower().startswith(tuple(names - {"we", "us"})):
             continue
@@ -342,14 +412,16 @@ def parse_deal(text: str, filer: str = "") -> dict | None:
                         r"[^.]{0,40}?subsidiar\w+\s+of\s+(?:the\s+)?(?:Company|" + "|".join(
                             re.escape(n) for n in names_raw) + r")", body[m.end():m.end() + 120]):
             continue
+        if _FRAGMENT.search(name):
+            continue
         party = name
         break
     if party is None and completed:
         party = named_in_completion()
 
-    head = _HEADLINE.search(body)
+    head = next(_priced(_HEADLINE, body), None)
     consideration = _total(_amount(head.group(2), head.group(3))) if head else None
-    cash = next((v for m in _CASH.finditer(body)
+    cash = next((v for m in _priced(_CASH, body)
                  if (v := _total(_amount(m.group(1) or m.group(3),
                                          m.group(2) or m.group(4))))), None)
     contingent = next((v for m in _CONTINGENT.finditer(body)
@@ -358,9 +430,12 @@ def parse_deal(text: str, filer: str = "") -> dict | None:
                    for m in pats["shares_issued"].finditer(body)), None)
     per = _PER_SHARE.search(body) if role == "target" else None
     per_share = _amount(per.group(1) or per.group(3), per.group(2) or per.group(4)) if per else None
+    pays_shares = role == "acquirer" and bool(pats["stock_paid"].search(body))
     # Where the headline is the cash itself ("will pay $30,000,000 in cash"),
     # the cash is the price; contingent payments stay apart either way.
-    if consideration is None and cash is not None and role != "target":
+    # With shares paid as well it is a part of the price, and stays `cash`:
+    # Fox's $14.1bn for Roku left out 144.5 million shares.
+    if consideration is None and cash is not None and role != "target" and not pays_shares:
         consideration = cash
     stock = bool(pats["stock_paid"].search(body)) or "3.02" in sec
     paid_cash = bool(_CASH_PAID.search(body))
