@@ -6,9 +6,10 @@ Prints, ready to paste into equifolio-api:
 * `fair_value::UPSIDE_PERCENTILES`: upside at the 5th..95th percentile over
   the run's last eight quarter-ends;
 * `rating_track_record` Valuation bands: each band's mean one-year return
-  against SPY (winsorised 1/99), scored with the live clamps;
+  against SPY (winsorised 1/99), scored with the live clamps. Price returns
+  on both sides: no filing gives SPY's dividends;
 * `fair_value::value_quality_record`: the value-and-quality fifths' three-year
-  return against the average stock, with the value table rebuilt from the
+  return, dividends included, against the average stock, with the value table rebuilt from the
   eight quarters before each date.
 Run `fv_backtest.py track-record OUT_DIR` for the verdicts' record. Needs a
 run built with FV_PRICES=resellable (it reads load_resellable.pkl).
@@ -47,8 +48,9 @@ print(f"UPSIDE_PERCENTILES ({len(last8):,} stock-quarters, {dates[-8]}..{dates[-
 print(", ".join(f"{v:.4f}" for v in TABLE))
 
 rets = bt.index_returns(pickle.load(open(f"{D}/load_resellable.pkl", "rb"))[7])
-def r(sym, d, m, full=False):
-    v = bt.fwd_return(rets, sym, d, m, require_full=full); return np.nan if v is None else v
+total = bt._resellable_returns(D)  # with dividends, under FV_RETURNS=total
+def r(sym, d, m, full=False, idx=rets):
+    v = bt.fwd_return(idx, sym, d, m, require_full=full); return np.nan if v is None else v
 
 # 2. Valuation card bands: fair value alone, the live clamps; 1y vs SPY
 def vscore(row):
@@ -86,7 +88,7 @@ for i, d in enumerate(dates):
         fifth = 1 if sc <= 20 else 2 if sc <= 40 else 3 if sc <= 60 else 4 if sc <= 80 else 5
         rows.append((d, row.symbol, fifth))
 vq = pd.DataFrame(rows, columns=["date", "symbol", "fifth"])
-vq["r"] = [r(s, d, 36, True) for s, d in zip(vq.symbol, vq.date)]
+vq["r"] = [r(s, d, 36, True, total) for s, d in zip(vq.symbol, vq.date)]
 vq = vq.dropna(subset=["r"])
 lo, hi = vq.r.quantile([0.01, 0.99]); vq["r"] = vq.r.clip(lo, hi)
 vq["rel"] = vq.r - vq.groupby("date").r.transform("mean")
