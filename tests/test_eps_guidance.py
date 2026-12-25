@@ -499,3 +499,15 @@ def test_a_release_with_an_unread_exhibit_is_left_for_the_next_run(monkeypatch):
         return "text"
     monkeypatch.setattr(sec, "get_text", get)
     assert eps_guidance.release_text(1, "0000000001-26-000001") == ""
+
+
+def test_a_profit_in_a_row_called_net_loss_stays_a_profit():
+    """Hippo made $1.78 in a row whose other quarters are in brackets."""
+    from src.ingest.eps_guidance import parse_reported
+
+    def eps(text):
+        return {r["basis"]: r["eps"] for r in parse_reported(text)}
+    assert eps("Net loss per share - diluted $ 0.06 $ (0.01) $ (0.02) $ (0.22)") == {"gaap": 0.06}
+    assert eps("Net loss per share attributable to Hippo Diluted $1.71 $(1.76) $(1.64)") == {"gaap": 1.71}
+    # No sign anywhere in the row: the label is the only word on it.
+    assert eps("Net loss per share, basic and diluted $ 0.02 $ 0.08 $ 0.17 $ 0.25") == {"gaap": -0.02}

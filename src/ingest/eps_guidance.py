@@ -537,6 +537,17 @@ _REPORTED = re.compile(
 _RANGE_AFTER = re.compile(r"\s*(?:to|through)\s+\$\s*\(?-?\d")
 
 
+#: The cells after a row's first: "$ 0.26 $ (1.59 )". A bracket or minus among
+#: them means the row prints its own signs, and a bare figure in a row called
+#: "Net loss per share" is a quarter that made money (Hippo's $1.78, INNV's $0.06).
+_NEXT_CELLS = re.compile(r"(?:\s*\$?\s*[(\-−]?\s*\$?\s*[-−]?\d[\d,]*\.\d{2}\s*\)?){1,4}")
+
+
+def _signed_row(text: str, end: int) -> bool:
+    cells = _NEXT_CELLS.match(text, end)
+    return bool(cells and re.search(r"[(\-−]", cells.group(0)))
+
+
 def _basis_of(label: str) -> str:
     return "non-gaap" if re.search(r"non-?gaap|adjusted", label, re.I) else "gaap"
 
@@ -563,7 +574,7 @@ def parse_reported(text: str) -> list[dict]:
         if _RANGE_AFTER.match(text, m.end()):
             continue  # "$1.15 to $1.30": an outlook table's range, never a result
         value = _money(m.group("amt"))
-        if value is not None and value > 0 and _is_loss(lead + label):
+        if value is not None and value > 0 and _is_loss(lead + label) and not _signed_row(text, m.end()):
             value = -value
         if value is None or not _MIN_EPS <= value <= _MAX_EPS:
             continue
