@@ -94,3 +94,14 @@ def test_compound_surnames_read_forward():
     assert forward_name("De Lange Bob") == "Bob De Lange"
     assert forward_name("Umpleby III Donald J") == "Donald J Umpleby III"
     assert forward_name("Van Der Berg Anna") == "Anna Van Der Berg"
+
+
+def test_a_quarter_without_capex_is_not_a_quarter_that_spent_nothing():
+    """Valero's free cash flow was served as its whole operating cash flow."""
+    d = date.fromisoformat
+    ends = ("2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30")
+    q = [("quarterly", d(e), "operating_cash_flow", 30.0) for e in ends] + [("quarterly", d(ends[0]), "capex", 2.0)]
+    year = [("annual", d("2025-12-31"), "operating_cash_flow", 100.0), ("annual", d("2025-12-31"), "capex", 9.0)]
+    got = m.cash(q + year)
+    assert (got["period_end"], got["free_cash_flow"]) == (d("2025-12-31"), 91.0)
+    assert m.cash(q) is None

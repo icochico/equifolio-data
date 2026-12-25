@@ -45,3 +45,11 @@ def test_a_partition_named_for_a_run_is_aged_by_when_it_was_written(tmp_path):
     assert ba.partition_date(p) == datetime.fromtimestamp(p.stat().st_mtime, UTC).date()
     assert ba.partition_date(tmp_path / "dt=2026-09-28-ipo") == date(2026, 9, 28)
     assert ba.candidates(tmp_path / "bronze", 14, today=ba.partition_date(p)) == []
+
+
+def test_a_partition_packed_before_keeps_its_first_archive(tmp_path):
+    for text in ("first", "second"):
+        p = _partition(tmp_path, "edgar", "financials_std", "dt=2026-09-04", {f"{text}.json": text})
+        ba.archive_partition(p)
+    names = sorted(f.name for f in (tmp_path / "bronze" / "edgar" / "financials_std").iterdir())
+    assert names == ["dt=2026-09-04.2.tar.zst", "dt=2026-09-04.tar.zst"]

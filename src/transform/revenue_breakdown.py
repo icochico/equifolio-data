@@ -404,6 +404,22 @@ def _fourth(year: Filing, nine: Filing, end: date, third: date) -> Filing:
     return Filing(year.accession, year.form, year.filed, rows)
 
 
+def _same_line(item: Item, now: list[Row], then: list[Row]) -> float | None:
+    """The item's figure a year ago, from the line it was read from. Its member
+    alone also names other lines (RTX's "Products" within each segment), and the
+    last of them won: Products read +42,118% against +7.6%. None when the lines
+    it could be read from disagree."""
+    def line(r: Row) -> tuple:
+        return r.kind, r.member, r.parent, r.scope, r.tag, r.currency
+
+    before = {line(r): r.value for r in then}
+    found = [(bool(r.parent), before[line(r)]) for r in now
+             if r.kind != "customer" and r.member == item.member and r.value == item.value
+             and line(r) in before]
+    top = {v for nested, v in found if not nested} or {v for _, v in found}
+    return top.pop() if len(top) == 1 else None
+
+
 def _measured(f: Filing, end: date, months: int, labels: dict[str, str]) -> dict | None:
     """One filing's period: its total, its splits and its large customers, each
     with growth on the same filing's year-earlier figures, so a company that
@@ -421,12 +437,9 @@ def _measured(f: Filing, end: date, months: int, labels: dict[str, str]) -> dict
     for kind, v in views.items():
         if v is None:
             continue
-        prior = {r.member: r.value for r in then
-                 if r.kind in ("segment", "product", "geography")
-                 and r.tag in {n.tag for n in now if n.member == r.member}}
         out["splits"][kind] = {
             "items": [{"name": pick_label(i.member, labels), "member": i.member, "revenue": i.value,
-                       "share": i.share, "growth": _growth(i.value, prior.get(i.member))} for i in v.items],
+                       "share": i.share, "growth": _growth(i.value, _same_line(i, now, then))} for i in v.items],
             "other": v.remainder}
     business = max(("segment", "product"), key=lambda k: _spread(views[k]) / (4 if _beside(views[k]) else 1))
     out["business"] = business if views[business] else None

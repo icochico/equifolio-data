@@ -281,3 +281,23 @@ def test_regions_are_not_the_business_when_products_are_known():
 def test_labels_drop_the_word_segment():
     assert pick_label("x:AMember", {"x:AMember": "Defense, Reportable Segment [Member]"}) == "Defense"
     assert pick_label("x:AMember", {"x:AMember": "Americas Segment"}) == "Americas"
+
+
+def test_growth_is_on_the_same_line_a_year_ago():
+    """RTX's Products read +42,118%: "Products" is also a line inside each
+    segment, and the last of those was taken for the year before."""
+    from datetime import date
+
+    def year(start, end, products, services, inside):
+        base = {"scope": "", "tag": "Revenues", "start": start, "end": end, "months": 12, "currency": "USD", "step": 1e6}
+        total = products + services
+        return [Row(kind="total", member="", parent="", value=total * 1e6, **base),
+                Row(kind="product", member="srt:ProductMember", parent="", value=products * 1e6, **base),
+                Row(kind="product", member="us-gaap:ServiceMember", parent="", value=services * 1e6, **base),
+                Row(kind="product", member="srt:ProductMember", parent="x:Pratt", value=inside * 1e6, **base)]
+    rows = (year(date(2025, 1, 1), date(2025, 12, 31), 64171, 24000, 160)
+            + year(date(2024, 1, 1), date(2024, 12, 31), 59612, 21000, 152))
+    from src.transform.revenue_breakdown import Filing
+    got = summary([Filing("a", "10-K", date(2026, 2, 1), rows)], {})["year"]["splits"]["product"]["items"]
+    assert {i["member"]: round(i["growth"], 3) for i in got} == {
+        "srt:ProductMember": 0.076, "us-gaap:ServiceMember": 0.143}

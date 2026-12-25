@@ -87,6 +87,12 @@ def archive_partition(path: Path) -> Archived:
     if stored != len(files):
         tmp.unlink()
         raise OSError(f"{path}: archive holds {stored} of {len(files)} files")
+    if target.exists():
+        # The folder came back after it was packed (a late re-ingest): its
+        # archive would have been replaced by the newer files alone.
+        n = 2
+        while (target := path.with_name(f"{path.name}.{n}{SUFFIX}")).exists():
+            n += 1
     os.replace(tmp, target)
     shutil.rmtree(path)
     return Archived(target, len(files), bytes_in, target.stat().st_size)
