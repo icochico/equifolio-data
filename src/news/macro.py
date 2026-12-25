@@ -556,6 +556,12 @@ def calendar(ch, start: date, end: date) -> list[Item]:
 
 # --- run -------------------------------------------------------------------
 
+#: A release missed in its window (an outage, a source down) is tried again once a
+#: day for this long; it used to stay "scheduled" for good.
+MISSED_FOR = timedelta(days=60)
+MISSED_HOUR = 13   # UTC
+
+
 def _worth_trying(it: Item, now: datetime) -> bool:
     """Every tick for the first 30 minutes after the release time, then on the hour only."""
     return now - it.occurred_at < RETRY_EVERY_TICK or now.minute == 0
@@ -569,14 +575,16 @@ def run(ch, now: datetime, fetch=httpx_get) -> int:
     keeps a keyless BLS client (25 requests a day) inside its quota. All due BLS releases
     share one request per tick."""
     now = _to_naive_utc(now)
+    missed = now.hour == MISSED_HOUR and now.minute == 0
     recent = news_items.read_items(
-        ch, kinds=("macro",), since=now - max(r.window for r in RELEASES.values()),
+        ch, kinds=("macro",),
+        since=now - (MISSED_FOR if missed else max(r.window for r in RELEASES.values())),
         until=now + timedelta(seconds=1), limit=5000)
     due = []
     for it in recent:
         rel = RELEASES.get(it.meta.get("release", ""))
-        if (rel and it.meta.get("status") == "scheduled" and now - it.occurred_at <= rel.window
-                and _worth_trying(it, now)):
+        if (rel and it.meta.get("status") == "scheduled"
+                and (missed or now - it.occurred_at <= rel.window) and _worth_trying(it, now)):
             due.append(it)
     bea_key = os.environ.get("BEA_API_KEY", "").strip()
     global _BEA_KEY_WARNED
@@ -710,4 +718,7 @@ def backfill(ch, start: date, end: date, fetch=httpx_get) -> int:
         found += auctions
     except Exception as exc:  # noqa: BLE001
         _log.warning("news macro backfill: treasury failed: %s", type(exc).__name__)
-    return news_items.write_items(ch, _resolve(found, fetch, bea_key, memo))
+    pairs: list = []
+    written = news_items.write_items(ch, _resolve(found, fetch, bea_key, memo, pairs))
+    _write_observations(ch, pairs)
+    return written

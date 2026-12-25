@@ -86,7 +86,7 @@ SERIES: dict[str, Series] = dict(
            "JTS000000000000000JOL", 35),
         _s("gdp_real_saar", "Real GDP growth, annualized", "percent_saar", "Q", "SA", "bea",
            "T10101:1", 28),
-        _s("gdp_nominal", "Nominal GDP", "billions_usd_saar", "Q", "SA", "bea", "T10105:1", 28),
+        _s("gdp_nominal", "Nominal GDP", "millions_usd_saar", "Q", "SA", "bea", "T10105:1", 28),
         _s("pce_price", "PCE price index", "index", "M", "SA", "bea", "T20804:1", 28),
         _s("pce_core_price", "PCE price index less food and energy", "index", "M", "SA", "bea",
            "T20804:25", 28),
@@ -427,18 +427,30 @@ DOL_AR539 = "https://oui.doleta.gov/unemploy/csv/ar539.csv"
 
 def parse_ar539(text: str, since: date) -> list[Obs]:
     """National initial claims, not seasonally adjusted: the states' initial claims (column
-    c3 of the ETA 539 report) summed per week ending `rptdate`, from `since` on."""
+    c3 of the ETA 539 report) summed per week ending `rptdate`, from `since` on.
+
+    The file gains a week before every state is in it: the week of 7 November 2026 was
+    stored as 4,557 and stood eight days before it read 208,526. So the newest two weeks
+    count only with at least as many areas as the week before them."""
     import csv
     import io
     total: dict[date, float] = {}
+    areas: dict[date, int] = {}
     for r in csv.DictReader(io.StringIO(text)):
         try:
             d = date.fromisoformat(r["rptdate"])
             v = float(r["c3"])
         except (KeyError, ValueError, TypeError):
             continue
+        areas[d] = areas.get(d, 0) + 1
         if d >= since:
             total[d] = total.get(d, 0.0) + v
+    weeks = sorted(areas)
+    for i in range(max(1, len(weeks) - 2), len(weeks)):
+        if areas[weeks[i]] < areas[weeks[i - 1]]:
+            for d in weeks[i:]:
+                total.pop(d, None)
+            break
     return [Obs("claims_initial", d, total[d], estimated_release("claims_initial", d), False)
             for d in sorted(total)]
 
@@ -551,16 +563,25 @@ def _now() -> datetime:
 
 
 def run_treasury(ch, today: date, fetch=httpx_get) -> int:
-    """This month's nominal and real curves; on the 1st to 3rd, last month's as well."""
-    months = [today.strftime("%Y%m")]
-    if today.day <= 3:
-        months.insert(0, (today.replace(day=1) - timedelta(days=1)).strftime("%Y%m"))
+    """Last month's and this month's nominal and real curves: days missed in an outage at a
+    month's end were never asked for again (five days of late November 2026)."""
+    months = [(today.replace(day=1) - timedelta(days=1)).strftime("%Y%m"), today.strftime("%Y%m")]
     obs = [o for m in months for real in (False, True) for o in fetch_treasury_month(m, real, fetch)]
     return _write_new(ch, obs, date(int(months[0][:4]), int(months[0][4:]), 1))
 
 
-def run_h15(ch, today: date, fetch=httpx_get) -> int:
-    return _write_new(ch, fetch_effr_recent(fetch), today - timedelta(days=10))
+def run_h15(ch, today: date, fetch=httpx_get, fetch_bytes=_get_bytes) -> int:
+    """The H.15 page, which holds the last five business days, and on Mondays the last
+    fifty days of the full package too: a day missed for longer than the page reaches
+    back (20, 23 and 24 November 2026) was never asked for again."""
+    since = today - timedelta(days=50)
+    obs: list[Obs] = []
+    if today.weekday() == 0:
+        try:
+            obs = fetch_effr_history(since, fetch_bytes)
+        except Exception as exc:  # noqa: BLE001 - the page still has the newest days
+            _log.warning("macro: H.15 package failed: %s", type(exc).__name__)
+    return _write_new(ch, obs + fetch_effr_recent(fetch), since)
 
 
 def run_census(ch, today: date, fetch=httpx_get, now: datetime | None = None) -> int:
