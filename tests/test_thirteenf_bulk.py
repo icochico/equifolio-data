@@ -253,3 +253,17 @@ def test_a_filing_in_thousands_of_dollars_is_scaled_to_dollars():
            for r in holdings_frame(submission, coverpage, info, {}).to_dicts()}
     assert out[(3, "037833100")] == (10_000, 2_890_000)
     assert out[(3, "925550105")] == (2_000, 92_000)
+
+
+def test_a_window_is_looked_for_where_the_sec_puts_new_ones(monkeypatch, tmp_path):
+    from datetime import date
+
+    from src.ingest import thirteenf_bulk as t
+
+    new, old = t.window_name(2026, 2), t.window_name(2026, 1)
+    there = {f"{t.NEW_BASE}/{new}", f"{t.BASE}/{old}"}
+    monkeypatch.setattr(t, "_download", lambda url: b"zip" if url in there else None)
+    s = t.ThirteenFBulkScraper([(2026, 3), (2026, 2), (2026, 1)], data_dir=tmp_path)
+    d = s.fetch("2026-12-25")
+    assert sorted(f.name for f in d.iterdir()) == sorted([new, old]) and s.missing == [(2026, 3)]
+    assert t.window_end(2026, 2) == date(2026, 8, 31) and t.window_end(2025, 4) == date(2026, 2, 28)
