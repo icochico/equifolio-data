@@ -3607,3 +3607,36 @@ def test_an_earlier_filings_eps_takes_the_later_filings_split_basis():
         best["net_income", end, "quarterly"] = {**row("net_income", 350e6, "2017-02-07"), "period_end": end}
     norm._eps_against_its_own_income(best, raw, cf=cf)
     assert best["eps_diluted", "2015-09-30", "quarterly"]["value"] == pytest.approx(0.552)
+
+
+def test_two_broken_covers_side_by_side_do_not_vouch_for_each_other():
+    """JBS's June and September 2026 covers are both a thousand times over, and
+    each was the other's nearest neighbour: it was valued at $14.8 trillion, and
+    the correct December cover was one agreeing neighbour from being scaled up.
+    Each period's own net income over EPS settles it."""
+    ni = [_fact("net_income", "2025-12-31", 2_024_333_000, "annual"),
+          _fact("eps_diluted", "2025-12-31", 1.89, "annual"),
+          _fact("net_income", "2026-06-30", -102_109_000), _fact("eps_diluted", "2026-06-30", -0.09),
+          _fact("net_income", "2026-09-30", 164_431_000), _fact("eps_diluted", "2026-09-30", 0.15)]
+    covers = [_cover("2025-12-31", 1_068_508_877), _cover("2026-06-30", 1_070_929_187_000),
+              _cover("2026-09-30", 1_071_859_412_000)]
+    want = [1_068_508_877, 1_070_929_187, 1_071_859_412]
+    assert [r["value"] for r in norm._rescale_cover_counts(covers + ni)[:3]] == want
+    assert [r["value"] for r in norm._rescale_cover_counts(covers[1:] + ni)[:2]] == want[1:]
+
+
+def test_net_income_in_the_wrong_unit_does_not_scale_a_cover_its_diluted_count_confirms():
+    rows = [_cover("2026-06-30", 50_000_000), _cover("2026-09-30", 50_500_000),
+            _fact("net_income", "2026-06-30", 25_000), _fact("eps_diluted", "2026-06-30", 0.5),
+            _fact("net_income", "2026-09-30", 25_250), _fact("eps_diluted", "2026-09-30", 0.5),
+            _fact("shares_diluted", "2026-06-30", 51_000_000), _fact("shares_diluted", "2026-09-30", 51_000_000)]
+    assert [r["value"] for r in norm._rescale_cover_counts(rows)[:2]] == [50_000_000, 50_500_000]
+
+
+def test_an_eps_restated_for_reverse_splits_does_not_shrink_the_cover():
+    """Ascent Solar: 36,928,917 shares in 2022, and an EPS since restated for
+    reverse splits that implies a thousandth of them."""
+    for count in (36_928_917, 36_000_000):
+        rows = [_cover("2022-12-31", count), _fact("net_income", "2022-12-31", -19_755_000, "annual"),
+                _fact("eps_diluted", "2022-12-31", -19_755_000 / (count / 1000), "annual")]
+        assert norm._rescale_cover_counts(rows)[0]["value"] == count

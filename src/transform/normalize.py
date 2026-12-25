@@ -3008,6 +3008,36 @@ _COVER_NEIGHBOUR_DAYS = 400
 _COVER_SCALE_TOLERANCE = 3.0
 
 
+#: A cover brought down on the period's EPS alone lands on a listed company's
+#: size, not on the few thousand shares a reverse split leaves.
+_MIN_RESCALED_COVER = 1_000_000
+
+
+def _cover_by_own_eps(value: float, witness: float | None, diluted: list[float]) -> float | None:
+    """A cover count settled by its own period's net income over EPS: itself
+    when that agrees within 25%, the count brought down by a power of a
+    thousand when that does, None when it says neither.
+
+    A diluted count near the cover as filed outranks it: then the net income is
+    what is in the wrong unit. Only down: a net income tagged a thousand times
+    over would otherwise lift a correct cover with it. And only a count printed
+    in thousands and multiplied again, which ends in three zeros: an EPS
+    restated for later reverse splits is a thousand times off its period's
+    real cover too (Ascent Solar's 36,928,917 shares of 2022)."""
+    if not witness or witness <= 0:
+        return None
+    if abs(value / witness - 1) <= 0.25:
+        return value
+    fixed = _power_of_thousand_fix(value, witness, _COVER_SCALE_TOLERANCE)
+    if fixed is None or fixed > value or abs(fixed / witness - 1) > 0.25:
+        return None
+    if value % 1000 or fixed < _MIN_RESCALED_COVER:
+        return None
+    if any(1 / _COVER_SCALE_TOLERANCE <= value / d <= _COVER_SCALE_TOLERANCE for d in diluted):
+        return None
+    return fixed
+
+
 def _rescale_cover_counts(rows: list[dict]) -> list[dict]:
     """Correct cover-page share counts filed at the wrong scale.
 
@@ -3034,6 +3064,12 @@ def _rescale_cover_counts(rows: list[dict]) -> list[dict]:
     current companyfacts document holds only the June cover, so with no
     neighbour at all that arithmetic decides alone: only a whole power of a
     thousand can bring a count within 25% of it.
+
+    With its September cover JBS had two broken counts side by side, each the
+    other's neighbour, and the correct December one between them and nothing.
+    So the filer's own arithmetic is asked first (`_cover_by_own_eps`): a cover
+    it confirms is never rescaled, and one it puts exactly a power of a
+    thousand too high is brought down, before any neighbour is consulted.
     """
     implied: dict[str, float] = {}
     per_period: dict[str, dict[str, float]] = {}
@@ -3053,7 +3089,22 @@ def _rescale_cover_counts(rows: list[dict]) -> list[dict]:
                if r["field"] == "shares_diluted" and r["value"] > 0
                and len(r["period_end"]) == 10]
     out = list(rows)
+    settled: set[int] = set()
     for pos, (i, when, value) in enumerate(idx):
+        witness = implied.get(rows[i]["period_end"])
+        near = [v for d, v in diluted if abs((d - when).days) <= _SHARE_SCALE_WINDOW_DAYS]
+        verdict = _cover_by_own_eps(value, witness, near)
+        if verdict is None:
+            continue
+        settled.add(i)
+        if verdict != value:
+            power = round(math.log10(value / verdict) / 3)
+            out[i] = {**rows[i], "value": verdict,
+                      "tag": f"{rows[i].get('tag', '')} (rescaled /{1000 ** power:g})"}
+            idx[pos] = (i, when, verdict)
+    for pos, (i, when, value) in enumerate(idx):
+        if i in settled:
+            continue
         nearest = sorted((abs((d - when).days), v) for j, (_, d, v) in enumerate(idx) if j != pos)
         neighbours = [v for gap, v in nearest[:2] if gap <= _COVER_NEIGHBOUR_DAYS]
         if len(neighbours) < 2:
@@ -3066,6 +3117,8 @@ def _rescale_cover_counts(rows: list[dict]) -> list[dict]:
                                          _COVER_SCALE_TOLERANCE)
             if fix is None or abs(fix / witness - 1) > 0.25:
                 continue
+            if not neighbours and fix < value and (value % 1000 or fix < _MIN_RESCALED_COVER):
+                continue  # the EPS is the odd one out (`_cover_by_own_eps`)
             fixes = [fix]
         else:
             fixes = [_power_of_thousand_fix(value, n, _COVER_SCALE_TOLERANCE) for n in neighbours]

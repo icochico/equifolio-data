@@ -534,7 +534,7 @@ _REPORTED = re.compile(
 #: A figure followed by "to $1.30": a range, which only an outlook states. Not
 #: a dash: tables print "—" for an empty cell, and "$ 2.52 — $ 1.10" is two
 #: columns.
-_RANGE_AFTER = re.compile(r"\s*(?:to|through)\s+\$\s*\(?-?\d")
+_RANGE_AFTER = re.compile(r"\s*(?:to|through)\s+\$\s*\(?-?\d|\s+[-–]\s+\d+\.\d{2}\b(?!\s*\$)")
 
 
 #: The cells after a row's first: "$ 0.26 $ (1.59 )". A bracket or minus among
@@ -552,8 +552,96 @@ def _basis_of(label: str) -> str:
     return "non-gaap" if re.search(r"non-?gaap|adjusted", label, re.I) else "gaap"
 
 
-def parse_reported(text: str) -> list[dict]:
+#: The words just before a figure's label that make it the one compared with:
+#: "compared to GAAP basic and diluted net income per share of $0.07".
+_COMPARED_LABEL = re.compile(
+    r"\b(?:versus|vs\.?|compare[sd]?\s+(?:to|with)|up\s+from|down\s+from|(?<=,)\s+from)\b[^$;.]{0,110}$", re.I)
+#: "Adjusted EPS increased by 11% as compared to the prior-year period to $1.21":
+#: the comparison is over, and the figure after "to" is the result.
+_RISEN_TO = re.compile(r"(?:\b(?:period|year|quarter)|\d)\s+to\s*$", re.I)
+#: A figure for more than the quarter: "$(0.35) for the full year 2024".
+_LONGER = re.compile(r"\s*(?:per\s+(?:diluted\s+)?share\s+)?(?:in|for)\s+(?:the\s+)?(?:first\s+)?"
+                     r"(?:full[-\s]?(?:fiscal\s+)?year|(?:fiscal\s+)?year\s+ended|(?:six|nine|twelve)[-\s]months?)\b", re.I)
+#: A period named with its year: "Q1 2024", "3Q24", "FY'24", "the third quarter
+#: of fiscal 2024", "the same period in 2025".
+_DATED = re.compile(
+    r"(?:\bQ[1-4]\s*(?:FY)?\s*['’]?|\b[1-4]Q\s*['’]?|\bFY\s*['’]?"
+    r"|\b(?:quarter|period|year|months\s+ended\s+\w+\s+\d{1,2},?)\s+(?:of\s+|in\s+)?(?:fiscal\s+(?:year\s+)?)?)"
+    r"(20\d\d|\d\d)\b(?![.,]\d)", re.I)
+
+#: The years over a table's columns, "2023 2024" or "2023 2024 2023 2024".
+_YEAR_HEAD = re.compile(r"(?<![\d,.$])20\d\d(?:\s+(?:Q[1-4]\s+)?20\d\d)+(?![\d,.]\d)")
+#: How far above a row its table's column years may be.
+_HEAD_REACH = 4000
+#: One cell of a results row, with or without its dollar sign.
+_CELL = re.compile(r"\s*(?P<v>\$?\s*[(\-−]?\s*\$?\s*[-−]?\d[\d,]*\.\d{2}\s*\)?)")
+
+
+#: Bare cells between a row's label and its first dollar sign: "0.14 0.18 $ 0.15".
+_BARE_CELLS = re.compile(r"(?P<v>(?:\(\s*|[-−])?\d[\d,]*\.\d{2}(?:\s*\))?)"
+                         r"(?:\s+\(?\s*[-−]?\d[\d,]*\.\d{2}\s*\)?)*\s*$")
+#: Where the words about one figure end and those about its comparison begin.
+_OWN_END = re.compile(r"\$|[•●▪§■·◦]|[.;]\s|\b(?:compared?|versus|vs|than|from|over|up|down|higher|lower|"
+                      r"increas\w*|decreas\w*|improv\w*|against|and|while|reflect\w*)\b", re.I)
+#: Where the clause a figure sits in began: "... in the same period in 2024,
+#: and diluted earnings per share of $4.96" starts a new one at the comma.
+_CLAUSE_START = re.compile(r"[.;:)•●▪§■·◦]\s|,\s+(?:and|while)\s")
+#: A label in capitals right after a period is the next item, not what the
+#: period qualifies: "up 14% compared to Q2 FY 2024 Diluted Earnings Per Share
+#: $3.11", "compared to the prior-year quarter Earnings per share of $2.60".
+_NEXT_ITEM = re.compile(r"(?:\d|\b(?:year|quarter|period))\s+(?:[-–]\s+)?(?=(?:Diluted|Basic|Net|Earnings|Adjusted)\s)")
+#: Two figures for two periods: "$(0.25) and $(0.24), respectively".
+_RESPECTIVELY = re.compile(rf"\s*(?:and|,)\s*{_AMOUNT},?\s+(?:in\s+\w+\s+\w+,?\s+)?respectively", re.I)
+
+
+def _own_clause(before: str) -> str:
+    """The words before a figure that belong to it."""
+    if _RISEN_TO.search(before):
+        return ""
+    return _NEXT_ITEM.split(_CLAUSE_START.split(before)[-1])[-1]
+
+
+def _own_words(after: str) -> str:
+    """The words after a figure that still describe it, up to a comparison."""
+    return _OWN_END.split(after)[0]
+
+
+def _stale(words: str, filed: str | None, *, last: bool = False) -> bool:
+    """Whether the first (or last) period named in `words` is over before the
+    one a release filed on `filed` reports. The year before the filing's is
+    still the one reported until April; from May on it is the comparison."""
+    if not filed:
+        return False
+    named = list(_DATED.finditer(words))
+    if not named:
+        return False
+    year = int(named[-1 if last else 0].group(1))
+    year += 2000 if year < 100 else 0
+    filed_year, month = int(filed[:4]), int(filed[5:7])
+    return year < (filed_year if month >= 5 else filed_year - 1)
+
+
+def _older_year_first(text: str, at: int, end: int) -> bool:
+    """Whether the table holding the row at `at` prints last year's column
+    before this one's (Alphabet, Rivian): "2023 2024", once or twice over. A
+    longer run of years is a history, and says nothing here. Nor does a row
+    whose cells after the first (from `end`) are not one per year: the heading
+    is then another table's (Array Digital's has a change column)."""
+    heads = list(_YEAR_HEAD.finditer(text, max(0, at - _HEAD_REACH), at))
+    if not heads:
+        return False
+    years = [int(y) for y in re.findall(r"20\d\d", heads[-1].group(0))]
+    cells, pos = 1, end
+    while cells < 6 and (m := _CELL.match(text, pos)):
+        cells, pos = cells + 1, m.end()
+    return cells == len(years) in (2, 4) and years[1] == years[0] + 1 and years == years[:2] * (len(years) // 2)
+
+
+def parse_reported(text: str, filed: str | None = None) -> list[dict]:
     """Per-share figures the release states for the quarter just ended.
+
+    `filed` is the release's date, which tells the period reported from the
+    year-ago one a sentence compares it with.
 
     Read from the results tables first, where every release puts them, and from
     prose only for the bases the tables did not carry. Diluted beats basic, and
@@ -567,13 +655,35 @@ def parse_reported(text: str) -> list[dict]:
         # regex anchors on — "Non-GAAP diluted earnings per share" — so the
         # basis is read from the run-up, not from the label alone.
         lead = text[max(0, m.start() - 60):m.start()]
-        if re.search(r"weighted|shares\s+used", label, re.I):
-            continue  # a share count, not a per-share figure
+        if re.search(r"weighted|shares\s+used|midpoint|\brange\b", label, re.I):
+            continue  # a share count, or an outlook's columns: not a result
         if _FORWARD.search(lead + label):
             continue  # guidance; parse_guidance reads that
         if _RANGE_AFTER.match(text, m.end()):
             continue  # "$1.15 to $1.30": an outlook table's range, never a result
-        value = _money(m.group("amt"))
+        end = m.end()
+        own = _own_clause(text[max(0, m.start() - 110):m.start()] + label)
+        if _COMPARED_LABEL.search(own):
+            continue  # last year's quarter, brought in to compare
+        printed = m.group("amt")
+        cells = _NEXT_CELLS.match(text, end)
+        first = _BARE_CELLS.search(label)
+        if first:
+            # "... basic and diluted (0.05 ) $ (0.07 )": the first cell has no
+            # dollar sign, and the regex anchored on the second.
+            printed = first.group("v")
+        elif cells and _older_year_first(text, m.start(), end):
+            second = _CELL.match(text, end)
+            printed, end = second.group("v"), second.end()
+        elif not cells and _stale(_own_words(text[end:end + 90]), filed):
+            continue  # "$0.07 in Q1 2024", in a release of 2025
+        elif not cells and (
+                _stale(own, filed, last=True)
+                and not _RESPECTIVELY.match(text, end)):
+            continue  # "In 3Q24, ... EPS was $0.04"
+        elif not cells and filed and _LONGER.match(text, end):
+            continue  # "$(0.35) for the full year 2024"
+        value = _money(printed)
         if value is not None and value > 0 and _is_loss(lead + label) and not _signed_row(text, m.end()):
             value = -value
         if value is None or not _MIN_EPS <= value <= _MAX_EPS:
@@ -608,6 +718,11 @@ def parse_reported(text: str) -> list[dict]:
             continue  # "$0.90, compared with $0.77 a year ago" names two quarters
         value = _money(amounts[0].group(0))
         at = amounts[0].start()
+        if (_COMPARED_LABEL.search(_own_clause(sentence[:at]))
+                or (filed and _LONGER.match(sentence, amounts[0].end()))
+                or _stale(_own_words(sentence[amounts[0].end():at + 100]), filed)
+                or _stale(_own_clause(sentence[:at]), filed, last=True)):
+            continue  # a year-ago figure is not this quarter's
         if value is not None and value > 0 and _is_loss(sentence[max(0, min(eps_at, at) - 60):at]):
             value = -value
         if value is None or not _MIN_EPS <= value <= _MAX_EPS:
@@ -743,7 +858,7 @@ def ingest_filings(filings: list[dict], *, as_of: str | None = None,
             rows.append({"symbol": ticker, "filed": str(f["filed"]), "accession": f["accession"],
                          **g, "ingested_at": ts})
         if reported:
-            for r in parse_reported(text):
+            for r in parse_reported(text, str(f["filed"])):
                 reported_rows.append({"symbol": ticker, "filed": str(f["filed"]),
                                       "accession": f["accession"], **r, "ingested_at": ts})
 

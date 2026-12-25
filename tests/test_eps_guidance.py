@@ -511,3 +511,109 @@ def test_a_profit_in_a_row_called_net_loss_stays_a_profit():
     assert eps("Net loss per share attributable to Hippo Diluted $1.71 $(1.76) $(1.64)") == {"gaap": 1.71}
     # No sign anywhere in the row: the label is the only word on it.
     assert eps("Net loss per share, basic and diluted $ 0.02 $ 0.08 $ 0.17 $ 0.25") == {"gaap": -0.02}
+
+
+# ── The quarter reported, not the one it is compared with ────────────────────
+
+def _eps(text, filed, basis="gaap"):
+    from src.ingest.eps_guidance import parse_reported
+    return {r["basis"]: r["eps"] for r in parse_reported(text, filed=filed)}.get(basis)
+
+
+def test_a_comparison_figure_is_not_the_result():
+    """Silvaco and Owlet: the table loop read last year's quarter out of prose."""
+    assert _eps("GAAP basic and diluted net loss per share of $(0.67), compared to GAAP basic and "
+                "diluted net income per share of $0.07 in Q1 2024.", "2025-05-07") == -0.67
+    assert _eps("Net loss per share was compared to net loss per share of $0.61 for the third "
+                "quarter of 2024.", "2025-11-13") is None
+
+
+def test_a_figure_dated_last_year_is_not_the_result():
+    """Hyperion DeFi's FY'24 loss, ADM's 3Q24, Castle's same period in 2025."""
+    assert _eps("Net Loss per Share - Basic and Diluted of ($59.81) in FY'24 compares to ($9.40) in "
+                "FY'25,", "2026-03-26") is None
+    assert _eps("In 3Q24, earnings before income taxes were $108 million and EPS was $0.04.",
+                "2025-11-04") is None
+    assert _eps("Adjusted Net Loss per Share, Basic and Diluted, of $0.20, for the same period in "
+                "2025.", "2026-05-06", "non-gaap") is None
+
+
+def test_the_year_just_ended_is_still_a_result_in_february():
+    assert _eps("Diluted earnings per share of $1.25 for the fourth quarter of 2025.", "2026-02-10") == 1.25
+    assert _eps("Diluted earnings per share of $1.25 for the first quarter of fiscal 2026.", "2026-05-10") == 1.25
+
+
+def test_a_table_printing_the_older_year_first_is_read_from_its_second_column():
+    """Alphabet and Rivian."""
+    head = "Quarter Ended December 31, Year Ended December 31, 2023 2024 2023 2024 Revenues $ 86,310 $ 96,469 "
+    assert _eps(head + "Diluted net income per share $ 1.64 $ 2.15 $ 5.80 $ 8.04 Number", "2025-02-04") == 2.15
+    assert _eps(head + "Net loss per share, basic and diluted $ (1.58) $ (0.70) $ (5.74) $ (4.69) W",
+                "2025-02-20") == -0.70
+
+
+def test_a_table_printing_the_newer_year_first_is_read_from_its_first_column():
+    head = "Three Months Ended September 30, 2025 2024 Revenues $ 900 $ 800 "
+    assert _eps(head + "Diluted net income per share $ 0.90 $ 0.81 Number", "2025-10-29") == 0.90
+
+
+def test_a_first_cell_without_a_dollar_sign_is_still_the_first_cell():
+    """MicroVision."""
+    assert _eps("Net loss per share - basic and diluted (0.05 ) $ (0.07 ) $ (0.22 ) $ (0.32 ) Weighted",
+                "2025-11-12") == -0.05
+
+
+def test_a_new_item_after_a_comparison_is_the_result():
+    """Pathward, AdvanSix, FTI, Allegion, Sonoco and Spero: what precedes the
+    figure's own label belongs to the item before it."""
+    for text, want in (
+        ("an increase of 14% compared to Q2 FY 2024 Diluted Earnings Per Share $3.11 in", 3.11),
+        ("up 12% versus prior year 1Q25 Earnings Per Share of $0.86; Adjusted", 0.86),
+        ("up 3.3%, compared to the prior-year quarter Earnings per share of $2.60 increased 41%", 2.60),
+        ("(vs. the third quarter of 2024, unless noted) ▪ Net earnings per share (EPS) of $2.18, up 9.5%", 2.18),
+        ("$91 million in the same period in 2024, and diluted earnings per share of $4.96; $425 million", 4.96),
+        ("for the first quarter of 2024, or a diluted net loss per share of common stock of $(0.25) and "
+         "$(0.24), respectively.", -0.25)):
+        assert _eps(text, "2025-05-13") == want, text
+
+
+def test_a_heading_that_does_not_fit_the_row_does_not_swap_its_columns():
+    """Array Digital's change column, and a "Q3 2024 Q3 2023" heading nearer by."""
+    head = "2024 2025 2024 2025 Revenues "
+    assert _eps(head + "Diluted earnings per share $ 0.36 $ 0.20 81 % $ 0.57 $ 0.40 41 %", "2025-08-11") == 0.36
+    assert _eps(head + "Q3 2024 Q3 2023 2024 2023 GAAP diluted earnings per share (EPS) $0.90 $0.46 $2.67 "
+                "$1.65 Excl", "2024-10-25") == 0.90
+
+
+def test_the_next_sentences_period_does_not_date_this_figure():
+    """Tejon Ranch."""
+    assert _eps("net income per share attributable to common stockholders, basic and diluted, of $0.06. In the "
+                "third quarter of 2024, the Company", "2025-11-06") == 0.06
+
+
+def test_a_whole_years_figure_is_not_the_quarters():
+    """Appian and TJX."""
+    assert _eps("Non-GAAP net loss per share was $(0.35) for the full year 2024, compared to the",
+                "2025-02-19", "non-gaap") is None
+    assert _eps("increased 13% versus full year Fiscal 2024 adjusted diluted earnings per share of $3.76, which "
+                "excluded", "2025-02-26", "non-gaap") is None
+
+
+def test_a_figure_risen_to_after_a_comparison_is_the_result():
+    """FIS and LCNB."""
+    assert _eps("Adjusted net earnings were $643 million, and Adjusted EPS increased by 11% as compared to the "
+                "prior-year period to $1.21 per diluted share.", "2025-05-06", "non-gaap") == 1.21
+    assert _eps("Net earnings per share improved 58.1% from Q3 2024 to $0.49 per diluted share for Q3 2025",
+                "2025-10-22") == 0.49
+
+
+def test_the_next_sections_heading_does_not_make_a_quarter_a_year():
+    """Franklin Electric, Boston Beer and Guidewire."""
+    assert _eps("GAAP fully diluted earnings per share (EPS) was $0.72 Full Year 2024 Highlights", "2025-02-18") == 0.72
+    assert _eps("Diluted income per share of $4.25 Year-to-date 2025 Summary:", "2025-10-23") == 4.25
+    assert _eps("GAAP diluted net income per share was $0.36 for the first quarter of fiscal year 2026.",
+                "2025-12-03") == 0.36
+
+
+def test_an_outlook_range_printed_with_a_hyphen_is_not_a_result():
+    """Republic Services."""
+    assert _eps("Adjusted diluted earnings per share $ 7.23 - 7.28 We believe", "2026-08-06", "non-gaap") is None
