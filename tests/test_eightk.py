@@ -82,3 +82,19 @@ def test_an_8k_is_filed_under_every_ticker_of_its_cik(tmp_path):
                        data_dir=tmp_path)
     df = sc.parse(bronze)
     assert sorted(df["symbol"].to_list()) == ["GOOG", "GOOGL", "GOOGN"]
+
+
+def test_a_header_already_on_disk_is_not_fetched_again(monkeypatch, tmp_path):
+    from src.ingest import eightk
+
+    rows = [{"form": "8-K", "cik": "1", "accession": a, "date": "20261222"} for a in ("a-1", "a-2")]
+    monkeypatch.setattr(eightk, "fetch_daily_index", lambda day: rows)
+    asked = []
+    monkeypatch.setattr(eightk.sec, "get_text", lambda url: asked.append(url) or "HEADER")
+    first = eightk.EightKScraper([date(2026, 12, 22)], data_dir=tmp_path)
+    first.fetch("2026-12-23")
+    assert len(asked) == 2
+    d = eightk.EightKScraper([date(2026, 12, 22)], data_dir=tmp_path).fetch("2026-12-24")
+    assert len(asked) == 2
+    assert sorted(f.name for f in d.glob("*.html")) == ["a-1.html", "a-2.html"]
+    assert (d / "a-1.html").read_text() == "1\t20261222\nHEADER"

@@ -403,7 +403,7 @@ class AdrRatioScraper(BaseScraper):
     def _fetch_one(bdir: Path, cik: int, tickers: list[str]) -> bool:
         out = bdir / f"{cik}.txt"
         try:
-            r = sec.submissions(str(cik)).get("filings", {}).get("recent", {})
+            r = sec.submissions(str(cik), max_age_hours=sec.SAME_RUN_HOURS).get("filings", {}).get("recent", {})
             idx = latest_report(r)
             if idx is None:
                 _write(out, "")  # no periodic report: nothing to read
@@ -449,8 +449,12 @@ class AdrRatioScraper(BaseScraper):
 
 
 def foreign_filers(data_dir: str | None = None) -> dict[int, list[str]]:
-    """{cik: listed tickers} for foreign-located filers, from the newest company
-    profile bronze (the submissions documents the profile ingest already fetched)."""
+    """{cik: listed tickers} for foreign-located filers, from each company's newest
+    profile bronze (the submissions documents the profile ingest already fetched).
+
+    Across the folders, not the newest alone: the nightly run writes a folder
+    of the day's few new symbols, and the Sunday job that read only that found
+    1 foreign filer on 13 December 2026 against 1,868 the week after."""
     import json
     import os
 
@@ -459,7 +463,8 @@ def foreign_filers(data_dir: str | None = None) -> dict[int, list[str]]:
     if not parts:
         return {}
     out: dict[int, list[str]] = {}
-    for f in parts[-1].glob("*.json"):
+    newest = {f.name: f for p in parts for f in p.glob("*.json")}
+    for f in newest.values():
         try:
             prof = json.loads(f.read_text(encoding="utf-8"))
         except ValueError:

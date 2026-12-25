@@ -243,3 +243,19 @@ def test_parse_settles_a_unit_ratio_on_the_filed_count(tmp_path):
     s = adr_ratio.AdrRatioScraper({}, data_dir=tmp_path)
     assert s.parse(tmp_path)["ratio"].to_list() == [50]
     assert s.parse(tmp_path, filed_counts={"FMX": 3_432_233_515})["ratio"].to_list() == [10]
+
+
+def test_foreign_filers_come_from_every_profile_folder(tmp_path):
+    import json
+
+    from src.ingest.adr_ratio import foreign_filers
+
+    def profile(day, name, cik):
+        d = tmp_path / "bronze" / "sec" / "company_profiles" / f"dt={day}"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{name}.json").write_text(json.dumps({
+            "cik": cik, "name": name, "tickers": [name], "exchanges": ["NYSE"], "stateOfIncorporation": "F5",
+            "addresses": {"business": {"stateOrCountry": "F5", "isForeignLocation": 1}}}))
+    profile("2026-12-06", "TSM", 1046179)
+    profile("2026-12-13", "NEWCO", 5)
+    assert set(foreign_filers(str(tmp_path))) == {1046179, 5}

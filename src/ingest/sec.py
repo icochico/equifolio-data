@@ -10,6 +10,7 @@ rate-limited or IP-blocked. Stdlib only.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import random
@@ -17,6 +18,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 
 UA = os.environ.get("SEC_USER_AGENT", "findata/0.1 (contact: dev@example.com)")
 
@@ -175,7 +177,6 @@ def _read_with_deadline(r, deadline: float) -> bytes:
 def _decode(body: bytes, encoding: str | None) -> bytes:
     """Undo the transfer compression the request asked for."""
     import gzip
-    import zlib
 
     enc = (encoding or "").lower()
     if enc == "gzip" or body[:2] == b"\x1f\x8b":
@@ -186,6 +187,28 @@ def _decode(body: bytes, encoding: str | None) -> bytes:
         except zlib.error:
             return zlib.decompress(body, -zlib.MAX_WBITS)  # raw deflate
     return body
+
+
+class _CutShort(OSError):
+    """The response ended before the length it announced."""
+
+
+def _checked(body: bytes, headers) -> bytes:
+    """`body`, or `_CutShort` when it is not as long as Content-Length said. A
+    plain response cut on the wire was returned as if whole: 100 of 200,000
+    bytes, with no error."""
+    want = headers.get("Content-Length")
+    if want and str(want).strip().isdigit() and len(body) != int(want):
+        raise _CutShort(f"SEC response cut short: {len(body)} of {want} bytes")
+    return body
+
+
+#: What a connection dropped mid-response raises: a reset (OSError, with
+#: URLError and TimeoutError under it), a cut chunked body (IncompleteRead, an
+#: HTTPException), a cut gzip stream (EOFError, zlib.error). Only the first
+#: kind was retried, and 28 live polls failed whole on a cut gzip in the month
+#: to 24 December 2026. A malformed URL is ours, not the wire's.
+_DROPPED = (OSError, EOFError, zlib.error, http.client.HTTPException)
 
 
 def _get(url: str) -> bytes:
@@ -200,7 +223,8 @@ def _get(url: str) -> bytes:
             deadline = time.monotonic() + _REQUEST_DEADLINE
             with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310 (trusted host)
                 headers = getattr(r, "headers", None) or {}
-                return _decode(_read_with_deadline(r, deadline), headers.get("Content-Encoding"))
+                body = _checked(_read_with_deadline(r, deadline), headers)
+                return _decode(body, headers.get("Content-Encoding"))
         except urllib.error.HTTPError as e:
             if e.code == 403 and _is_missing_object(e):
                 # The Archives are served from S3, which answers a key that does
@@ -214,7 +238,9 @@ def _get(url: str) -> bytes:
                 time.sleep(_retry_delay(e, attempt))
                 continue
             raise
-        except (urllib.error.URLError, TimeoutError):
+        except http.client.InvalidURL:
+            raise
+        except _DROPPED:
             if attempt < _MAX_RETRIES:
                 time.sleep(_backoff(attempt))
                 continue
@@ -222,13 +248,51 @@ def _get(url: str) -> bytes:
     raise RuntimeError("unreachable")  # pragma: no cover
 
 
-def submissions(cik: str) -> dict:
-    return json.loads(_get(f"https://data.sec.gov/submissions/CIK{cik.zfill(10)}.json"))
+#: The weekly jobs (annual reports, ADR ratios, guidance, organic growth) run one
+#: after the other on Sunday, and each asked for every company's submissions
+#: again: some 57,000 requests a week, hours of the SEC budget, for the same
+#: documents. Long enough to span them, short enough that a Monday morning
+#: report is not missed.
+SAME_RUN_HOURS = 12
+
+
+def submissions(cik: str, max_age_hours: float = 0) -> dict:
+    """A company's submissions document. `max_age_hours` accepts a copy that
+    another caller fetched that recently, and leaves one for the next; without
+    it the document always comes from the SEC."""
+    url = f"https://data.sec.gov/submissions/CIK{cik.zfill(10)}.json"
+    if not max_age_hours:
+        return json.loads(_get(url))
+    import gzip
+    from pathlib import Path
+
+    path = (Path(os.environ.get("DATA_DIR", "./data")) / "bronze" / "sec" / "submissions_recent"
+            / f"{cik.zfill(10)}.json.gz")
+    try:
+        if time.time() - path.stat().st_mtime < max_age_hours * 3600:
+            return json.loads(gzip.decompress(path.read_bytes()))
+    except (OSError, EOFError, ValueError, zlib.error):
+        pass   # none yet, or unreadable: fetch it
+    body = _get(url)
+    out = json.loads(body)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_bytes(gzip.compress(body, 5))
+        os.replace(tmp, path)
+    except OSError:
+        pass   # a full disk costs the copy, not the job
+    return out
 
 
 def recent_filings(cik: str, form: str, limit: int = 10) -> list[dict]:
     """Recent filings of `form` (e.g. '4', '13F-HR'), newest first."""
-    r = submissions(cik).get("filings", {}).get("recent", {})
+    return filings_in(submissions(cik), form, limit)
+
+
+def filings_in(subs: dict, form: str, limit: int = 10) -> list[dict]:
+    """`recent_filings`, from a submissions document already read."""
+    r = subs.get("filings", {}).get("recent", {})
     forms = r.get("form", [])
     out: list[dict] = []
     for i, f in enumerate(forms):
