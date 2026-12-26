@@ -3038,6 +3038,21 @@ def _cover_by_own_eps(value: float, witness: float | None, diluted: list[float])
     return fixed
 
 
+#: How long after its period a report's cover is dated, at the most: an annual
+#: report's cover may follow the year by four months.
+_COVER_LAG_DAYS = 130
+
+
+def _implied_count(implied: dict[str, float], when: date) -> float | None:
+    """Net income over EPS for the period a cover dated `when` reports on: the
+    latest one ending on that date or up to `_COVER_LAG_DAYS` before it. A cover
+    carries its own date here (Chesapeake's 2024-08-05, on its June 10-Q), not
+    the period's."""
+    ends = [e for e in implied
+            if len(e) == 10 and 0 <= (when - date.fromisoformat(e)).days <= _COVER_LAG_DAYS]
+    return implied[max(ends)] if ends else None
+
+
 def _rescale_cover_counts(rows: list[dict]) -> list[dict]:
     """Correct cover-page share counts filed at the wrong scale.
 
@@ -3091,7 +3106,7 @@ def _rescale_cover_counts(rows: list[dict]) -> list[dict]:
     out = list(rows)
     settled: set[int] = set()
     for pos, (i, when, value) in enumerate(idx):
-        witness = implied.get(rows[i]["period_end"])
+        witness = _implied_count(implied, when)
         near = [v for d, v in diluted if abs((d - when).days) <= _SHARE_SCALE_WINDOW_DAYS]
         verdict = _cover_by_own_eps(value, witness, near)
         if verdict is None:
@@ -3110,7 +3125,7 @@ def _rescale_cover_counts(rows: list[dict]) -> list[dict]:
         if len(neighbours) < 2:
             # One neighbour, or none in this document (the earlier covers sit
             # in older loads): the filer's own arithmetic has to agree.
-            witness = implied.get(rows[i]["period_end"])
+            witness = _implied_count(implied, when)
             if not witness:
                 continue
             fix = _power_of_thousand_fix(value, neighbours[0] if neighbours else witness,

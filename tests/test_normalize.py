@@ -3640,3 +3640,16 @@ def test_an_eps_restated_for_reverse_splits_does_not_shrink_the_cover():
         rows = [_cover("2022-12-31", count), _fact("net_income", "2022-12-31", -19_755_000, "annual"),
                 _fact("eps_diluted", "2022-12-31", -19_755_000 / (count / 1000), "annual")]
         assert norm._rescale_cover_counts(rows)[0]["value"] == count
+
+
+def test_a_cover_is_judged_by_the_quarter_its_report_covers():
+    """Chesapeake's August 2024 cover is dated 5 August, on the June 10-Q, and
+    22,449,929 shares were filed a thousand times over; so were its neighbours'."""
+    rows = [_cover("2024-05-06", 22_270_177_000), _cover("2024-08-05", 22_449_929_000), _cover("2024-11-04", 22_780_819_000)]
+    for end, ni, eps, diluted in (("2024-03-31", 46_200_000, 2.07, 22_306_000), ("2024-06-30", 18_200_000, 0.82, 22_335_000),
+                                  ("2024-09-30", 17_500_000, 0.78, 22_564_000)):
+        rows += [_fact("net_income", end, ni), _fact("eps_diluted", end, eps), _fact("shares_diluted", end, diluted)]
+    assert [r["value"] for r in norm._rescale_cover_counts(rows)[:3]] == [22_270_177, 22_449_929, 22_780_819]
+    # A cover long after the last period known says nothing about it.
+    late = [_cover("2025-08-04", 23_544_479_000), *rows[3:]]
+    assert norm._rescale_cover_counts(late)[0]["value"] == 23_544_479_000

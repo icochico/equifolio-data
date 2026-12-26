@@ -622,3 +622,53 @@ def test_an_outlook_range_printed_with_a_hyphen_is_not_a_result():
 def test_a_change_column_means_this_period_comes_first():
     """Finance of America."""
     assert _eps("2025 2026 Revenue Basic earnings per share $ 0.10 $ 1.93 (95) % $ 3.16 (97) %", "2026-08-04") == 0.10
+
+
+@pytest.mark.parametrize("text, filed", [
+    ("adjusted diluted earnings per share 1 in 2025 were $9.11. Highlights from the fourth quarter", "2026-02-10"),
+    ("Adjusted diluted earnings per share were $12.77 in 2023. The Company repurchased 5.1", "2025-03-27"),
+    ("For the first six months of 2024, adjusted diluted earnings per share increased 20% to $3.95.", "2024-08-01"),
+    ("Full year sales were $9 billion. Adjusted diluted earnings per share was $15.51, up 9% versus prior year", "2025-02-06"),
+    ("Comparable EPS (Non-GAAP) Grew 4% to $3.00 Cash Flow from Operations was $7.4 Billion for the Full Year;", "2026-02-10"),
+])
+def test_an_adjusted_figure_for_more_than_the_quarter_is_not_the_quarters(text, filed):
+    """Saia, Lululemon, Patrick, Linde and Coca-Cola: a year's figure stood beside one quarter."""
+    assert "non-gaap" not in {r["basis"] for r in parse_reported(text, filed)}
+
+
+@pytest.mark.parametrize("text", [
+    "Non-GAAP Diluted Earnings Per Share $9.15 - $9.45 $9.10 - $9.40 Growth Rate",
+    "Non-GAAP Earnings Per Share (1) $3.83 $4.01 - $4.15 5% - 8%",
+    "Adjusted diluted earnings per share (Non-GAAP) $ 10.01 9% to 10% (a) In Adjusted EBIT",
+    "Non-GAAP diluted earnings per share of $2.00, plus or minus 25 cents",
+    "non-GAAP diluted income per share of between $3.13 and $3.24. Full Year 2025",
+    "Diluted Earnings Per Share - Adjusted (non-GAAP) $ 3.74 to 3.81 $ 3.53",
+])
+def test_an_outlooks_figures_are_not_results(text):
+    assert not parse_reported(text, "2026-02-10")
+
+
+@pytest.mark.parametrize("text, basis, want", [
+    ("Non-GAAP Adjusted Net Income per Share - Diluted for the second quarter of 2026 increased $0.60, or 29.3%, "
+     "to $2.65 from $2.05. Non-GAAP Adjusted Net Income per Share - Diluted $ 2.65 $ 2.05", "non-gaap", 2.65),
+    ("in the first quarter of fiscal 2025. Non-GAAP diluted net income per share was $2.23, compared to", "non-gaap", 2.23),
+    ("Full year sales rose. Adjusted diluted earnings per share of $2.66 decreased 11% year to year for the fourth quarter",
+     "non-gaap", 2.66),
+    ("Third Quarter GAAP Diluted Earnings Per Share were $2.42 in 2026 vs. $2.35 in 2025", "gaap", 2.42),
+    ("Net loss per share - basic and diluted $ (0.02 ) $ (0.01 ) $ (0.03 ) for the year ended", "gaap", -0.02),
+])
+def test_the_quarters_own_figure_survives(text, basis, want):
+    """Omnicom, Workday, Insight, Ameren and Jones Soda."""
+    assert {r["basis"]: r["eps"] for r in parse_reported(text, "2026-02-10" if "2026" in text else "2025-05-22")}.get(basis) == want
+
+
+def test_book_value_per_share_is_not_the_earnings_row_before_it():
+    """HBT Financial's adjusted EPS was stored as $17.86."""
+    text = "Adjusted earnings per share - diluted (1) 0.61 0.62 0.57 Book value per share $ 17.86 $ 17.26"
+    assert not parse_reported(text, "2025-04-21")
+
+
+def test_a_bracketed_aside_about_investment_income_is_not_a_loss():
+    """Blackstone Secured Lending's dividend coverage was stored as a loss of $0.75."""
+    text = "Dividend coverage is calculated as 2Q'26 net investment income per share ($0.75) divided by 2Q'26 regular dividend"
+    assert not parse_reported(text, "2026-08-06")

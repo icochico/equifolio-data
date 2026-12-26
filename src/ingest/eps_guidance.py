@@ -594,6 +594,118 @@ _NEXT_ITEM = re.compile(r"(?:\d|\b(?:year|quarter|period))\s+(?:[-–]\s+)?(?=(?
 _RESPECTIVELY = re.compile(rf"\s*(?:and|,)\s*{_AMOUNT},?\s+(?:in\s+\w+\s+\w+,?\s+)?respectively", re.I)
 
 
+#: Words that put a figure in a whole year, or in the year so far: "adjusted
+#: diluted earnings per share in 2025 were $9.11", "were $12.77 in 2023".
+_YEAR_SPAN = re.compile(
+    r"\bfull[-\s]?(?:fiscal[-\s]?)?year\b|\b(?:fiscal\s+)?year\s+ended\b|\bfor\s+the\s+(?:fiscal\s+)?year\b"
+    r"|\byear[-\s]to[-\s]date\b|\b(?:first\s+)?(?:six|nine|twelve)[-\s]months?\b|\b(?:first|second)\s+half\b"
+    r"|\b(?:in|for)\s+(?:fiscal\s+(?:year\s+)?)?20\d\d\b|\bfiscal\s+(?:year\s+)?20\d\d\b|\bFY\s?['’]?\d\d\b"
+    r"|\b(?:record|milestone)\s+year\b", re.I)
+#: Words that put it in a quarter.
+_QUARTER_SPAN = re.compile(r"\bquarter(?:ly)?\b|\bthree[-\s]months?\b|\bQ[1-4]\b|\b[1-4]Q", re.I)
+#: How far back prose may have named the period it is still speaking of.
+_SPAN_REACH = 700
+
+
+#: A figure stated in prose, not a row's: "per share was $4.84", "EPS of $1.05".
+_STATED = re.compile(r"\b(?:was|were|of|to|at|totaled|reached)\s*$", re.I)
+
+
+#: A year that only says which quarter: "the first quarter of fiscal 2025",
+#: "fourth quarter and full year 2024 results", "three and nine months ended".
+_OF_A_QUARTER = re.compile(r"(?:\bquarter\b|\bthree\b|\bQ[1-4]\b|\b[1-4]Q)[^.;$]{0,30}$", re.I)
+#: Right after a figure: "$12.77 in 2023". Further on, it is the next heading.
+_YEAR_NEXT = re.compile(r"\s*(?:per\s+(?:diluted\s+)?share\s+)?(?=(?:in|for|during)\b)", re.I)
+
+
+#: "$2.66 decreased 11% year to year for the fourth quarter": the period can
+#: follow the comparison. Up to the end of the sentence or bullet.
+_FOR_THE_QUARTER = re.compile(r"[^•●▪■;$]{0,70}?\b(?:for|in)\s+the\s+(?:\w+\s+)?(?:fiscal\s+)?(?:quarter|three\s+months)\b", re.I)
+
+
+#: "Grew 4% to $3.00 Cash Flow ... for the Full Year".
+_FOR_THE_YEAR = re.compile(r"[^•●▪■;.]{0,40}?\bfor\s+the\s+full[-\s]year\b", re.I)
+#: Where the item a figure is part of began.
+_ITEM = re.compile(r"[•●▪■◦]|[.;]\s")
+
+
+def _year_spans(words: str) -> list[int]:
+    """Where `words` name a whole year, or the year so far, in its own right."""
+    return [m.end() for m in _YEAR_SPAN.finditer(words)
+            if not _OF_A_QUARTER.search(words[max(0, m.start() - 45):m.start()])]
+
+
+def _names_the_quarter(item: str, after: str) -> bool:
+    return _quarter_last(item) or bool(_FOR_THE_QUARTER.match(after.split(". ")[0]))
+
+
+def _quarter_last(words: str) -> bool:
+    """Whether the last period `words` name is a quarter."""
+    quarters = [m.end() for m in _QUARTER_SPAN.finditer(words)]
+    return bool(quarters) and quarters[-1] > max(_year_spans(words), default=-1)
+
+
+def _whole_year(own: str, after: str, before: str) -> bool:
+    """Whether a figure in prose covers more than the quarter: by the words
+    around it, or, where they name no period, by the last one named in
+    `before` ("" to go by its own words alone)."""
+    if _FOR_THE_YEAR.match(after):
+        return True
+    after = after if _YEAR_NEXT.match(after) else ""
+    if _QUARTER_SPAN.search(own + " " + after):
+        return False
+    if _year_spans(own) or _year_spans(after):
+        return True
+    spans = _year_spans(before)
+    quarters = [m.end() for m in _QUARTER_SPAN.finditer(before)]
+    return bool(spans) and spans[-1] > (quarters[-1] if quarters else -1)
+
+
+#: An outlook's figure by what follows it: "$9.15 - $9.45", "$3.27-3.32",
+#: "$3.74 to 3.81", "$ 10.01 9% to 10%", "$2.00, plus or minus 25 cents".
+_OUTLOOK_AFTER = re.compile(
+    r"\s*(?:(?:-|–|to)\s*\(?\$?\s*\(?(?P<high>\d[\d,]*\.\d{2})|(?P<other>\d+(?:\.\d+)?\s*%\s*(?:-|–|to)\s*\d+(?:\.\d+)?\s*%"
+    r"|,?\s*(?:plus\s+or\s+minus|\+/-|±)))", re.I)
+#: The next column of an outlook, whose first is last year's actual: "$3.83 $4.01 - $4.15".
+_OUTLOOK_NEXT = re.compile(r"\s*\$\s*(?P<low>\d[\d,]*\.\d{2})\s*(?:-|–|to)\s*\$?\s*(?P<high>\d[\d,]*\.\d{2})")
+
+
+def _is_range(low: float, high: float) -> bool:
+    return 0 < abs(low) and abs(high) != abs(low) and 1 / 1.6 <= abs(high) / abs(low) <= 1.6
+
+
+def _in_outlook(text: str, printed: str, end: int) -> bool:
+    """Whether the figure ending at `end` is one of an outlook's. A hyphen can
+    also be an empty cell ("2.52 - $ 1.10"), so its two ends must be near."""
+    if (m := _OUTLOOK_AFTER.match(text, end)):
+        low = _money(printed)
+        if m.group("other") or (low is not None and _is_range(low, float(m.group("high").replace(",", "")))):
+            return True
+    m = _OUTLOOK_NEXT.match(text, end)
+    return bool(m and _is_range(*(float(m.group(g).replace(",", "")) for g in ("low", "high")))
+                and float(m.group("high").replace(",", "")) > float(m.group("low").replace(",", "")))
+
+
+#: The figure is a change, not a level: "increased $0.60, or 29.3%, to $2.65",
+#: "a decrease in net loss per share of approximately $0.35", "There was a $0.01 impact".
+_CHANGED_BY = re.compile(r"\b(?:increased|decreased|grew|rose|fell|declined|improved)\s+(?:by\s+)?(?:approximately\s+)?$"
+                         r"|\b(?:increase|decrease|improvement|decline|reduction)\s+in\b[^.;$]{0,80}$|\bthere\s+was\s+an?\s+$"
+                         r"|\bimpact\s+of\s+(?:approximately\s+)?$|\bbetween\s+$|\bapprox\.?\s*$|>\s*$", re.I)
+_CHANGE_AFTER = re.compile(r"\s*(?:per\s+(?:diluted\s+)?share\s+)?(?:impact|reduction|increase|decrease|benefit|charge)\b", re.I)
+#: Distributable earnings are not the GAAP figure, whatever the row calls itself.
+_DISTRIBUTABLE = re.compile(r"\bdistributable\s+(?:earnings\s+per\b|$)", re.I)
+_INVESTMENT_INCOME = re.compile(r"\binvestment\s+(?:income\s+per\b|$)", re.I)
+
+
+def _not_the_eps(lead: str, label: str, printed: str) -> bool:
+    """A per-share measure beside the EPS. Net investment income in brackets is
+    an aside ("net investment income per share ($0.91) divided by the
+    dividend"), not a loss."""
+    named = lead[-25:] + label
+    return bool((_basis_of(label) == "gaap" and _DISTRIBUTABLE.search(named))
+                or ("(" in printed and _INVESTMENT_INCOME.search(named) and not _is_loss(named)))
+
+
 def _own_clause(before: str) -> str:
     """The words before a figure that belong to it."""
     if _RISEN_TO.search(before):
@@ -655,6 +767,9 @@ def parse_reported(text: str, filed: str | None = None) -> list[dict]:
     the first figure on a row is the quarter being reported.
     """
     found: dict[str, dict] = {}
+    # Set once an adjusted figure in prose was left out for its period: a later
+    # one that names no quarter itself is no surer (Intermex, Transcat).
+    doubtful = False
 
     for m in _EPS_ROW.finditer(text):
         label = m.group("label")
@@ -662,7 +777,7 @@ def parse_reported(text: str, filed: str | None = None) -> list[dict]:
         # regex anchors on — "Non-GAAP diluted earnings per share" — so the
         # basis is read from the run-up, not from the label alone.
         lead = text[max(0, m.start() - 60):m.start()]
-        if re.search(r"weighted|shares\s+used|midpoint|\brange\b", label, re.I):
+        if re.search(r"weighted|shares\s+used|midpoint|\brange\b|book\s+value", label, re.I):
             continue  # a share count, or an outlook's columns: not a result
         if _FORWARD.search(lead + label):
             continue  # guidance; parse_guidance reads that
@@ -673,6 +788,11 @@ def parse_reported(text: str, filed: str | None = None) -> list[dict]:
         if _COMPARED_LABEL.search(own):
             continue  # last year's quarter, brought in to compare
         printed = m.group("amt")
+        if _not_the_eps(lead, label, printed):
+            continue
+        if (_in_outlook(text, printed, end) or _CHANGED_BY.search(own)
+                or _CHANGE_AFTER.match(text, end)):
+            continue
         cells = _NEXT_CELLS.match(text, end)
         first = _BARE_CELLS.search(label)
         if first:
@@ -690,6 +810,21 @@ def parse_reported(text: str, filed: str | None = None) -> list[dict]:
             continue  # "In 3Q24, ... EPS was $0.04"
         elif not cells and filed and _LONGER.match(text, end):
             continue  # "$(0.35) for the full year 2024"
+        elif not cells and filed and _STATED.search(label):
+            # "in 2025 were $9.11". Only an adjusted figure is judged by the
+            # period last named: the GAAP one is checked against the filing.
+            item = _ITEM.split(text[max(0, m.start() - 110):m.start()])[-1] + label
+            after = text[end:end + 110]
+            if _YEAR_NEXT.match(after) and _year_spans(_own_words(after)):
+                # "$5.06 for 2025": only "Third Quarter EPS were $2.42 in 2026" is a quarter's.
+                item = item[-(len(label) + 30):]
+            quarterly = _names_the_quarter(item, after)
+            adjusted = _basis_of(label) == "non-gaap"
+            before = text[max(0, m.start() - _SPAN_REACH):m.start()] if adjusted else ""
+            if not quarterly and (doubtful and adjusted and not _quarter_last(before)
+                                  or _whole_year(own, _own_words(after), before)):
+                doubtful = doubtful or adjusted
+                continue
         value = _money(printed)
         if value is not None and value > 0 and _is_loss(lead + label) and not _signed_row(text, m.end()):
             value = -value
@@ -730,6 +865,14 @@ def parse_reported(text: str, filed: str | None = None) -> list[dict]:
                 or _stale(_own_words(sentence[amounts[0].end():at + 100]), filed)
                 or _stale(_own_clause(sentence[:at]), filed, last=True)):
             continue  # a year-ago figure is not this quarter's
+        if (_CHANGED_BY.search(_own_clause(sentence[:at])) or _CHANGE_AFTER.match(sentence, amounts[0].end())
+                or _in_outlook(sentence, amounts[0].group(0), amounts[0].end())
+                or _not_the_eps(sentence[max(0, eps_at - 25):eps_at], sentence[eps_at:at], amounts[0].group(0))
+                or (filed and not _names_the_quarter(_ITEM.split(sentence[:at])[-1], sentence[amounts[0].end():at + 110])
+                    and (doubtful and basis == "non-gaap" and not _quarter_last(sentence[:at]) or _whole_year(
+                        _own_clause(sentence[:at]), _own_words(sentence[amounts[0].end():at + 100]),
+                        sentence[:at] if basis == "non-gaap" else "")))):
+            continue
         if value is not None and value > 0 and _is_loss(sentence[max(0, min(eps_at, at) - 60):at]):
             value = -value
         if value is None or not _MIN_EPS <= value <= _MAX_EPS:
