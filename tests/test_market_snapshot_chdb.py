@@ -290,3 +290,20 @@ def test_a_market_value_no_company_has_is_withheld():
     got = ms.drop_impossible(val)
     assert got["market_cap"].to_list() == [None, 5e9] and got["pe"].to_list() == [None, 5e9]
     assert got["price"].to_list() == [747005.0, 10.0]
+
+
+def test_a_class_iex_does_not_quote_is_priced_from_the_one_it_converts_into(db):
+    # Berkshire's A had only a 13F mark, 15% behind the market.
+    def close():
+        return str(db.query(f"SELECT symbol, close, source FROM ({M.latest_close_sql(AS_OF.isoformat())}) "
+                            "WHERE symbol LIKE 'BRK%' ORDER BY symbol", "TabSeparated")).split()
+
+    db.query(f"INSERT INTO price_marks (symbol, dt, close) VALUES ('BRK-A','{AS_OF - timedelta(days=80)}',747005)")
+    try:
+        assert close() == ["BRK-A", "747005", "13f_mark"]
+        db.query("INSERT INTO eod_bars_iex (symbol, dt, close) VALUES "
+                 f"('BRK-B','{AS_OF - timedelta(days=1)}',588.2)")
+        assert close() == ["BRK-A", "882300", "iex_class", "BRK-B", "588.2", "iex"]
+    finally:
+        db.query("DELETE FROM eod_bars_iex WHERE symbol = 'BRK-B'")
+        db.query("DELETE FROM price_marks WHERE symbol = 'BRK-A'")

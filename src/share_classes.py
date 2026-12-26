@@ -133,3 +133,18 @@ def with_covers(client, sql: str) -> str:
         filed = [(str(d)[:10], float(w)) for d, w in rows]
         sql = sql.replace(curated, _weights(sorted({**dict([_curated(i)]), **dict(filed)}.items())))
     return sql
+
+
+def converted_close_sql(closes: str, rank: float) -> str:
+    """(symbol, dt, close, source, rank) for a class whose shares convert into
+    the smallest one's: that class's IEX close times the ratio, from `closes`
+    (symbol, pdt, pclose). IEX does not quote Berkshire's Class A, whose own last
+    resellable price is a 13F mark up to four months old: 747,005 where 1,500
+    Class B were worth 878,130 and A closed at 879,077."""
+    out = []
+    for i in ISSUERS.values():
+        smallest = min(i.units, key=lambda s: i.units[s])
+        out += [f"  SELECT '{s}', pdt, round(pclose * {u!r}, 4), 'iex_class', {rank!r} FROM (\n{closes}\n  )"
+                f" WHERE symbol = '{smallest}'"
+                for s, u in sorted(i.units.items()) if s != smallest]
+    return "\n  UNION ALL\n".join(out)
