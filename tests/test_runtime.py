@@ -285,7 +285,8 @@ def test_compute_metrics_merges_financials_std_before_reading_it(monkeypatch):
             order.append(sql)
 
     runtime._compute_metrics(_CH())
-    assert order == ["release", "OPTIMIZE TABLE financials_std FINAL", "materialize"]
+    assert order == ["release", "OPTIMIZE TABLE financials_std FINAL "
+                     "SETTINGS optimize_skip_merged_partitions = 1", "materialize"]
 
 
 def test_pg_recorder_forwards_to_record_job_run(monkeypatch):

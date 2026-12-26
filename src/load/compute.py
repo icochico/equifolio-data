@@ -1280,6 +1280,23 @@ def _exclusive(what: str, wait_s: float | None = None):
             pass
 
 
+def merge_facts(client) -> None:
+    """Merge financials_std, so each fact has one version when it is read.
+
+    The metrics pivot reads the table without FINAL (the box runs near its
+    memory ceiling), so a fact re-normalized under its old key had two
+    versions until a merge, and the pivot took either: after the 5 November
+    2026 rebuild 12.5M keys were doubled, and Lumentum's DSO read 19.8 days
+    off a superseded $100M of receivables against 45.5 off the $625.7M filed.
+    The table is ~250 MB; merging it is cheap, and a merged one is skipped.
+    """
+    try:
+        client.command("OPTIMIZE TABLE financials_std FINAL "
+                       "SETTINGS optimize_skip_merged_partitions = 1")
+    except Exception as exc:  # noqa: BLE001 - the metrics still run
+        print(f"[compute] merge of financials_std skipped: {str(exc)[:160]}", flush=True)
+
+
 def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
                 *, symbols=None, metrics=None, batch_size: int = 400,
                 metrics_per_insert: int = 25, produced: set | None = None,
@@ -1331,6 +1348,9 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
         pctile = [s for s in pctile if s in metric_filter]
         avg = [s for s in avg if s in metric_filter]
 
+    # Before a full rebuild only: the pollers' scoped runs come every few minutes.
+    if symbols is None and metric_filter is None:
+        merge_facts(client)
     targets = sorted(symbols) if symbols is not None else _distinct_symbols(client)
     # A full rebuild, or a refresh of many symbols, is computed into a build
     # table and swapped in when it is complete. Done in place it truncated
