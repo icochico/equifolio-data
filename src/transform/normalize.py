@@ -370,6 +370,7 @@ def _ytd_to_quarters(points: list[dict], as_filed: set[tuple[str, str]] = frozen
                 # The cumulative figure it came out of: its sign is the
                 # filer's sign convention for the line (see standardize_company).
                 "cum": through,
+                "of_year": 340 <= _days_between(start, end) <= 380,
                 # Position in the year, not the label on the filing that
                 # carried it: the fourth quarter comes out of a row stamped
                 # `fp=FY`, and calling it FY would collide with the annual
@@ -1565,6 +1566,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 # Differenced from the filer's own cumulative figures: arithmetic
                 # on reported numbers, not an accounting identity to verify.
                 **({"arithmetic": True} if is_derived == "ytd" else {}),
+                **({"of_year": True} if p.get("of_year") else {}),
                 # Summed from the filing's per-kind debt lines (filing_xbrl.debt_by_type).
                 **({"by_type": True} if p.get("by_type") else {}),
                 **({"parts": p["parts"]} if is_derived is True and p.get("parts") else {}),
@@ -1690,6 +1692,11 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     for r in sorted(validated,
                     key=lambda x: (not x.get("arithmetic"),
                                    year_tag.get((x["field"], x["period_end"])) != x["tag"],
+                                   # Out of the full year before any shorter
+                                   # span: Rise Gold's 10-Q dated a comparative
+                                   # quarter from February, and less the one
+                                   # before it a loss of 144K read +284K.
+                                   not x.get("of_year"),
                                    # As among reported figures (`_rank`): the
                                    # largest is total revenue. Not for the other
                                    # `select: max` fields: for debt issued and
@@ -1773,7 +1780,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
             elif r["period_type"] == "annual":
                 fp = "FY"
             r = {**r, "fy": fy, "fp": fp}
-        best[key] = {**{k: v for k, v in r.items() if k not in ("known", "parts", "misdated")},
+        best[key] = {**{k: v for k, v in r.items() if k not in ("known", "parts", "misdated", "of_year")},
                      "first_filed": first.get(key) or r["filed"]}
 
     dei_fields = {f["field"] for f in gmap if f.get("taxonomy") == "dei"}
