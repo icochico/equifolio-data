@@ -563,13 +563,17 @@ def test_a_rounded_upside_down_ratio_is_the_whole_number_it_stands_for():
     assert splits.corroborated(cf)[0] == [("2026-05-08", 3.0)]
 
 
-def test_an_inverse_needs_a_restated_period_not_only_counts_either_side():
-    # 5x the shares may have been issued: nothing filed twice says otherwise.
-    cf = _doc([("2026-05-08", 0.2, "2026-07-30")],
-              _counts(("2025-10-01", "2025-12-31", 145.0e6, "2026-02-18"),
-                      ("2026-01-01", "2026-03-31", 146.0e6, "2026-04-30"),
-                      ("2026-04-01", "2026-06-30", 735.0e6, "2026-07-30")))
-    assert splits.corroborated(cf) == ([], [("2026-05-08", 0.2)])
+def test_an_inverse_no_count_was_refiled_across_is_read_from_the_counts_either_side():
+    # As Carvana stood until its next 10-K: a true 1-for-5 would have cut these.
+    def cf(tagged, after):
+        return _doc([("2026-05-08", tagged, "2026-07-30")],
+                    _counts(("2025-10-01", "2025-12-31", 145.0e6, "2026-02-18"),
+                            ("2026-01-01", "2026-03-31", 146.0e6, "2026-04-30"),
+                            ("2026-04-01", "2026-06-30", after, "2026-07-30")))
+    assert splits.corroborated(cf(0.2, 735.0e6)) == ([("2026-05-08", 5.0)], [])
+    assert splits.corroborated(cf(0.2, 600.0e6)) == ([], [("2026-05-08", 0.2)])
+    # Only a forward split is read so: a count cut to a fifth has other causes.
+    assert splits.corroborated(cf(5, 29.0e6)) == ([], [("2026-05-08", 5.0)])
 
 
 def test_an_inverse_is_refused_beside_another_split_or_a_move_that_is_not_its_own():

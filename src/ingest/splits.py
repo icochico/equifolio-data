@@ -239,6 +239,18 @@ def _upright(ratio: float) -> float:
     return near if ratio < 1 and _same_ratio(near, turned) else turned
 
 
+def _moved_the_other_way(cf: dict, date: str, turned: float) -> bool:
+    """Whether the counts either side of `date` prove a split tagged upside down
+    where no count was filed on both: until its next 10-K, Carvana had refiled
+    nothing from before its 5-for-1, and its counts stood 5.3 times higher.
+
+    Only a forward split of 2 or more. Tagged 0.2, a true 1-for-5 cuts the count
+    to a fifth, and only 25 times the shares issued around it would look like
+    this. A count that fell has other causes than a reverse split."""
+    observed = share_ratio(cf, date)
+    return turned >= 2 and observed is not None and abs(observed - turned) <= 0.1 * turned
+
+
 def _same_ratio(a: float, b: float) -> bool:
     """One ratio rounded two ways: Aviat's 1-for-12 is tagged 0.0833 and
     0.083333 on the same date, and two splits would adjust it 144-fold."""
@@ -463,7 +475,8 @@ def corroborated(cf: dict, notes: list[dict] | None = None
                                                    for j, (d, _) in enumerate(declared)):
                 continue
             turned = _upright(ratio)
-            if _agree(_moves(cf, date, date, []), turned, turned):
+            moves = _moves(cf, date, date, [])
+            if _agree(moves, turned, turned) or not moves and _moved_the_other_way(cf, date, turned):
                 confirm(date, ratio, turned, turned, "inverse")
                 known.add(k)
     rejected = [s for k, s in enumerate(declared) if k not in known]
