@@ -47,6 +47,45 @@ def test_a_symbol_scoped_run_merges_nothing_and_values_only_its_symbols():
     assert "symbol IN ('AAA'" not in _inserts(client, "growth_score")[0]
 
 
+_MERGE_FACTS = "OPTIMIZE TABLE financials_std FINAL"
+
+
+def test_a_full_run_merges_the_facts_before_it_reads_them():
+    """Only the nightly job did, so `compute-metrics` run by hand after a
+    reload could compute from the superseded version of a figure."""
+    from src.load import compute
+
+    client = _Recorder()
+    compute.materialize(client)
+    merges = [i for i, c in enumerate(client.commands) if c.startswith(_MERGE_FACTS)]
+    reads = [i for i, c in enumerate(client.commands) if "financials_std" in c and i not in merges]
+    assert len(merges) == 1 and merges[0] < min(reads)
+
+
+def test_a_scoped_run_does_not_merge_the_facts():
+    """The pollers run these every few minutes."""
+    from src.load import compute
+
+    for scope in ({"symbols": ["AAA", "BBB"]}, {"metrics": ["market_cap"]}):
+        client = _Recorder()
+        compute.materialize(client, **scope)
+        assert not any(c.startswith(_MERGE_FACTS) for c in client.commands), scope
+
+
+def test_a_facts_merge_that_fails_does_not_stop_the_metrics():
+    from src.load import compute
+
+    class _NoMerge(_Recorder):
+        def command(self, sql, *a, **kw):
+            if sql.startswith(_MERGE_FACTS):
+                raise RuntimeError("no disk space for the merge")
+            super().command(sql)
+
+    client = _NoMerge()
+    compute.materialize(client)
+    assert _inserts(client, "market_cap")
+
+
 def test_a_full_run_still_merges_and_drops_caches():
     from src.load import compute
 

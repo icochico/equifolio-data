@@ -109,6 +109,6 @@ def test_empty_table_reads_unavailable_not_neutral(monkeypatch):
     assert b["score"] is None and b["label"] == "Unavailable" and b["history"] == []
 
 
-def test_notes_state_the_survivorship_limit_and_the_options_start(stored):
+def test_notes_state_the_survivorship_limit_and_that_options_ended(stored):
     notes = " ".join(_get().json()["notes"])
-    assert "survivors" in notes and "September 2027" in notes
+    assert "survivors" in notes and "November 2026" in notes

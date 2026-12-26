@@ -54,7 +54,9 @@ def flows():
             # AAA shares are no purchase. Filer 3 filed in March too (for ZZZ), so
             # its new 1M AAA position is one.
             + ",('AAA',9,'2026-06-30',5e6,0,'2026-08-01'),('AAA',3,'2026-06-30',1e6,0,'2026-08-01')"
-            + ",('ZZZ',3,'2026-03-31',1e6,0,'2026-05-01')")
+            + ",('ZZZ',3,'2026-03-31',1e6,0,'2026-05-01')"
+            # Filer 8 held 7M AAA in March and withheld its June list: one blank row.
+            + ",('AAA',8,'2026-03-31',7e6,0,'2026-05-01'),('',8,'2026-06-30',0,0,'2026-08-01')")
     s.query("INSERT INTO financials_std (symbol, period_end, period_type, statement, field, value, filed) VALUES "
             + ",".join([_cover("AAA", "2026-05-01", 1e8), _cover("AAA", "2026-08-01", 1e8),
                         _cover("BBB", "2026-05-01", 1e8), _cover("ADR", "2026-05-01", 1e8),

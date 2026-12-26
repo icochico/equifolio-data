@@ -193,9 +193,9 @@ JOBS: dict[str, Schedule] = {
     "derive:prospectus-financials": Schedule(hour=19, minute=45),
     # Their segments, from each post-IPO 10-Q's XBRL, and each segment's peers.
     "derive:segment-financials": Schedule(hour=20, minute=15),
-    # After the US close (20:00 UTC) so the day's volume is final, and before
-    # the filing jobs start. A chain fetched mid-session measures half a day.
-    "ingest:options-sentiment": Schedule(hour=21, minute=0, weekdays=WEEKDAYS),
+    # No options sentiment: Cboe has refused automated requests for its delayed
+    # quotes since 18 November 2026, and a refusal is not asked again. The code
+    # stays (ingest/options_sentiment.py) for a source that allows it.
     "ingest:ftd": Schedule(hour=6, minute=30, weekdays=frozenset({6})),
     # Reads the fails file just ingested; before the price marks at 11:00.
     "derive:ticker-epochs": Schedule(hour=7, minute=30, weekdays=frozenset({6})),
@@ -375,7 +375,7 @@ def price_lane(jobs: dict[str, Schedule] = JOBS) -> dict[str, Schedule]:
 LOAD_FEEDS = frozenset({
     "ingest:edgar", "ingest:class-shares", "ingest:revenue-breakdown", "ingest:form4",
     "ingest:13f", "ingest:activist", "ingest:eod", "ingest:eod-settle", "ingest:crypto",
-    "ingest:fx", "ingest:short-interest", "ingest:8k", "ingest:options-sentiment"})
+    "ingest:fx", "ingest:short-interest", "ingest:8k"})
 
 #: What runs again when one of them lands after the day's load, in order.
 LOAD_CHAIN = ("load:all", "repair:13f-units", "compute:metrics",

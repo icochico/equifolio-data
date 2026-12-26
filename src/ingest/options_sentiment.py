@@ -6,6 +6,10 @@ measures (RSI, realised volatility, 52-week position) can be recomputed for any
 past date from `eod_bars`, but an option chain is a snapshot. A day not captured
 is gone, which is why this exists before anything is built on top of it.
 
+Ended: Cboe has answered 403 since 18 November 2026. It does not want automated
+requests, so the job is no longer scheduled; do not get around the refusal. The
+rows captured from 9 September to then stay in `options_sentiment`.
+
 Licensing: CBOE's delayed feed is vendor data, display-use only. The rows here
 are aggregates rather than the chain itself, but that does not make them
 redistributable — they are `redistributable=False` like `eod`.

@@ -309,6 +309,7 @@ def load(client, dataset: str, date: str, data_dir: str | None = None,
     dest_schema = [(r[0], r[1]) for r in client.query(f"DESCRIBE TABLE {table}").result_rows]
     # 13F reports since restated stay in silver; loaded, they come back as held.
     standing = thirteenf_standing.read(data_dir) if dataset in thirteenf_standing.DATASETS else {}
+    same_day = thirteenf_standing.read_same_day(data_dir) if dataset in thirteenf_standing.DATASETS else {}
     total = 0
     loaded_symbols: set[str] = set()
     for path in files:
@@ -320,8 +321,9 @@ def load(client, dataset: str, date: str, data_dir: str | None = None,
                 continue
             names, rows = _prepare(pa.Table.from_batches([batch]), dest_schema)
             del batch
-            if standing:
-                rows = [r for r in rows if not thirteenf_standing.outdated(standing, names, r)]
+            if standing or same_day:
+                rows = [r for r in rows
+                        if not thirteenf_standing.outdated(standing, names, r, same_day, written)]
                 if not rows:
                     continue
             # A full-history load spans >100 monthly partitions in one block; raise the

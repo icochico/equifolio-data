@@ -33,6 +33,7 @@ from datetime import UTC, date, datetime, timedelta
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
+from src import share_classes
 from src.audit.accuracy import PER_SHARE, SHARES, same
 from src.transform.policy_read import SUPPORTED, Judge, NoAnswer, _enum, _object, passage, quoted
 
@@ -642,7 +643,9 @@ def share_basis(ch, symbol: str) -> Basis:
     released = ch.query("SELECT field, toString(period_end), period_type, argMax(value, filed) FROM financials_std FINAL "
                         "WHERE symbol = {s:String} AND startsWith(tag, '8-K:') GROUP BY 1, 2, 3",
                         parameters={"s": symbol}).result_rows
-    return Basis(tuple((str(d), float(x)) for d, x in splits), float(ratio[0][0]) if ratio else 1.0,
+    # A Berkshire class is shown per its own share, the filing's Class A's.
+    per = float(ratio[0][0]) if ratio else share_classes.stated_shares_per(symbol)
+    return Basis(tuple((str(d), float(x)) for d, x in splits), per,
                  released={(f, p, t): float(v) for f, p, t, v in released})
 
 
@@ -781,6 +784,9 @@ def run(ch, symbol: str, items: list[dict]) -> dict:  # pragma: no cover - netwo
         # Without the splits a right per-share figure reads as wrong: no comparison then.
         basis = part("splits", lambda: share_basis(ch, symbol), None)
         rows, currency = part("sec_data", lambda: official_rows(ch, cik), (None, "")) if cik and basis else (None, "")
+        if rows and share_classes.converts(symbol):
+            # The filed cover adds the classes one for one: no count shown here.
+            rows = [r for r in rows if r["field"] != "shares_outstanding"]
         basis = (basis or Basis(ads=0.0))._replace(currency=currency)
         docs = part("filings", lambda: documents(cik), []) if cik else []
         positions = part("13f", lambda: filer_positions(ch, items), {})

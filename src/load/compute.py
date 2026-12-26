@@ -36,6 +36,7 @@ from executors import _EBIT, _NCI_EV, EXECUTORS, FCF, MIN_LISTED_SHARES  # noqa:
 from plan import classify  # noqa: E402
 from price_executors import PRICE_EXECUTORS  # noqa: E402
 
+from src import share_classes  # noqa: E402
 from src.limits import MAX_EPS  # noqa: E402
 from src.transform import security_lines  # noqa: E402
 
@@ -187,7 +188,8 @@ def _facts_wide_sql(reg: R.Registry, symbols=None) -> str:
         "        max(filed) AS last_filed\n"
         # Filed facts, a fiscal Q4's year-end instants, and long-term debt
         # carried into periods that left it out (see _carried_debt_sql).
-        "    FROM (SELECT symbol, period_end, period_type, field, value, filed, 2 AS prio\n"
+        "    FROM (SELECT symbol, period_end, period_type, field, "
+        f"{share_classes.own_value()} AS value, filed, 2 AS prio\n"
         f"          FROM financials_std{_in_clause(symbols)}\n"
         f"          UNION ALL {annual_instants}\n"
         "          UNION ALL SELECT symbol, period_end, period_type, field, value, filed, 0 AS prio\n"
@@ -382,7 +384,8 @@ def _is_ttm(reg: R.Registry, mid: str) -> bool:
 
 def build_views(client, reg: R.Registry, symbols=None) -> None:
     """Base relations, optionally scoped to a symbol batch (bounded-memory compute)."""
-    client.command(f"CREATE OR REPLACE VIEW facts_wide AS {_facts_wide_sql(reg, symbols)}")
+    client.command("CREATE OR REPLACE VIEW facts_wide AS "
+                   + share_classes.with_covers(client, _facts_wide_sql(reg, symbols)))
     client.command("CREATE OR REPLACE VIEW financials_q AS "
                    "SELECT * FROM facts_wide WHERE period_type = 'quarterly'")
     client.command("CREATE OR REPLACE VIEW financials_a AS "
@@ -575,7 +578,8 @@ def _quarterly_snapshot_sql(symbols=None) -> str:
         "            argMax(value, (fallback = 0, filed)) AS v,\n"
         "            argMin(first_filed, (fallback, first_filed)) AS field_filed,\n"
         "            min(fallback) AS fell_back, max(filed) AS last_filed\n"
-        "        FROM (SELECT symbol, period_end, field, value, filed, first_filed, 0 AS fallback\n"
+        f"        FROM (SELECT symbol, period_end, field, {share_classes.own_value()} AS value, "
+        "filed, first_filed, 0 AS fallback\n"
         f"              FROM financials_std WHERE period_type = 'quarterly'{_and_in(symbols)}\n"
         "              UNION ALL SELECT symbol, period_end, field, value, filed, first_filed, 0 AS fallback\n"
         f"              FROM ({_carried_debt_sql(symbols, period_type='quarterly')})\n"
@@ -747,7 +751,7 @@ def _annual_year_sql(capable_sql: str, symbols=None) -> str:
         "    SELECT symbol, period_end, min(field_filed) AS filed,\n"
         f"{a_cols},\n{_COVER_COL},\n{_SHARES_FILED_COL}\n"
         "    FROM (\n"
-        "        SELECT symbol, period_end, field, argMax(value, filed) AS v, "
+        f"        SELECT symbol, period_end, field, argMax({share_classes.own_value()}, filed) AS v, "
         "min(first_filed) AS field_filed, max(filed) AS last_filed\n"
         f"        FROM financials_std WHERE period_type = 'annual'{_and_in(symbols)}\n"
         f"          AND symbol NOT IN ({capable_sql})\n"
@@ -894,8 +898,9 @@ def build_valuation_grid(client, symbols=None) -> None:
     client.command("CREATE OR REPLACE VIEW prices AS "
                    + _prices_sql(symbols, latest_iex=_has_table(client, "market_snapshot")))
     client.command("CREATE OR REPLACE VIEW fundamentals_snapshot AS "
-                   + _fundamentals_snapshot_sql(symbols))
-    client.command("CREATE OR REPLACE VIEW cover_shares AS " + _cover_shares_sql(symbols))
+                   + share_classes.with_covers(client, _fundamentals_snapshot_sql(symbols)))
+    client.command("CREATE OR REPLACE VIEW cover_shares AS "
+                   + share_classes.with_covers(client, _cover_shares_sql(symbols)))
 
 
 #: Every cover-page share count, visible from the day it was first filed.
@@ -908,7 +913,7 @@ def build_valuation_grid(client, symbols=None) -> None:
 def _cover_shares_sql(symbols=None) -> str:
     # `known`, not `filed`: aliasing to a column the other aggregate reads
     # makes ClickHouse see an aggregate inside an aggregate.
-    return ("SELECT symbol, min(first_filed) AS known, argMax(value, filed) AS shares, "
+    return (f"SELECT symbol, min(first_filed) AS known, argMax({share_classes.own_value()}, filed) AS shares, "
             "max(filed) AS last_filed, period_end AS cover_end\n"
             f"FROM financials_std WHERE field = 'shares_outstanding' AND value >= {MIN_LISTED_SHARES}"
             f"{_and_in(symbols)}\nGROUP BY symbol, period_end")
@@ -1280,6 +1285,23 @@ def _exclusive(what: str, wait_s: float | None = None):
             pass
 
 
+def merge_facts(client) -> None:
+    """Merge financials_std, so each fact has one version when it is read.
+
+    The metrics pivot reads the table without FINAL (the box runs near its
+    memory ceiling), so a fact re-normalized under its old key had two
+    versions until a merge, and the pivot took either: after the 5 November
+    2026 rebuild 12.5M keys were doubled, and Lumentum's DSO read 19.8 days
+    off a superseded $100M of receivables against 45.5 off the $625.7M filed.
+    The table is ~250 MB; merging it is cheap, and a merged one is skipped.
+    """
+    try:
+        client.command("OPTIMIZE TABLE financials_std FINAL "
+                       "SETTINGS optimize_skip_merged_partitions = 1")
+    except Exception as exc:  # noqa: BLE001 - the metrics still run
+        print(f"[compute] merge of financials_std skipped: {str(exc)[:160]}", flush=True)
+
+
 def materialize(client, reg: R.Registry | None = None, as_of: str | None = None,
                 *, symbols=None, metrics=None, batch_size: int = 400,
                 metrics_per_insert: int = 25, produced: set | None = None,
@@ -1331,6 +1353,9 @@ def _materialize(client, reg: R.Registry | None = None, as_of: str | None = None
         pctile = [s for s in pctile if s in metric_filter]
         avg = [s for s in avg if s in metric_filter]
 
+    # Before a full rebuild only: the pollers' scoped runs come every few minutes.
+    if symbols is None and metric_filter is None:
+        merge_facts(client)
     targets = sorted(symbols) if symbols is not None else _distinct_symbols(client)
     # A full rebuild, or a refresh of many symbols, is computed into a build
     # table and swapped in when it is complete. Done in place it truncated
@@ -1629,7 +1654,8 @@ def _materialize_price_analytics(client, reg: R.Registry | None = None,
             + _prices_sql(batch, years=years or PRICE_ANALYTICS_YEARS,
                           frequency="daily", source="eod_bars")
         )
-        client.command(f"CREATE OR REPLACE VIEW facts_wide AS {_facts_wide_sql(reg, batch)}")
+        client.command("CREATE OR REPLACE VIEW facts_wide AS "
+                       + share_classes.with_covers(client, _facts_wide_sql(reg, batch)))
         for group in _chunks(metrics, metrics_per_insert):
             pairs = [(m, _metric_select(m, reg, plan_map[m]["producer"], as_of)) for m in group]
             pairs = [(m, sel) for m, sel in pairs if sel is not None]

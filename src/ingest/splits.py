@@ -17,7 +17,8 @@ ratio was; the filed share counts say what actually happened to the
 denominator, and only a ratio the two agree on is recorded. A filer tagging a
 1-for-10 reverse split as "10" rather than "0.1" would otherwise have its
 history adjusted the wrong way — a tenfold error dressed as a correction. Where
-they disagree, the split is skipped and counted, not guessed.
+they disagree, the split is skipped and counted, not guessed: a ratio is turned
+the right way up only where restated counts prove it (`corroborated`).
 
 CLI:  python -m src.ingest.splits NOW AAPL
 """
@@ -62,7 +63,8 @@ def _points(cf: dict, tag: str) -> list[dict]:
 #: One split is often tagged against several dates — announcement, record and
 #: effective — and Nvidia's 2021 4-for-1 appears against both 3 June and 19
 #: July. Compounding those would adjust everything before them by sixteen.
-#: Declarations of the same ratio within this window are one event.
+#: Declarations of the same ratio within this window are one event, unless the
+#: counts moved twice (`_events`).
 SAME_EVENT_DAYS = 180
 
 
@@ -73,6 +75,11 @@ ONE_SPLIT_DAYS = 60
 
 #: How far either side of a split the share counts compared are filed.
 SHARE_WINDOW_DAYS = 400
+
+#: What a second look at the counts asks for (`_agree`): this many counts, each
+#: filed before and again after, three in four of them moved by the ratio to
+#: within 5%. A count filed twice moves by the split alone, whatever was issued.
+_PROOFS, _EXACT = 2, 0.05
 
 
 def _days(a: str, b: str) -> int:
@@ -118,16 +125,130 @@ def declared_splits(cf: dict) -> list[tuple[str, float]]:
         if not any(_same_ratio(r, float(p["val"])) for r in ratios):
             ratios.append(float(p["val"]))
 
-    out: list[tuple[str, float]] = []
+    runs: list[tuple[list[str], float]] = []
     for end in sorted(found):
         for ratio in found[end]:
-            same = [k for k, (d, r) in enumerate(out)
-                    if _same_ratio(r, ratio) and _days(d, end) <= SAME_EVENT_DAYS]
+            same = [dates for dates, r in runs
+                    if _same_ratio(r, ratio) and _days(dates[-1], end) <= SAME_EVENT_DAYS]
             if same:
-                out[same[-1]] = (end, out[same[-1]][1])  # same event, later date
+                same[-1].append(end)
             else:
-                out.append((end, ratio))
+                runs.append(([end], ratio))
+    return [(end, ratio) for dates, ratio in runs
+            for end in _events(cf, dates, ratio, [d for d in found if d not in dates])]
+
+
+def _events(cf: dict, dates: list[str], ratio: float, others: list[str]) -> list[str]:
+    """The splits a run of declarations of one ratio stands for: one, at its
+    last date, or two where the counts moved twice.
+
+    StoneX split 3-for-2 on 20 March 2026 and again on 17 July. Read as one
+    event, its 1.5 was set against counts that had moved by 2.25, and refused.
+    Of more than two dates, the first split's is the last one before the first
+    filing whose counts had moved once."""
+    if len(dates) == 1 or not _agree(_moves(cf, dates[0], dates[-1], others), ratio * ratio, ratio):
+        return dates[-1:]
+    if len(dates) == 2:
+        first = dates[0]
+    else:
+        first = next((d for k, d in enumerate(dates[:-1])
+                      if _agree(_moves(cf, dates[0], d, others + dates[k + 1:]), ratio, ratio)), dates[-1])
+    return [first, dates[-1]] if _days(first, dates[-1]) > ONE_SPLIT_DAYS else dates[-1:]
+
+
+def _moves(cf: dict, first: str, last: str, others: list[str]) -> list[float]:
+    """What each share count filed before `first` and again from `last` on moved
+    by, as last refiled before any of the `others`: their dates are other
+    splits, and a count that crossed one says nothing about this."""
+    out = []
+    for by_filing in _counts_by_filing(cf):
+        old = [f for f in by_filing if f < first and _days(f, first) <= SHARE_WINDOW_DAYS]
+        if not old:
+            continue
+        new = [f for f in by_filing if f >= last and _days(f, last) <= SHARE_WINDOW_DAYS
+               and not any(max(old) < d <= f for d in others)]
+        if new:
+            out.append(by_filing[max(new)] / by_filing[max(old)])
     return out
+
+
+def _agree(moves: list[float], expected: float, *ratios: float) -> bool:
+    """Whether the counts prove a move of `expected`, with each of `ratios` in it:
+    a small ratio's own move must stand clear of the tolerance."""
+    if len(moves) < _PROOFS:
+        return False
+    within = min([math.log(1 + _EXACT)] + [abs(math.log(r)) / 4 for r in ratios])
+    hits = sum(abs(math.log(m / expected)) <= within for m in moves)
+    return hits * 4 >= len(moves) * 3
+
+
+def _by_product(cf: dict, declared: list[tuple[str, float]], known: set[int],
+                provable: set[int]) -> set[int]:
+    """The `provable` declared splits (by index) proved together with those
+    already `known`: a count refiled across several moved by their product.
+
+    Filed between StoneX's two splits, a quarter moved by 1.5; filed after
+    both, by 2.25, which is the second one's proof once the first is known. Two
+    that no filing separates are proved at once, by their product. The counts
+    that crossed the fewest unproved splits speak first, and a split those
+    contradict is out. Two proved at once must be the only ones declared
+    around: a stray ratio could make up the product."""
+    groups: dict[tuple[int, ...], list[float]] = {}
+    for by_filing in _counts_by_filing(cf):
+        spans: dict[tuple[int, ...], float] = {}
+        for date, _ in declared:
+            old = [f for f in by_filing if f < date and _days(f, date) <= SHARE_WINDOW_DAYS]
+            for f in sorted(by_filing):
+                if old and f >= date and _days(f, date) <= SHARE_WINDOW_DAYS:
+                    crossed = tuple(k for k, (d, _) in enumerate(declared) if max(old) < d <= f)
+                    spans[crossed] = by_filing[f] / by_filing[max(old)]
+        for crossed, moved in spans.items():
+            groups.setdefault(crossed, []).append(moved)
+    # Dates this close are one split declared two ways (Energous' 20 and 0.05).
+    apart = {s: m for s, m in groups.items() if len(m) >= _PROOFS and all(
+        _days(declared[a][0], declared[b][0]) > ONE_SPLIT_DAYS for a in s for b in s if a < b)}
+    proved, refuted = set(known), set(range(len(declared))) - known - provable
+
+    def alone(new: set[int], crossed: tuple[int, ...]) -> bool:
+        return len(new) == 1 or not any(
+            _days(d, declared[k][0]) <= SHARE_WINDOW_DAYS
+            for j, (d, _) in enumerate(declared) if j not in crossed and j not in proved for k in new)
+    while True:
+        waiting = [(len(set(s) - proved), s) for s in apart if set(s) - proved and not set(s) & refuted]
+        for _, crossed in sorted(waiting):
+            new = set(crossed) - proved
+            product = math.prod(declared[k][1] for k in crossed)
+            # Counts that stand still prove nothing: a 1-for-20 and a stray 20
+            # make one between them.
+            if abs(math.log(product)) > math.log(1.2) and alone(new, crossed) and _agree(
+                    apart[crossed], product, *(declared[k][1] for k in new)):
+                proved |= new
+                break
+            if len(new) == 1:
+                refuted |= new
+                break
+        else:
+            return proved - known
+
+
+def _upright(ratio: float) -> float:
+    """The split a ratio tagged upside down stands for: 0.2 is 5-for-1. Tagged
+    as a rounded fraction, the whole or half number it rounds: 0.33 is 3."""
+    turned = 1 / ratio
+    near = round(turned * 2) / 2
+    return near if ratio < 1 and _same_ratio(near, turned) else turned
+
+
+def _moved_the_other_way(cf: dict, date: str, turned: float) -> bool:
+    """Whether the counts either side of `date` prove a split tagged upside down
+    where no count was filed on both: until its next 10-K, Carvana had refiled
+    nothing from before its 5-for-1, and its counts stood 5.3 times higher.
+
+    Only a forward split of 2 or more. Tagged 0.2, a true 1-for-5 cuts the count
+    to a fifth, and only 25 times the shares issued around it would look like
+    this. A count that fell has other causes than a reverse split."""
+    observed = share_ratio(cf, date)
+    return turned >= 2 and observed is not None and abs(observed - turned) <= 0.1 * turned
 
 
 def _same_ratio(a: float, b: float) -> bool:
@@ -282,21 +403,53 @@ def _first_restated(cf: dict, date: str, ratio: float) -> str | None:
     return min((f for f, moved in votes.items() if sum(moved) * 2 > len(moved)), default=None)
 
 
-def corroborated(cf: dict) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
+def corroborated(cf: dict, notes: list[dict] | None = None
+                 ) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
     """(confirmed, rejected) splits — those the filed share counts agree with:
-    a restated period where there is one, else the counts either side."""
-    confirmed, rejected = [], []
+    a restated period where there is one, else the counts either side.
+
+    What those refuse gets a stricter second look, at counts filed both before
+    and after only: against the product of the splits they crossed
+    (`_by_product`), then, for a ratio with no other declared near it, the
+    other way up. Carvana's 5-for-1 of May 2026 is tagged 0.2.
+
+    `notes`, when given, takes {dt, ratio, tagged_dt, tagged, rule} for each
+    confirmed declaration, `rule` being counts, product or inverse
+    (scripts/list_new_splits.py)."""
+    confirmed: list[tuple[str, float]] = []
     # Days, not reporting periods. Tonix's second 1-for-10 of 2019 is tagged 29
     # October to 1 November; a filing that restated by ten in March did so for
     # the split before.
     instants = {p["end"] for tag in SPLIT_TAGS for p in _points(cf, tag)
                 if p.get("end") and (not p.get("start") or _days(p["start"], p["end"]) <= 31)}
-    for date, ratio in declared_splits(cf):
+
+    def confirm(tagged_dt: str, tagged: float, ratio: float, observed: float, rule: str) -> None:
+        date = tagged_dt
+        if date not in instants:
+            date = _first_restated(cf, date, ratio) or date
+        elif rule == "inverse":  # on its own, so an earlier restatement is its own
+            date = min(date, _first_restated(cf, date, ratio) or date)
+        date = effective_date(cf, date, ratio)
+        # One split rounded two ways, or tagged against several periods and
+        # restated by one filing (Nektar's 1-for-15 of June 2025, in the
+        # notes of three): recorded once, at the ratio nearer the counts.
+        twin = next((k for k, (d, r) in enumerate(confirmed)
+                     if _days(d, date) <= ONE_SPLIT_DAYS and abs(r - ratio) <= 0.15 * max(r, ratio)), None)
+        if twin is None:
+            confirmed.append((date, ratio))
+        elif abs(math.log(observed / ratio)) < abs(math.log(observed / confirmed[twin][1])):
+            confirmed[twin] = (confirmed[twin][0], ratio)
+        if notes is not None:
+            notes.append({"dt": date, "ratio": ratio, "tagged_dt": tagged_dt, "tagged": tagged,
+                          "rule": rule})
+
+    declared = [(d, r) for d, r in declared_splits(cf) if r > 0]
+    known: set[int] = set()
+    for k, (date, ratio) in enumerate(declared):
         observed = restated_ratio(cf, date)
         if observed is None:
             observed = share_ratio(cf, date)
-        if observed is None or ratio <= 0:
-            rejected.append((date, ratio))
+        if observed is None:
             continue
         # Compared as a proportion, so a 5 confirmed by a 4.6 passes and a 5
         # "confirmed" by a 0.2 does not.
@@ -304,20 +457,29 @@ def corroborated(cf: dict) -> tuple[list[tuple[str, float]], list[tuple[str, flo
         # And nearer the ratio than no split at all: counts that never moved are
         # within a quarter of any ratio from 0.8 to 1.33.
         if off <= _TOLERANCE and abs(math.log(observed / ratio)) < abs(math.log(observed)):
-            if date not in instants:
-                date = _first_restated(cf, date, ratio) or date
-            date = effective_date(cf, date, ratio)
-            # One split rounded two ways, or tagged against several periods and
-            # restated by one filing (Nektar's 1-for-15 of June 2025, in the
-            # notes of three): recorded once, at the ratio nearer the counts.
-            twin = next((k for k, (d, r) in enumerate(confirmed)
-                         if _days(d, date) <= ONE_SPLIT_DAYS and abs(r - ratio) <= 0.15 * max(r, ratio)), None)
-            if twin is None:
-                confirmed.append((date, ratio))
-            elif abs(math.log(observed / ratio)) < abs(math.log(observed / confirmed[twin][1])):
-                confirmed[twin] = (confirmed[twin][0], ratio)
-        else:
-            rejected.append((date, ratio))
+            confirm(date, ratio, ratio, observed, "counts")
+            known.add(k)
+    if len(known) < len(declared):
+        # Only a split dated to the day, and far enough from 1 that a restated
+        # count cannot be taken for a repeated one (`_first_restated`).
+        clear = {k for k, (_, r) in enumerate(declared) if abs(r - 1) > 0.2}
+        dated = {k for k in clear if declared[k][0] in instants}
+        for k in sorted(_by_product(cf, declared, known, dated)):
+            date, ratio = declared[k]
+            confirm(date, ratio, ratio, ratio, "product")
+            known.add(k)
+        for k, (date, ratio) in enumerate(declared):
+            # Twice the window: a count compared reaches that far from the date,
+            # and another split must be as far from the count.
+            if k in known or k not in clear or any(j != k and _days(date, d) <= 2 * SHARE_WINDOW_DAYS
+                                                   for j, (d, _) in enumerate(declared)):
+                continue
+            turned = _upright(ratio)
+            moves = _moves(cf, date, date, [])
+            if _agree(moves, turned, turned) or not moves and _moved_the_other_way(cf, date, turned):
+                confirm(date, ratio, turned, turned, "inverse")
+                known.add(k)
+    rejected = [s for k, s in enumerate(declared) if k not in known]
     return _each_once(cf, sorted(confirmed)), rejected
 
 

@@ -13,13 +13,14 @@ it replaced, frozen below, on the same fixture.
 import json
 import os
 import re
+import types
 from datetime import date, timedelta
 
 import pytest
 
 chdb = pytest.importorskip("chdb")
 
-from src.api import queries  # noqa: E402
+from src.api import peer_lists, queries  # noqa: E402
 from src.load import migrate  # noqa: E402
 from src.transform import security_lines  # noqa: E402
 
@@ -521,11 +522,13 @@ def test_a_feed_reads_no_13f_holdings_or_market_cap_history(s, name, kw):
 #: Common stock only, in the old reads as in the new (security_lines). The
 #: filter reads snapshots of its own, which the swap leaves alone.
 _COMMON = f" AND symbol NOT IN ({security_lines.NON_COMMON_SQL})"
+#: Priced lately, or the subject itself (PEER_CAP_DAYS), likewise in both.
+_LATELY = f" HAVING max(dt) >= today() - {queries.PEER_CAP_DAYS} OR symbol = {{symbol:String}}"
 _OLD_CAPS = ("caps AS (SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
-             f"WHERE metric = 'market_cap'{_COMMON} GROUP BY symbol)")
+             f"WHERE metric = 'market_cap'{_COMMON} GROUP BY symbol{_LATELY})")
 _OLD_PEERS_CAPS = ("caps AS ("
                    "    SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
-                   f"    WHERE metric = 'market_cap'{_COMMON} GROUP BY symbol"
+                   f"    WHERE metric = 'market_cap'{_COMMON} GROUP BY symbol{_LATELY}"
                    ")")
 _OLD_GMS = (
     "gms AS ("
@@ -537,7 +540,7 @@ _OLD_GMS = (
     "          FROM metric_values WHERE metric = 'gross_margin' AND isFinite(value)) "
     "    GROUP BY symbol"
     ")")
-_NEW_CAPS = queries._CAPS
+_NEW_CAPS = queries._caps(queries.LEFT_OUT.non_common)
 _NEW_GMS = "gms AS (SELECT symbol, gm FROM snap_gross_margin)"
 
 
@@ -595,8 +598,96 @@ def test_peers_read_one_row_per_company_not_its_history(s):
     sql, params = queries.peers("F1", 30)
     old = _old_sql(sql, (_NEW_CAPS, _OLD_PEERS_CAPS), (_NEW_GMS, _OLD_GMS))
     # Without the common-stock filter, which reads the same rows in both.
-    where = f" WHERE symbol NOT IN ({security_lines.NON_COMMON_SQL})"
+    where = f"symbol NOT IN ({security_lines.NON_COMMON_SQL}) AND "
     sql, old = (q.replace(_COMMON, "").replace(where, "") for q in (sql, old))
     _, new_read = _run(s, sql, params)
     _, old_read = _run(s, old, params)
     assert new_read < old_read / 2, (new_read, old_read)
+
+
+# ── /peers with the left-out lists kept in memory (peer_lists) ───────────────
+def _no_ties(sql):
+    """Equally near peers come in any order, run to run, in the old query and
+    the new (F0 and F35 are both six times F5's size): break ties by symbol."""
+    return sql.replace("LIMIT {lim:", ", symbol LIMIT {lim:")
+
+
+class _CH:
+    """clickhouse-connect's query over the chdb session, counting the reads."""
+
+    def __init__(self, s):
+        self.s, self.sqls = s, []
+
+    def query(self, sql, parameters=None):
+        self.sqls.append(sql)
+        return types.SimpleNamespace(result_rows=[
+            tuple(r.values()) for r in _run(self.s, _no_ties(sql), parameters or {})[0]])
+
+
+@pytest.fixture
+def kept(s):
+    peer_lists.reset()
+    yield peer_lists.get(_CH(s))
+    peer_lists.reset()
+
+
+ALL_SUBJECTS = ["AAPL", "MSFT", "JPM", "JPM-PC", "XOM"] + [f"F{i}" for i in range(60)]
+
+
+def test_the_kept_lists_hold_what_each_query_worked_out(kept):
+    """Guards the comparison below: each list leaves something out."""
+    assert (kept.non_common, kept.notes, kept.misfits) == ("'JPM-PC'", "'F22'", "'F15'")
+
+
+def test_every_companys_peers_are_the_same_with_the_kept_lists(s, kept):
+    """The default form is the query as it was, its lists worked out inside it."""
+    for symbol in ALL_SUBJECTS:
+        for build, kw in ((queries.peers, {}), (queries.business_peers, {"own_cap": 2e9}),
+                          (queries.named_competitors, {"own_cap": 2e9})):
+            sqls = build(symbol, 50, **kw), build(symbol, 50, left_out=kept, **kw)
+            old, new = (_run(s, _no_ties(sql), params)[0] for sql, params in sqls)
+            assert new == old, (build.__name__, symbol)
+
+
+def test_the_peers_route_answers_the_same_and_works_the_lists_out_once(s, monkeypatch):
+    from src.api.routes import data
+
+    subjects = ["F1", "F20", "F40", "AAPL", "JPM", "XOM"]
+    with monkeypatch.context() as m:
+        m.setattr(peer_lists, "get", lambda client: queries.LEFT_OUT)
+        old = [data.peers(symbol=x, limit=10, plan=None, client=_CH(s)) for x in subjects]
+    peer_lists.reset()
+    ch = _CH(s)
+    new = [data.peers(symbol=x, limit=10, plan=None, client=ch) for x in subjects]
+    peer_lists.reset()
+    assert new == old
+    assert [len(r["peers"]) for r in new] == [10, 10, 10, 1, 0, 10]
+    assert [ch.sqls.count(q) for q in queries.LEFT_OUT_READS] == [1, 1, 1]
+    assert sum("fails_to_deliver" in q for q in ch.sqls) == 1
+
+
+def test_empty_lists_leave_nothing_out(s):
+    none = queries.LeftOut(*[peer_lists._literals([])] * 3)
+    syms = {r["symbol"] for r in _run(s, *queries.peers("F1", 60, left_out=none))[0]}
+    assert {"F15", "F22"} <= syms
+
+
+def test_a_company_whose_market_cap_is_old_is_nobodys_peer(s):
+    """XOM and F3 were last priced 200 days ago: gone, or no longer traded.
+    F3 ranked beside F1 on that cap. Asked for itself, F3 still gets peers of
+    its last known size."""
+    syms = [r["symbol"] for r in _run(s, *queries.peers("F1", 60))[0]]
+    assert "F6" in syms and not {"F3", "XOM"} & set(syms)
+    own = [r["symbol"] for r in _run(s, *queries.peers("F3", 60))[0]]
+    assert "F3" not in own and own.index("F4") < own.index("F59")
+
+
+def test_a_company_priced_only_at_quarter_ends_stays_a_peer(s):
+    """Its newest price is the last 13F quarter end until the next one's
+    filings are in: 137 days, and up to a week for the job that reads them."""
+    for age, listed in ((144, True), (queries.PEER_CAP_DAYS + 1, False)):
+        view = f"(SELECT 'F6' AS symbol, 7e9 AS mcap, today() - {age} AS last_dt)"
+        sql, params = queries.business_peers("F1", own_cap=2e9)
+        caps = queries._caps(queries.LEFT_OUT.non_common)
+        found = _run(s, f"WITH {caps.replace('snap_market_cap', view)} SELECT symbol FROM caps", params)[0]
+        assert bool(found) is listed, age

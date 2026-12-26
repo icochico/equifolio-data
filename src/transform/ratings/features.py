@@ -23,6 +23,7 @@ from datetime import date, timedelta
 
 import polars as pl
 
+from src import share_classes
 from src.ingest import sic_overrides
 from src.transform.ratings import prices as P
 
@@ -110,7 +111,7 @@ def fs_facts_sql() -> str:
     backfilled past IPO keeps its filed history."""
     return (
         "SELECT symbol, 'fs' AS source, period_type, period_end AS dt, field AS metric, "
-        "argMax(value, filed) AS val, min(first_filed) AS known FROM financials_std FINAL "
+        f"argMax({share_classes.own_value()}, filed) AS val, min(first_filed) AS known FROM financials_std FINAL "
         "WHERE period_end >= {s:Date} AND field IN {f:Array(String)} "
         "GROUP BY symbol, period_type, period_end, field\n"
         "UNION ALL\n"
@@ -130,7 +131,7 @@ def fs_facts_sql() -> str:
 
 
 def _fs_facts(ch, since: date, fields: list[str]) -> pl.DataFrame:  # pragma: no cover - db
-    return _frame(ch, fs_facts_sql(), {"s": since, "f": fields})
+    return _frame(ch, share_classes.with_covers(ch, fs_facts_sql()), {"s": since, "f": fields})
 
 
 def _facts(frames: list[pl.DataFrame]) -> pl.DataFrame:

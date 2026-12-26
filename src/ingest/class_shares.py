@@ -113,6 +113,8 @@ def parse_cover(page: str) -> list[dict]:
     classes = {k: v for k, v in sections.items() if k and "shares" in v}
     if len(classes) < 2:
         return []
+    # As filed, one for one: what a class is worth in another is applied where
+    # the count is priced (share_classes).
     total = sum(v["shares"] for v in classes.values())
     main = sections.get("", {})
     main_pairs = list(zip(main.get("titles", []), main.get("symbols", []), strict=False))

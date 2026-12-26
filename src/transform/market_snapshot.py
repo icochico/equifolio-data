@@ -21,6 +21,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 from metrics.engine import executors as E
+from src import share_classes
 from src.load import compute as C
 
 IEX_SESSIONS = 10
@@ -40,20 +41,25 @@ COLUMNS = (("market_cap", "market_cap"), ("enterprise_value", "enterprise_value"
 def latest_close_sql(as_of: str) -> str:
     """(symbol, dt, close, source): each symbol's latest resellable close."""
     d = f"toDate('{as_of}')"
-    return (
-        "SELECT symbol, argMin(pdt, rk) AS dt, argMin(pclose, rk) AS close,\n"
-        "       argMin(src, rk) AS source FROM (\n"
+    iex = (
         "  SELECT symbol, max(dt) AS pdt, argMax(close, dt) AS pclose, 'iex' AS src, 0 AS rk\n"
         "  FROM eod_bars_iex FINAL\n"
         f"  WHERE close > 0 AND dt <= {d} AND dt > {d} - {IEX_MAX_AGE_DAYS} AND dt >= (\n"
         "    SELECT min(d) FROM (SELECT DISTINCT dt AS d FROM eod_bars_iex\n"
         f"                        WHERE dt <= {d} ORDER BY d DESC LIMIT {IEX_SESSIONS}))\n"
-        "  GROUP BY symbol\n"
+        "  GROUP BY symbol"
+    )
+    return (
+        "SELECT symbol, argMin(pdt, rk) AS dt, argMin(pclose, rk) AS close,\n"
+        "       argMin(src, rk) AS source FROM (\n"
+        f"{iex}\n"
         "  UNION ALL\n"
         "  SELECT symbol, max(settlement_date) - 1, argMax(price, settlement_date), 'ftd', 1\n"
         "  FROM fails_to_deliver\n"
         f"  WHERE price > 0 AND settlement_date <= {d} AND settlement_date > {d} - {FTD_DAYS}\n"
         "  GROUP BY symbol\n"
+        "  UNION ALL\n"
+        f"{share_classes.converted_close_sql(iex, 1.5)}\n"
         "  UNION ALL\n"
         "  SELECT symbol, max(dt), argMax(close, dt), '13f_mark', 2 FROM price_marks FINAL\n"
         f"  WHERE close > 0 AND dt <= {d} AND dt > {d} - {MARK_DAYS}\n"
@@ -188,6 +194,7 @@ def build(ch, as_of: date) -> int:  # pragma: no cover - db
     sql = valuation_sql(as_of.isoformat(), C._non_common_sql(ch))
     if not C._has_table(ch, "class_shares"):
         sql = C.without_class_shares(sql)
+    sql = share_classes.with_covers(ch, sql)
     val = pl.from_arrow(ch.query_arrow(sql)).with_columns(
         pl.col("shares_known").cast(pl.Date), pl.col("price_date").cast(pl.Date))
     jumps, _ = prices.load_jumps(ch, as_of - timedelta(days=200))

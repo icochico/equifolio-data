@@ -215,7 +215,7 @@ class MarketSnapshotItem(BaseModel):
     as_of: str | None = None
     price: float | None = None
     price_date: str | None = None
-    #: "iex" | "ftd" | "13f_mark" | "nport_nav" | "" (no price)
+    #: "iex" | "ftd" | "iex_class" (another class's, converted) | "13f_mark" | "nport_nav" | "" (no price)
     price_source: str = ""
     market_cap: float | None = None
     enterprise_value: float | None = None

@@ -73,6 +73,18 @@ def test_retired_job_history_is_not_a_problem_when_expected_is_given():
     assert rep["healthy"] is True and rep["status"] == "ok" and rep["problems"] == []
 
 
+def test_the_ended_options_feed_is_not_asked_and_does_not_mark_health_red():
+    """Cboe has refused the job since 18 November 2026: three failed runs a
+    weekday, each a failing check, for data that is not coming back."""
+    from src.scheduler import JOBS
+
+    job = "ingest:options-sentiment"
+    assert job not in JOBS
+    rep = health.evaluate([_row(job, "error", "HTTP Error 403: Forbidden")],
+                          {job: NOW - timedelta(days=38)}, now=NOW, expected=list(JOBS))
+    assert job not in {c["job"] for c in rep["checks"]}
+
+
 def test_changed_states_only_reports_transitions():
     checks = [{"job": "a", "state": "failing"}, {"job": "b", "state": "ok"}]
     # 'a' was already failing -> not re-reported; 'b' recovered -> reported

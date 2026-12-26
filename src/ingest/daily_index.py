@@ -147,6 +147,29 @@ def filings_for(d: date, forms: set[str]) -> list[dict]:
     return [r for r in fetch_daily_index(d) if r["form"].upper() in want]
 
 
+#: Filings of one form family taken from a day, a bound on a runaway day. The
+#: cap was 1,000 index rows, about 500 filings, which the 13G deadline of 16
+#: November 2026 passed three times over.
+MAX_FILINGS_PER_DAY = 10_000
+
+
+def one_per_filing(rows: list[dict], cap: int | None = None) -> list[dict]:
+    """The first row of each filing: the index lists one under every party to
+    it (a Form 4's issuer and owner, a 13D's subject and filer). At most `cap`
+    filings (OWNERSHIP_MAX_FILERS), and a cut is printed, never silent."""
+    import os
+
+    if cap is None:
+        cap = int(os.environ.get("OWNERSHIP_MAX_FILERS", MAX_FILINGS_PER_DAY))
+    unique: dict[str, dict] = {}
+    for r in rows:
+        unique.setdefault(r["accession"], r)
+    if len(unique) > cap:
+        print(f"[daily-index] {len(unique) - cap} of {len(unique)} filings left out: "
+              f"over OWNERSHIP_MAX_FILERS ({cap})", flush=True)
+    return list(unique.values())[:cap]
+
+
 def ciks_for(d: date, forms: set[str], *, limit: int | None = None) -> list[str]:
     """Distinct filer CIKs that filed one of `forms` on `d`, in first-seen order.
     `limit` caps the count (bounds a market-wide run); None = all."""

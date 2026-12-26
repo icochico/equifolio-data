@@ -90,7 +90,7 @@ deployment (Caddy, TLS, backups) is covered in [docs/deploy.md](docs/deploy.md).
 | `fx_rates` | ECB reference rates and central banks | yes |
 | `short_interest` | FINRA | display only (see below) |
 | `eod_bars`, `price_analytics` | Yahoo daily bars, and indicators computed from them | no — internal only |
-| `options_sentiment` | Cboe delayed quotes | no — internal only |
+| `options_sentiment` | Cboe delayed quotes (ended 18 November 2026) | no — internal only |
 | `crypto_ohlcv` | Coinbase public market data | no — internal only |
 
 `GET /v1/admin/inventory` reports every table's size, coverage, freshness and licence from
@@ -143,7 +143,7 @@ registries before it is served.
 |---|---|
 | Every few minutes, market hours | `ingest:realtime` (EDGAR current feed), `ingest:earnings-flash` |
 | Daily 02:00–08:00 | `ingest:8k`, `ingest:edgar`, `ingest:form4`, `ingest:13f`, `ingest:short-interest`, `ingest:revenue-breakdown`, `load:all` (07:00), `compute:metrics` (07:30), `compute:price-analytics` |
-| Weekdays evening | `ingest:fx`, `ingest:options-sentiment`, `ingest:eod` |
+| Weekdays evening | `ingest:fx`, `ingest:eod` |
 | Sundays | `ingest:symbols`, `ingest:ftd`, `ingest:13f-bulk`, `ingest:nport`, `ingest:form4-bulk`, `derive:price-marks`, `ingest:narrative`, `derive:business-peers`, `ops:archive-bronze` |
 
 **No job uses paid AI.** Claude and Jev run only when a person presses a button in the app

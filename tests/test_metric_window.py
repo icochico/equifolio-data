@@ -88,6 +88,9 @@ def test_a_reloaded_bar_is_read_once(frequency):
     chs = pytest.importorskip("chdb.session")
     sess = chs.Session()
     try:
+        # Sessions in one process share one in-memory database: a table another
+        # test file, or the [daily] case, made is still here.
+        sess.query("DROP TABLE IF EXISTS eod_bars")
         sess.query("CREATE TABLE eod_bars (symbol String, dt Date, close Float64, "
                    "adj_close Float64, high Float64, low Float64, volume Float64, "
                    "ingested_at DateTime DEFAULT now()) "

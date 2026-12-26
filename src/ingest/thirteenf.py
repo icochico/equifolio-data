@@ -270,6 +270,7 @@ def ingest_institutional_filings(filings: list[dict], cusip_map: dict[str, str] 
     bronze = _bronze_dir(root, as_of)
 
     candidates: list[dict] = []
+    foreign: list[dict] = []
     for f in filings:
         cik, acc = str(f["cik"]).zfill(10), f["accession"]
         try:
@@ -291,6 +292,8 @@ def ingest_institutional_filings(filings: list[dict], cusip_map: dict[str, str] 
             print(f"[13f] {f.get('company', cik)} {acc}: a {len(entries)}-row table under "
                   f"a cover declaring {cover['entries']:.0f}; skipped as another filer's",
                   flush=True)
+            foreign.append({"cik": int(cik), "period_end": period_of_report(sub) or "",
+                            "filed": f.get("filed", ""), "accession": acc})
             continue
         period = period_of_report(sub) or ""
         candidates.append({"cik": int(cik), "period_end": period, "filed": f.get("filed", ""),
@@ -301,6 +304,7 @@ def ingest_institutional_filings(filings: list[dict], cusip_map: dict[str, str] 
                                                  cusip_map=cusip_map)})
     kept, newly_restated = resolve_amendments(candidates)
     thirteenf_standing.record(root, candidates)
+    thirteenf_standing.record_same_day(root, candidates + foreign)
     if restated is not None:
         restated += newly_restated
     return _write_silver([r for c in kept for r in c["rows"]], root, as_of)
