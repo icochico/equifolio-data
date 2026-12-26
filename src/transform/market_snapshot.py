@@ -21,6 +21,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 from metrics.engine import executors as E
+from src import share_classes
 from src.load import compute as C
 
 IEX_SESSIONS = 10
@@ -188,6 +189,7 @@ def build(ch, as_of: date) -> int:  # pragma: no cover - db
     sql = valuation_sql(as_of.isoformat(), C._non_common_sql(ch))
     if not C._has_table(ch, "class_shares"):
         sql = C.without_class_shares(sql)
+    sql = share_classes.with_covers(ch, sql)
     val = pl.from_arrow(ch.query_arrow(sql)).with_columns(
         pl.col("shares_known").cast(pl.Date), pl.col("price_date").cast(pl.Date))
     jumps, _ = prices.load_jumps(ch, as_of - timedelta(days=200))

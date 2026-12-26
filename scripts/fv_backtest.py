@@ -135,10 +135,12 @@ def load(ch, grid: list[date], prices: bool = True):
     # disjoint and together the same rows, and a 2011 start no longer runs
     # ClickHouse past its memory limit in one aggregation.
     parts, y0 = [], int(lo[:4])
+    from src import share_classes
+    own = share_classes.with_covers(ch, share_classes.own_value())
     for y in range(y0, date.today().year + 2, 3):
         a = max(lo, f"{y}-01-01")
         parts.append(ch.query_df(
-            "SELECT symbol, period_type, period_end, field, argMax(value, filed) AS value, "
+            f"SELECT symbol, period_type, period_end, field, argMax({own}, filed) AS value, "
             "min(first_filed) AS known FROM financials_std FINAL "
             "WHERE period_end >= %(a)s AND period_end < %(b)s AND field IN %(f)s "
             "GROUP BY symbol, period_type, period_end, field",

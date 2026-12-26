@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
+from src import share_classes
 from src.limits import MAX_EPS
 from src.news.writer import Fact
 
@@ -175,7 +176,8 @@ def _d(v) -> date:
 
 def latest_quarter(ch, symbol: str, today: date | None = None) -> QuarterFacts | None:
     rows = ch.query(
-        "SELECT period_end, field, argMax(value, filed), max(filed), argMax(fy, filed), argMax(fp, filed) "
+        f"SELECT period_end, field, argMax({share_classes.own_value()}, filed), max(filed), "
+        "argMax(fy, filed), argMax(fp, filed) "
         "FROM financials_std WHERE symbol = {s:String} AND period_type = 'quarterly' "
         "AND field IN {f:Array(String)} GROUP BY period_end, field", parameters={"s": symbol, "f": list(FIELDS)},
     ).result_rows

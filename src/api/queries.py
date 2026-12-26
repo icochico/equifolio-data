@@ -10,6 +10,7 @@ import functools
 import re
 from datetime import date
 
+from src import share_classes
 from src.ingest import sic_overrides
 from src.limits import MAX_EPS
 from src.transform import security_lines
@@ -220,6 +221,16 @@ def metric_series(symbol: str, metric: str, since: str | None = None,
     return sql, params
 
 
+def _own_class(sql: str, symbols: list[str]) -> str:
+    """`sql` with the filed `value` it takes put on the class asked for, where
+    one of `symbols` has classes of unequal worth (Berkshire); else as it is."""
+    if not any(share_classes.converts(s) for s in symbols):
+        return sql
+    return share_classes.from_table(sql.replace("argMax(value, filed)",
+                                                f"argMax({share_classes.own_value()}, filed)")
+                                    .replace("toNullable(value)", f"toNullable({share_classes.own_value()})"))
+
+
 def _plausible_eps(expr: str) -> str:
     return f"if(abs({expr}) > {MAX_EPS}, NULL, {expr})"
 
@@ -283,7 +294,7 @@ def statements(symbol: str, statement: str, period_type: str,
            f"{floor}{anchored} GROUP BY period_end, field)) "
            f"WHERE NOT (field IN ('eps_diluted', 'eps_basic') AND abs(v / factor) > {MAX_EPS}) "
            "ORDER BY period_end DESC, field")
-    return sql, params
+    return _own_class(sql, [symbol]), params
 
 
 def fundamentals(symbols: list[str], fields: list[str]) -> tuple[str, dict]:
@@ -309,7 +320,7 @@ def fundamentals(symbols: list[str], fields: list[str]) -> tuple[str, dict]:
            "LEFT JOIN (SELECT symbol, groupArray((dt, amount)) AS splits FROM corporate_actions FINAL "
            "           WHERE symbol IN {syms:Array(String)} AND kind = 'split' AND amount > 0 "
            "           GROUP BY symbol) AS s ON s.symbol = g.symbol")
-    return sql, {"syms": [x.upper() for x in symbols], "fields": list(fields)}
+    return _own_class(sql, symbols), {"syms": [x.upper() for x in symbols], "fields": list(fields)}
 
 
 #: The lines that make a period a statement rather than a stray fact.
@@ -1702,7 +1713,7 @@ def earnings(symbol: str, since: str | None = None, limit: int = 24) -> tuple[st
         f"FROM ({sql}) AS f "
         "ORDER BY period_end DESC"
     )
-    return sql, params
+    return _own_class(sql, [symbol]), params
 
 
 def eps_guidance(symbol: str, limit: int = 60) -> tuple[str, dict]:
