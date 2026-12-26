@@ -784,6 +784,14 @@ def piotroski_at(series, s, d):
 GM_BASIS = os.environ.get("FV_BT_GM", "ttm")
 
 
+def margin_pct(fraction):
+    """A gross margin as the model reads it, in percent. Since 2 December 2026 it
+    no longer guesses the unit by size; sent as fractions, every margin read as
+    under 1% and was dropped, so the backtests of v28 to v31 ran without the
+    margin adjustments the live model makes."""
+    return None if fraction is None else fraction * 100
+
+
 def quarter_margin(series, s, d):
     """The latest filed quarter's gross profit over its revenue, at d."""
     rev = _known(series.get((s, "quarterly", "revenue"), []), d)
@@ -1098,9 +1106,9 @@ def ipo_at(s, d: date, rows) -> dict | None:
         out.append({
             "name": x["segment"], "revenue_share": x["revenue_share"] or 0.0,
             "revenue_growth": x["revenue_growth"],
-            "gross_margin": x["gross_margin"] * 100 if x["gross_margin"] is not None else None,
+            "gross_margin": margin_pct(x["gross_margin"]),
             "operating_margin": x["operating_margin"],
-            "peers": [{"gross_margin": rows[p]["gm"], "ev_sales": rows[p]["ev_sales"], "forward_pe": None,
+            "peers": [{"gross_margin": margin_pct(rows[p]["gm"]), "ev_sales": rows[p]["ev_sales"], "forward_pe": None,
                        "revenue_growth": rows[p]["growth"]} for p in peers],
             "peer_symbols": peers,
         })
@@ -1253,9 +1261,9 @@ def inputs_for(series, s, d, r, rows, by_sic, sic, beta, panel, prior_grid):
         "peer_ps": [p["ps"] for p in pr if p["ps"] and p["ps"] > 0],
         "forward_eps": None,
         "forward_revenue_growth": r["growth"],
-        "peer_forward": [{"gross_margin": p["gm"], "ev_sales": p["ev_sales"], "forward_pe": None,
+        "peer_forward": [{"gross_margin": margin_pct(p["gm"]), "ev_sales": p["ev_sales"], "forward_pe": None,
                           "revenue_growth": p["growth"]} for p in pr],
-        "gross_margin": r["gm"],
+        "gross_margin": margin_pct(r["gm"]),
         "balance_sheet": {
             "shares_diluted": shares, "market_cap": r["mcap"],
             "stockholders_equity": b["stockholders_equity"], "goodwill": b["goodwill"],
