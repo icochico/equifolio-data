@@ -130,10 +130,11 @@ def _filing_tables(submission, coverpage):
     return subs, names
 
 
-def window_filings(submission, coverpage, summary, infotable) -> list[dict]:
+def window_filings(submission, coverpage, summary, infotable,
+                   foreign: list[dict] | None = None) -> list[dict]:
     """A window's filings as `thirteenf.resolve_amendments` takes them, less any
     whose table is several times its own cover page
-    (`thirteenf.table_matches_cover`). Pure."""
+    (`thirteenf.table_matches_cover`), which are appended to `foreign`. Pure."""
     import polars as pl
 
     from src.ingest.thirteenf import table_matches_cover
@@ -153,10 +154,13 @@ def window_filings(submission, coverpage, summary, infotable) -> list[dict]:
             "accession", "holder_cik", "filed", "period_end").rows():
         n, v = sizes.get(acc, (0, 0.0))
         e, dv = declared.get(acc, (None, None))
+        filing = {"cik": cik, "period_end": period, "filed": filed, "accession": acc,
+                  "amendment": amend.get(acc, "")}
         if not table_matches_cover(n, v or 0.0, {"entries": e, "value": dv}):
+            if foreign is not None:
+                foreign.append(filing)
             continue
-        filings.append({"cik": cik, "period_end": period, "filed": filed, "accession": acc,
-                        "amendment": amend.get(acc, "")})
+        filings.append(filing)
     return filings
 
 
@@ -421,14 +425,16 @@ class ThirteenFBulkScraper(BaseScraper):
                 # Restatements replace, NEW HOLDINGS amendments add, and a
                 # table that is not the filer's own is dropped — before the
                 # rows are summed, or an original and its restatement add up.
+                foreign: list[dict] = []
                 filings = window_filings(
                     submission, coverpage,
                     _tsv("SUMMARYPAGE.tsv",
                          ["ACCESSION_NUMBER", "TABLEENTRYTOTAL", "TABLEVALUETOTAL"]),
-                    infotable)
+                    infotable, foreign)
                 standing = {f["accession"] for f in resolve_amendments(filings)[0]}
                 # Across windows too: the load leaves out what a later one replaced.
                 thirteenf_standing.record(self.data_dir, filings)
+                thirteenf_standing.record_same_day(self.data_dir, filings + foreign)
                 frames.append(frame_fn(
                     submission.filter(pl.col("ACCESSION_NUMBER").is_in(list(standing))),
                     coverpage.select("ACCESSION_NUMBER", "FILINGMANAGER_NAME"),

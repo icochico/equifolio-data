@@ -148,13 +148,21 @@ def parse_yahoo_json(doc: dict, symbol: str, now: datetime | None = None) -> lis
     # morning's bar; parsed the next day (a reload, a reparse), the old test
     # judged the session over and stored the 10:01 price as the close. CRDO's
     # 7 October close was stored as 211.34 that way, against an actual 220.01.
-    snap = (r.get("meta") or {}).get("regularMarketTime")
+    meta = r.get("meta") or {}
+    snap = meta.get("regularMarketTime")
+    # The session's own end, where the payload states it: on a half day the
+    # market closes at 13:00, and a 16:00 rule took the final price for an
+    # intraday one (24 December 2026: a bar for 1,163 of ~14,700 symbols).
+    ends = ((meta.get("currentTradingPeriod") or {}).get("regular") or {}).get("end")
     snapshot_closed = None
     if isinstance(snap, (int, float)):
         from zoneinfo import ZoneInfo
 
         ny = datetime.fromtimestamp(snap, UTC).astimezone(ZoneInfo("America/New_York"))
         snap_day, after_close = ny.date().isoformat(), (ny.hour, ny.minute) >= (16, 0)
+        if isinstance(ends, (int, float)):
+            end = datetime.fromtimestamp(ends, UTC).astimezone(ZoneInfo("America/New_York"))
+            after_close = after_close or (end.date() == ny.date() and snap >= ends)
 
         def snapshot_closed(day: str) -> bool:
             return day < snap_day or (day == snap_day and after_close)

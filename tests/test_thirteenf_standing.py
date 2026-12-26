@@ -123,3 +123,31 @@ def test_a_compact_date_is_recorded_as_the_iso_date_it_is(tmp_path):
     that is later than every ISO date, and would hold back all that follow."""
     standing.record(tmp_path, [_f(1, "20260331", "20260721", "RESTATEMENT")])
     assert standing.read(tmp_path) == {(1, "2026-03-31"): "2026-07-21"}
+
+
+def _part(tmp_path, date, symbols):
+    part = tmp_path / "silver" / "institutional_holdings" / f"dt={date}"
+    part.mkdir(parents=True)
+    pl.DataFrame([{"holder_cik": 1, "symbol": s, "period_end": "2026-06-30", "shares": 1.0,
+                   "filed": "2026-08-14"} for s in symbols]).write_parquet(part / "data.parquet")
+
+
+def test_a_report_replaced_the_day_it_was_filed_stays_out(tmp_path):
+    """Sixth Street, 14 August 2026: Schwab's $751bn table that morning, its own
+    nine positions that afternoon. Same date, so the date let both in."""
+    _part(tmp_path, "2026-08-14", ["AAPL", "NVDA"])
+    fs = [_f(1, "2026-06-30", "2026-08-14", acc="a"), _f(1, "2026-06-30", "2026-08-14", "RESTATEMENT", "b")]
+    assert standing.record_same_day(tmp_path, fs) == 1
+    assert standing.record_same_day(tmp_path, fs) == 0, "the first reading's time stands"
+    _part(tmp_path, "2026-08-15", ["BATRK"])
+    ch = _Ch()
+    clickhouse.load(ch, "institutional_holdings", "2026-08-14", str(tmp_path))
+    clickhouse.load(ch, "institutional_holdings", "2026-08-15", str(tmp_path))
+    assert [r["symbol"] for r in ch.rows] == ["BATRK"]
+
+
+def test_one_report_and_its_added_holdings_are_not_a_replacement(tmp_path):
+    fs = [_f(1, "2026-06-30", "2026-08-14", acc="a"), _f(1, "2026-06-30", "2026-08-14", "NEW HOLDINGS", "b"),
+          _f(2, "2026-06-30", "2026-08-14", acc="c"), _f(2, "2026-06-30", "2026-08-15", "RESTATEMENT", "d")]
+    assert standing.record_same_day(tmp_path, fs) == 0
+    assert standing.read_same_day(tmp_path) == {}

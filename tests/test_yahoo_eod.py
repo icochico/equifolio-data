@@ -106,6 +106,26 @@ def test_a_bar_taken_before_the_close_is_never_stored_whenever_it_is_parsed():
     assert [r["dt"] for r in evening] == ["2026-10-06", "2026-10-07"]
 
 
+def test_a_half_days_close_is_a_close():
+    """24 December 2026 closed at 13:00 New York. BURL's payload, stamped 13:00:02
+    with the session's end at 13:00:00, held the 215.74 close; it was dropped as
+    a price from a session still trading, as were ~13,500 other symbols'."""
+    from datetime import UTC, datetime
+
+    def doc(snap):
+        return {"chart": {"result": [{
+            "meta": {"regularMarketTime": snap,
+                     "currentTradingPeriod": {"regular": {"start": 1798122600, "end": 1798135200}}},
+            "timestamp": [1798036200, 1798122600],          # 23 and 24 Dec, 09:30 NY
+            "indicators": {"quote": [{"open": [1, 1], "high": [1, 1], "low": [1, 1],
+                                      "close": [221.41, 215.74], "volume": [1, 1]}],
+                           "adjclose": [{"adjclose": [221.41, 215.74]}]}}]}}
+
+    later = datetime(2026, 12, 25, 4, 18, tzinfo=UTC)
+    assert [r["dt"] for r in parse_yahoo_json(doc(1798135202), "BURL", now=later)] == ["2026-12-23", "2026-12-24"]
+    assert [r["dt"] for r in parse_yahoo_json(doc(1798131600), "BURL", now=later)] == ["2026-12-23"], "at noon"
+
+
 def test_an_index_symbol_keeps_its_caret():
     """^GSPC and ^VIX are stored under Yahoo's own names, caret included, so
     the market Fear & Greed can read them back by the symbol it asked for."""

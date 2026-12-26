@@ -31,8 +31,8 @@ def s():
                 f"({c},'{n}','CRDO','000000000','CREDO','2026-06-30',{sh},{v},'2026-08-14')" for c, n, sh, v in rows))
     s.query("CREATE TABLE corporate_actions (symbol String, dt Date, kind String, amount Float64, "
             "ingested_at DateTime DEFAULT now()) ENGINE=ReplacingMergeTree(ingested_at) ORDER BY (symbol, dt, kind)")
-    s.query("CREATE TABLE snap_13f_filers ENGINE=MergeTree ORDER BY (period_end, holder_cik) AS "
-            "SELECT DISTINCT period_end, holder_cik FROM institutional_holdings")
+    s.query("CREATE TABLE snap_13f_reporters ENGINE=MergeTree ORDER BY (period_end, holder_cik) AS "
+            "SELECT DISTINCT period_end, holder_cik FROM institutional_holdings WHERE shares > 0")
     return s
 
 
@@ -75,7 +75,8 @@ def q():
             (2, "BUYS", "XYZ", *mar, 5, 3000), (2, "BUYS", "ABC", *jun, 150, 1500),
             (3, "ALTERNATE", "ABC", *jun, 120, 1200),
             (4, "SELLS", "ABC", *mar, 100, 2000), (4, "SELLS", "ABC", *jun, 100, 1000),
-            (5, "ALSO", "ABC", *mar, 40, 800), (5, "ALSO", "ABC", *jun, 80, 800)]
+            (5, "ALSO", "ABC", *mar, 40, 800), (5, "ALSO", "ABC", *jun, 80, 800),
+            (6, "WITHHOLDS", "ABC", *mar, 900, 18000), (6, "WITHHOLDS", "", *jun, 0, 0)]
     ins = ("INSERT INTO institutional_holdings (holder_cik, holder_name, symbol, cusip, issuer, period_end, "
            "filed, shares, value, ingested_at) VALUES ")
     s.query(ins + ",".join(f"({c},'{n}','{y}','000000000','I','{p}','{f}',{sh},{v},'2026-08-15 00:00:00')"
@@ -83,8 +84,8 @@ def q():
     # The same filing read again, its value put right: same `filed`, later read.
     s.query("SYSTEM STOP MERGES")
     s.query(ins + "(1,'KEEPS','XYZ','000000000','I','2026-06-30','2026-08-14',10,18000,'2026-12-22 00:00:00')")
-    s.query("CREATE TABLE snap_13f_filers ENGINE=MergeTree ORDER BY (period_end, holder_cik) AS "
-            "SELECT DISTINCT period_end, holder_cik FROM institutional_holdings")
+    s.query("CREATE TABLE snap_13f_reporters ENGINE=MergeTree ORDER BY (period_end, holder_cik) AS "
+            "SELECT DISTINCT period_end, holder_cik FROM institutional_holdings WHERE shares > 0")
     return s
 
 
@@ -109,3 +110,10 @@ def test_the_first_quarter_on_file_has_no_prior(q):
             "shares, value) VALUES (1,'KEEPS','NEW','000000000','I','2026-06-30','2026-08-14',5,50)")
     [r] = _run(q, *queries.holders("NEW", 10))
     assert r["shares_prior"] is None and r["prior_period"] is None
+
+
+def test_a_blank_list_is_not_a_sale_of_everything(q):
+    """Norges Bank's September 2026 table was one row, "NA", under a cover of
+    1,490 confidential positions: it read as the largest seller of every stock."""
+    sold = _run(q, *queries.holder_changes("ABC", "down", 10))
+    assert "WITHHOLDS" not in {r["name"] for r in sold}

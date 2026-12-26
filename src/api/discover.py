@@ -107,7 +107,7 @@ def insider_buys(days: int, who: str, min_cap: float, min_buyers: int,
 
 def quarters() -> tuple[str, dict]:
     """The newest 13F quarters with their filer counts, settled or not."""
-    return ("SELECT period_end, count() FROM snap_13f_filers "
+    return ("SELECT period_end, count() FROM snap_13f_reporters "
             "WHERE period_end >= today() - 400 GROUP BY period_end "
             "ORDER BY period_end DESC LIMIT 4"), {}
 

@@ -548,12 +548,14 @@ _SPLIT_STEP = (
 
 def _side(held_in: str, filed_in: str) -> str:
     """Shares held at quarter `held_in` ('period_end' or 'prior') by filers that
-    also reported a 13F at `filed_in`, per symbol and quarter pair."""
+    also reported a 13F at `filed_in`, per symbol and quarter pair. A list with
+    no shares in it is no report: Norges Bank withheld its September 2026 list
+    behind one blank row, which read as a sale of its $1tn book."""
     return (
         "(SELECT q.symbol AS symbol, q.period_end AS period_end, sum(h.shares) AS s\n"
         f"     FROM {_QUARTER_PAIRS} AS q\n"
         f"     INNER JOIN {_HOLD} AS h ON h.symbol = q.symbol AND h.period_end = q.{held_in}\n"
-        "     INNER JOIN (SELECT DISTINCT holder_cik, period_end FROM institutional_holdings) AS f\n"
+        "     INNER JOIN (SELECT DISTINCT holder_cik, period_end FROM institutional_holdings WHERE shares > 0) AS f\n"
         f"       ON f.holder_cik = h.holder_cik AND f.period_end = q.{filed_in}\n"
         "     GROUP BY q.symbol, q.period_end)"
     )
