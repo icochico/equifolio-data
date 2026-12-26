@@ -436,6 +436,8 @@ def eod_universe(pg_conn, ch_client=None) -> list[str]:
 def _ingest_options_sentiment(as_of: str) -> int:
     """Per-stock put/call and IV, for the universe worth paying CBOE requests for.
 
+    Not scheduled: the source refuses automated requests (see scheduler.JOBS).
+
     Bounded deliberately. A chain is ~1.5MB and the useful signal is a handful of
     numbers, so this takes the largest names by market cap rather than all 8,000
     symbols — most of which have no listed options at all. `OPTIONS_UNIVERSE`
@@ -1633,7 +1635,6 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:nport"] = lambda: _ingest_nport(pg_conn, as_of())
         runners["ingest:activist"] = lambda: _ingest_activist(pg_conn, as_of())
     if ch_client is not None:
-        runners["ingest:options-sentiment"] = lambda: _ingest_options_sentiment(as_of())
         runners["derive:business-peers"] = lambda: _business_peers(ch_client, as_of())
         runners["derive:named-competitors"] = lambda: _named_competitors(ch_client, as_of())
         runners["ingest:policy"] = lambda: _policy(ch_client)

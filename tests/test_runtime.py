@@ -197,9 +197,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "audit:accuracy",
                             "ingest:earnings-flash", "ingest:earnings-sweep", "ingest:private-funds", "ingest:sixk-results",
                             "bootstrap:cusip", "backfill:ownership-symbols",
-                            # Picks its universe from market_cap in ClickHouse,
-                            # so it is gated on the client like load/compute.
-                            "ingest:options-sentiment", "ingest:iex-hist",
+                            "ingest:iex-hist",
                             "compute:market-snapshot", "compute:market-fear-greed"}
     assert set(with_ch) <= set(JOBS)  # never schedule what we can't run
 

@@ -1560,8 +1560,8 @@ def _market_today() -> date:
 
 _MARKET_FG_SURVIVORSHIP = ("Breadth and strength before 2024 use today's listed stocks, "
                            "so they overstate survivors.")
-_MARKET_FG_OPTIONS = ("Options positioning joins once a year of capture exists "
-                      "(from about September 2027).")
+_MARKET_FG_OPTIONS = ("Options positioning is left out: its source stopped allowing "
+                      "our requests in November 2026.")
 
 
 @router.get("/market/fear-greed", response_model=models.MarketFearGreedResponse)

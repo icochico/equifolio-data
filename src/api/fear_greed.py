@@ -12,7 +12,8 @@ Two honest limits, both surfaced rather than smoothed over:
 * Components are scored by percentile against the symbol's own trailing window,
   so a symbol with little history gets few components and says so.
 * The options components (put/call, IV skew) began accumulating the day capture
-  started and cannot be backfilled, so historical scores are price-only. The
+  started and cannot be backfilled, so historical scores are price-only, and the
+  capture ended on 18 November 2026, so current scores are price-only too. The
   breakdown names which components were present for each score.
 
 Nothing here is redistributable: every input derives from vendor EOD bars or
