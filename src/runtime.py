@@ -1018,6 +1018,30 @@ def _policy(ch_client) -> int:
     return policy_job.run(ch_client)
 
 
+def _investors(ch_client) -> int:
+    """Top Investors: the newest 13F portfolios, what every manager returned,
+    and the portfolios officials' disclosures add up to."""
+    from src.investors import officials, positions, returns
+
+    positions.sync(ch_client)
+    n = returns.compute(ch_client)
+    officials.compute(ch_client)
+    return n
+
+
+def _officials(ch_client) -> int:
+    """Trade and holdings reports officials have filed since the last run."""
+    from src.investors import officials
+
+    return officials.collect(ch_client)
+
+
+def _investor_people(ch_client) -> int:
+    from src.investors import people
+
+    return people.run(ch_client)
+
+
 def _ticker_epochs(ch_client, as_of: str) -> int:
     """Reused tickers, from the CUSIPs in the fails-to-deliver file."""
     from src.transform import ticker_epochs
@@ -1657,6 +1681,9 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["derive:business-peers"] = lambda: _business_peers(ch_client, as_of())
         runners["derive:named-competitors"] = lambda: _named_competitors(ch_client, as_of())
         runners["ingest:policy"] = lambda: _policy(ch_client)
+        runners["ingest:officials"] = lambda: _officials(ch_client)
+        runners["ingest:investor-people"] = lambda: _investor_people(ch_client)
+        runners["compute:investors"] = lambda: _investors(ch_client)
         runners["derive:ticker-epochs"] = lambda: _ticker_epochs(ch_client, as_of())
         runners["derive:listings"] = lambda: _listings(ch_client, as_of(), pg_conn)
         if pg_conn is not None:

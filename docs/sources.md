@@ -23,6 +23,9 @@ sources whose ToS forbid it (e.g. Yahoo Finance) in the paid product.
 | IEX (HIST) | Daily bars built from IEX's TOPS feed (`eod_bars_iex`) | ✅ with attribution | one ~10 GB file per session | IEX-only trades, last 12 months. Credit: "Data provided for free by IEX. By accessing or using IEX Historical Data, you agree to the IEX Historical Data Terms of Use." |
 | TypeSafe Jev (model, not data) | 8-K classifications (`eightk_classifications`), dilution feed | ✅ **on condition** | 80 req/s | Master Customer Agreement (23 Sep 2026): output assigned to us (§4.2); no distillation, imitation or competing models (§2.3(b)); we answer for customers' use. So customers get the rows with a no-model-training condition (`licensing.USE_RESTRICTED`, docs/api.md). Open: whether stored output may be kept after the agreement ends is not stated; get it in writing before this is a paid line. |
 | Yahoo Finance | EOD OHLCV (current `eod_bars` source) | ❌ **internal use only** | polite | Gated at the API — see below |
+| Clerk of the House, financial disclosures | Members' trades and yearly holdings (`official_*`) | ❌ **no commercial use** (5 U.S.C. §13107(c), news media excepted) | one yearly index, daily | PDFs. Filers of paper scans are left out. |
+| Office of Government Ethics, forms 278 and 278-T | The President's trades and yearly holdings (`official_*`) | ❌ **no commercial use** (same law) | daily | Partly scans, read with Tesseract; a line not read with certainty is dropped and counted. |
+| Wikimedia Commons, Wikipedia page views | Photos and popularity order of Top Investors (`investor_people`) | ✅ with each photo's credit | weekly | The Senate's disclosure site refuses automated reading, so senators are not covered. |
 
 ## Not usable for the paid product (redistribution prohibited)
 - **FINRA equity short interest** — free and keyless, but the Equity Data terms

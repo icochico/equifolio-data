@@ -1,0 +1,95 @@
+Filing ID #10075701
+F D R
+Clerk of the House of Representatives • Legislative Resource Center • B81 Cannon Building • Washington, DC 20515
+F I
+Name: Hon. Nancy Pelosi
+Status: Member
+State/District: CA11
+F I
+Filing Type: Annual Report
+Filing Year: 2025
+Filing Date: 05/15/2026
+S A: A  "U" I
+Asset Owner Value of Asset Income Type(s) Income Tx. >
+$1,000?
+11 Zinfandel Lane - Home & Vineyard [RP] JT $5,000,001 - Grape Sales $100,001 -
+$25,000,000 $1,000,000
+L: St. Helena/Napa, CA, US
+25 Point Lobos - Commercial Property [RP] SP $5,000,001 - Rent $100,001 -
+$25,000,000 $1,000,000
+L: San Francisco/San Francisco, CA, US
+45 Belden Place - Four Story Commercial Building SP $5,000,001 - Rent $100,001 -
+[RP] $25,000,000 $1,000,000
+L: San Francisco/San Francisco, CA, US
+AllianceBernstein Holding L.P. Units (AB) [OL] SP $1,000,001 - Partnership $50,001 - $100,000
+$5,000,000 Income
+L: New York, NY, US
+D: Limited partnership in a global asset management firm providing investment management and research services worldwide to
+institutional, high-net-worth and retail investors.
+Alphabet Inc. - Class A (GOOGL) [ST] SP $5,000,001 - Dividends $50,001 - $100,000
+$25,000,000
+Alphabet Inc. - Class A Common Stock (GOOGL) SP $1,000,001 - None
+[OP] $5,000,000
+D: 50 call options with a strike price of $150 and an expiration date of 1/16/26 and 20 call options with a strike price of $150 and anAsset Owner Value of Asset Income Type(s) Income Tx. >
+$1,000?
+expiration date of 1/15/27.
+Amazon.com, Inc. (AMZN) [ST] SP $5,000,001 - Capital Gains $1,000,001 -
+$25,000,000 $5,000,000
+Amazon.com, Inc. - Common Stock (AMZN) [OP] SP $500,001 - None
+$1,000,000
+D: 50 call options with a strike price of $150 and an expiration date of 1/16/26 and 20 call options with a strike price of $120 and an
+expiration date of 1/15/27.
+American Express Company (AXP) [ST] SP $1,000,001 - Dividends $15,001 - $50,000
+$5,000,000
+Apple Inc. (AAPL) [ST] SP $5,000,001 - Capital Gains, Over $5,000,000
+$25,000,000 Dividends
+Apple Inc. - Common Stock (AAPL) [OP] SP $250,001 - None
+$500,000
+D: 20 call options with a strike price of $100 and an expiration date of 1/15/27.
+Aristotle LLC [OL] SP $15,001 - $50,000 None
+L: San Francisco/San Francisco, CA, US
+D: Limited partnership investment in Aristotle Publishing, Inc.
+AT&T Inc. (T) [ST] SP $100,001 - Dividends $5,001 - $15,000
+$250,000
+Auberge du Soleil [OL] SP $5,000,001 - Partnership Loss $2,501 - $5,000
+$25,000,000
+L: Rutherford/Napa, CA, US
+D: Limited partnership investment in resort hotel.
+Bank of America - Checking Account [BA] SP $1,001 - $15,000 None
+D: San Francisco, CA
+Bank of America - Checking Account [BA] JT $1,001 - $15,000 None
+D: San Francisco, CA
+Bank of America - Checking Account [BA] SP None None
+D: Washington, DC
+Block, Inc. Class A Common Stock, (SQ) [ST] SP $250,001 - None
+$500,000Asset Owner Value of Asset Income Type(s) Income Tx. >
+$1,000?
+Borel Real Estate Company [OL] SP $15,001 - $50,000 Partnership $1,001 - $2,500
+Income, Rent
+L: San Mateo/San Mateo, CA, US
+D: Limited partnership interest in shopping center.
+Broadcom Inc. - Common Stock (AVGO) [ST] SP $5,000,001 - Dividends $15,001 - $50,000
+$25,000,000
+Broadcom Inc. - Common Stock (AVGO) [OP] SP None None
+D: 200 call options with a strike price of $80 and an expiration date of 6/20/25.
+City Car Services LLC [OL] SP $50,001 - None
+$100,000
+L: Hingham/Plymouth, MA, US
+D: Limited partnership investment in limousine company.
+City National Bank - Checking Account [BA] SP None Interest $1 - $200
+D: San Francisco, CA
+City National Securities - Brokerage Money Market SP None Interest $1 - $200
+Account [BA]
+Clean Energy Fuels Corp. (CLNE) [ST] SP $1,001 - $15,000 None
+Comcast Corporation - Class A (CMCSA) [ST] SP $500,001 - Dividends $15,001 - $50,000
+$1,000,000
+Congressional Credit Union - Checking Account [BA] $250,001 - None
+$500,000
+D: Washington, DC
+CrowdStrike Holdings, Inc. - Class A (CRWD) [ST] SP $1,000,001 - None
+$5,000,000
+Dropbox, Inc. - Class A (DBX) [ST] SP $250,001 - None
+$500,000
+EDI Associates [OL] SP $250,001 - Partnership $5,001 - $15,000
+$500,000 Income
+L: Sonoma/Sonoma, CA, US

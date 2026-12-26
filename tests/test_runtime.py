@@ -223,7 +223,7 @@ def test_default_runners_are_a_subset_of_scheduled_jobs():
                             "ops:archive-bronze", "ingest:iex-hist"}
 
     with_ch = runtime.default_runners(pg_conn=object(), ch_client=object())
-    assert set(with_ch) == {"ingest:symbols", "ingest:edgar", "ingest:eod", "ingest:eod-settle",
+    assert set(with_ch) == {"compute:investors", "ingest:officials", "ingest:investor-people", "ingest:symbols", "ingest:edgar", "ingest:eod", "ingest:eod-settle",
                             "ingest:realtime", "ingest:crypto", "ingest:fx",
                             "ingest:form4", "ingest:ftd", "ingest:short-interest",
                             "derive:price-marks", "ingest:form4-bulk",
