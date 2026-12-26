@@ -624,7 +624,7 @@ _FOR_THE_QUARTER = re.compile(r"[^•●▪■;$]{0,70}?\b(?:for|in)\s+the\s+(?:
 
 
 #: "Grew 4% to $3.00 Cash Flow ... for the Full Year".
-_FOR_THE_YEAR = re.compile(r"[^•●▪■;.]{0,40}?\bfor\s+the\s+full[-\s]year\b", re.I)
+_FOR_THE_YEAR = re.compile(r"(?:[^•●▪■;.]|\.(?=\d)){0,80}?\bfor\s+the\s+full[-\s]year\b", re.I)
 #: Where the item a figure is part of began.
 _ITEM = re.compile(r"[•●▪■◦]|[.;]\s")
 
