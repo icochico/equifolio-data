@@ -71,6 +71,51 @@ def test_ownership_filings_maps_and_caps(monkeypatch):
                       "accession": "x", "filed": "2026-07-24"}
 
 
+def test_ownership_filings_count_filings_not_index_rows(monkeypatch):
+    """The index lists a filing under each party to it, so a cap of 1,000 rows
+    was about 500 filings: 1,069 of 16 November 2026's 1,597 were lost."""
+    rows = [{"cik": party, "company": party, "form": "SCHEDULE 13G", "accession": acc, "date": "20261116"}
+            for acc in ("x", "y", "z") for party in ("1", "2")]
+    monkeypatch.setattr("src.ingest.daily_index.filings_for", lambda d, forms: rows)
+    monkeypatch.setenv("OWNERSHIP_MAX_FILERS", "3")
+    out = runtime._ownership_filings({"SCHEDULE 13G"}, "2026-11-16")
+    assert [(f["accession"], f["cik"]) for f in out] == [("x", "1"), ("y", "1"), ("z", "1")]
+
+
+def test_a_busy_day_fits_under_the_cap_and_a_cut_is_said(monkeypatch, capsys):
+    monkeypatch.delenv("OWNERSHIP_MAX_FILERS", raising=False)
+    monkeypatch.setattr("src.ingest.daily_index.filings_for", lambda d, forms: [
+        {"cik": "1", "company": "A", "form": "4", "accession": str(i), "date": "20261116"}
+        for i in range(5000)])
+    assert len(runtime._ownership_filings({"4"}, "2026-11-16")) == 5000
+    assert capsys.readouterr().out == ""
+    monkeypatch.setenv("OWNERSHIP_MAX_FILERS", "10")
+    assert len(runtime._ownership_filings({"4"}, "2026-11-16")) == 10
+    assert "4990 of 5000 filings left out" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("last_ok,start", [(date(2026, 12, 1), date(2026, 11, 28)),
+                                           (date(2026, 11, 23), date(2026, 11, 22))])
+def test_covers_and_revenue_breakdowns_are_read_back_to_the_last_successful_run(monkeypatch, last_ok, start):
+    """Both read a fixed four days: after a longer gap the reports filed in it
+    were read by no run."""
+    from datetime import UTC, datetime
+
+    seen = {}
+    monkeypatch.setattr("src.db.pg.all_symbols", lambda conn: [])
+    monkeypatch.setattr("src.db.pg.last_success_map", lambda conn: {
+        job: datetime(last_ok.year, last_ok.month, last_ok.day, 4, 30, tzinfo=UTC)
+        for job in ("ingest:class-shares", "ingest:revenue-breakdown")})
+    monkeypatch.setattr("src.ingest.class_shares.reports_filed", lambda a, b: seen.update(covers=(a, b)) or [])
+    monkeypatch.setattr("src.ingest.class_shares.ingest_class_shares", lambda *a, **k: 0)
+    monkeypatch.setattr("src.ingest.revenue_breakdown.recent", lambda a, b: seen.update(revenue=(a, b)) or [])
+    monkeypatch.setattr("src.ingest.revenue_breakdown.ingest", lambda *a, **k: 0)
+    runners = runtime.default_runners(pg_conn=object(), as_of=lambda: "2026-12-02")
+    runners["ingest:class-shares"]()
+    runners["ingest:revenue-breakdown"]()
+    assert seen == {"covers": (start, date(2026, 12, 2)), "revenue": (start, date(2026, 12, 2))}
+
+
 def _realtime_env(monkeypatch, *, feed, changed=("AAPL",), latest=None):
     """Stub the realtime poller's collaborators; return the recorded calls."""
     rec = {"loaded": [], "materialize": []}

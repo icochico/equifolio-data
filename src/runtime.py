@@ -522,24 +522,21 @@ def _env_ciks(env_var: str) -> list[str]:
 
 def _ownership_filings(forms: set[str], as_of: str) -> list[dict]:
     """Filings [{cik, company, form, accession, filed}] of `forms` from the EDGAR
-    daily index for the run date, capped by OWNERSHIP_MAX_FILERS. Empty when the run
-    date isn't parseable or it's a non-filing day (weekend/holiday)."""
+    daily index for the run date, each once, capped by OWNERSHIP_MAX_FILERS. Empty when
+    the run date isn't parseable or it's a non-filing day (weekend/holiday)."""
     from datetime import date
 
-    from src.ingest.daily_index import filings_for
+    from src.ingest.daily_index import filings_for, one_per_filing
 
-    cap = int(os.environ.get("OWNERSHIP_MAX_FILERS", "1000"))
     try:
         d = date.fromisoformat(as_of)
     except ValueError:
         return []
     out = []
-    for r in filings_for(d, forms):
+    for r in one_per_filing(filings_for(d, forms)):
         ymd = r["date"]
         out.append({"cik": r["cik"], "company": r["company"], "form": r["form"],
                     "accession": r["accession"], "filed": f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:8]}"})
-        if len(out) >= cap:
-            break
     return out
 
 
@@ -1324,10 +1321,14 @@ def _ingest_splits(as_of: str, data_dir: str | None = None, ch=None) -> int:
     return n
 
 
+#: Days back the class-share and revenue-breakdown jobs read, at least: longer
+#: after a gap (`catch_up_days`). A re-read report only rewrites the same rows.
+REPORTS_LOOKBACK_DAYS = 4
+
+
 def _ingest_class_shares(pg_conn, as_of: str, data_dir: str | None = None) -> int:
     """Shares outstanding per listed class, from the cover sheets of the 10-Qs
-    and 10-Ks filed over the last four days (four, so a day the scheduler was
-    down is caught up; a re-read cover only rewrites the same rows)."""
+    and 10-Ks filed since the last run (REPORTS_LOOKBACK_DAYS at least)."""
     from datetime import date, timedelta
 
     from src.db import pg
@@ -1335,19 +1336,21 @@ def _ingest_class_shares(pg_conn, as_of: str, data_dir: str | None = None) -> in
 
     end = date.fromisoformat(as_of)
     master = {s["ticker"] for s in pg.all_symbols(pg_conn)}
-    return ingest_class_shares(reports_filed(end - timedelta(days=4), end), as_of,
+    back = _days_back(pg_conn, "ingest:class-shares", end, REPORTS_LOOKBACK_DAYS)
+    return ingest_class_shares(reports_filed(end - timedelta(days=back), end), as_of,
                                data_dir=data_dir, master=master)
 
 
-def _ingest_revenue_breakdown(as_of: str, data_dir: str | None = None) -> int:
+def _ingest_revenue_breakdown(as_of: str, data_dir: str | None = None, pg_conn=None) -> int:
     """Revenue by segment, product, region and customer, from the XBRL of the
-    periodic reports filed over the last four days (four, as class shares)."""
+    periodic reports filed since the last run, as class shares."""
     from datetime import date, timedelta
 
     from src.ingest import revenue_breakdown
 
     end = date.fromisoformat(as_of)
-    return revenue_breakdown.ingest(revenue_breakdown.recent(end - timedelta(days=4), end),
+    back = _days_back(pg_conn, "ingest:revenue-breakdown", end, REPORTS_LOOKBACK_DAYS)
+    return revenue_breakdown.ingest(revenue_breakdown.recent(end - timedelta(days=back), end),
                                     as_of, data_dir=data_dir)
 
 
@@ -1604,7 +1607,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         "ingest:adr-ratios": lambda: _ingest_adr_ratios(as_of()),
         "ingest:officer-photos": lambda: _ingest_officer_photos(as_of()),
         "ingest:class-shares": lambda: _ingest_class_shares(pg_conn, as_of()),
-        "ingest:revenue-breakdown": lambda: _ingest_revenue_breakdown(as_of()),
+        "ingest:revenue-breakdown": lambda: _ingest_revenue_breakdown(as_of(), pg_conn=pg_conn),
         "ingest:splits": lambda: _ingest_splits(as_of(), ch=ch_client),
         "ingest:guidance": lambda: _ingest_guidance(as_of()),
         "ingest:8k": lambda: _ingest_eightk(as_of()),

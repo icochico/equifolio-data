@@ -53,6 +53,18 @@ def test_backfill_ownership_iterates_dates_filters_forms_and_loads(monkeypatch):
     assert all(dt == "2026-07-02" for _, dt in seen["loaded"])  # nothing loaded for 07-01
 
 
+def test_backfill_ownership_caps_filings_not_index_rows(monkeypatch):
+    """The index lists a Form 4 under its issuer and under its owner."""
+    monkeypatch.setattr("src.ingest.daily_index.fetch_daily_index",
+                        lambda d: [_index_row("4", cik, acc) for acc in ("a", "b", "c") for cik in ("1", "2")])
+    got = []
+    monkeypatch.setattr("src.ingest.form4.ingest_insider_filings",
+                        lambda filings, as_of=None, data_dir=None: got.extend(filings) or len(filings))
+    backfill.backfill_ownership(None, None, "2026-07-02", "2026-07-02",
+                                datasets=["insider_transactions"], cap=3)
+    assert [f["accession"] for f in got] == ["a", "b", "c"]
+
+
 def test_backfill_ownership_respects_dataset_subset(monkeypatch):
     monkeypatch.setattr("src.ingest.daily_index.fetch_daily_index",
                         lambda d: [_index_row("13F-HR", "2", "b-2")])
