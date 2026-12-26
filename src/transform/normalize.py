@@ -1338,6 +1338,73 @@ def _facts_against_other_filings(facts: dict) -> dict:
     return _with_points(facts, replaced)
 
 
+def _without_mistyped_starts(facts: dict) -> dict:
+    """`facts` without the quarters a 10-Q dated from the wrong day, which made
+    years of them.
+
+    NMTC's February 2021 10-Q dates its December 2019 quarter from 10 January
+    2019, not 1 October: the quarter's -$4.6M loss read as the year's, and the
+    quarter differenced out of it as a $0.8M profit.
+
+    The same figure for the quarter and for the year is no proof: a charge
+    taken once is both. It is one where the company also filed something for
+    another quarter of that year, and no 10-K files the year at that figure.
+    With one line proven, the period's other lines that repeat their quarter go
+    too, unless some line of it differs: then the period is real, and only the
+    proven line goes. Dropped, not redated: the quarter is filed already.
+
+    10-Qs only. A 10-K's year dated as its last quarter is left to
+    `_year_or_part_tagged_as_the_fourth_quarter`, which works the quarter out;
+    dropping the figure here let a lesser one in its place (TKO's 2023).
+    """
+    proven: set[tuple[str, str, str]] = set()
+    real: set[tuple[str, str, str]] = set()
+    repeats: list[tuple[tuple, tuple[str, str, str], int, bool]] = []
+    for ns_name, ns in facts.items():
+        if ns_name == "dei":
+            continue
+        for tag, d in ns.items():
+            for unit, pts in d.get("units", {}).items():
+                quarters: dict[str, set] = defaultdict(set)
+                annual: set[tuple] = set()
+                years = []
+                for i, p in enumerate(pts):
+                    days = _duration_days(p)
+                    if days is None or _after_filing(p):
+                        continue
+                    if 80 <= days <= 100:
+                        quarters[p["end"]].add(p["val"])
+                    elif 300 <= days <= 400:
+                        form = str(p.get("form", ""))
+                        if form.startswith("10-K"):
+                            annual.add((p["start"], p["end"], p["val"]))
+                        elif form.startswith("10-Q"):
+                            years.append((i, p))
+                for i, p in years:
+                    end, val = p["end"], p["val"]
+                    if not val or end not in quarters:
+                        continue
+                    period = (p.get("accn") or "", p["start"], end)
+                    if val not in quarters[end]:
+                        real.add(period)
+                        continue
+                    if (p["start"], end, val) in annual:
+                        continue
+                    other = _money_unit(unit) and any(
+                        60 <= _days_between(e, end) <= 300 and vals - {0}
+                        for e, vals in quarters.items())
+                    if other:
+                        proven.add(period)
+                    repeats.append(((ns_name, tag, unit), period, i, bool(other)))
+    drop: dict[tuple, set[int]] = defaultdict(set)
+    for key, period, i, other in repeats:
+        if other or (period in proven and period not in real):
+            drop[key].add(i)
+    return _with_points(facts, {
+        (ns, tag, unit): [p for i, p in enumerate(facts[ns][tag]["units"][unit]) if i not in idx]
+        for (ns, tag, unit), idx in drop.items()})
+
+
 def _note_rescales(rows: list[dict]) -> list[dict]:
     """Move each point's `rescale_note` into its row's tag, where every
     correction is recorded, once nothing reads the tag by name any more."""
@@ -1357,6 +1424,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     facts = cf.get("facts", {})
     facts = _rescale_filings(facts, _misscaled_filings(facts))
     facts = _facts_against_other_filings(facts)
+    facts = _without_mistyped_starts(facts)
     usgaap, dei = facts.get("us-gaap", {}), facts.get("dei", {})
     ifrs = facts.get("ifrs-full", {})
 
