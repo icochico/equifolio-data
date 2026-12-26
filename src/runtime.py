@@ -1290,7 +1290,19 @@ def _deals(ch_client, as_of: str) -> int:
     return n
 
 
-def _ingest_splits(as_of: str, data_dir: str | None = None, ch=None) -> int:
+def _split_symbols(pg_conn) -> dict[str, int] | None:
+    """Ticker -> CIK of the symbols master with SEC's own file over it, or None
+    (the file alone, `ingest_splits`' default) without a database."""
+    if pg_conn is None:
+        return None
+    from src.db import pg
+    from src.ingest.symbols import fetch_symbols
+
+    known = {s["ticker"].upper(): int(s["cik"]) for s in pg.all_symbols(pg_conn) if s.get("ticker") and s.get("cik")}
+    return known | {s["ticker"].upper(): int(s["cik"]) for s in fetch_symbols() if s.get("ticker") and s.get("cik")}
+
+
+def _ingest_splits(as_of: str, data_dir: str | None = None, ch=None, pg_conn=None) -> int:
     """Stock splits, so per-share history stays on one basis.
 
     Weekly, off the bulk companyfacts archive the fundamentals ingest already
@@ -1302,6 +1314,10 @@ def _ingest_splits(as_of: str, data_dir: str | None = None, ch=None) -> int:
     at both dates and every reader applied it twice. Not when the run found
     under half the rows already stored — a failed archive read must not wipe
     the table.
+
+    Read for the symbols master as well as SEC's ticker file: that file drops a
+    company when it delists or changes ticker, and its splits went with it while
+    its prices stayed (~800 tickers, 101 splits, on 26 December 2026).
     """
     from datetime import UTC, datetime
 
@@ -1309,7 +1325,7 @@ def _ingest_splits(as_of: str, data_dir: str | None = None, ch=None) -> int:
     from src.load import clickhouse
 
     started = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    n = ingest_splits(as_of=as_of, data_dir=data_dir)
+    n = ingest_splits(symbols=_split_symbols(pg_conn), as_of=as_of, data_dir=data_dir)
     if ch is None:
         return n
     before = ch.query("SELECT count() FROM corporate_actions FINAL WHERE kind = 'split'").result_rows
@@ -1608,7 +1624,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         "ingest:officer-photos": lambda: _ingest_officer_photos(as_of()),
         "ingest:class-shares": lambda: _ingest_class_shares(pg_conn, as_of()),
         "ingest:revenue-breakdown": lambda: _ingest_revenue_breakdown(as_of(), pg_conn=pg_conn),
-        "ingest:splits": lambda: _ingest_splits(as_of(), ch=ch_client),
+        "ingest:splits": lambda: _ingest_splits(as_of(), ch=ch_client, pg_conn=pg_conn),
         "ingest:guidance": lambda: _ingest_guidance(as_of()),
         "ingest:8k": lambda: _ingest_eightk(as_of()),
         # Old bronze partitions packed into one .tar.zst each; see load/bronze_archive.
