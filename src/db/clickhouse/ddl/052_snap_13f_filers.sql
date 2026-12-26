@@ -12,11 +12,16 @@
 -- CREATE ... IF NOT EXISTS does not change an existing view: to change a
 -- definition, add a migration that drops and recreates it.
 
--- Every (quarter, filer) pair with a 13F. /holder-changes compares only the
+-- Every (quarter, filer) pair with a 13F that lists a position. A table of one
+-- blank row says the list is withheld, not that all of it was sold: Norges
+-- Bank's for September 2026 is "NA", no shares, under a cover of 1,490
+-- positions worth $1.01tn and marked confidential, and read as a sale of its
+-- whole book. (Named snap_13f_filers, without the condition, until then.)
+-- /holder-changes compares only the
 -- filers that reported both quarters; asked of institutional_holdings, whose
 -- key starts with the symbol, that read the whole table twice per request
 -- (DATA-P-03).
-CREATE MATERIALIZED VIEW IF NOT EXISTS snap_13f_filers
+CREATE MATERIALIZED VIEW IF NOT EXISTS snap_13f_reporters
 REFRESH EVERY 15 MINUTE OFFSET 3 MINUTE RANDOMIZE FOR 2 MINUTE
 ENGINE = MergeTree ORDER BY (period_end, holder_cik)
-AS SELECT DISTINCT period_end, holder_cik FROM institutional_holdings;
+AS SELECT DISTINCT period_end, holder_cik FROM institutional_holdings WHERE shares > 0;

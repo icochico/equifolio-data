@@ -576,8 +576,9 @@ _QUARTER_ON_QUARTER = (
     "), filed_both AS ("
     # Each quarter's filers, from a snapshot keyed by quarter: the holdings
     # table's key starts with the symbol, so asking it which filers
-    # reported a quarter read the whole table.
-    "    SELECT holder_cik FROM snap_13f_filers "
+    # reported a quarter read the whole table. One that listed no shares
+    # (Norges Bank, September 2026) reported nothing to compare.
+    "    SELECT holder_cik FROM snap_13f_reporters "
     "    WHERE period_end IN ((SELECT * FROM reported), (SELECT * FROM prior)) "
     "    GROUP BY holder_cik HAVING uniqExact(period_end) = 2"
     "), pos AS ("
