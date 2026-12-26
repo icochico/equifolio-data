@@ -600,7 +600,7 @@ _YEAR_SPAN = re.compile(
     r"\bfull[-\s]?(?:fiscal[-\s]?)?year\b|\b(?:fiscal\s+)?year\s+ended\b|\bfor\s+the\s+(?:fiscal\s+)?year\b"
     r"|\byear[-\s]to[-\s]date\b|\b(?:first\s+)?(?:six|nine|twelve)[-\s]months?\b|\b(?:first|second)\s+half\b"
     r"|\b(?:in|for)\s+(?:fiscal\s+(?:year\s+)?)?20\d\d\b|\bfiscal\s+(?:year\s+)?20\d\d\b|\bFY\s?['’]?\d\d\b"
-    r"|\b(?:record|milestone)\s+year\b", re.I)
+    r"|\b(?:record|milestone)\s+year\b|\b(?:in|for)\s+the\s+current\s+(?:fiscal\s+)?year\b", re.I)
 #: Words that put it in a quarter.
 _QUARTER_SPAN = re.compile(r"\bquarter(?:ly)?\b|\bthree[-\s]months?\b|\bQ[1-4]\b|\b[1-4]Q", re.I)
 #: How far back prose may have named the period it is still speaking of.
@@ -639,6 +639,20 @@ def _names_the_quarter(item: str, after: str) -> bool:
     return _quarter_last(item) or bool(_FOR_THE_QUARTER.match(after.split(". ")[0]))
 
 
+def _told_of_the_quarter(text: str, printed: str) -> bool:
+    """Whether the release states the same figure where only a quarter has been
+    named for a while, and nowhere in a clause about the year."""
+    figure = re.sub(r"[\s$()]", "", printed)
+    told = False
+    for m in re.finditer(r"\$\s*\(?" + re.escape(figure) + r"(?!\d)", text):
+        before = text[max(0, m.start() - _SPAN_REACH):m.start()]
+        if _whole_year(_ITEM.split(before[-160:])[-1], text[m.end():m.end() + 110], ""):
+            return False
+        near = before[-350:]
+        told = told or bool(_quarter_last(before) and _QUARTER_SPAN.search(near) and not _year_spans(near))
+    return told
+
+
 def _quarter_last(words: str) -> bool:
     """Whether the last period `words` name is a quarter."""
     quarters = [m.end() for m in _QUARTER_SPAN.finditer(words)]
@@ -651,8 +665,10 @@ def _whole_year(own: str, after: str, before: str) -> bool:
     `before` ("" to go by its own words alone)."""
     if _FOR_THE_YEAR.match(after):
         return True
-    after = after if _YEAR_NEXT.match(after) else ""
-    if _QUARTER_SPAN.search(own + " " + after):
+    after = _own_words(after) if _YEAR_NEXT.match(after) else ""
+    # The last period named is the figure's: "a gain recorded in the third
+    # quarter of 2025, adjusted diluted earnings per share in 2025 were $9.11".
+    if _quarter_last(own + " " + after):
         return False
     if _year_spans(own) or _year_spans(after):
         return True
@@ -770,6 +786,9 @@ def parse_reported(text: str, filed: str | None = None) -> list[dict]:
     # Set once an adjusted figure in prose was left out for its period: a later
     # one that names no quarter itself is no surer (Intermex, Transcat).
     doubtful = False
+    # Adjusted figures the release itself gives to the year: Saia says "in 2025
+    # were $9.11", then prints 9.11 in a table that names no period.
+    years: set[float | None] = set()
 
     for m in _EPS_ROW.finditer(text):
         label = m.group("label")
@@ -822,9 +841,13 @@ def parse_reported(text: str, filed: str | None = None) -> list[dict]:
             adjusted = _basis_of(label) == "non-gaap"
             before = text[max(0, m.start() - _SPAN_REACH):m.start()] if adjusted else ""
             if not quarterly and (doubtful and adjusted and not _quarter_last(before)
-                                  or _whole_year(own, _own_words(after), before)):
-                doubtful = doubtful or adjusted
-                continue
+                                  or _whole_year(own, after, before)):
+                if adjusted and _whole_year(own, after, ""):
+                    years.add(_money(printed))
+                # KBR's headline has the figure under "Third Quarter".
+                if not (adjusted and _told_of_the_quarter(text, printed)):
+                    doubtful = doubtful or adjusted
+                    continue
         value = _money(printed)
         if value is not None and value > 0 and _is_loss(lead + label) and not _signed_row(text, m.end()):
             value = -value
@@ -840,6 +863,8 @@ def parse_reported(text: str, filed: str | None = None) -> list[dict]:
             found[basis] = {"basis": basis, "eps": value, "diluted": diluted,
                             "evidence": text[max(0, m.start() - 40):m.end() + 40].strip()[:400]}
 
+    if "non-gaap" in found and found["non-gaap"]["eps"] in years:
+        del found["non-gaap"]
     for sentence in sentences(text):
         if not _EPS_PHRASE.search(sentence):
             continue
@@ -870,12 +895,12 @@ def parse_reported(text: str, filed: str | None = None) -> list[dict]:
                 or _not_the_eps(sentence[max(0, eps_at - 25):eps_at], sentence[eps_at:at], amounts[0].group(0))
                 or (filed and not _names_the_quarter(_ITEM.split(sentence[:at])[-1], sentence[amounts[0].end():at + 110])
                     and (doubtful and basis == "non-gaap" and not _quarter_last(sentence[:at]) or _whole_year(
-                        _own_clause(sentence[:at]), _own_words(sentence[amounts[0].end():at + 100]),
+                        _own_clause(sentence[:at]), sentence[amounts[0].end():at + 110],
                         sentence[:at] if basis == "non-gaap" else "")))):
             continue
         if value is not None and value > 0 and _is_loss(sentence[max(0, min(eps_at, at) - 60):at]):
             value = -value
-        if value is None or not _MIN_EPS <= value <= _MAX_EPS:
+        if value is None or not _MIN_EPS <= value <= _MAX_EPS or (basis == "non-gaap" and value in years):
             continue
         found[basis] = {"basis": basis, "eps": value, "diluted": True,
                         "evidence": sentence[:400]}

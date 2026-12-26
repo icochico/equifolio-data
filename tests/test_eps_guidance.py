@@ -672,3 +672,13 @@ def test_a_bracketed_aside_about_investment_income_is_not_a_loss():
     """Blackstone Secured Lending's dividend coverage was stored as a loss of $0.75."""
     text = "Dividend coverage is calculated as 2Q'26 net investment income per share ($0.75) divided by 2Q'26 regular dividend"
     assert not parse_reported(text, "2026-08-06")
+
+
+def test_a_figure_the_release_gives_to_the_year_is_not_read_from_a_table_either():
+    """Saia's $9.11, and KBR's quarter told apart from the year to date."""
+    said = ("Excluding a gain recorded in the third quarter of 2025, adjusted diluted earnings per share in 2025 were $9.11. "
+            "Adjusted diluted earnings per share (Non-GAAP) $ 9.11 $ 13.51 Operating")
+    assert not parse_reported(said, "2026-02-10")
+    kbr = ("Third Quarter Fiscal 2026 Results Adjusted EPS of $1.12, up 10%. " + "Backlog rose. " * 60
+           + "Year-to-date bookings were strong. Adjusted earnings per share were $1.12, up 10% or $0.10")
+    assert [r["eps"] for r in parse_reported(kbr, "2026-10-29")] == [1.12]
