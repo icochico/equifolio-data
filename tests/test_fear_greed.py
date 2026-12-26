@@ -88,3 +88,39 @@ def test_history_is_point_in_time():
     for h in earlier:
         if h["dt"] in common:
             assert by_dt[h["dt"]] == h["score"], f"{h['dt']} changed with hindsight"
+
+
+def _options_stop(after_price: int, days: int = 75) -> list[dict]:
+    """RSI every day; put/call and skew only until `after_price` rows before the end."""
+    last = days - after_price
+    return series(rsi_14=[float(i % 50) for i in range(days)],
+                  put_call_oi=[float(i % 7) if i < last else None for i in range(days)],
+                  iv_skew=[float(i % 5) if i < last else None for i in range(days)])
+
+
+def test_a_reading_that_stopped_is_missing_not_todays():
+    """The options feed ended on 18 November 2026, and a month later every
+    score still counted that day's put/call ratio and skew as current."""
+    out = fg.compose(_options_stop(30))
+    assert [c.key for c in out.components] == ["rsi_14"]
+    assert out.score == fg.compose(series(rsi_14=[float(i % 50) for i in range(75)])).score
+    assert out.confidence == round(100 / 7, 1)
+    assert "Put/call open interest (last reading 2026-01-45)" in out.missing
+    assert "Options skew (last reading 2026-01-45)" in out.missing
+
+
+def test_a_reading_a_few_sessions_old_still_counts():
+    keys = {c.key for c in fg.compose(_options_stop(fg.MAX_SESSIONS_BEHIND)).components}
+    assert keys == {"rsi_14", "put_call_oi", "iv_skew"}
+    keys = {c.key for c in fg.compose(_options_stop(fg.MAX_SESSIONS_BEHIND + 1)).components}
+    assert keys == {"rsi_14"}
+
+
+def test_the_history_drops_a_stopped_reading_from_the_day_it_is_too_old():
+    rows = _options_stop(30)
+    hist = {h["dt"]: h["score"] for h in fg.history_scores(rows)}
+    rsi_only = {h["dt"]: h["score"] for h in fg.history_scores(
+        [{"dt": r["dt"], "rsi_14": r["rsi_14"]} for r in rows])}
+    # Last read on day 45: counted up to day 50, not after.
+    assert hist["2026-01-50"] != rsi_only["2026-01-50"]
+    assert all(hist[f"2026-01-{d}"] == rsi_only[f"2026-01-{d}"] for d in range(51, 76))

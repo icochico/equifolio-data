@@ -35,6 +35,10 @@ BANDS = (
 #: component is dropped rather than scored against three data points.
 MIN_HISTORY = 30
 
+#: Sessions a component's last reading may be behind the newest row and still
+#: count as current: a missed run or two, not a feed that has ended.
+MAX_SESSIONS_BEHIND = 5
+
 #: Each component: the field it reads, whether a HIGH raw value means greed, and
 #: its weight. Weights are equal within a family — the honest default when there
 #: is no evidence that one indicator predicts better than another, and inventing
@@ -157,6 +161,10 @@ def compose(series: list[dict], components: tuple[Component, ...] = COMPONENTS) 
         observed = [v for v in values if v is not None]
         if not observed:
             missing.append(comp.label)
+            continue
+        last = max(i for i, v in enumerate(values) if v is not None)
+        if len(series) - 1 - last > MAX_SESSIONS_BEHIND:
+            missing.append(f"{comp.label} (last reading {series[last].get('dt')})")
             continue
         latest = observed[-1]
         # History EXCLUDES the point being scored, or every value would sit at
