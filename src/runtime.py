@@ -904,6 +904,8 @@ def _load_all(ch_client, as_of: str, pg_conn=None) -> int:
     dates = [(anchor - timedelta(days=n)).isoformat() for n in range(back)]
 
     total = 0
+    failed: dict[str, list[str]] = {}
+    why: dict[str, str] = {}
     for dataset in clickhouse.DATASET_TABLE:
         for dt in dates:
             try:
@@ -911,7 +913,14 @@ def _load_all(ch_client, as_of: str, pg_conn=None) -> int:
             except FileNotFoundError:
                 continue  # nothing produced for this dataset/date
             except Exception as exc:  # noqa: BLE001 - one dataset-day is not the run
-                print(f"[load] {dataset} {dt}: {str(exc).splitlines()[0][:100]}", flush=True)
+                why[dataset] = (str(exc).splitlines() or [type(exc).__name__])[0][:100]
+                failed.setdefault(dataset, []).append(dt)
+                print(f"[load] {dataset} {dt}: {why[dataset]}", flush=True)
+    # Once the rest is in, the run fails: a success would move the window on
+    # (`catch_up_days`), and what did not load would fall out of it untried.
+    if failed:
+        raise RuntimeError(f"{total} rows loaded; not loaded: " + "; ".join(
+            f"{d} ({', '.join(days)}): {why[d]}" for d, days in failed.items()))
     return total
 
 

@@ -558,6 +558,34 @@ def test_load_all_reads_back_to_its_last_successful_run(monkeypatch):
     assert "2026-11-23" in dates and "2026-11-25" in dates
 
 
+def test_load_all_loads_the_rest_then_fails_naming_what_did_not_load(monkeypatch):
+    """A dataset that could not be loaded was printed and the run recorded ok:
+    the job stayed green, its window kept moving on from the last success, and
+    after seven days the rows it had skipped were never tried again."""
+    from src import runtime
+    from src.load import clickhouse, migrate
+
+    loaded = []
+
+    def load(ch, dataset, dt, skip_loaded=True):
+        if dataset == "fx":
+            raise RuntimeError("Code: 241. MEMORY_LIMIT_EXCEEDED\nstack")
+        if dataset == "ftd":
+            raise FileNotFoundError(dt)   # no file that day is not a failure
+        loaded.append(dataset)
+        return 2
+
+    monkeypatch.setattr(migrate, "apply", lambda ch: None)
+    monkeypatch.setattr(clickhouse, "load", load)
+    monkeypatch.setattr(clickhouse, "DATASET_TABLE", {"eod": "a", "fx": "b", "ftd": "c", "crypto_ohlcv": "d"})
+    with pytest.raises(RuntimeError) as e:
+        runtime._load_all(None, "2026-12-02")
+    assert loaded == ["eod"] * 7 + ["crypto_ohlcv"] * 7, "the others still load"
+    assert "28 rows loaded" in str(e.value) and "fx" in str(e.value)
+    assert "MEMORY_LIMIT_EXCEEDED" in str(e.value) and "2026-12-02" in str(e.value)
+    assert "ftd" not in str(e.value) and "stack" not in str(e.value)
+
+
 def test_the_weekly_eps_guidance_sweep_reads_through_the_release_cache(monkeypatch, tmp_path):
     """The Sunday sweep fetched eight releases per company uncached: about 25
     hours (11 December 2026), holding the lane's Monday prices, load and
