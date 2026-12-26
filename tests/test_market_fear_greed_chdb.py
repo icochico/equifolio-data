@@ -21,7 +21,7 @@ while len(SESSIONS) < 300:
     _d -= timedelta(days=1)
 SESSIONS.reverse()
 
-_DDL_FILES = ("001_core.sql", "008_etf_holdings.sql", "012_options_sentiment.sql",
+_DDL_FILES = ("001_core.sql", "006_company_profiles.sql", "008_etf_holdings.sql", "012_options_sentiment.sql",
               "044_market_fear_greed.sql")
 
 
@@ -73,7 +73,11 @@ def _make(name: str, *, stocks: int = 450, thin_last_day: int = 0, no_ief_today:
     # An ETF trading more than any stock: excluded from the universe.
     s.query("INSERT INTO eod_bars (symbol, dt, open, high, low, close, volume, adj_close, source) "
             "SELECT 'VOO', dt, 400, 400, 400, 400, 1000000000, 400, 'yahoo' FROM sess")
-    s.query("INSERT INTO fund_tickers (ticker, series_id, class_id, cik) VALUES ('VOO','S1','C1',1)")
+    s.query("INSERT INTO fund_tickers (ticker, series_id, class_id, cik) VALUES ('VOO','S1','C1',1),"
+            # Once an ETF's ticker, now a company's, as SpaceX's SPCX: a stock.
+            "('S007','S2','C2',2)")
+    s.query("INSERT INTO company_profiles (symbol, cik, name, sic) VALUES "
+            "('S007', 7, 'Once A Fund Inc', '3760')")
     if thin_last_day:
         s.query(f"ALTER TABLE eod_bars DELETE WHERE dt = '{AS_OF}' AND startsWith(symbol, 'S') "
                 f"AND toUInt32OrNull(substring(symbol, 2)) < {thin_last_day}")
@@ -102,7 +106,7 @@ def test_signals_for_a_uniform_rally(db):
     assert str(row["dt"]) == AS_OF.isoformat()
     assert row["breadth_200d"] == 1.0 and row["strength_52w"] == 1.0
     assert row["momentum_125d"] > 0 and row["vix_vs_50d"] < 0 and row["safe_haven_20d"] > 0
-    assert row["universe_n"] == 450      # VOO excluded
+    assert row["universe_n"] == 450      # VOO excluded, S007 counted
 
 
 def test_put_call_is_a_ratio_of_sums_over_the_universe(db):
