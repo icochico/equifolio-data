@@ -1755,7 +1755,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
         best[key] = r
         first[key] = first.get(fy_key) or r["filed"]
     _parent_equity_from_total(best)
-    for key, r, src_key in _liabilities_from_balance(best):
+    for key, r, src_key in _liabilities_from_balance(best, raw):
         best[key] = r
         first[key] = first.get(src_key) or r["filed"]
     _gross_profit_of_a_single_step_statement(best, raw, usgaap)
@@ -2670,30 +2670,82 @@ def _parent_equity_from_total(best: dict) -> None:
                                "filed": max(eq["filed"], mi["filed"])}
 
 
-def _liabilities_from_balance(best: dict) -> list[tuple]:
+def _minority_beside(best: dict, raw: list[dict]) -> dict[tuple, float]:
+    """The equity that belongs to others, per period whose shareholders' equity
+    is the parent's: total equity less the parent's, else the filed minority
+    interest.
+
+    Only from a balance sheet that shows the parent equity being used: one
+    filed no earlier than it, or with the same figure. An older total beside a
+    restated parent equity differs from it by the restatement as well.
+
+    A total below the parent's equity, or no smaller than the assets, counts
+    only where the filed minority interest says the same: Hurco files its other
+    comprehensive loss under the total's tag, and Nike and HCA have too.
+    """
+    parent: dict[tuple, set] = {}
+    totals: dict[tuple, list[dict]] = {}
+    for r in raw:
+        if r["field"] != "stockholders_equity":
+            continue
+        key = (r["period_end"], r["period_type"])
+        if r["tag"] in _TOTAL_EQUITY_TAGS:
+            totals.setdefault(key, []).append(r)
+        else:
+            parent.setdefault((*key, r["filed"]), set()).add(r["value"])
+    out: dict[tuple, float] = {}
+    for (fld, pe, pt), eq in best.items():
+        if fld != "stockholders_equity" or eq["tag"] in _TOTAL_EQUITY_TAGS:
+            continue
+        mi = best.get(("minority_interest", pe, pt))
+        if eq["tag"].endswith("-MinorityInterest"):     # _parent_equity_from_total
+            out[(pe, pt)] = mi["value"]
+            continue
+
+        def shows(r: dict, eq=eq, key=(pe, pt)) -> bool:
+            return r["filed"] >= eq["filed"] or eq["value"] in parent.get((*key, r["filed"]), ())
+
+        total = max((r for r in totals.get((pe, pt), []) if shows(r)),
+                    key=lambda r: r["filed"], default=None)
+        filed = mi["value"] if mi is not None and shows(mi) else None
+        if total is not None:
+            gap = total["value"] - eq["value"]
+            assets = best.get(("total_assets", pe, pt))
+            agrees = filed is not None and abs(gap - filed) <= 0.02 * max(abs(gap), abs(filed))
+            if agrees or (gap > 0 and assets and total["value"] < assets["value"]):
+                out[(pe, pt)] = gap
+                continue
+        if filed is not None:
+            out[(pe, pt)] = filed
+    return out
+
+
+def _liabilities_from_balance(best: dict, raw: list[dict]) -> list[tuple]:
     """Total liabilities as total assets less equity, where none is filed.
 
     AMD and Amazon never tag a liabilities total: their balance sheets list the
     lines and go straight to "total liabilities and equity". The balance sheet
-    identity gives it back. The equity taken is the registry's (the parent's,
-    else including non-controlling interests), so a non-controlling interest,
-    where there is one, lands in liabilities — overstating them by that amount,
-    which is the conservative side. Only filled, never replacing a filed total.
+    identity gives it back. The equity taken is everyone's: `stockholders_equity`
+    is the parent's, and what the other owners of a subsidiary hold is not owed
+    (`_minority_beside`; $7.3bn at Sempra). Redeemable interests, shown between
+    liabilities and equity, stay in. Only filled, never replacing a filed total.
     """
     out: list[tuple] = []
+    minority = _minority_beside(best, raw)
     for (fld, pe, pt), assets in best.items():
         if fld != "total_assets" or ("total_liabilities", pe, pt) in best:
             continue
         equity = best.get(("stockholders_equity", pe, pt))
         if equity is None or assets["value"] <= 0:
             continue
-        value = assets["value"] - equity["value"]
+        others = minority.get((pe, pt), 0.0)
+        value = assets["value"] - equity["value"] - others
         if value < 0:
             continue
         out.append((("total_liabilities", pe, pt),
                     {**assets, "field": "total_liabilities", "value": float(value),
-                     "tag": "Assets-StockholdersEquity", "arithmetic": True,
-                     "filed": max(assets["filed"], equity["filed"])},
+                     "tag": "Assets-StockholdersEquity" + ("-MinorityInterest" if others else ""),
+                     "arithmetic": True, "filed": max(assets["filed"], equity["filed"])},
                     ("total_assets", pe, pt)))
     return out
 
