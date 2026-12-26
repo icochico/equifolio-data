@@ -468,3 +468,122 @@ def test_two_equal_splits_within_a_year_stay_two():
                    ("2022-08-01", "2022-10-31", 482, "2022-11-18"), ("2022-08-01", "2022-10-31", 964, "2023-11-21"),
                    ("2022-11-01", "2023-01-31", 482, "2023-02-24"), ("2022-11-01", "2023-01-31", 965, "2024-02-27"))])
     assert [d for d, _ in splits.corroborated(cf)[0]] == ["2022-10-03", "2023-08-04"]
+
+
+def _counts(*filed, tag="WeightedAverageNumberOfDilutedSharesOutstanding"):
+    """{tag: points} from (start, end, value, filed)."""
+    return {tag: {"units": {"shares": [{"start": s, "end": e, "val": v, "filed": f}
+                                       for s, e, v, f in filed]}}}
+
+
+def _doc(ratios, *counts):
+    cf = {"facts": {"us-gaap": {splits.SPLIT_TAGS[0]: {"units": {"pure": [
+        {"end": e, "val": r, "filed": f} for e, r, f in ratios]}}}}}
+    for c in counts:
+        cf["facts"]["us-gaap"].update(c)
+    return cf
+
+
+def stonex(*tagged):
+    """StoneX (SNEX): 3-for-2 on 20 March 2026 and again on 17 July, 119 days
+    apart. The March quarter was refiled between them, June's after both."""
+    return _doc(tagged or [("2026-03-20", 1.5, "2026-05-08"), ("2026-07-17", 1.5, "2026-08-07")],
+                _counts(("2025-01-01", "2025-03-31", 50.0e6, "2025-05-08"),
+                        ("2025-01-01", "2025-03-31", 75.0e6, "2026-05-08"),
+                        ("2025-04-01", "2025-06-30", 51.0e6, "2025-08-07"),
+                        ("2025-04-01", "2025-06-30", 114.75e6, "2026-08-07"),
+                        ("2025-07-01", "2025-09-30", 52.0e6, "2025-11-25"),
+                        ("2025-07-01", "2025-09-30", 117.0e6, "2026-11-24")),
+                _counts(("2025-01-01", "2025-03-31", 48.0e6, "2025-05-08"),
+                        ("2025-01-01", "2025-03-31", 72.0e6, "2026-05-08"),
+                        ("2025-04-01", "2025-06-30", 49.0e6, "2025-08-07"),
+                        ("2025-04-01", "2025-06-30", 110.25e6, "2026-08-07"),
+                        tag="WeightedAverageNumberOfSharesOutstandingBasic"))
+
+
+def test_two_equal_splits_months_apart_are_both_confirmed():
+    confirmed, rejected = splits.corroborated(stonex())
+    assert confirmed == [("2026-03-20", 1.5), ("2026-07-17", 1.5)] and rejected == []
+
+
+def test_two_equal_splits_are_told_from_their_own_announcements():
+    # Each tagged on the day it was announced too: four dates, two splits.
+    cf = stonex(("2026-03-03", 1.5, "2026-05-08"), ("2026-03-20", 1.5, "2026-05-08"),
+                ("2026-07-01", 1.5, "2026-08-07"), ("2026-07-17", 1.5, "2026-08-07"))
+    assert splits.corroborated(cf)[0] == [("2026-03-20", 1.5), ("2026-07-17", 1.5)]
+
+
+def test_one_split_tagged_twice_whose_counts_moved_once_stays_one():
+    cf = _doc([("2026-03-20", 1.5, "2026-05-08"), ("2026-07-17", 1.5, "2026-08-07")],
+              _counts(("2025-01-01", "2025-03-31", 50.0e6, "2025-05-08"),
+                      ("2025-01-01", "2025-03-31", 75.0e6, "2026-05-08"),
+                      ("2025-04-01", "2025-06-30", 51.0e6, "2025-08-07"),
+                      ("2025-04-01", "2025-06-30", 76.5e6, "2026-08-07"),
+                      ("2025-07-01", "2025-09-30", 52.0e6, "2025-11-25"),
+                      ("2025-07-01", "2025-09-30", 78.0e6, "2026-11-24")))
+    assert len(splits.corroborated(cf)[0]) == 1
+
+
+def test_shares_issued_between_two_tags_of_one_split_are_not_a_second_one():
+    # The counts either side moved by 2.25, but no period was restated by it.
+    cf = _doc([("2026-03-20", 1.5, "2026-05-08"), ("2026-07-17", 1.5, "2026-08-07")],
+              _counts(("2025-07-01", "2025-09-30", 50.0e6, "2025-11-25"),
+                      ("2025-10-01", "2025-12-31", 50.0e6, "2026-02-06"),
+                      ("2026-04-01", "2026-06-30", 112.5e6, "2026-08-07")))
+    assert len(splits.corroborated(cf)[0]) < 2
+
+
+def test_two_unequal_splits_no_filing_separates_are_judged_by_their_product():
+    cf = _doc([("2026-02-20", 2, "2026-08-07"), ("2026-07-17", 3, "2026-08-07")],
+              _counts(("2025-04-01", "2025-06-30", 50.0e6, "2025-08-07"),
+                      ("2025-04-01", "2025-06-30", 300.0e6, "2026-08-07"),
+                      ("2025-01-01", "2025-06-30", 49.0e6, "2025-08-07"),
+                      ("2025-01-01", "2025-06-30", 294.0e6, "2026-08-07")))
+    assert splits.corroborated(cf)[0] == [("2026-02-20", 2.0), ("2026-07-17", 3.0)]
+
+
+def carvana(*more, moved=5.0):
+    """Carvana (CVNA): a 5-for-1 of May 2026 tagged 0.2."""
+    return _doc([("2026-05-08", 0.2, "2026-07-30"), *more],
+                _counts(("2025-04-01", "2025-06-30", 141.0e6, "2025-07-31"),
+                        ("2025-04-01", "2025-06-30", 141.0e6 * moved, "2026-07-30"),
+                        ("2025-07-01", "2025-09-30", 144.0e6, "2025-10-30"),
+                        ("2025-07-01", "2025-09-30", 144.0e6 * moved, "2026-10-29"),
+                        ("2026-01-01", "2026-03-31", 146.0e6, "2026-04-30"),
+                        ("2026-04-01", "2026-06-30", 735.0e6, "2026-07-30")))
+
+
+def test_a_split_tagged_upside_down_is_read_the_right_way_up():
+    assert splits.corroborated(carvana()) == ([("2026-05-08", 5.0)], [])
+
+
+def test_a_rounded_upside_down_ratio_is_the_whole_number_it_stands_for():
+    cf = carvana(moved=3.0)
+    cf["facts"]["us-gaap"][splits.SPLIT_TAGS[0]]["units"]["pure"][0]["val"] = 0.33
+    assert splits.corroborated(cf)[0] == [("2026-05-08", 3.0)]
+
+
+def test_an_inverse_needs_a_restated_period_not_only_counts_either_side():
+    # 5x the shares may have been issued: nothing filed twice says otherwise.
+    cf = _doc([("2026-05-08", 0.2, "2026-07-30")],
+              _counts(("2025-10-01", "2025-12-31", 145.0e6, "2026-02-18"),
+                      ("2026-01-01", "2026-03-31", 146.0e6, "2026-04-30"),
+                      ("2026-04-01", "2026-06-30", 735.0e6, "2026-07-30")))
+    assert splits.corroborated(cf) == ([], [("2026-05-08", 0.2)])
+
+
+def test_an_inverse_is_refused_beside_another_split_or_a_move_that_is_not_its_own():
+    assert splits.corroborated(carvana(("2026-01-15", 3, "2026-02-18")))[0] == []
+    assert splits.corroborated(carvana(moved=4.4))[0] == []
+
+
+def test_the_list_names_the_rule_behind_each_split():
+    notes = []
+    splits.corroborated(stonex(), notes)
+    assert [(n["dt"], n["rule"]) for n in notes] == [("2026-03-20", "product"), ("2026-07-17", "product")]
+    notes = []
+    splits.corroborated(carvana(), notes)
+    assert [(n["tagged"], n["rule"]) for n in notes] == [(0.2, "inverse")]
+    notes = []
+    splits.corroborated(servicenow(), notes)
+    assert [n["rule"] for n in notes] == ["counts"]
