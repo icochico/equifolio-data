@@ -14,7 +14,6 @@ ingesting the symbol universe backfills every period at once.
 """
 from __future__ import annotations
 
-import os
 from datetime import date, timedelta
 
 
@@ -54,7 +53,6 @@ def backfill_ownership(pg_conn, ch_client, start, end, *, datasets=None,
 
     targets = datasets or list(_OWNERSHIP)
     cmap = pg.cusip_map(pg_conn) if pg_conn is not None else {}
-    cap = cap if cap is not None else int(os.environ.get("OWNERSHIP_MAX_FILERS", "1000"))
 
     restated: list[tuple[int, str]] = []
 
@@ -76,7 +74,8 @@ def backfill_ownership(pg_conn, ch_client, start, end, *, datasets=None,
             want = {f.upper() for f in forms}
             filings = [{"cik": r["cik"], "company": r["company"], "form": r["form"],
                         "accession": r["accession"], "filed": _iso(r["date"])}
-                       for r in rows if r["form"].upper() in want][:cap]
+                       for r in daily_index.one_per_filing(
+                           [r for r in rows if r["form"].upper() in want], cap)]
             restated.clear()
             n = _ingest(dataset, filings, as_of) if filings else 0
             if n and ch_client is not None:

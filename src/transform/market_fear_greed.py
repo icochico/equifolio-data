@@ -33,6 +33,7 @@ from __future__ import annotations
 import math
 
 from src.api import fear_greed as fg
+from src.db.funds import FUND_TICKERS_SQL
 
 #: Sessions of history each percentile is taken against, and the fewest that
 #: make one meaningful. Three years spans more than one mood; one is the floor.
@@ -198,7 +199,7 @@ stk AS (
            count() OVER w252 AS n252
     FROM bars
     WHERE NOT startsWith(symbol, '^') AND symbol NOT IN ('SPY', 'IEF')
-      AND symbol NOT IN (SELECT ticker FROM fund_tickers)
+      AND symbol NOT IN {FUND_TICKERS_SQL}
     WINDOW w20 AS (PARTITION BY symbol ORDER BY dt ROWS BETWEEN 19 PRECEDING AND CURRENT ROW),
            w200 AS (PARTITION BY symbol ORDER BY dt ROWS BETWEEN 199 PRECEDING AND CURRENT ROW),
            w252 AS (PARTITION BY symbol ORDER BY dt ROWS BETWEEN 251 PRECEDING AND CURRENT ROW)

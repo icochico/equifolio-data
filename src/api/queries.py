@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import re
 from datetime import date
+from typing import NamedTuple
 
 from src import share_classes
 from src.ingest import sic_overrides
@@ -1325,8 +1326,18 @@ def fails_to_deliver(symbol: str, limit: int = 500,
 #: issuer's common share count at the preferred's price, and the per-issuer
 #: dedupe keeps the largest: Soluna's preferred SLNHP ($2.69bn) stood in for
 #: its common SLNH ($134M) in WULF's, IREN's and CoreWeave's peer lists.
-_CAPS = ("caps AS (SELECT symbol, mcap FROM snap_market_cap "
-         f"WHERE symbol NOT IN ({security_lines.NON_COMMON_SQL}))")
+#: And priced lately: an acquired or delisted company keeps its last market cap
+#: for good, and ranked as a peer at it. Some companies are priced only at 13F
+#: quarter ends, so the limit is the longest such a price stands in use: a
+#: quarter (92 days), the 45 days filers have after the next one, and a week
+#: for the Sunday job that reads them, 144 days, with a holiday's slack. The
+#: subject is kept at any age: it is measured by its last known size.
+PEER_CAP_DAYS = 150
+
+
+def _caps(non_common: str) -> str:
+    return (f"caps AS (SELECT symbol, mcap FROM snap_market_cap WHERE symbol NOT IN ({non_common}) "
+            f"AND (last_dt >= today() - {PEER_CAP_DAYS} OR symbol = {{symbol:String}}))")
 
 
 #: The code peers are ranked by (sic_overrides.peer_code), over a profile row.
@@ -1358,7 +1369,43 @@ _NOTE_PATTERN = r"(ETRACS|\\bETNS?\\b|\\bIPATH\\b|EXCHANGE TRADED N|\\bNOTES?\\b
 _FAR_SIZE_LOG = 4.605
 
 
-def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
+class LeftOut(NamedTuple):
+    """The symbols the peer queries leave out, each as what goes inside
+    IN (...): a subquery (`LEFT_OUT`), or the literals `peer_lists` keeps."""
+    non_common: str
+    notes: str
+    misfits: str
+
+
+_MISFITS = ("SELECT DISTINCT symbol FROM business_peers WHERE code_misfit = 1 "
+            "AND computed_at = (SELECT max(computed_at) FROM business_peers)")
+
+#: Worked out inside the query itself. The notes are read for one company's
+#: candidates only (symbol leads the table's key): two years of every symbol's
+#: fails, a regex per row, for one company.
+LEFT_OUT = LeftOut(
+    security_lines.NON_COMMON_SQL,
+    "SELECT DISTINCT symbol FROM fails_to_deliver "
+    "      WHERE symbol IN (SELECT symbol FROM company_profiles "
+    "                       WHERE sector = (SELECT sector FROM me) "
+    f"                          OR substring({_PEER_CODE}, 1, 3) = substring((SELECT sic FROM me), 1, 3)) "
+    "        AND settlement_date >= today() - 730 "
+    f"        AND match(upper(description), '{_NOTE_PATTERN}')",
+    _MISFITS)
+
+#: The same three for every company at once, as `peer_lists` reads them. Only
+#: symbols with a market cap: the others are in no peer list, and the short
+#: lists keep the query text small.
+_CAPPED = "symbol IN (SELECT symbol FROM snap_market_cap)"
+LEFT_OUT_READS = LeftOut(
+    f"SELECT symbol FROM snap_market_cap WHERE symbol IN ({security_lines.NON_COMMON_SQL})",
+    f"SELECT DISTINCT symbol FROM fails_to_deliver WHERE {_CAPPED} "
+    "AND settlement_date >= today() - 730 "
+    f"AND match(upper(description), '{_NOTE_PATTERN}')",
+    f"{_MISFITS} AND {_CAPPED}")
+
+
+def peers(symbol: str, limit: int = 10, left_out: LeftOut = LEFT_OUT) -> tuple[str, dict]:
     """Comparable companies: same SIC industry, nearest in size.
 
     The two things that make a company comparable are what it does and how big
@@ -1417,7 +1464,7 @@ def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
         # Every company's latest market cap, and its gross margin (the median
         # of its last four quarters, DDL 054), are snapshots recomputed every
         # 15 minutes, not aggregated over every company's history per call.
-        "), " + _CAPS + ", "
+        "), " + _caps(left_out.non_common) + ", "
         "my_cap AS (SELECT mcap FROM caps WHERE symbol = {symbol:String}"
         "), gms AS (SELECT symbol, gm FROM snap_gross_margin"
         "), my_gm AS (SELECT gm FROM gms WHERE symbol = {symbol:String}) "
@@ -1482,22 +1529,13 @@ def peers(symbol: str, limit: int = 10) -> tuple[str, dict]:
         # CIK, so UBS AG's ETRACS notes carry the bank's SIC code and market
         # value and ranked as JPMorgan peers (UCIB). The symbol master has no
         # security type, but the SEC fails file describes each security.
-        # Read for the candidates only (symbol leads the table's key): two
-        # years of every symbol's fails, a regex per row, for one company.
-        f"    AND p.symbol NOT IN (SELECT DISTINCT symbol FROM fails_to_deliver "
-        f"      WHERE symbol IN (SELECT symbol FROM company_profiles "
-        f"                       WHERE sector = (SELECT sector FROM me) "
-        f"                          OR substring({_PEER_CODE}, 1, 3) = substring((SELECT sic FROM me), 1, 3)) "
-        f"        AND settlement_date >= today() - 730 "
-        f"        AND match(upper(description), '{_NOTE_PATTERN}')) "
+        f"    AND p.symbol NOT IN ({left_out.notes}) "
         "    AND c.mcap > 0 "
         "    AND (p.cik = 0 OR p.cik != (SELECT cik FROM me)) "
         # Not a peer by registration code alone when its filed description
         # says it is in another business: SpaceX (7370, as software) is no
         # peer of Microsoft's. It still ranks wherever its business matches.
-        "    AND p.symbol NOT IN (SELECT DISTINCT symbol FROM business_peers "
-        "        WHERE code_misfit = 1 "
-        "          AND computed_at = (SELECT max(computed_at) FROM business_peers)) "
+        f"    AND p.symbol NOT IN ({left_out.misfits}) "
         "    AND ((pc != '' AND pc = (SELECT sic FROM me)) "
         "         OR (pc != '' AND substring(pc, 1, 3) "
         "             = substring((SELECT sic FROM me), 1, 3)) "
@@ -1993,14 +2031,14 @@ def business_floor(own_cap: float | None) -> float:
     return float(min(BUSINESS_MIN_CAP, max(own_cap / _PEER_SIZE_RATIO, SMALL_PEER_MIN_CAP)))
 
 
-def business_peers(symbol: str, limit: int = 30,
-                   own_cap: float | None = None) -> tuple[str, dict]:
+def business_peers(symbol: str, limit: int = 30, own_cap: float | None = None,
+                   left_out: LeftOut = LEFT_OUT) -> tuple[str, dict]:
     """Companies whose filed business description reads like this one's,
     most similar first, one ticker per issuer (the largest), the subject's own
     issuer excluded."""
     sql = (
         "WITH me AS (SELECT cik FROM company_profiles WHERE symbol = {symbol:String} LIMIT 1), "
-        + _CAPS + ", "
+        + _caps(left_out.non_common) + ", "
         # The newest BUILD only, across the table: a pair that dropped out of
         # this week's matches keeps its row from an earlier build, and a
         # company whose description stopped being usable keeps all of them
@@ -2022,8 +2060,8 @@ def business_peers(symbol: str, limit: int = 30,
                  "flat": float(BUSINESS_MIN_CAP)}
 
 
-def named_competitors(symbol: str, limit: int = 300,
-                      own_cap: float | None = None) -> tuple[str, dict]:
+def named_competitors(symbol: str, limit: int = 300, own_cap: float | None = None,
+                      left_out: LeftOut = LEFT_OUT) -> tuple[str, dict]:
     """The listed companies this one names as competitors in its newest 10-K
     (`named` = 1), then those whose 10-K names it (0), one ticker per issuer
     (the largest), most often named first. The limit is generous because the
@@ -2031,7 +2069,7 @@ def named_competitors(symbol: str, limit: int = 300,
     namers left Meta out."""
     sql = (
         "WITH me AS (SELECT cik FROM company_profiles WHERE symbol = {symbol:String} LIMIT 1), "
-        + _CAPS + ", "
+        + _caps(left_out.non_common) + ", "
         # The newest build only, as for business_peers: a competitor dropped
         # from this year's 10-K keeps its row from an earlier build.
         "latest AS (SELECT max(computed_at) FROM named_competitors), "

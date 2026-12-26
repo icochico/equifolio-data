@@ -444,6 +444,15 @@ def test_never_arriving_cpi_backs_off_over_six_hours(ch):
     assert len(fetch.calls) == 12 <= 16
 
 
+def test_an_hourly_retry_runs_when_the_job_starts_minutes_late(ch):
+    """The job shares a one-at-a-time lane with news:filings, due on the hour
+    too: behind it, the 15:00 run started at 15:03 and skipped its retry."""
+    _seed(ch, _sched("cpi", "2026-09", at=datetime(2026, 10, 14, 12, 30), ref="2026-09"))
+    fetch = _fetch_for(**{"api.bls.gov": _json("bls_cpi.json")})
+    assert macro.run(ch, datetime(2026, 10, 14, 15, 5), fetch=fetch) == 0 and fetch.calls == []
+    assert macro.run(ch, datetime(2026, 10, 14, 15, 3), fetch=fetch) == 1
+
+
 def test_two_due_bls_releases_share_one_request(ch):
     _seed(ch, _sched("cpi", "2026-09", ref="2026-09"), _sched("ppi", "2026-09", ref="2026-09"),
           _sched("payrolls", "2026-09", ref="2026-09"))
@@ -571,3 +580,9 @@ def test_a_release_missed_in_an_outage_is_tried_again_once_a_day(ch):
     fetch = _fetch_for(**{"api.bls.gov": _json("bls_cpi.json")})
     assert macro.run(ch, datetime(2026, 10, 20, 14, 0), fetch=fetch) == 0 and fetch.calls == []
     assert macro.run(ch, datetime(2026, 10, 20, 13, 0), fetch=fetch) == 1
+
+
+def test_the_once_a_day_retry_runs_when_the_job_starts_minutes_late(ch):
+    _seed(ch, _sched("cpi", "2026-09", at=datetime(2026, 10, 14, 12, 30), ref="2026-09"))
+    fetch = _fetch_for(**{"api.bls.gov": _json("bls_cpi.json")})
+    assert macro.run(ch, datetime(2026, 10, 20, 13, 4), fetch=fetch) == 1

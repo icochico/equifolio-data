@@ -12,7 +12,8 @@ Two honest limits, both surfaced rather than smoothed over:
 * Components are scored by percentile against the symbol's own trailing window,
   so a symbol with little history gets few components and says so.
 * The options components (put/call, IV skew) began accumulating the day capture
-  started and cannot be backfilled, so historical scores are price-only. The
+  started and cannot be backfilled, so historical scores are price-only, and the
+  capture ended on 18 November 2026, so current scores are price-only too. The
   breakdown names which components were present for each score.
 
 Nothing here is redistributable: every input derives from vendor EOD bars or
@@ -34,6 +35,10 @@ BANDS = (
 #: Minimum observations before a percentile means anything. Below this the
 #: component is dropped rather than scored against three data points.
 MIN_HISTORY = 30
+
+#: Sessions a component's last reading may be behind the newest row and still
+#: count as current: a missed run or two, not a feed that has ended.
+MAX_SESSIONS_BEHIND = 5
 
 #: Each component: the field it reads, whether a HIGH raw value means greed, and
 #: its weight. Weights are equal within a family — the honest default when there
@@ -157,6 +162,10 @@ def compose(series: list[dict], components: tuple[Component, ...] = COMPONENTS) 
         observed = [v for v in values if v is not None]
         if not observed:
             missing.append(comp.label)
+            continue
+        last = max(i for i, v in enumerate(values) if v is not None)
+        if len(series) - 1 - last > MAX_SESSIONS_BEHIND:
+            missing.append(f"{comp.label} (last reading {series[last].get('dt')})")
             continue
         latest = observed[-1]
         # History EXCLUDES the point being scored, or every value would sit at

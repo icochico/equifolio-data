@@ -560,11 +560,14 @@ def calendar(ch, start: date, end: date) -> list[Item]:
 #: day for this long; it used to stay "scheduled" for good.
 MISSED_FOR = timedelta(days=60)
 MISSED_HOUR = 13   # UTC
+#: The job is due every five minutes, and starts late when the lane is busy: the
+#: hour's first run is any in its first five minutes, not only one at minute 0.
+TICK_MINUTES = 5
 
 
 def _worth_trying(it: Item, now: datetime) -> bool:
-    """Every tick for the first 30 minutes after the release time, then on the hour only."""
-    return now - it.occurred_at < RETRY_EVERY_TICK or now.minute == 0
+    """Every tick for the first 30 minutes after the release time, then hourly."""
+    return now - it.occurred_at < RETRY_EVERY_TICK or now.minute < TICK_MINUTES
 
 
 def run(ch, now: datetime, fetch=httpx_get) -> int:
@@ -575,7 +578,7 @@ def run(ch, now: datetime, fetch=httpx_get) -> int:
     keeps a keyless BLS client (25 requests a day) inside its quota. All due BLS releases
     share one request per tick."""
     now = _to_naive_utc(now)
-    missed = now.hour == MISSED_HOUR and now.minute == 0
+    missed = now.hour == MISSED_HOUR and now.minute < TICK_MINUTES
     recent = news_items.read_items(
         ch, kinds=("macro",),
         since=now - (MISSED_FOR if missed else max(r.window for r in RELEASES.values())),

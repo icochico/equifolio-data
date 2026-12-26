@@ -11,7 +11,7 @@ from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
-from src.api import auth, cache, catalog, licensing, models, queries, ratelimit
+from src.api import auth, cache, catalog, licensing, models, peer_lists, queries, ratelimit
 from src.api.deps import get_client, require_plan
 from src.ingest import iex_hist, sic_overrides
 from src.transform import market_snapshot as market_snapshot_tx
@@ -971,19 +971,22 @@ def peers(symbol: str, limit: int = Query(10, le=50),
     from src.transform.business_peers import merge_peers
 
     cols = ("symbol", "name", "sic", "industry", "sector", "market_cap", "cik")
-    sql, params = queries.peers(sym, limit=max(limit * 3, 30))
+    left_out = peer_lists.get(client)
+    sql, params = queries.peers(sym, limit=max(limit * 3, 30), left_out=left_out)
     sic_rows = [dict(zip(cols, r)) for r in _rows(client, sql, params)]
     own_cap = _own_cap(client, sym)
     try:
         biz_rows = [dict(zip((*cols, "similarity"), r))
-                    for r in _rows(client, *queries.business_peers(sym, own_cap=own_cap))]
+                    for r in _rows(client, *queries.business_peers(
+                        sym, own_cap=own_cap, left_out=left_out))]
     except Exception as exc:  # noqa: BLE001 - before the first build the table is absent
         if not _table_missing(exc):
             raise
         biz_rows = []
     try:
         named_rows = [dict(zip((*cols, "named", "mentions"), r))
-                      for r in _rows(client, *queries.named_competitors(sym, own_cap=own_cap))]
+                      for r in _rows(client, *queries.named_competitors(
+                          sym, own_cap=own_cap, left_out=left_out))]
     except Exception as exc:  # noqa: BLE001 - before the first build the table is absent
         if not _table_missing(exc):
             raise
@@ -1557,8 +1560,8 @@ def _market_today() -> date:
 
 _MARKET_FG_SURVIVORSHIP = ("Breadth and strength before 2024 use today's listed stocks, "
                            "so they overstate survivors.")
-_MARKET_FG_OPTIONS = ("Options positioning joins once a year of capture exists "
-                      "(from about September 2027).")
+_MARKET_FG_OPTIONS = ("Options positioning is left out: its source stopped allowing "
+                      "our requests in November 2026.")
 
 
 @router.get("/market/fear-greed", response_model=models.MarketFearGreedResponse)

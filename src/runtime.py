@@ -436,6 +436,8 @@ def eod_universe(pg_conn, ch_client=None) -> list[str]:
 def _ingest_options_sentiment(as_of: str) -> int:
     """Per-stock put/call and IV, for the universe worth paying CBOE requests for.
 
+    Not scheduled: the source refuses automated requests (see scheduler.JOBS).
+
     Bounded deliberately. A chain is ~1.5MB and the useful signal is a handful of
     numbers, so this takes the largest names by market cap rather than all 8,000
     symbols — most of which have no listed options at all. `OPTIONS_UNIVERSE`
@@ -520,24 +522,21 @@ def _env_ciks(env_var: str) -> list[str]:
 
 def _ownership_filings(forms: set[str], as_of: str) -> list[dict]:
     """Filings [{cik, company, form, accession, filed}] of `forms` from the EDGAR
-    daily index for the run date, capped by OWNERSHIP_MAX_FILERS. Empty when the run
-    date isn't parseable or it's a non-filing day (weekend/holiday)."""
+    daily index for the run date, each once, capped by OWNERSHIP_MAX_FILERS. Empty when
+    the run date isn't parseable or it's a non-filing day (weekend/holiday)."""
     from datetime import date
 
-    from src.ingest.daily_index import filings_for
+    from src.ingest.daily_index import filings_for, one_per_filing
 
-    cap = int(os.environ.get("OWNERSHIP_MAX_FILERS", "1000"))
     try:
         d = date.fromisoformat(as_of)
     except ValueError:
         return []
     out = []
-    for r in filings_for(d, forms):
+    for r in one_per_filing(filings_for(d, forms)):
         ymd = r["date"]
         out.append({"cik": r["cik"], "company": r["company"], "form": r["form"],
                     "accession": r["accession"], "filed": f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:8]}"})
-        if len(out) >= cap:
-            break
     return out
 
 
@@ -822,16 +821,7 @@ def _compute_metrics(ch_client, pg_conn=None) -> int:
     except Exception as exc:  # noqa: BLE001 - the metrics still run
         print(f"[compute] release fourth quarters: {str(exc)[:160]}", flush=True)
 
-    # The metrics pivot reads financials_std without FINAL (the box runs near its
-    # memory ceiling), so a fact re-normalized under its old key had two
-    # versions until a merge, and the pivot took either: after the 5 November
-    # 2026 rebuild 12.5M keys were doubled, and Lumentum's DSO read 19.8 days
-    # off a superseded $100M of receivables against 45.5 off the $625.7M filed.
-    # The table is ~250 MB; merging it is cheap.
-    try:
-        ch_client.command("OPTIMIZE TABLE financials_std FINAL")
-    except Exception as exc:  # noqa: BLE001 - the metrics still run
-        print(f"[compute] merge of financials_std skipped: {str(exc)[:160]}", flush=True)
+    compute.merge_facts(ch_client)
 
     # first run (nothing materialized) -> full rebuild; otherwise recompute only
     # the symbols loaded since the last successful run (nightly incremental),
@@ -902,6 +892,8 @@ def _load_all(ch_client, as_of: str, pg_conn=None) -> int:
     dates = [(anchor - timedelta(days=n)).isoformat() for n in range(back)]
 
     total = 0
+    failed: dict[str, list[str]] = {}
+    why: dict[str, str] = {}
     for dataset in clickhouse.DATASET_TABLE:
         for dt in dates:
             try:
@@ -909,7 +901,14 @@ def _load_all(ch_client, as_of: str, pg_conn=None) -> int:
             except FileNotFoundError:
                 continue  # nothing produced for this dataset/date
             except Exception as exc:  # noqa: BLE001 - one dataset-day is not the run
-                print(f"[load] {dataset} {dt}: {str(exc).splitlines()[0][:100]}", flush=True)
+                why[dataset] = (str(exc).splitlines() or [type(exc).__name__])[0][:100]
+                failed.setdefault(dataset, []).append(dt)
+                print(f"[load] {dataset} {dt}: {why[dataset]}", flush=True)
+    # Once the rest is in, the run fails: a success would move the window on
+    # (`catch_up_days`), and what did not load would fall out of it untried.
+    if failed:
+        raise RuntimeError(f"{total} rows loaded; not loaded: " + "; ".join(
+            f"{d} ({', '.join(days)}): {why[d]}" for d, days in failed.items()))
     return total
 
 
@@ -1322,10 +1321,14 @@ def _ingest_splits(as_of: str, data_dir: str | None = None, ch=None) -> int:
     return n
 
 
+#: Days back the class-share and revenue-breakdown jobs read, at least: longer
+#: after a gap (`catch_up_days`). A re-read report only rewrites the same rows.
+REPORTS_LOOKBACK_DAYS = 4
+
+
 def _ingest_class_shares(pg_conn, as_of: str, data_dir: str | None = None) -> int:
     """Shares outstanding per listed class, from the cover sheets of the 10-Qs
-    and 10-Ks filed over the last four days (four, so a day the scheduler was
-    down is caught up; a re-read cover only rewrites the same rows)."""
+    and 10-Ks filed since the last run (REPORTS_LOOKBACK_DAYS at least)."""
     from datetime import date, timedelta
 
     from src.db import pg
@@ -1333,19 +1336,21 @@ def _ingest_class_shares(pg_conn, as_of: str, data_dir: str | None = None) -> in
 
     end = date.fromisoformat(as_of)
     master = {s["ticker"] for s in pg.all_symbols(pg_conn)}
-    return ingest_class_shares(reports_filed(end - timedelta(days=4), end), as_of,
+    back = _days_back(pg_conn, "ingest:class-shares", end, REPORTS_LOOKBACK_DAYS)
+    return ingest_class_shares(reports_filed(end - timedelta(days=back), end), as_of,
                                data_dir=data_dir, master=master)
 
 
-def _ingest_revenue_breakdown(as_of: str, data_dir: str | None = None) -> int:
+def _ingest_revenue_breakdown(as_of: str, data_dir: str | None = None, pg_conn=None) -> int:
     """Revenue by segment, product, region and customer, from the XBRL of the
-    periodic reports filed over the last four days (four, as class shares)."""
+    periodic reports filed since the last run, as class shares."""
     from datetime import date, timedelta
 
     from src.ingest import revenue_breakdown
 
     end = date.fromisoformat(as_of)
-    return revenue_breakdown.ingest(revenue_breakdown.recent(end - timedelta(days=4), end),
+    back = _days_back(pg_conn, "ingest:revenue-breakdown", end, REPORTS_LOOKBACK_DAYS)
+    return revenue_breakdown.ingest(revenue_breakdown.recent(end - timedelta(days=back), end),
                                     as_of, data_dir=data_dir)
 
 
@@ -1602,7 +1607,7 @@ def default_runners(*, pg_conn=None, ch_client=None,
         "ingest:adr-ratios": lambda: _ingest_adr_ratios(as_of()),
         "ingest:officer-photos": lambda: _ingest_officer_photos(as_of()),
         "ingest:class-shares": lambda: _ingest_class_shares(pg_conn, as_of()),
-        "ingest:revenue-breakdown": lambda: _ingest_revenue_breakdown(as_of()),
+        "ingest:revenue-breakdown": lambda: _ingest_revenue_breakdown(as_of(), pg_conn=pg_conn),
         "ingest:splits": lambda: _ingest_splits(as_of(), ch=ch_client),
         "ingest:guidance": lambda: _ingest_guidance(as_of()),
         "ingest:8k": lambda: _ingest_eightk(as_of()),
@@ -1633,7 +1638,6 @@ def default_runners(*, pg_conn=None, ch_client=None,
         runners["ingest:nport"] = lambda: _ingest_nport(pg_conn, as_of())
         runners["ingest:activist"] = lambda: _ingest_activist(pg_conn, as_of())
     if ch_client is not None:
-        runners["ingest:options-sentiment"] = lambda: _ingest_options_sentiment(as_of())
         runners["derive:business-peers"] = lambda: _business_peers(ch_client, as_of())
         runners["derive:named-competitors"] = lambda: _named_competitors(ch_client, as_of())
         runners["ingest:policy"] = lambda: _policy(ch_client)

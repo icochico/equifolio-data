@@ -50,7 +50,7 @@ def test_a_failed_segments_read_is_not_served_as_no_segments():
 def tier_sql(monkeypatch):
     """Tag each optional peer tier's query, so a client can fail just that one."""
     for tier in ("business_peers", "named_competitors"):
-        monkeypatch.setattr(data.queries, tier, lambda sym, own_cap=None, _t=tier: (f"SELECT '{_t} tier'", {}))
+        monkeypatch.setattr(data.queries, tier, lambda sym, own_cap=None, left_out=None, _t=tier: (f"SELECT '{_t} tier'", {}))
 
 
 @pytest.mark.parametrize("tier", ["business_peers", "named_competitors"])
