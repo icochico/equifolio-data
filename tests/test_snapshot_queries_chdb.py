@@ -522,11 +522,13 @@ def test_a_feed_reads_no_13f_holdings_or_market_cap_history(s, name, kw):
 #: Common stock only, in the old reads as in the new (security_lines). The
 #: filter reads snapshots of its own, which the swap leaves alone.
 _COMMON = f" AND symbol NOT IN ({security_lines.NON_COMMON_SQL})"
+#: Priced lately, or the subject itself (PEER_CAP_DAYS), likewise in both.
+_LATELY = f" HAVING max(dt) >= today() - {queries.PEER_CAP_DAYS} OR symbol = {{symbol:String}}"
 _OLD_CAPS = ("caps AS (SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
-             f"WHERE metric = 'market_cap'{_COMMON} GROUP BY symbol)")
+             f"WHERE metric = 'market_cap'{_COMMON} GROUP BY symbol{_LATELY})")
 _OLD_PEERS_CAPS = ("caps AS ("
                    "    SELECT symbol, argMax(value, dt) AS mcap FROM metric_values "
-                   f"    WHERE metric = 'market_cap'{_COMMON} GROUP BY symbol"
+                   f"    WHERE metric = 'market_cap'{_COMMON} GROUP BY symbol{_LATELY}"
                    ")")
 _OLD_GMS = (
     "gms AS ("
@@ -596,7 +598,7 @@ def test_peers_read_one_row_per_company_not_its_history(s):
     sql, params = queries.peers("F1", 30)
     old = _old_sql(sql, (_NEW_CAPS, _OLD_PEERS_CAPS), (_NEW_GMS, _OLD_GMS))
     # Without the common-stock filter, which reads the same rows in both.
-    where = f" WHERE symbol NOT IN ({security_lines.NON_COMMON_SQL})"
+    where = f"symbol NOT IN ({security_lines.NON_COMMON_SQL}) AND "
     sql, old = (q.replace(_COMMON, "").replace(where, "") for q in (sql, old))
     _, new_read = _run(s, sql, params)
     _, old_read = _run(s, old, params)
@@ -668,3 +670,24 @@ def test_empty_lists_leave_nothing_out(s):
     none = queries.LeftOut(*[peer_lists._literals([])] * 3)
     syms = {r["symbol"] for r in _run(s, *queries.peers("F1", 60, left_out=none))[0]}
     assert {"F15", "F22"} <= syms
+
+
+def test_a_company_whose_market_cap_is_old_is_nobodys_peer(s):
+    """XOM and F3 were last priced 200 days ago: gone, or no longer traded.
+    F3 ranked beside F1 on that cap. Asked for itself, F3 still gets peers of
+    its last known size."""
+    syms = [r["symbol"] for r in _run(s, *queries.peers("F1", 60))[0]]
+    assert "F6" in syms and not {"F3", "XOM"} & set(syms)
+    own = [r["symbol"] for r in _run(s, *queries.peers("F3", 60))[0]]
+    assert "F3" not in own and own.index("F4") < own.index("F59")
+
+
+def test_a_company_priced_only_at_quarter_ends_stays_a_peer(s):
+    """Its newest price is the last 13F quarter end until the next one's
+    filings are in: 137 days, and up to a week for the job that reads them."""
+    for age, listed in ((144, True), (queries.PEER_CAP_DAYS + 1, False)):
+        view = f"(SELECT 'F6' AS symbol, 7e9 AS mcap, today() - {age} AS last_dt)"
+        sql, params = queries.business_peers("F1", own_cap=2e9)
+        caps = queries._caps(queries.LEFT_OUT.non_common)
+        found = _run(s, f"WITH {caps.replace('snap_market_cap', view)} SELECT symbol FROM caps", params)[0]
+        assert bool(found) is listed, age

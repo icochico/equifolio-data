@@ -1315,8 +1315,18 @@ def fails_to_deliver(symbol: str, limit: int = 500,
 #: issuer's common share count at the preferred's price, and the per-issuer
 #: dedupe keeps the largest: Soluna's preferred SLNHP ($2.69bn) stood in for
 #: its common SLNH ($134M) in WULF's, IREN's and CoreWeave's peer lists.
+#: And priced lately: an acquired or delisted company keeps its last market cap
+#: for good, and ranked as a peer at it. Some companies are priced only at 13F
+#: quarter ends, so the limit is the longest such a price stands in use: a
+#: quarter (92 days), the 45 days filers have after the next one, and a week
+#: for the Sunday job that reads them, 144 days, with a holiday's slack. The
+#: subject is kept at any age: it is measured by its last known size.
+PEER_CAP_DAYS = 150
+
+
 def _caps(non_common: str) -> str:
-    return f"caps AS (SELECT symbol, mcap FROM snap_market_cap WHERE symbol NOT IN ({non_common}))"
+    return (f"caps AS (SELECT symbol, mcap FROM snap_market_cap WHERE symbol NOT IN ({non_common}) "
+            f"AND (last_dt >= today() - {PEER_CAP_DAYS} OR symbol = {{symbol:String}}))")
 
 
 #: The code peers are ranked by (sic_overrides.peer_code), over a profile row.
