@@ -174,3 +174,18 @@ def test_a_live_quarter_gets_back_the_rows_the_shared_table_lost():
     assert got.filter(pl.col("cusip") == "67066G104")["symbol"].item() == "NVDA"
     # Without the files, what the table has.
     assert len(positions.live_quarter(table, None, {}, {})) == 2
+
+
+def test_a_change_of_ticker_is_not_a_trade():
+    import polars as pl
+
+    from src.investors.changes import changes
+
+    def held(symbol, shares):
+        return pl.DataFrame({"holder_cik": [1], "cusip": ["69932A204"], "symbol": [symbol], "issuer": ["PARAMOUNT"],
+                             "shares": [shares], "value": [shares * 10.0]})
+
+    before = pl.DataFrame({"cusip": ["69932A204"], "split": [1.0], "move": [1.0], "basis": ["filers"]})
+    after = pl.DataFrame({"cusip": ["69932A204"], "px": [10.0]})
+    [row] = changes(held("PSKY", 100.0), held("SKYD", 100.0), before, after).to_dicts()
+    assert (row["symbol"], row["action"], row["traded"]) == ("SKYD", "held", 0.0)

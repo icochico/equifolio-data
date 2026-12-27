@@ -200,7 +200,36 @@ def larger_report(df):
     return df.join(best, on=[*by, "filer"], how="semi")
 
 
+class _Frames:
+    """Each quarter's positions, on disk: five years of them do not fit in the
+    scheduler's memory, and no step needs more than two at once."""
+
+    def __init__(self, folder: str):
+        self.folder = folder
+
+    def __getitem__(self, period: date):
+        """What the sums need; the names stay on disk."""
+        return self.read(period, ["holder_cik", "cusip", "symbol", "shares", "value"])
+
+    def read(self, period: date, columns: list[str] | None = None):
+        import polars as pl
+
+        return pl.read_parquet(f"{self.folder}/{period}.parquet", columns=columns, memory_map=False)
+
+    def __setitem__(self, period: date, df) -> None:
+        df.write_parquet(f"{self.folder}/{period}.parquet", compression="lz4")
+
+
 def compute(ch) -> int:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as folder:
+        return _compute(ch, _Frames(folder), folder)
+
+
+def _compute(ch, frames: _Frames, folder: str) -> int:
+    import os
+
     import polars as pl
 
     alias = aliases()
@@ -216,7 +245,7 @@ def compute(ch) -> int:
     di = {d: i for i, d in enumerate(dates)}
 
     # Securities and their prices, quarter by quarter.
-    meds, frames = [], {}
+    meds = []
     for p in ends:
         df = _load(ch, p, alias)
         frames[p] = df
@@ -244,7 +273,8 @@ def compute(ch) -> int:
         a = di[p]
         if t + 1 < T:
             b = di[ends[t + 1]]
-            pair = frames[p].join(frames[ends[t + 1]], on=["holder_cik", "cusip"], suffix="1").group_by("cusip").agg(
+            few = ["holder_cik", "cusip", "shares"]
+            pair = frames.read(p, few).join(frames.read(ends[t + 1], few), on=["holder_cik", "cusip"], suffix="1").group_by("cusip").agg(
                 (pl.col("shares1") / pl.col("shares")).median().alias("r"), pl.len().alias("k")).filter(pl.col("k") >= 3)
             ratio = np.ones(S)
             ratio[[ci[c] for c in pair["cusip"].to_list()]] = pair["r"].to_numpy()
@@ -276,16 +306,22 @@ def compute(ch) -> int:
             "basis": (np.where(basis == "gone", "open", basis) if t + 1 == T else basis)[here].tolist()}))
 
     # A manager yet to report the newest quarter is still holding the last one.
-    reported = {p: f for p, f in frames.items()}
+    reported = _Frames(f"{folder}/reported")
+    os.makedirs(reported.folder)
+    for p in ends:
+        os.link(f"{folder}/{p}.parquet", f"{reported.folder}/{p}.parquet")
     if T > 1:
-        late = frames[ends[-2]].join(frames[ends[-1]].select("holder_cik").unique(), on="holder_cik", how="anti").join(
+        late = frames.read(ends[-2]).join(frames[ends[-1]].select("holder_cik").unique(), on="holder_cik", how="anti").join(
             sec_rows[-2].select("cusip", "split", "move").filter(pl.col("move") > 0), on="cusip").with_columns(
             pl.col("shares") * pl.col("split"), pl.col("value") * pl.col("move"))
         if as_of <= ends[-1] + timedelta(days=DEADLINE_DAYS + 15):
-            frames[ends[-1]] = pl.concat([frames[ends[-1]], late.select(frames[ends[-1]].columns)])
+            newest = frames.read(ends[-1])
+            # `reported` shares the file: leave it as it is and write another.
+            os.unlink(f"{folder}/{ends[-1]}.parquet")
+            frames[ends[-1]] = pl.concat([newest, late.select(newest.columns)])
 
     # Portfolios.
-    order = np.array(sorted(set().union(*(set(f["holder_cik"].to_list()) for f in frames.values()))))
+    order = np.array(sorted(set().union(*(frames[p]["holder_cik"].unique().to_list() for p in ends))))
     H = len(order)
     legs, copied = [], []
     covered = np.full(H, np.nan)
@@ -315,6 +351,11 @@ def compute(ch) -> int:
     return _store(ch, dates, order, held, copy, summary, sec_rows, as_of)
 
 
+def _batches(ciks: list[int], n: int = 1500) -> list[list[int]]:
+    ciks = sorted(ciks)
+    return [ciks[i:i + n] for i in range(0, len(ciks), n)]
+
+
 def _summary(frames, ends, sec_rows, covered: dict[int, float]):
     """Each manager's latest filing against the one before it."""
     import polars as pl
@@ -324,15 +365,14 @@ def _summary(frames, ends, sec_rows, covered: dict[int, float]):
     seen: dict[int, list[date]] = {}
     count: dict[int, dict[date, int]] = {}
     for p in ends:
-        for cik, n in frames[p].group_by("holder_cik").len().iter_rows():
+        for cik, n in frames.read(p, ["holder_cik"]).group_by("holder_cik").len().iter_rows():
             seen.setdefault(cik, []).append(p)
             count.setdefault(cik, {})[p] = n
     out = []
-    for t, p in enumerate(ends):
-        cur = frames[p].filter(pl.col("holder_cik").is_in([c for c, ps in seen.items() if ps[-1] == p]))
-        if cur.is_empty():
-            continue
-        prev = frames[ends[t - 1]].join(cur.select("holder_cik").unique(), on="holder_cik", how="semi") if t else cur.head(0)
+    for t, p, some in ((t, p, some) for t, p in enumerate(ends)
+                       for some in _batches([c for c, ps in seen.items() if ps[-1] == p])):
+        cur = frames.read(p).filter(pl.col("holder_cik").is_in(some))
+        prev = frames.read(ends[t - 1]).filter(pl.col("holder_cik").is_in(some)) if t else cur.head(0)
         before = sec_rows[t - 1] if t else sec_rows[0].head(0)
         moved = summarise(changes(prev, cur, before, sec_rows[t]))
         top = (cur.group_by("holder_cik", pl.when(pl.col("symbol") != "").then("symbol").otherwise("cusip").alias("key"))
