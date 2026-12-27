@@ -578,11 +578,14 @@ def _component_sum(source: dict, comps: list[str], unit_key: str,
                 # A line this period lacks is a line it did not have ('any').
                 per_key[k] = {"start": p.get("start"), "end": p.get("end"), "fp": p.get("fp"),
                               "fy": p.get("fy"), "filed": p.get("filed", ""),
-                              "val": p["val"], "parts": [p["val"]]}
+                              "val": p["val"], "parts": [p["val"]],
+                              **({"was_year": True} if p.get("was_year") else {})}
             elif k in per_key:  # require the key in every component (intersection)
                 per_key[k]["val"] += p["val"]
                 per_key[k]["parts"].append(p["val"])
                 per_key[k]["filed"] = max(per_key[k]["filed"], p.get("filed", ""))
+                if p.get("was_year"):
+                    per_key[k]["was_year"] = True
         if i > 0 and mode != "any":  # drop keys missing from this component
             per_key = {k: v for k, v in per_key.items() if k in latest}
     return list(per_key.values())
@@ -1405,6 +1408,98 @@ def _without_mistyped_starts(facts: dict) -> dict:
         for (ns, tag, unit), idx in drop.items()})
 
 
+def _years_dated_as_the_last_quarter(facts: dict) -> dict:
+    """`facts` with a year a 10-K dated as its last quarter made that quarter.
+
+    Kinder Morgan's 10-K files 2012's $1,427M of interest for the year and for
+    October to December, beside nine months of $1,013M: the quarter is $414M.
+    `_year_or_part_tagged_as_the_fourth_quarter` puts right a finished line
+    with all three quarters before it; here, on the tag, a part of a sum is
+    reached too (General Dynamics' amortization within its D&A).
+
+    The nine months are the tag's own from the same start, or its three
+    quarters, as known when the 10-K was filed: a later recast is on another
+    basis than its year. Replaced, not dropped: without it a lesser tag's
+    figure took the quarter (TKO's 2023). Marked `was_year`, so that the year
+    and quarters served in the end settle it where they are all there. Money
+    only, as `_ytd_to_quarters`.
+
+    Left alone where the nine months are nothing (the year was all in its last
+    quarter), and where the figure may be the quarter's own, dated as the year:
+    not above the nine months with one 10-K to vouch for it, or no more than
+    a quarter like the three before. And where the nine months are many times
+    the year: the two are then of different companies (Symbotic's 2022).
+    """
+    replaced: dict[tuple, list[dict]] = {}
+    for ns_name, ns in facts.items():
+        if ns_name == "dei":
+            continue
+        for tag, d in ns.items():
+            for unit, pts in d.get("units", {}).items():
+                if not _money_unit(unit):
+                    continue
+                years: dict[tuple, str] = {}
+                vouchers: dict[tuple, set] = defaultdict(set)
+                suspects = []
+                spans = [(p, _duration_days(p)) for p in pts]
+                for p, days in spans:
+                    if days and 340 <= days <= 380 and str(p.get("form", "")).startswith("10-K"):
+                        years[(p["end"], p["val"])] = p["start"]
+                        vouchers[(p["end"], p["val"])].add(p.get("accn"))
+                if not years:
+                    continue
+                for i, (p, days) in enumerate(spans):
+                    if (days and 75 <= days <= 125 and p["val"]
+                            and str(p.get("form", "")).startswith("10-K")):
+                        start = years.get((p["end"], p["val"]))
+                        if start:
+                            suspects.append((i, p, start))
+                fixed = {}
+                for i, p, start in suspects:
+                    nine = _nine_months_before(spans, start, p["start"], p.get("filed") or "")
+                    if not nine:
+                        continue
+                    year = p["val"]
+                    above = year / nine >= 1
+                    if not above and len(vouchers[(p["end"], year)]) < 2:
+                        continue
+                    if _IN_LINE[0] <= year * 3 / nine <= _IN_LINE[1] or abs(year) < 0.2 * abs(nine):
+                        continue
+                    fixed[i] = {**p, "val": year - nine, "was_year": year,
+                                "rescale_note": "the year's figure less its nine months"}
+                if fixed:
+                    replaced[(ns_name, tag, unit)] = [fixed.get(i, p) for i, p in enumerate(pts)]
+    return _with_points(facts, replaced)
+
+
+def _nine_months_before(spans: list[tuple[dict, int | None]], start: str, end: str,
+                        filed: str) -> float | None:
+    """What a tag filed from `start` up to the last quarter's start at `end`,
+    in one figure or three quarters, as last known at `filed`."""
+    whole: dict | None = None
+    quarters: dict[str, dict] = {}
+    for p, days in spans:
+        if not days or (p.get("filed") or "") > filed:
+            continue
+        if (240 <= days <= 300 and abs(_days_between(p["start"], start)) <= 7
+                and abs(_days_between(p["end"], end)) <= 7):
+            if whole is None or (p.get("filed") or "") >= (whole.get("filed") or ""):
+                whole = p
+        elif (75 <= days <= 125 and _days_between(start, p["start"]) >= -7
+                and _days_between(p["end"], end) >= -7):
+            prior = quarters.get(p["end"])
+            if prior is None or (p.get("filed") or "") >= (prior.get("filed") or ""):
+                quarters[p["end"]] = p
+    if whole is not None:
+        return whole["val"]
+    if len(quarters) != 3:
+        return None
+    three = [quarters[e] for e in sorted(quarters)]
+    if any(abs(_days_between(a["end"], b["start"])) > 7 for a, b in zip(three, three[1:], strict=False)):
+        return None
+    return sum(p["val"] for p in three)
+
+
 def _note_rescales(rows: list[dict]) -> list[dict]:
     """Move each point's `rescale_note` into its row's tag, where every
     correction is recorded, once nothing reads the tag by name any more."""
@@ -1425,6 +1520,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     facts = _rescale_filings(facts, _misscaled_filings(facts))
     facts = _facts_against_other_filings(facts)
     facts = _without_mistyped_starts(facts)
+    facts = _years_dated_as_the_last_quarter(facts)
     usgaap, dei = facts.get("us-gaap", {}), facts.get("dei", {})
     ifrs = facts.get("ifrs-full", {})
 
@@ -1638,6 +1734,9 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
                 # Summed from the filing's per-kind debt lines (filing_xbrl.debt_by_type).
                 **({"by_type": True} if p.get("by_type") else {}),
                 **({"parts": p["parts"]} if is_derived is True and p.get("parts") else {}),
+                **({"was_year": abs(p["was_year"]) if absolute else p["was_year"]}
+                   if p.get("was_year") and is_derived is False and ccy == "USD" else
+                   {"was_year": True} if p.get("was_year") and is_derived != "ytd" else {}),
                 **({"rescale_note": p["rescale_note"]} if p.get("rescale_note") else {}),
             })
 
@@ -1819,6 +1918,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     for key, r, src_key in _other_income_beside_operating_interest(best):
         best[key] = r
         first[key] = first.get(src_key) or r["filed"]
+    _drop_the_year_s_eps_from_its_last_quarter(best)
     for key, r, fy_key in _fourth_quarter_eps(best):
         best[key] = r
         first[key] = first.get(fy_key) or r["filed"]
@@ -2152,17 +2252,26 @@ def _year_or_part_tagged_as_the_fourth_quarter(best: dict) -> None:
                and (three := _three_quarters_before(best, fld, end)) and in_line_with(r["value"], three)}
     for (fld, end, pt), q4 in list(best.items()):
         year = best.get((fld, end, "annual"))
-        if (pt != "quarterly" or year is None or end in no_year or fld in _PER_SHARE_FIELDS or not year["value"]
+        # The year when it was filed (`_years_dated_as_the_last_quarter`): the
+        # year and quarters now served, where all are there, fit it better.
+        was_year = bool(q4.get("was_year"))
+        if (pt != "quarterly" or year is None or (end in no_year and not was_year)
+                or fld in _PER_SHARE_FIELDS or not year["value"]
                 or q4.get("statement") not in ("income", "cashflow")):
             continue
-        if fld != "revenue" and not _same_figure(q4["value"], year["value"]):
+        if fld != "revenue" and not was_year and not _same_figure(q4["value"], year["value"]):
             continue
         three = _three_quarters_before(best, fld, end)
         if three is None:
             continue
+        # The year has not changed since, and the quarters served are not the
+        # nine months it was filed with: TKO's first two are its predecessor's.
+        if (was_year and q4["was_year"] is not True and _same_figure(q4["was_year"], year["value"])
+                and abs(sum(three) - (q4["was_year"] - q4["value"])) > 0.25 * abs(year["value"])):
+            continue
         rest = year["value"] - sum(three)
-        is_the_year = (_same_figure(q4["value"], year["value"])
-                       and abs(sum(three)) > 0.05 * abs(year["value"]))
+        is_the_year = was_year or (_same_figure(q4["value"], year["value"])
+                                   and abs(sum(three)) > 0.05 * abs(year["value"]))
         in_line = fld == "revenue" and in_line_with(rest, three)
         is_a_part = in_line and not in_line_with(q4["value"], three)
         if not (is_the_year or is_a_part):
@@ -2170,7 +2279,35 @@ def _year_or_part_tagged_as_the_fourth_quarter(best: dict) -> None:
         fixed = {**q4, "value": float(rest), "tag": f"{year['tag']}-Q1..Q3", "arithmetic": True}
         if _possible(fixed) and (fld != "revenue" or in_line):
             best[(fld, end, pt)] = fixed
-        else:
+        elif not (was_year and fld == "revenue" and in_line_with(q4["value"], three)):
+            del best[(fld, end, pt)]
+
+
+def _drop_the_year_s_eps_from_its_last_quarter(best: dict) -> None:
+    """A fourth quarter whose EPS is the year's, on another income, has none of
+    its own, and `_fourth_quarter_eps` works it out.
+
+    Borealis's 10-K gives -$1.25 for 2024 and for its last quarter, a quarter
+    that lost $5.8M of the year's $25.3M. Kept where the quarter's income over
+    its shares comes to that figure all the same, or the year less the other
+    three quarters does (American Homes' 2017, after preferred dividends).
+    """
+    for (fld, end, pt) in [k for k in best if k[0] in _EPS_SHARES and k[2] == "quarterly"]:
+        eps = best[(fld, end, pt)]["value"]
+        year = best.get((fld, end, "annual"))
+        ni, ni_year = (best.get(("net_income", end, t)) for t in ("quarterly", "annual"))
+        if not eps or not year or year["value"] != eps or not ni or not ni_year:
+            continue
+        if _same_figure(ni["value"], ni_year["value"]) or abs(eps) < 0.05:
+            continue
+        three = _three_quarters_before(best, fld, end)
+        if three and abs(sum(three)) <= 0.021:
+            continue
+        shares = (best.get((_EPS_SHARES[fld], end, "quarterly"))
+                  or best.get((_EPS_SHARES[fld], end, "annual")))
+        if not shares or shares["value"] <= 0:
+            continue
+        if abs(ni["value"] / shares["value"] - eps) > max(0.02, 0.1 * abs(eps)):
             del best[(fld, end, pt)]
 
 
