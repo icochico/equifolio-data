@@ -98,11 +98,11 @@ def _read(doc: dict, pdf: bytes, find) -> dict:
         rows, bad = house.trades(text, doc["filed"])
         return {"trades": rows, "holdings": [], "unread": bad, "readable": True}
     if doc["kind"] == "annual":
-        held, traded = oge.annual(text)
+        held, traded, unread = oge.annual(text)
         if n := oge.trump_media(text):
             held.append({"line": 0, "asset": "Trump Media & Technology Group Corp.", "kind": "stock", "symbol": "DJT",
                          "low": 50000001, "high": None, "shares": float(n)})
-        rows, unread = traded, 0
+        rows = traded
     else:
         held = []
         rows, unread = oge.merge(oge.read(oge.ocr(pdf), doc["filed"]), oge.read(text, doc["filed"]))
@@ -160,7 +160,7 @@ def _store(ch, doc: dict, got: dict) -> None:
                    parameters={"o": doc["official"], "d": doc["doc_id"]})
     if got["trades"]:
         ch.insert("official_trades", [[doc["official"], doc["doc_id"], i, sym(r), r["asset"][:200], r["kind"], r["side"], r["traded"],
-                                       doc["filed"], r["low"], r["high"], r.get("owner", ""), now]
+                                       doc["filed"], r["low"], r["high"], r.get("owner", ""), r.get("status", ""), now]
                                       for i, r in enumerate(got["trades"], 1)])
     if got["holdings"]:
         ch.insert("official_holdings", [[doc["official"], doc["doc_id"], i, sym(r), r["asset"][:200], r["kind"], doc["as_of"],
@@ -230,16 +230,17 @@ def buys_since(trades: list[dict], price, spy, today: date) -> dict:
     the same days. Pure."""
     from statistics import median
 
-    own, excess = [], []
+    own, market, excess = [], [], []
     for t in trades:
         if t["side"] != "buy" or t["kind"] not in ("stock", "fund") or t["traded"] < today - timedelta(days=365):
             continue
         a, b, m0, m1 = price(t["symbol"], t["traded"]), price(t["symbol"], today), spy(t["traded"]), spy(today)
         if a and b and m0 and m1:
             own.append((b / a - 1) * 100)
-            excess.append(own[-1] - (m1 / m0 - 1) * 100)
+            market.append((m1 / m0 - 1) * 100)
+            excess.append(own[-1] - market[-1])
     n = len(own)
-    return {"n": n, "ret": median(own) if n else None, "excess": median(excess) if n else None,
+    return {"n": n, "ret": median(own) if n else None, "market": median(market) if n else None, "excess": median(excess) if n else None,
             "beat": sum(e > 0 for e in excess) / n * 100 if n else None}
 
 
@@ -266,13 +267,35 @@ def latest_rows(ch, table: str, official: str, cols: str) -> list[dict]:
 
 
 def trades_of(ch, official: str) -> list[dict]:
-    """Every trade once. The President's yearly report repeats the year's own
-    periodic reports, and is typed where they are scans: it wins."""
-    rows = latest_rows(ch, "official_trades", official,
-                       "symbol, asset, kind, side, traded, filed, low, high, owner, doc_id")
-    annual = {d["doc_id"]: d["as_of"] for d in latest_rows(ch, "official_filings", official, "doc_id, kind, as_of") if d["kind"] == "annual"}
-    covered = {annual[r["doc_id"]].year for r in rows if r["doc_id"] in annual}
-    return [r for r in rows if r["doc_id"] in annual or r["traded"].year not in covered]
+    """Every trade once."""
+    return once(latest_rows(ch, "official_trades", official, "symbol, asset, kind, side, traded, filed, low, high, owner, status, doc_id"),
+                latest_rows(ch, "official_filings", official, "doc_id, kind, as_of, rows_read, rows_unread"))
+
+
+#: A yearly report stands for the year's periodic ones when this much of it was read.
+WELL_READ = 0.98
+
+
+def once(rows: list[dict], filings: list[dict]) -> list[dict]:
+    """Trades without those told twice. The President's yearly report repeats
+    the year's own periodic reports, and is typed where they are scans: it
+    wins, if it could be read. A House amendment takes the place of the earlier
+    report of the same trade, and one marked deleted takes it away. Pure."""
+    annual = {d["doc_id"]: d["as_of"].year for d in filings if d["kind"] == "annual"}
+    well = {d["doc_id"] for d in filings if d["rows_read"] >= WELL_READ * (d["rows_read"] + d["rows_unread"])}
+    covered = {annual[r["doc_id"]] for r in rows if r["doc_id"] in annual and r["doc_id"] in well}
+    # Of a year told twice, one telling: the yearly report's or the others'.
+    rows = [r for r in rows if (r["doc_id"] in annual and annual[r["doc_id"]] in covered)
+            or (r["doc_id"] not in annual and r["traded"].year not in covered)]
+
+    def trade(r):
+        return r["symbol"] or r["asset"], r["side"].split("_")[0], r["traded"], r["owner"]
+
+    changed: dict[tuple, tuple[date, str]] = {}
+    for r in rows:
+        if r["status"] in ("amended", "deleted"):
+            changed[trade(r)] = max(changed.get(trade(r), (date.min, "")), (r["filed"], r["doc_id"]))
+    return [r for r in rows if r["status"] != "deleted" and (r["filed"], r["doc_id"]) >= changed.get(trade(r), (date.min, ""))]
 
 
 def compute(ch) -> int:
@@ -302,7 +325,7 @@ def compute(ch) -> int:
         total = sum(r["value"] for r in built)
         summary.append([p["slug"], total, sum(r["value_low"] for r in built), sum(r["value_high"] for r in built), len(built),
                         start[0] if start else None, sum(t["side"] == "buy" for t in year),
-                        sum(t["side"].startswith("sell") for t in year), since["n"], since["ret"], since["excess"], since["beat"],
+                        sum(t["side"].startswith("sell") for t in year), since["n"], since["ret"], since["market"], since["excess"], since["beat"],
                         max((t["traded"] for t in every), default=None), max((f["filed"] for f in filed), default=None),
                         sum(f["rows_unread"] for f in filed), sum(not f["readable"] for f in filed),
                         [(r["symbol"], r["asset"], r["value"] / total * 100) for r in built[:5]], today, now])

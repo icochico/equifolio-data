@@ -105,18 +105,19 @@ def _blocks(text: str, start: re.Pattern):
         hit = start.match(line)
         if hit or _END.match(line):
             if m:
-                yield m, more
+                told = re.match(r"F\w* S\w*:\s*(\w+)", line)
+                yield m, more, told[1] if told else ""
             m, more = hit, []
         elif m and len(more) < 4:
             more.append(line)
     if m:
-        yield m, more
+        yield m, more, ""
 
 
 def trades(text: str, filed: date) -> tuple[list[dict], int]:
     """(trades, rows that could not be read) of a periodic report. Pure."""
     rows, bad = [], 0
-    for n, (m, more) in enumerate(_blocks(text, _TRADE), 1):
+    for n, (m, more, status) in enumerate(_blocks(text, _TRADE), 1):
         traded, span = _day(m["date"]), _span(m["amount"])
         if not traded or not span or not date(2012, 1, 1) <= traded <= filed:
             bad += 1
@@ -124,7 +125,7 @@ def trades(text: str, filed: date) -> tuple[list[dict], int]:
         name, ticker, kind = _asset([m["asset"], m["rest"], *more])
         rows.append({"line": n, "asset": name, "symbol": ticker, "kind": kind, "owner": m["owner"] or "",
                      "side": {"P": "buy", "S": "sell", "E": "exchange"}.get(m["side"], "sell_partial"),
-                     "traded": traded, "low": span[0], "high": span[1]})
+                     "traded": traded, "low": span[0], "high": span[1], "status": status.lower()})
     return rows, bad
 
 
@@ -132,7 +133,7 @@ def holdings(text: str) -> list[dict]:
     """What an annual report's Schedule A lists, with a value range each. Pure."""
     body = re.split(r"\n\s*S\w* B\w*: ", text)[0]
     rows = []
-    for n, (m, more) in enumerate(_blocks(body, _HOLDING), 1):
+    for n, (m, more, _) in enumerate(_blocks(body, _HOLDING), 1):
         span = _span(m["value"])
         name, ticker, kind = _asset([m["asset"], *(re.sub(r"\s(?:Dividends|None|Capital).*", "", x) for x in more)])
         if span and (ticker or kind in ("stock", "fund")):

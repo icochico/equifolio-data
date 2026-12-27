@@ -70,8 +70,12 @@ def moves(px0, px1, held_ratio, close0, close1, filers=None):
     same, spun = same & ~missed, spun & ~missed
     few = np.zeros(len(move), bool) if filers is None else np.asarray(filers) < 3
     wild = priced & ~(same | spun) & ((move > 3) | (move < 0.2) | few)
-    basis = np.where(same | spun, "market", np.where(priced & ~wild, "filings", "gone"))
-    return split, np.where(basis == "gone", 0.0, move), basis
+    # Nobody reports it any more but it still trades: what it did since is
+    # known, and leaving it out would hide the stocks everyone gave up on.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        alone = ~priced & quoted & (np.abs(px0 / close0 - 1) <= AGREE)
+    basis = np.where(same | spun, "market", np.where(priced & ~wild, "filings", np.where(alone, "quote", "gone")))
+    return split, np.where(basis == "gone", 0.0, np.where(alone, market, move)), basis
 
 
 def believable(value, shares, px) -> np.ndarray:
@@ -253,7 +257,7 @@ def compute(ch) -> int:
                 same = np.abs(px[:, t] / close[:, a] - 1) <= AGREE
             basis = np.where(same & np.isfinite(adj[:, b]), "market", "gone")
         g = np.ones((S, b - a + 1))
-        m = basis == "market"
+        m = np.isin(basis, ("market", "quote"))
         with np.errstate(invalid="ignore", divide="ignore"):
             path = adj[:, a:b + 1] / adj[:, a:a + 1]
         # A day without a price keeps the last one.

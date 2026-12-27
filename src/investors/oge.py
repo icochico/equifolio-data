@@ -83,11 +83,14 @@ _TRADED = re.compile(r"^(?P<n>\d+)\s+(?P<name>\S.*?)\s+(?P<side>purchase|sale|ex
                      re.I)
 
 
-def annual(text: str) -> tuple[list[dict], list[dict]]:
-    """(holdings, trades) of a yearly report, Form 278e, which is typed and not
+_TRADE_LIKE = re.compile(r"^\d+\s+\S.*\b(purchase|sale|exchange)\b.*\d/\d", re.I)
+
+
+def annual(text: str) -> tuple[list[dict], list[dict], int]:
+    """(holdings, trades, trades that could not be read) of a yearly report, Form 278e, which is typed and not
     scanned: Part 6 lists what was held at the year's end, Part 7 the year's
     trades. The same stock in several accounts is several rows. Pure."""
-    held, traded = [], []
+    held, traded, unread = [], [], 0
     for i, raw in enumerate(text.splitlines()):
         line = raw.strip()
         if m := _TRADED.match(line):
@@ -96,13 +99,17 @@ def annual(text: str) -> tuple[list[dict], list[dict]]:
             try:
                 day = date(y, mo, d)
             except ValueError:
-                continue
-            if span:
+                span = None
+            if not span:
+                unread += 1
+            else:
                 traded.append({"line": i, "asset": m["name"], "kind": kind(m["name"]), "side": _SIDE[m["side"].lower()],
                                "traded": day, "low": span[0], "high": span[1]})
         elif (m := _HELD.match(line)) and not m["value"].startswith("None") and (span := amount(m["value"])):
             held.append({"line": i, "asset": m["name"], "kind": kind(m["name"]), "low": span[0], "high": span[1]})
-    return held, traded
+        elif _TRADE_LIKE.match(line):
+            unread += 1
+    return held, traded, unread
 
 
 def merge(ocr: tuple[list[dict], int], layer: tuple[list[dict], int]) -> tuple[list[dict], int]:

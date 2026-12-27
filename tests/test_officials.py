@@ -81,7 +81,7 @@ def test_two_readings_that_disagree_drop_the_row():
 
 
 def test_the_yearly_report():
-    held, traded = oge.annual(_text("oge_annual.txt"))
+    held, traded, _ = oge.annual(_text("oge_annual.txt"))
     assert any(h["asset"] == "NVIDIA CORP" and h["low"] == 1000001 for h in held)
     assert any(t["asset"] == "METLIFE INC" and t["traded"] == date(2025, 5, 15) and t["side"] == "buy" for t in traded)
     assert oge.trump_media(_text("oge_annual.txt")) == 114_750_000
@@ -133,3 +133,37 @@ def test_wikipedia_titles_are_followed():
     got = people.resolve({"query": {"redirects": [{"from": "Kenneth C. Griffin", "to": "Ken Griffin"}],
                                     "pages": {"1": {"title": "Ken Griffin", "pageimage": "Ken_G.jpg"}, "-1": {"title": "Nobody", "missing": ""}}}})
     assert got["Kenneth C. Griffin"] == ("Ken Griffin", "Ken G.jpg") and "Nobody" not in got
+
+
+def _t(doc, filed, status="new", **x):
+    return {"symbol": "NVDA", "asset": "NVIDIA", "side": "buy", "traded": date(2022, 3, 1), "owner": "SP", "low": 1001, "high": 15000,
+            "doc_id": doc, "filed": filed, "status": status} | x
+
+
+def test_an_amended_report_takes_the_place_of_the_first_and_a_deleted_one_removes_it():
+    first, fixed = _t("a", date(2022, 3, 20)), _t("b", date(2022, 6, 1), "amended", low=15001, high=50000)
+    other = _t("a", date(2022, 3, 20), symbol="AAPL")
+    assert officials.once([first, other, fixed], []) == [other, fixed]
+    assert officials.once([first, other, _t("b", date(2022, 6, 1), "deleted")], []) == [other]
+    # Two new reports of the same trade are two trades.
+    assert len(officials.once([first, _t("c", date(2022, 4, 1))], [])) == 2
+
+
+def test_a_yearly_report_counts_instead_of_the_periodic_ones_only_when_it_was_read():
+    told, again = _t("p", date(2022, 3, 20)), _t("y", date(2023, 5, 15))
+    later = _t("q", date(2023, 2, 1), traded=date(2023, 1, 5))
+    year = {"doc_id": "y", "kind": "annual", "as_of": date(2022, 12, 31), "rows_read": 100, "rows_unread": 0}
+    assert officials.once([told, again, later], [year]) == [again, later]
+    assert officials.once([told, again, later], [year | {"rows_unread": 10}]) == [told, later]
+
+
+def test_a_yearly_trade_that_cannot_be_read_is_counted():
+    held, traded, unread = oge.annual("1 APPLE INC purchase 01/05/2025 $1,001 - $15,000\n2 NVIDIA CORP sale 13/45/2025 $1,001 - $15,000\n"
+                                      "3 VISA INC purchase 01/06/2025 $1,0")
+    assert (len(held), len(traded), unread) == (0, 1, 2)
+
+
+def test_house_status_is_read():
+    text = _text("house_trades.txt").replace("F S: New", "F S: Amended", 1)
+    rows, _ = house.trades(text, date(2026, 1, 23))
+    assert [r["status"] for r in rows][:2] == ["amended", "new"]

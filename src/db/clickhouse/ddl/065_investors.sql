@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS investor_securities (
     filers      UInt32,
     split       Float64,          -- shares after / shares before, to the next quarter
     move        Float64,          -- value after / value before of a position left alone; 0: not known
-    basis       LowCardinality(String)  -- market, filings, gone (no longer reported), open (the newest quarter)
+    basis       LowCardinality(String)  -- market, filings, quote and gone (no longer reported: still trading, or not), open (the newest quarter)
 ) ENGINE = MergeTree
 PARTITION BY period_end
 ORDER BY cusip;
@@ -109,6 +109,7 @@ CREATE TABLE IF NOT EXISTS official_trades (
     low         Float64,
     high        Nullable(Float64),        -- null: more than `low`, no upper end given
     owner       LowCardinality(String),
+    status      LowCardinality(String),   -- the House's: new, amended, deleted
     updated_at  DateTime
 ) ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY (official, doc_id, line);
@@ -160,6 +161,7 @@ CREATE TABLE IF NOT EXISTS official_summary (
     -- S&P 500 over the same days: the middle one, and the share ahead of it.
     buys_priced   UInt32,
     buys_return   Nullable(Float64),
+    buys_market   Nullable(Float64),      -- the S&P 500 over the same days, the middle one
     buys_excess   Nullable(Float64),
     buys_beat_pct Nullable(Float64),
     last_trade    Nullable(Date),

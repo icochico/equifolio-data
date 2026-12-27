@@ -147,3 +147,30 @@ def test_the_roster_is_well_formed():
     assert len(people) >= 60 and {p["kind"] for p in people} == {"investor", "fund", "company", "official"}
     for p in people:
         assert p.get("ciks") or p.get("house") or p.get("oge"), p["slug"]
+
+
+def test_a_stock_nobody_reports_any_more_keeps_its_market_move():
+    nan = float("nan")
+    split, move, basis = returns.moves([10.0, 10.0, 10.0], [nan, nan, nan], [nan] * 3, [10.1, 10.1, 50.0], [0.5, nan, 55.0], [9, 9, 9])
+    assert basis.tolist() == ["quote", "gone", "gone"]
+    assert move[0] == pytest.approx(0.5 / 10.1) and move[1] == move[2] == 0
+
+
+def _table(rows):
+    return pl.DataFrame(rows, orient="row", schema={"holder_cik": pl.Int64, "cusip": pl.Utf8, "filed": pl.Utf8, "holder_name": pl.Utf8,
+                                                   "symbol": pl.Utf8, "issuer": pl.Utf8, "shares": pl.Float64, "value": pl.Float64})
+
+
+def test_a_live_quarter_gets_back_the_rows_the_shared_table_lost():
+    day, old = "2026-11-14", "2026-10-20"
+    table = _table([(1, "037833100", day, "M", "AAPL", "APPLE", 10.0, 2000.0), (1, "G00000101", day, "M", "", "KEPT", 1.0, 50.0)])
+    raw = _table([(1, "037833100", day, "M", "AAPL", "APPLE", 10.0, 2.0),    # in thousands; put right in the table
+                  (1, "G11111103", day, "M", "", "LOST", 5.0, 0.3), (1, "67066g104", day, "M", "", "NVIDIA", 3.0, 0.6),
+                  (1, "G22222101", old, "M", "", "REPLACED", 9.0, 9.0),      # an earlier report, since restated
+                  (1, "67066G904", day, "M", "", "NVIDIA CALL", 9.0, 9.0), (1, "278768AB2", day, "M", "", "A BOND", 9.0, 9.0)])
+    got = positions.live_quarter(table, raw, {"67066G104": "NVDA"}, {}).sort("cusip")
+    assert dict(zip(got["cusip"], got["value"], strict=True)) == {
+        "037833100": 2000.0, "67066G104": 600.0, "G00000101": 50.0, "G11111103": 300.0}
+    assert got.filter(pl.col("cusip") == "67066G104")["symbol"].item() == "NVDA"
+    # Without the files, what the table has.
+    assert len(positions.live_quarter(table, None, {}, {})) == 2

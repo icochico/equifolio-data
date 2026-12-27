@@ -159,13 +159,21 @@ def crowd(client, period: date, as_of: date, each: int = 8) -> dict:
 
 def _latest_trades(client, as_of: date, each: int = 12) -> list[dict]:
     """The newest trades officials have disclosed: a line per person, day, stock and side."""
+    from src.investors.officials import trades_of
+
     names = {p["slug"]: p["name"] for p in roster() if p["kind"] == "official"}
-    rows = _all(client, "SELECT official, symbol, any(asset) AS asset, side, traded, max(filed) AS filed, sum(low) AS low, "
-                        "sum(high) AS high, count() AS n FROM official_trades FINAL WHERE official IN {o:Array(String)} AND symbol != '' "
-                        "AND kind IN ('stock', 'option', 'fund') AND side != 'exchange' GROUP BY official, symbol, side, traded "
-                        "HAVING filed >= {d:Date} - 120 ORDER BY traded DESC, low DESC LIMIT 4 BY official LIMIT {n:UInt32}",
-                o=list(names), d=as_of, n=each)
-    market = _market(client, sorted({r["symbol"] for r in rows}), as_of, as_of)
+    rows: list[dict] = []
+    for slug in names:
+        by: dict[tuple, list[dict]] = {}
+        for r in trades_of(client, slug):
+            if r["symbol"] and r["kind"] in ("stock", "option", "fund") and r["side"] != "exchange":
+                by.setdefault((r["traded"], r["symbol"], r["side"]), []).append(r)
+        lines = [{"official": slug, "symbol": s, "asset": g[0]["asset"], "side": side, "traded": day, "filed": max(r["filed"] for r in g),
+                  "low": sum(r["low"] for r in g), "high": None if any(r["high"] is None for r in g) else sum(r["high"] for r in g), "n": len(g)}
+                 for (day, s, side), g in by.items()]
+        rows += sorted((r for r in lines if r["filed"] >= as_of - timedelta(days=120)), key=lambda r: (r["traded"], r["low"]), reverse=True)[:4]
+    rows = sorted(rows, key=lambda r: (r["traded"], r["low"]), reverse=True)[:each]
+    market = _market(client, sorted({r["symbol"] for r in rows}), as_of, as_of, check=False)
     return [{"id": r["official"], "who": names[r["official"]], "symbol": r["symbol"],
              "name": market.get(r["symbol"], {}).get("name") or tidy(r["asset"]), "side": r["side"], "traded": r["traded"], "filed": r["filed"],
              "low": r["low"], "high": r["high"], "trades": r["n"]} for r in rows]
@@ -175,7 +183,7 @@ def _official(p: dict, r: dict) -> dict:
     return {"id": p["slug"], "kind": "official", "name": p["name"], "firm": p["firm"], "style": p["style"], "period": r["start_as_of"],
             "filed": r["last_filed"], "value": r["value"], "value_low": r["value_low"], "value_high": r["value_high"],
             "positions": r["positions"], "last_trade": r["last_trade"], "buys": r["buys_12m"], "sells": r["sells_12m"],
-            "since": {"count": r["buys_priced"], "return": r["buys_return"], "excess": r["buys_excess"], "beat_pct": r["buys_beat_pct"]},
+            "since": {"count": r["buys_priced"], "return": r["buys_return"], "market": r["buys_market"], "excess": r["buys_excess"], "beat_pct": r["buys_beat_pct"]},
             "unread": {"rows": r["rows_unread"], "documents": r["unreadable"]}, "top": _top(r["top"])}
 
 
@@ -330,7 +338,7 @@ def detail(client, ident: str) -> dict | None:
             "symbol": r["symbol"], "name": m.get("name") or tidy(r["issuer"]), "sector": m.get("sector") or "", "shares": r["shares"],
             "value": r["value"], "weight": r["weight"], "reported_price": r["value"] / r["shares"],
             "action": a.get("action"), "change_pct": a.get("change_pct"), "since_first": began, "since_before_data": before,
-            "est_cost": cost, "price": price, "since_pct": m.get("since"),
+            "est_cost": cost if price else None, "price": price, "since_pct": m.get("since"),
             "est_gain_pct": (price / cost - 1) * 100 if price and cost else None,
             "trend": [h[e][0] if e in h else 0.0 for e in recent]})
     sectors: dict[str, float] = {}
@@ -357,16 +365,25 @@ def _photo(client, person: dict | None) -> dict | None:
     return {k: f[f"photo_{k}"] for k in ("url", "page", "credit", "license")} if f and f["photo_url"] else None
 
 
-def _market(client, symbols: list[str], period: date, as_of: date) -> dict[str, dict]:
-    """Name, sector, latest price, and the price's change since the filing's date."""
+def _market(client, symbols: list[str], period: date, as_of: date, check: bool = True) -> dict[str, dict]:
+    """Name, sector, latest price, and the price's change since the filing's date.
+    With `check`, no price where the quote on that date is not the one the
+    filings imply: another company's ticker, or a split since the last filing."""
     if not symbols:
         return {}
     out = {s: {"name": tidy(n), "sector": "" if sec == "Unknown" else sec} for s, n, sec in client.query(
         "SELECT symbol, name, sector FROM company_profiles FINAL WHERE symbol IN {s:Array(String)}", parameters={"s": symbols}).result_rows}
+    filed = dict(client.query(
+        "SELECT p.symbol, p.px / f.ratio FROM (SELECT symbol, cusip, px FROM investor_securities WHERE period_end = {p:Date} "
+        "AND symbol IN {s:Array(String)} ORDER BY filers DESC LIMIT 1 BY symbol) AS p "
+        "INNER JOIN (SELECT cusip, arrayProduct(groupArray(split)) AS ratio FROM investor_securities WHERE period_end >= {p:Date} GROUP BY cusip) AS f "
+        "ON p.cusip = f.cusip", parameters={"s": symbols, "p": period}).result_rows) if check else {}
     for s, a, b in client.query(
             "SELECT symbol, argMaxIf(close, dt, dt <= {p:Date}), argMax(close, dt) FROM eod_bars FINAL WHERE symbol IN {s:Array(String)} "
             "AND dt > {p:Date} - 8 AND dt <= {d:Date} AND close > 0 GROUP BY symbol HAVING max(dt) >= {d:Date} - 8",
             parameters={"s": symbols, "p": period, "d": as_of}).result_rows:
+        if check and not (a and s in filed and abs(filed[s] / a - 1) <= 0.1):
+            continue
         out.setdefault(s, {}).update(price=b, since=(b / a - 1) * 100 if a else None)
     return out
 
@@ -483,7 +500,7 @@ def official_detail(client, person: dict) -> dict | None:
                         "WHERE official = {o:String} ORDER BY filed DESC", o=slug)
     symbols = sorted({r["symbol"] for r in [*pos, *trades] if r["symbol"]})
     as_of = s["as_of"]
-    market = _market(client, symbols, as_of, as_of)
+    market = _market(client, symbols, as_of, as_of, check=False)
     recent = trades[:500]
     since = _trade_returns(client, recent, as_of)
     url = {d["doc_id"]: d["url"] for d in docs}

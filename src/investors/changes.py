@@ -34,7 +34,7 @@ def changes(prev: pl.DataFrame, cur: pl.DataFrame, before: pl.DataFrame, after: 
              pl.col("symbol").first(), pl.col("issuer").first(), pl.col("cusip").first(),
              pl.col("then").sum().alias("shares_before"), pl.col("value").sum().alias("value_before"),
              (pl.col("then") * pl.col("px")).sum().alias("still_worth"),
-             (pl.col("basis") != "gone").any().alias("alive")))
+             (~pl.col("basis").is_in(["gone", "quote"])).any().alias("alive")))
     c = (_keyed(cur).join(after.select("cusip", "px"), on="cusip", how="left")
          .group_by("holder_cik", "key").agg(
              pl.col("symbol").first(), pl.col("issuer").first(), pl.col("cusip").first(), pl.col("shares").sum(),

@@ -2,8 +2,10 @@
 
 Two sources, one table. Quarters before `institutional_holdings` was complete
 (June 2025) come from the SEC's quarterly bulk archives; later ones are copied
-from `institutional_holdings`, which the daily 13F crawl keeps current. Each
-quarter is a partition, built aside and swapped in whole.
+from `institutional_holdings`, which the daily 13F crawl keeps current. That
+table keeps one row per manager and ticker, so of the securities without a
+ticker only one is left a quarter; the others are taken from its silver files.
+Each quarter is a partition, built aside and swapped in whole.
 
 CLI:  python -m src.investors.positions backfill   # the archives in bronze
       python -m src.investors.positions sync       # the recent quarters
@@ -25,6 +27,16 @@ DOLLARS_FROM = "2023-01-03"
 #: How many quarters the daily sync copies again: the one arriving, and the two
 #: before it, for late filings and restatements.
 RECENT = 3
+
+
+def shares_only(df):
+    """Without the options and bonds some managers list as shares: a CUSIP's
+    seventh and eighth characters are 90 or 95 for options and have a letter for
+    debt. One with a ticker stays: iShares numbers its bond funds that way. Pure."""
+    import polars as pl
+
+    issue = pl.col("cusip").str.slice(6, 2)
+    return df.filter((pl.col("symbol") != "") | (issue.str.contains(r"^\d\d$") & ~issue.is_in(["90", "95"])))
 
 
 def quarter_ends(first: date, last: date) -> list[date]:
@@ -133,7 +145,7 @@ def positions_of(rows, cusip_map: dict[str, str]):
     NEW HOLDINGS amendments added to its report, values in dollars. Pure."""
     import polars as pl
 
-    return (in_dollars(rows).group_by("holder_cik", "period_end", "cusip")
+    return shares_only(in_dollars(rows).group_by("holder_cik", "period_end", "cusip")
             .agg(pl.col("issuer").first(), pl.col("shares").sum(), pl.col("value").sum(), pl.col("filed").max(),
                  pl.col("holder_name").first())
             .with_columns(pl.col("cusip").replace_strict(cusip_map, default="").alias("symbol"),
@@ -190,9 +202,56 @@ def store(ch, df) -> int:
     return _swap(ch, "investor_positions", date.fromisoformat(period), lambda t: ch.insert_arrow(t, rows))
 
 
+def left_out(table, raw):
+    """The rows of `raw`, silver's, that `table` lost: same filing, a security
+    it does not have for that manager. A filing since replaced is not in `table`
+    and stays out; one whose units were put right there is put right here. Pure."""
+    import polars as pl
+
+    filing = ["holder_cik", "filed"]
+    raw = raw.join(table.select(filing).unique(), on=filing, how="semi")
+    fix = (raw.join(table.select(*filing, "cusip", pl.col("value").alias("v"), pl.col("shares").alias("s")), on=[*filing, "cusip"])
+           .group_by(filing).agg((pl.col("v") / pl.col("value")).median().alias("fv"), (pl.col("s") / pl.col("shares")).median().alias("fs")))
+    return (raw.join(table, on=["holder_cik", "cusip"], how="anti").join(fix, on=filing, how="left")
+            .with_columns(pl.col("value") * pl.col("fv").fill_null(1.0), pl.col("shares") * pl.col("fs").fill_null(1.0))
+            .select(table.columns))
+
+
+def _silver(period: date):
+    """Every row the crawl wrote for a quarter, the newest writing of each."""
+    import polars as pl
+
+    root = Path(os.environ.get("DATA_DIR", "./data")) / "silver" / "institutional_holdings"
+    if not any(root.glob("dt=*/*.parquet")):
+        return None
+    key = ["holder_cik", "cusip", "filed"]
+    return (pl.scan_parquet(str(root / "dt=*" / "*.parquet"), include_file_paths="_f", missing_columns="insert", extra_columns="ignore")
+            .filter((pl.col("period_end").cast(pl.Utf8).str.slice(0, 10) == period.isoformat()) & (pl.col("shares") > 0) & (pl.col("value") > 0))
+            .with_columns(pl.col("filed").cast(pl.Utf8).str.slice(0, 10))
+            .group_by(key).agg(pl.col("holder_name", "symbol", "issuer", "shares", "value").sort_by("_f").last())
+            .collect(engine="streaming"))
+
+
+def live_quarter(table, raw, ticker: dict[str, str], renamed: dict[str, str]):
+    """One live quarter as `investor_positions`. `ticker` is by CUSIP, for rows
+    that came without one; `renamed` puts a placeholder ticker right. Pure."""
+    import polars as pl
+
+    if raw is not None:
+        table = pl.concat([table, left_out(table, raw)])
+    cusip = pl.col("cusip").str.to_uppercase()
+    named = table.with_columns(cusip, pl.when(pl.col("symbol") == "").then(cusip.replace_strict(ticker, default=""))
+                               .otherwise(pl.col("symbol")).replace(renamed).alias("symbol"))
+    return shares_only(named.group_by("holder_cik", "cusip").agg(
+        pl.col("symbol").sort_by("value").last(), pl.col("issuer").first(), pl.col("shares").sum(), pl.col("value").sum(),
+        pl.col("filed").max(), pl.col("holder_name").first()))
+
+
 def sync(ch, recent: int | None = RECENT) -> list[date]:
     """Copy the live quarters from `institutional_holdings`: the `recent` newest
     and any missing here, or all of them. Returns the quarters copied."""
+    import polars as pl
+
     live = [r[0] for r in ch.query(
         "SELECT period_end FROM institutional_holdings WHERE period_end >= {f:Date} GROUP BY period_end "
         "HAVING uniqExact(holder_cik) > 100 ORDER BY period_end DESC", parameters={"f": LIVE_FROM}).result_rows]
@@ -203,13 +262,17 @@ def sync(ch, recent: int | None = RECENT) -> list[date]:
     traded = traded_symbols(ch)
     raw = [r[0] for r in ch.query("SELECT DISTINCT symbol FROM institutional_holdings").result_rows]
     renamed = {s: live for s in raw if (live := live_ticker(s, traded)) != s}
+    ticker = dict(ch.query(
+        "SELECT c, argMax(symbol, n) FROM (SELECT upper(toString(cusip)) c, symbol, count() n FROM institutional_holdings "
+        "WHERE symbol != '' AND period_end >= {f:Date} GROUP BY c, symbol) GROUP BY c", parameters={"f": LIVE_FROM}).result_rows)
     for period in todo:
-        _swap(ch, "investor_positions", period, lambda t, p=period: ch.command(
-            f"INSERT INTO {t} SELECT holder_cik, period_end, cusip, "
-            "transform(any(symbol), {raw:Array(String)}, {live:Array(String)}, any(symbol)), any(issuer), sum(shares), "
-            "sum(value), max(filed), any(holder_name) FROM institutional_holdings FINAL "
-            f"WHERE period_end = '{p}' AND shares > 0 GROUP BY holder_cik, period_end, cusip",
-            parameters={"raw": list(renamed) or [""], "live": list(renamed.values()) or [""]}))
+        table = pl.from_arrow(ch.query_arrow(
+            "SELECT toInt64(holder_cik) AS holder_cik, toString(cusip) AS cusip, toString(filed) AS filed, toString(holder_name) AS holder_name, "
+            "toString(symbol) AS symbol, issuer, shares, value FROM institutional_holdings FINAL WHERE period_end = {p:Date} AND shares > 0",
+            parameters={"p": period}, use_strings=True))
+        raw = _silver(period)
+        store(ch, live_quarter(table, raw.select(table.columns).cast(dict(table.schema)) if raw is not None else None, ticker, renamed)
+              .with_columns(pl.lit(period.isoformat()).alias("period_end")))
     return sorted(todo)
 
 
