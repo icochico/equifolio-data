@@ -272,3 +272,11 @@ def test_a_company_states_its_own_headcount():
 ])
 def test_a_headcount_is_read_in_the_ways_large_employers_state_it(text, n):
     assert extract_employees(text) == n
+
+
+def test_a_reference_to_the_summary_is_not_the_summary():
+    from src.ingest.company_narrative import extract_prospectus_business
+    body = "Our Company Quantum computing is moving from research to early commercial adoption. " * 8
+    text = ("TABLE OF CONTENTS PROSPECTUS SUMMARY 10 PROSPECTUS SUMMARY This summary highlights "
+            "information. " + body + " See “Prospectus Summary—Recent Developments.” " + "Tax. " * 2000)
+    assert extract_prospectus_business(text).startswith("Our Company Quantum computing")

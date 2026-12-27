@@ -166,17 +166,20 @@ _PERIODS = (
     # "third quarter of fiscal 2027", "fourth quarter 2026", "second fiscal quarter of 2026"
     ("q", re.compile(r"\b(first|second|third|fourth|1st|2nd|3rd|4th)[\s-]+(?:fiscal\s+)?quarter"
                      r"(?:\s+of)?(?:\s+(?:fiscal|fy))?(?:\s+year)?\s*(?:" + _YEAR + r")?", re.I)),
-    ("q", re.compile(r"\bq([1-4])\s*(?:fy|f|fiscal)?\s*(?:" + _YEAR + r")?", re.I)),
+    ("q", re.compile(r"\bq([1-4])[\s-]*(?:fy|f|fiscal)?\s*(?:" + _YEAR + r")?", re.I)),
     ("q", re.compile(r"\bfq([1-4])[-\s]?" + _YEAR, re.I)),
     ("q", re.compile(r"\b([1-4])q\s?" + _YEAR, re.I)),
     # "fiscal year 2026", "full year 2026", "FY27", "fiscal 2027", "full-year"
     ("y", re.compile(r"\b(?:full[\s-]+(?:fiscal\s+)?year(?:\s+(?:fy|fiscal))?"
-                     r"|fiscal\s+year|fiscal|fy)\s*"
+                     r"|fiscal\s+year|fiscal|fy-?)\s*"
                      + _YEAR, re.I)),
     ("y", re.compile(r"\b(20\d\d)\s+(?:full[\s-]+year|fiscal\s+year|annual)\b", re.I)),
     ("y", re.compile(r"\b(?:full[\s-]+year|for\s+the\s+(?:fiscal\s+)?year)\b()", re.I)),
     # "2025 Financial Outlook", "its 2026 financial guidance"
     ("y", re.compile(r"\b(20\d\d)\s+(?:financial\s+)?(?:outlook|guidance)\b", re.I)),
+    # "with 2026 revenue expected to be in the range of" (Quantinuum): the year
+    # straight before the label, where the text looked back over ends.
+    ("y", re.compile(r"\b(20\d\d)\s+$", re.I)),
     # "expectations for 2026" — a bare year, taken only after everything above.
     ("y", re.compile(r"\b(?:for|in)\s+(20\d\d)\b", re.I)),
 )
@@ -522,11 +525,14 @@ def _pct_at(text: str, pos: int):
 
 _LEAD = re.compile(r"\s*(?:\(\d\)|\d(?=\s))?\s*"
                    r"(?:is|are|was|were|will\s+be|to\s+be|of|at|in\s+the\s+range\s+of|"
-                   r"expected\s+to\s+be|expected\s+to\s+range\s+from|"
+                   r"expected\s+to\s+be(?:\s+in\s+the\s+range\s+of)?|expected\s+to\s+range\s+from|"
                    # "raising ... its full-year 2026 revenue guidance to a range of $737
                    # million": "to" only after guidance, or "revenue grew to $X" would read,
                    # and only before the figure, or "guidance to be in the range of" stops.
-                   r"(?:guidance|outlook)(?:\s+to(?=\s+(?:a\s+range\s+of\b|\$|\d)))?|"
+                   # "raising its revenue guidance to between $505 million and
+                   # $515 million", "raising its revenue expectations to be between" (IonQ).
+                   r"(?:guidance|outlook|expectations)"
+                   r"(?:\s+to(?:\s+be)?(?=\s+(?:a\s+range\s+of\b|between\b|\$|\d)))?|"
                    # "Revenue within a range of $540 million to $560 million" (Astera Labs).
                    r"within|a\s+range\s+of|range|"
                    r"approximately|about|roughly|around|between|of\s+between|:|,|–|—|\s)*", re.I)
@@ -566,7 +572,9 @@ _ENDED = re.compile(r"\b(?:quarter|year|months|weeks|period)\s+ended\b", re.I)
 #: million, compared to approximately $602.5 million in the same quarter last
 #: year". A comparison with the PRIOR GUIDANCE is a revision, not a result.
 _REPORTED_AFTER = re.compile(
-    r"^[\s,]*(?:(?:was|were)\b|up\b|down\b|an?\s+(?:\d+(?:\.\d+)?%\s+)?"
+    # "outlook to $31 to $34 million, up from $28 to $32 million previously"
+    # (Quantinuum) is a revision: the clause says what it was before.
+    r"^[\s,]*(?:(?:was|were)\b|(?:up|down)\b(?!\s+from\s+[^.;•]{3,60}\bpreviously\b)|an?\s+(?:\d+(?:\.\d+)?%\s+)?"
     r"(?:increase|decrease|decline|improvement)|increas|decreas|"
     r"(?:compared\s+(?:to|with)|versus|vs\.?)\s+(?!(?:the\s+|our\s+|its\s+)?"
     r"(?:prior|previous|previously|earlier|original|(?:fiscal\s+)?20\d\d\b))|"

@@ -333,7 +333,11 @@ def parse_deal(text: str, filer: str = "") -> dict | None:
             continue
         item, body = k, full
         break
-    completed = item == "2.01"
+    # A closing reported for the shares it issued: IonQ's purchase of Skyloom
+    # closed under Item 3.02 alone and stayed "announced".
+    completed = item == "2.01" or (
+        item == "3.02" and bool((m := _BOUGHT.search(body[:_COMPLETION_LEAD]))
+                                and _ANNOUNCED.search(body[max(0, m.start() - 120):m.end()])))
     if item is None:
         # A closing reported only beside the loan that paid for it: Viavi's
         # purchase of Spirent's test business closed under Item 1.01 with the

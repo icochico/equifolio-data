@@ -170,3 +170,14 @@ def test_a_termination_fee_and_a_slip_are_not_the_price():
     assert price("The Company will pay $30,000,000 in cash.") == (30e6, 30e6)
     # With shares paid as well the cash is a part of the price.
     assert price("It will pay $14.1 billion in cash and 144.5 million shares of common stock.") == (None, 14.1e9)
+
+
+def test_a_closing_reported_only_for_the_shares_it_issued_is_completed():
+    d = parse_deal(
+        "Item 3.02 Unregistered Sales of Equity Securities. Skyloom Global Acquisition On January 26, "
+        "2026, the Company completed its previously announced acquisition (the “Skyloom Acquisition”) "
+        "of all of the issued and outstanding shares of common stock of Skyloom Global Corp., a "
+        "Delaware corporation (“Skyloom”), pursuant to the terms of the Agreement and Plan of Merger, "
+        "dated as of November 6, 2025, by and among the Company, Skyloom, Saxophone Intermediary Sub "
+        "Inc., a Delaware corporation and a wholly-owned subsidiary of the Company.", "IonQ, Inc.")
+    assert (d["status"], d["role"], d["counterparty"]) == ("completed", "acquirer", "Skyloom Global Corp.")
