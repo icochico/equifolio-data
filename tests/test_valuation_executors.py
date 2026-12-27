@@ -197,3 +197,10 @@ def test_a_filer_with_no_share_count_has_no_market_value():
     assert shares("NULL", 0, "NULL") == "\\N"
     assert shares(100, 0, "NULL") == "100" and shares("NULL", 0, 90) == "90"
     assert shares("NULL", 95, "NULL") == "95" and shares(120, 95, 100) == "95"
+
+
+def test_a_comparative_filed_later_does_not_replace_a_newer_period() -> None:
+    # Quantinuum: September 2026 on file 5 November, September 2025 first filed the 10th.
+    sql = E.render("price_to_book")
+    assert "max(period_end) OVER (PARTITION BY symbol ORDER BY filed" in sql
+    assert "WHERE period_end = newest_period" in sql

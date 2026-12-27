@@ -230,7 +230,10 @@ def extract_prospectus_business(text: str, limit: int = MAX_DESCRIPTION) -> str:
     the first of its usual headings after the standard "this summary
     highlights..." notice.
     """
-    heads = list(_SUMMARY.finditer(text))
+    # Not a reference to it: Quantinuum's prospectus ends on "See ... “Prospectus
+    # Summary—Recent Developments", 850,000 characters after the section.
+    heads = [m for m in _SUMMARY.finditer(text)
+             if not re.search(r"[“\"‘']\s*$", text[max(0, m.start() - 4):m.start()])]
     if not heads:
         return ""
     start = heads[-1].end()

@@ -618,3 +618,35 @@ def test_a_bracketed_basis_is_the_margins_own():
     rows, _ = extract("For the fourth quarter of 2026 we expect: • Adjusted (non-GAAP) gross margin "
                       "between 44% and 45%", filed=date(2026, 11, 4), fye="1231")
     assert [r["basis"] for r in rows] == ["non-gaap"]
+
+
+@pytest.mark.parametrize(("text", "filed", "low", "high"), [
+    # IonQ, three quarters running; Quantinuum, its first two as a public company.
+    ("2026 Financial Guidance ● For the full year 2026, IonQ is raising its revenue guidance to "
+     "between $505 million and $515 million. For the full year, IonQ expects strong growth of 110% "
+     "year-on-year in its quantum computing revenue", "2026-11-05", 505e6, 515e6),
+    ("2026 Financial Outlook ● For the full year 2026, IonQ is raising its revenue expectations to "
+     "between $280 million and $290 million. For the full year, IonQ continues to expect strong "
+     "organic growth of 100% year-on-year", "2026-08-05", 280e6, 290e6),
+    ("Financial Outlook • Raising full-year 2026 revenue outlook to $31 to $34 million, up from $28 "
+     "to $32 million previously. Third Quarter 2026 Conference Call", "2026-11-05", 31e6, 34e6),
+    ("Financial Outlook • Establishing first formal guidance as a public company, with 2026 revenue "
+     "expected to be in the range of $28 to $32 million. Second Quarter 2026 Conference Call",
+     "2026-08-11", 28e6, 32e6),
+])
+def test_a_raised_or_first_outlook_is_read(text, filed, low, high):
+    r = one(text, filed)
+    assert (r["metric"], r["scope"], r["period_end"]) == ("revenue", "year", "2026-12-31")
+    assert (r["low"], r["high"]) == (low, high)
+
+
+def test_a_result_up_from_a_year_ago_is_still_a_result():
+    assert rows("Outlook • Full year 2026 revenue of $31 to $34 million, up from $28 million a year "
+                "ago.", "2026-11-05") == []
+
+
+def test_hyphenated_period_headers_date_their_columns():
+    got = rows("Guidance for Q4-2026, FY-2026 and FY-2027 Guidance Range Q4-2026 FY-2026 FY-2027 "
+               "Revenue $ 42.0 M – 44.0 M $ 162.0 M – 164.0 M $ 183.0 M – 187.0 M", "2026-10-29")
+    assert [(r["scope"], r["fiscal_year"], r["low"]) for r in got] == [
+        ("quarter", 2026, 42e6), ("year", 2026, 162e6), ("year", 2027, 183e6)]

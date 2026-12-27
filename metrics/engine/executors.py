@@ -753,9 +753,18 @@ EXECUTORS.update({
 _VAL_FROM = (
     "FROM prices AS p\n"
     "ASOF LEFT JOIN (\n"
+    # A comparative first filed after a newer period never replaces it.
+    # Quantinuum's results release put its September 2026 quarter on file on
+    # 5 November and its first 10-Q the September 2025 comparatives on the
+    # 10th: by filing date alone its enterprise value read year-old cash
+    # ($617M for $1.94bn) and its price to book year-old equity.
+    "    SELECT * EXCEPT (newest_period) FROM (\n"
+    "    SELECT *, max(period_end) OVER (PARTITION BY symbol ORDER BY filed\n"
+    "        RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS newest_period FROM (\n"
     "    SELECT * FROM fundamentals_snapshot\n"
     "    ORDER BY symbol, filed, period_end DESC\n"
     "    LIMIT 1 BY symbol, filed\n"
+    "    )) WHERE period_end = newest_period\n"
     ") AS f\n"
     "  ON p.symbol = f.symbol AND p.dt >= f.filed\n"
     "ASOF LEFT JOIN (\n"
