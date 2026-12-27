@@ -12,8 +12,10 @@ FROM python:3.12-slim
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app PIP_DISABLE_PIP_VERSION_CHECK=1
 
-# Patched OS packages; the slim base lags Debian's security updates.
-RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
+# Patched OS packages; the slim base lags Debian's security updates. Tesseract
+# reads the President's trade reports, which are published as scans.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && \
+    apt-get install -y --no-install-recommends tesseract-ocr && rm -rf /var/lib/apt/lists/*
 
 # Dependencies from the hashed lock first, so every build installs exactly the
 # set that was tested and audited — an unpinned `pip install .` once moved the

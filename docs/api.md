@@ -284,6 +284,19 @@ the prior quarter.
                  "portfolio_pct": 5.1, "shares_prior": 1290000000.0 } ] }
 ```
 
+### `GET /investors` — well-known portfolios, rebuilt from filings
+
+The roster (`src/investors/roster.yaml`) of investors, funds, companies and
+politicians with value, holdings and returns, the stocks they bought and sold
+together, and politicians' latest trades. Plan `internal` only: the returns use
+an internal-use price feed, and officials' reports may not be used commercially.
+
+- `GET /investors/ranking?horizon=ytd|1y|3y|5y&universe=all|known&copied=` ranks managers by the
+  return of their reported shares. `copied` holds each filing from 45 days after
+  its quarter instead of from the quarter's last day.
+- `GET /investors/{id}`: one portfolio. `id` is a roster id or `cik-<number>`.
+- `GET /investors/{id}/moves?period=YYYY-MM-DD`: what changed in one quarter.
+
 ### `GET /eod/{symbol}` — end-of-day price bars
 
 Requires `from` and `to` (YYYY-MM-DD); clamped to the plan's history window.

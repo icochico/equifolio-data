@@ -1,0 +1,510 @@
+# The "popular" portfolios. Chosen from the names that recur across the public
+# trackers (Dataroma, SuperinvestorDB, StockSpill, Snowball, Autopilot, Quiver
+# and BareBone), plus companies that file a 13F for their stakes in others.
+# The order on the page is not decided here: it follows how often each
+# Wikipedia article (`wiki`) was read in the last 90 days.
+#
+# `ciks`: the filer numbers, newest first; an older one is chained behind it.
+# Left out: Michael McCaul and Ro Khanna, who file on paper (pictures of
+# handwriting), and every senator, whose site turns automated readers away.
+# `house`: surname and district on the Clerk of the House's index.
+- slug: warren-buffett
+  kind: investor
+  name: "Warren Buffett"
+  firm: "Berkshire Hathaway"
+  style: "Value"
+  wiki: "Warren Buffett"
+  ciks: [1067983]
+- slug: bill-ackman
+  kind: investor
+  name: "Bill Ackman"
+  firm: "Pershing Square"
+  style: "Activist"
+  wiki: "Bill Ackman"
+  ciks: [2026053, 1336528]
+- slug: michael-burry
+  kind: investor
+  name: "Michael Burry"
+  firm: "Scion Asset Management"
+  style: "Contrarian"
+  wiki: "Michael Burry"
+  ciks: [1649339]
+- slug: ray-dalio
+  kind: investor
+  name: "Ray Dalio"
+  firm: "Bridgewater Associates"
+  style: "Macro"
+  wiki: "Ray Dalio"
+  ciks: [1350694]
+- slug: cathie-wood
+  kind: investor
+  name: "Cathie Wood"
+  firm: "ARK Invest"
+  style: "Growth"
+  wiki: "Cathie Wood"
+  ciks: [1697748]
+- slug: george-soros
+  kind: investor
+  name: "George Soros"
+  firm: "Soros Fund Management"
+  style: "Macro"
+  wiki: "George Soros"
+  ciks: [1029160]
+- slug: stanley-druckenmiller
+  kind: investor
+  name: "Stanley Druckenmiller"
+  firm: "Duquesne Family Office"
+  style: "Macro"
+  wiki: "Stanley Druckenmiller"
+  ciks: [1536411]
+- slug: leopold-aschenbrenner
+  kind: investor
+  name: "Leopold Aschenbrenner"
+  firm: "Situational Awareness"
+  style: "AI"
+  wiki: "Leopold Aschenbrenner"
+  ciks: [2045724]
+- slug: ken-griffin
+  kind: investor
+  name: "Ken Griffin"
+  firm: "Citadel"
+  style: "Multi-strategy"
+  wiki: "Kenneth C. Griffin"
+  ciks: [1423053]
+- slug: jim-simons
+  kind: investor
+  name: "Jim Simons"
+  firm: "Renaissance Technologies"
+  style: "Quant"
+  wiki: "Jim Simons"
+  ciks: [1037389]
+- slug: bill-gates
+  kind: investor
+  name: "Bill Gates"
+  firm: "Gates Foundation Trust"
+  style: "Quality"
+  wiki: "Bill Gates"
+  ciks: [1166559]
+- slug: peter-thiel
+  kind: investor
+  name: "Peter Thiel"
+  firm: "Thiel Macro"
+  style: "Macro"
+  wiki: "Peter Thiel"
+  ciks: [1562087]
+- slug: carl-icahn
+  kind: investor
+  name: "Carl Icahn"
+  firm: "Icahn Enterprises"
+  style: "Activist"
+  wiki: "Carl Icahn"
+  ciks: [921669]
+- slug: david-tepper
+  kind: investor
+  name: "David Tepper"
+  firm: "Appaloosa"
+  style: "Event-driven"
+  wiki: "David Tepper"
+  ciks: [1656456]
+- slug: gavin-baker
+  kind: investor
+  name: "Gavin Baker"
+  firm: "Atreides Management"
+  style: "Technology"
+  ciks: [1777813]
+- slug: dan-loeb
+  kind: investor
+  name: "Dan Loeb"
+  firm: "Third Point"
+  style: "Event-driven"
+  wiki: "Daniel S. Loeb"
+  ciks: [1040273]
+- slug: chase-coleman
+  kind: investor
+  name: "Chase Coleman"
+  firm: "Tiger Global"
+  style: "Growth"
+  wiki: "Chase Coleman III"
+  ciks: [1167483]
+- slug: philippe-laffont
+  kind: investor
+  name: "Philippe Laffont"
+  firm: "Coatue Management"
+  style: "Technology"
+  wiki: "Philippe Laffont"
+  ciks: [1135730]
+- slug: seth-klarman
+  kind: investor
+  name: "Seth Klarman"
+  firm: "Baupost Group"
+  style: "Value"
+  wiki: "Seth Klarman"
+  ciks: [1061768]
+- slug: li-lu
+  kind: investor
+  name: "Li Lu"
+  firm: "Himalaya Capital"
+  style: "Value"
+  wiki: "Li Lu"
+  ciks: [1709323]
+- slug: paul-singer
+  kind: investor
+  name: "Paul Singer"
+  firm: "Elliott Investment Management"
+  style: "Activist"
+  wiki: "Paul Singer (businessman)"
+  ciks: [1791786]
+- slug: nelson-peltz
+  kind: investor
+  name: "Nelson Peltz"
+  firm: "Trian Fund Management"
+  style: "Activist"
+  wiki: "Nelson Peltz"
+  ciks: [1345471]
+- slug: jeff-smith
+  kind: investor
+  name: "Jeff Smith"
+  firm: "Starboard Value"
+  style: "Activist"
+  ciks: [1517137]
+- slug: chris-hohn
+  kind: investor
+  name: "Chris Hohn"
+  firm: "TCI Fund Management"
+  style: "Quality"
+  wiki: "Chris Hohn"
+  ciks: [1647251]
+- slug: andreas-halvorsen
+  kind: investor
+  name: "Andreas Halvorsen"
+  firm: "Viking Global"
+  style: "Long/short"
+  wiki: "Ole Andreas Halvorsen"
+  ciks: [1103804]
+- slug: steve-mandel
+  kind: investor
+  name: "Steve Mandel"
+  firm: "Lone Pine Capital"
+  style: "Growth"
+  wiki: "Stephen Mandel (hedge fund manager)"
+  ciks: [1061165]
+- slug: dan-sundheim
+  kind: investor
+  name: "Dan Sundheim"
+  firm: "D1 Capital Partners"
+  style: "Growth"
+  ciks: [1747057]
+- slug: izzy-englander
+  kind: investor
+  name: "Izzy Englander"
+  firm: "Millennium Management"
+  style: "Multi-strategy"
+  wiki: "Israel Englander"
+  ciks: [1273087]
+- slug: steve-cohen
+  kind: investor
+  name: "Steve Cohen"
+  firm: "Point72"
+  style: "Multi-strategy"
+  wiki: "Steve Cohen (businessman)"
+  ciks: [1603466]
+- slug: david-shaw
+  kind: investor
+  name: "David Shaw"
+  firm: "D. E. Shaw"
+  style: "Quant"
+  wiki: "David E. Shaw"
+  ciks: [1009207]
+- slug: cliff-asness
+  kind: investor
+  name: "Cliff Asness"
+  firm: "AQR Capital Management"
+  style: "Quant"
+  wiki: "Cliff Asness"
+  ciks: [1167557]
+- slug: paul-tudor-jones
+  kind: investor
+  name: "Paul Tudor Jones"
+  firm: "Tudor Investment"
+  style: "Macro"
+  wiki: "Paul Tudor Jones"
+  ciks: [923093]
+- slug: louis-bacon
+  kind: investor
+  name: "Louis Bacon"
+  firm: "Moore Capital Management"
+  style: "Macro"
+  wiki: "Louis Bacon"
+  ciks: [1448574]
+- slug: brad-gerstner
+  kind: investor
+  name: "Brad Gerstner"
+  firm: "Altimeter Capital"
+  style: "Technology"
+  ciks: [1541617]
+- slug: terry-smith
+  kind: investor
+  name: "Terry Smith"
+  firm: "Fundsmith"
+  style: "Quality"
+  wiki: "Terry Smith (businessman)"
+  ciks: [1569205]
+- slug: chuck-akre
+  kind: investor
+  name: "Chuck Akre"
+  firm: "Akre Capital Management"
+  style: "Quality"
+  ciks: [1112520]
+- slug: mohnish-pabrai
+  kind: investor
+  name: "Mohnish Pabrai"
+  firm: "Dalal Street"
+  style: "Value"
+  wiki: "Mohnish Pabrai"
+  ciks: [1549575]
+- slug: john-paulson
+  kind: investor
+  name: "John Paulson"
+  firm: "Paulson & Co."
+  style: "Event-driven"
+  wiki: "John Paulson"
+  ciks: [1035674]
+- slug: mario-gabelli
+  kind: investor
+  name: "Mario Gabelli"
+  firm: "GAMCO Investors"
+  style: "Value"
+  wiki: "Mario Gabelli"
+  ciks: [807249]
+- slug: prem-watsa
+  kind: investor
+  name: "Prem Watsa"
+  firm: "Fairfax Financial"
+  style: "Value"
+  wiki: "Prem Watsa"
+  ciks: [915191]
+- slug: tom-gayner
+  kind: investor
+  name: "Tom Gayner"
+  firm: "Markel"
+  style: "Value"
+  ciks: [1096343]
+- slug: bill-nygren
+  kind: investor
+  name: "Bill Nygren"
+  firm: "Harris Associates (Oakmark)"
+  style: "Value"
+  ciks: [813917]
+- slug: john-rogers
+  kind: investor
+  name: "John Rogers"
+  firm: "Ariel Investments"
+  style: "Value"
+  wiki: "John W. Rogers Jr."
+  ciks: [936753]
+- slug: bruce-berkowitz
+  kind: investor
+  name: "Bruce Berkowitz"
+  firm: "Fairholme"
+  style: "Value"
+  wiki: "Bruce Berkowitz"
+  ciks: [1056831]
+- slug: bill-miller
+  kind: investor
+  name: "Bill Miller"
+  firm: "Miller Value Partners"
+  style: "Value"
+  wiki: "Bill Miller (investor)"
+  ciks: [1135778]
+- slug: keith-meister
+  kind: investor
+  name: "Keith Meister"
+  firm: "Corvex Management"
+  style: "Activist"
+  ciks: [1535472]
+- slug: larry-robbins
+  kind: investor
+  name: "Larry Robbins"
+  firm: "Glenview Capital"
+  style: "Long/short"
+  wiki: "Larry Robbins"
+  ciks: [1138995]
+- slug: david-abrams
+  kind: investor
+  name: "David Abrams"
+  firm: "Abrams Capital"
+  style: "Value"
+  ciks: [1358706]
+- slug: nick-train
+  kind: investor
+  name: "Nick Train"
+  firm: "Lindsell Train"
+  style: "Quality"
+  ciks: [1484150]
+- slug: chris-davis
+  kind: investor
+  name: "Chris Davis"
+  firm: "Davis Advisors"
+  style: "Value"
+  ciks: [1036325]
+- slug: two-sigma
+  kind: fund
+  name: "Two Sigma"
+  firm: "Two Sigma Investments"
+  style: "Quant"
+  wiki: "Two Sigma"
+  ciks: [1179392]
+- slug: jane-street
+  kind: fund
+  name: "Jane Street"
+  firm: "Jane Street Group"
+  style: "Market maker"
+  wiki: "Jane Street Capital"
+  ciks: [1595888]
+- slug: blackrock
+  kind: fund
+  name: "BlackRock"
+  firm: "BlackRock"
+  style: "Asset manager"
+  wiki: "BlackRock"
+  ciks: [2012383, 1364742]
+- slug: norges-bank
+  kind: fund
+  name: "Norway's oil fund"
+  firm: "Norges Bank"
+  style: "Sovereign fund"
+  wiki: "Government Pension Fund of Norway"
+  ciks: [1374170]
+- slug: saudi-pif
+  kind: fund
+  name: "Saudi Arabia's PIF"
+  firm: "Public Investment Fund"
+  style: "Sovereign fund"
+  wiki: "Public Investment Fund"
+  ciks: [1767640]
+- slug: temasek
+  kind: fund
+  name: "Temasek"
+  firm: "Temasek Holdings"
+  style: "Sovereign fund"
+  wiki: "Temasek Holdings"
+  ciks: [1021944]
+- slug: swiss-national-bank
+  kind: fund
+  name: "Swiss National Bank"
+  firm: "Swiss National Bank"
+  style: "Central bank"
+  wiki: "Swiss National Bank"
+  ciks: [1582202]
+- slug: nvidia
+  kind: company
+  name: "NVIDIA"
+  firm: "NVIDIA"
+  style: "Company"
+  wiki: "Nvidia"
+  ciks: [1045810]
+- slug: alphabet
+  kind: company
+  name: "Alphabet"
+  firm: "Alphabet"
+  style: "Company"
+  wiki: "Alphabet Inc."
+  ciks: [1652044]
+- slug: amazon
+  kind: company
+  name: "Amazon"
+  firm: "Amazon"
+  style: "Company"
+  wiki: "Amazon (company)"
+  ciks: [1018724]
+- slug: amd
+  kind: company
+  name: "AMD"
+  firm: "Advanced Micro Devices"
+  style: "Company"
+  wiki: "AMD"
+  ciks: [2488]
+- slug: intel
+  kind: company
+  name: "Intel"
+  firm: "Intel"
+  style: "Company"
+  wiki: "Intel"
+  ciks: [50863]
+- slug: softbank
+  kind: company
+  name: "SoftBank"
+  firm: "SoftBank Group"
+  style: "Company"
+  wiki: "SoftBank Group"
+  ciks: [1065521]
+- slug: donald-trump
+  kind: official
+  name: "Donald Trump"
+  firm: "President of the United States"
+  style: "White House"
+  wiki: "Donald Trump"
+  oge: "Trump, Donald J"
+- slug: nancy-pelosi
+  kind: official
+  name: "Nancy Pelosi"
+  firm: "House, California"
+  style: "Congress"
+  wiki: "Nancy Pelosi"
+  house: "Pelosi/CA11"
+- slug: marjorie-taylor-greene
+  kind: official
+  name: "Marjorie Taylor Greene"
+  firm: "House, Georgia (until January 2026)"
+  style: "Congress"
+  wiki: "Marjorie Taylor Greene"
+  house: "Greene/GA14"
+- slug: josh-gottheimer
+  kind: official
+  name: "Josh Gottheimer"
+  firm: "House, New Jersey"
+  style: "Congress"
+  wiki: "Josh Gottheimer"
+  house: "Gottheimer/NJ05"
+- slug: tim-moore
+  kind: official
+  name: "Tim Moore"
+  firm: "House, North Carolina"
+  style: "Congress"
+  wiki: "Tim Moore (North Carolina politician)"
+  house: "Moore/NC14"
+- slug: tom-suozzi
+  kind: official
+  name: "Tom Suozzi"
+  firm: "House, New York"
+  style: "Congress"
+  wiki: "Tom Suozzi"
+  house: "Suozzi/NY03"
+- slug: terri-sewell
+  kind: official
+  name: "Terri Sewell"
+  firm: "House, Alabama"
+  style: "Congress"
+  wiki: "Terri Sewell"
+  house: "Sewell/AL07"
+- slug: cleo-fields
+  kind: official
+  name: "Cleo Fields"
+  firm: "House, Louisiana"
+  style: "Congress"
+  wiki: "Cleo Fields"
+  house: "Fields/LA06"
+- slug: debbie-wasserman-schultz
+  kind: official
+  name: "Debbie Wasserman Schultz"
+  firm: "House, Florida"
+  style: "Congress"
+  wiki: "Debbie Wasserman Schultz"
+  house: "Wasserman Schultz/FL25"
+- slug: dan-crenshaw
+  kind: official
+  name: "Dan Crenshaw"
+  firm: "House, Texas"
+  style: "Congress"
+  wiki: "Dan Crenshaw"
+  house: "Crenshaw/TX02"

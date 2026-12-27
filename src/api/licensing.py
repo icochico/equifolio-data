@@ -58,6 +58,19 @@ NON_REDISTRIBUTABLE: dict[str, dict[str, str]] = {
                   "licence",
         "attribution": "Derived from delayed vendor EOD data",
     },
+    "investor_returns": {
+        "license": "Vendor EOD terms (Yahoo Finance ToS)",
+        "reason": "13F portfolios are public domain, but what they returned is computed "
+                  "from scraped end-of-day bars, which may not be redistributed",
+        "attribution": "Derived from SEC Form 13F and delayed vendor EOD data",
+    },
+    "official_disclosures": {
+        "license": "Ethics in Government Act, 5 U.S.C. 13107(c)",
+        "reason": "It is unlawful to use an official's financial disclosure for any "
+                  "commercial purpose, other than by news media for dissemination to the "
+                  "general public",
+        "attribution": "Source: Clerk of the House of Representatives; US Office of Government Ethics",
+    },
     "market_fear_greed": {
         "license": "Vendor EOD terms (Yahoo Finance ToS); Cboe delayed-quote terms",
         "reason": "Computed from scraped end-of-day bars and Cboe delayed quotes, "

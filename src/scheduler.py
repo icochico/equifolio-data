@@ -111,6 +111,11 @@ JOBS: dict[str, Schedule] = {
     # The Overview ratings read the night's metrics and the last close, so
     # after both the metric compute and the price family.
     "compute:ratings": Schedule(hour=8, minute=30),
+    # Top Investors: officials' new trade reports (House, White House), then every
+    # 13F portfolio and return again, on the night's filings and last closes.
+    "ingest:officials": Schedule(hour=6, minute=15),
+    "compute:investors": Schedule(hour=9, minute=0),
+    "ingest:investor-people": Schedule(hour=6, minute=30, weekdays=frozenset({6})),
     # The market Fear & Greed reads the previous evening's bars and options,
     # which load:all brings in at 07:00 (after the 05:00 settle run has
     # completed them). Tuesday to Saturday: the mornings after a session.
@@ -379,7 +384,7 @@ LOAD_FEEDS = frozenset({
 
 #: What runs again when one of them lands after the day's load, in order.
 LOAD_CHAIN = ("load:all", "repair:13f-units", "compute:metrics",
-              "compute:price-analytics", "compute:ratings")
+              "compute:price-analytics", "compute:ratings", "compute:investors")
 
 #: Waits before a failed job runs again; after the last it waits for its next
 #: fire (or a restart). A weekly job is heavy, so it gets one more try.

@@ -13,6 +13,7 @@ from src.api.routes.billing import router as billing_router
 from src.api.routes.ai import router as ai_router
 from src.api.routes.data import router as data_router
 from src.api.routes.discover import router as discover_router
+from src.api.routes.investors import router as investors_router
 from src.api.routes.news import router as news_router
 from src.api.routes.macro import router as macro_router
 
@@ -80,6 +81,7 @@ app.include_router(macro_router, prefix="/v1", tags=["macro"])
 app.include_router(ai_router, prefix="/v1", tags=["ai"])
 # Market-wide feeds for the dashboard's Discovery page (SEC filings only).
 app.include_router(discover_router, prefix="/v1/discover", tags=["discover"])
+app.include_router(investors_router, prefix="/v1/investors", tags=["investors"])
 # Operator-only key management (X-Admin-Token).
 app.include_router(admin_router, prefix="/v1/admin", tags=["admin"])
 # Fair values written and read by the API (X-Admin-Token).

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("fastapi")
+import httpx  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk"))
@@ -17,9 +18,18 @@ from findata import FindataClient, FindataError  # noqa: E402
 from src.api import auth, deps, keys  # noqa: E402
 from src.api.main import app  # noqa: E402
 
-# A sync transport that runs the real ASGI app in-process (httpx.Client is sync,
-# httpx's ASGITransport is async-only; Starlette's TestClient provides a sync one).
-_SYNC_TRANSPORT = TestClient(app)._transport
+
+
+class _InProcess(httpx.BaseTransport):
+    """A sync transport that runs the real ASGI app in-process, whichever of
+    httpx and httpx2 Starlette's TestClient is built on."""
+
+    def handle_request(self, request):
+        r = TestClient(app).request(request.method, str(request.url), headers=dict(request.headers), content=request.read())
+        return httpx.Response(r.status_code, headers=dict(r.headers), content=r.content)
+
+
+_SYNC_TRANSPORT = _InProcess()
 
 
 class _Res:
