@@ -1,2 +1,3 @@
 {"name": "fair-value-plus-share-count", "on": "2026-12-25", "ic_base": 0.00913124167945936, "ic_cand": 0.004674137191480356, "diff": -0.004457104487979003, "se": null, "t": null, "dates": 7, "call": "unclear"}
 {"name": "reinforced-peer-weight-beside-dcf", "on": "2026-12-26", "ic_base": 0.023310741291938285, "ic_cand": 0.02446679808674122, "diff": 0.001156056794802936, "se": null, "t": null, "dates": 7, "call": "unclear"}
+{"name": "cash-flow-growth-held-to-sales-plus-10", "on": "2026-12-27", "ic_base": 0.02414479237713712, "ic_cand": 0.02560514286129315, "diff": 0.0014603504841560315, "se": null, "t": null, "dates": 7, "call": "unclear"}
