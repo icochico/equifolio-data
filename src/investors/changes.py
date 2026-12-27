@@ -13,8 +13,17 @@ import polars as pl
 STILL = 0.005
 
 
-def _keyed(df: pl.DataFrame) -> pl.DataFrame:
+def _keyed(df: pl.DataFrame, names: pl.DataFrame) -> pl.DataFrame:
+    df = df.drop("symbol").join(names, on="cusip", how="left").with_columns(pl.col("symbol").fill_null(""))
     return df.with_columns(pl.when(pl.col("symbol") != "").then(pl.col("symbol")).otherwise(pl.col("cusip")).alias("key"))
+
+
+def _names(prev: pl.DataFrame, cur: pl.DataFrame) -> pl.DataFrame:
+    """One ticker a security, the later filing's: a company that changed ticker
+    (PSKY, then SKYD) was neither sold nor bought."""
+    both = pl.concat([f.select("cusip", "symbol", pl.lit(i).alias("late")) for i, f in enumerate((prev, cur))])
+    return (both.filter(pl.col("symbol") != "").group_by("cusip", "symbol", "late").len()
+            .sort("late", "len", "symbol").group_by("cusip").agg(pl.col("symbol").last()))
 
 
 def changes(prev: pl.DataFrame, cur: pl.DataFrame, before: pl.DataFrame, after: pl.DataFrame) -> pl.DataFrame:
@@ -26,7 +35,8 @@ def changes(prev: pl.DataFrame, cur: pl.DataFrame, before: pl.DataFrame, after: 
     action: new, added, trimmed, held, sold, or gone when nobody reports the
     security any more, which is an acquisition or a delisting and not a sale.
     """
-    p = _keyed(prev).join(before.select("cusip", "split", "move", "basis"), on="cusip", how="left").with_columns(
+    names = _names(prev, cur)
+    p = _keyed(prev, names).join(before.select("cusip", "split", "move", "basis"), on="cusip", how="left").with_columns(
         pl.col("split").fill_null(1.0), pl.col("move").fill_null(0.0), pl.col("basis").fill_null("gone"))
     p = (p.join(after.select("cusip", "px"), on="cusip", how="left")
          .with_columns((pl.col("shares") * pl.col("split")).alias("then"))
@@ -35,7 +45,7 @@ def changes(prev: pl.DataFrame, cur: pl.DataFrame, before: pl.DataFrame, after: 
              pl.col("then").sum().alias("shares_before"), pl.col("value").sum().alias("value_before"),
              (pl.col("then") * pl.col("px")).sum().alias("still_worth"),
              (~pl.col("basis").is_in(["gone", "quote"])).any().alias("alive")))
-    c = (_keyed(cur).join(after.select("cusip", "px"), on="cusip", how="left")
+    c = (_keyed(cur, names).join(after.select("cusip", "px"), on="cusip", how="left")
          .group_by("holder_cik", "key").agg(
              pl.col("symbol").first(), pl.col("issuer").first(), pl.col("cusip").first(), pl.col("shares").sum(),
              pl.col("value").sum(), (pl.col("shares") * pl.col("px")).sum().alias("worth")))

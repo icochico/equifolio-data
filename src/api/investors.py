@@ -241,6 +241,9 @@ def _frames(client, ciks: list[int], apart: bool = False, periods: list[date] | 
                                *[pl.col(c).cast(pl.Utf8) for c in ("cusip", "symbol", "issuer", "basis") if c in df.columns])
 
     pos, sec = days(pos), days(sec)
+    # One ticker a security, its latest: a change of ticker is not a trade.
+    names = pos.filter(pl.col("symbol") != "").sort("period_end").group_by("cusip").agg(pl.col("symbol").last())
+    pos = pos.drop("symbol").join(names, on="cusip", how="left").with_columns(pl.col("symbol").fill_null(""))
     if apart:
         return pos.with_columns(pl.col("holder_cik").cast(pl.Int64)), sec
     pos = pos.with_columns(pl.col("holder_cik").cast(pl.Int64).alias("filer"), pl.lit(1).alias("holder_cik"))
