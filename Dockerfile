@@ -7,7 +7,7 @@ WORKDIR /build
 COPY tools/iex-hist ./
 RUN cargo build --release --locked && strip target/release/iex-hist-bars
 
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app PIP_DISABLE_PIP_VERSION_CHECK=1
