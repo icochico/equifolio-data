@@ -174,7 +174,11 @@ def test_a_termination_fee_and_a_slip_are_not_the_price():
 
 def test_a_closing_reported_only_for_the_shares_it_issued_is_completed():
     d = parse_deal(
-        "Item 3.02 Unregistered Sales of Equity Securities. Skyloom Global Acquisition On January 26, "
+        "Item 3.02 Unregistered Sales of Equity Securities. University of Chicago Transaction The "
+        "information set forth under Item 8.01 of the Current Report on Form 8-K filed by IonQ, Inc. "
+        "is incorporated by reference into this Item 3.02. " + "The issuance was made in reliance on "
+        "the private offering exemption of Section 4(a)(2) of the Securities Act of 1933. " * 7 +
+        "Skyloom Global Acquisition On January 26, "
         "2026, the Company completed its previously announced acquisition (the “Skyloom Acquisition”) "
         "of all of the issued and outstanding shares of common stock of Skyloom Global Corp., a "
         "Delaware corporation (“Skyloom”), pursuant to the terms of the Agreement and Plan of Merger, "

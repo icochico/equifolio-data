@@ -650,3 +650,18 @@ def test_hyphenated_period_headers_date_their_columns():
                "Revenue $ 42.0 M – 44.0 M $ 162.0 M – 164.0 M $ 183.0 M – 187.0 M", "2026-10-29")
     assert [(r["scope"], r["fiscal_year"], r["low"]) for r in got] == [
         ("quarter", 2026, 42e6), ("year", 2026, 162e6), ("year", 2027, 183e6)]
+
+
+def test_a_year_first_filed_in_a_later_prospectus_does_not_name_the_fiscal_year():
+    """The offset query reads only years filed soon after they ended."""
+    seen = []
+
+    class Ch:
+        def query(self, sql, parameters=None):
+            seen.append(sql)
+            return type("R", (), {"result_rows": [("TGT", -1)]})()
+
+    from src.ingest.company_guidance import fiscal_year_offsets
+
+    assert fiscal_year_offsets(Ch(), ["TGT", "QNT"]) == {"TGT": -1}
+    assert "filed <= period_end + 135" in seen[0]

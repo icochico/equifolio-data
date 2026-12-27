@@ -1068,16 +1068,26 @@ def recent_reporters(ch, days: int) -> dict[str, int]:  # pragma: no cover - db
     return {s: int(c) for s, c in rows}
 
 
+#: A year's own annual report is filed within this many days of its end.
+_OWN_REPORT_DAYS = 135
+
+
 def fiscal_year_offsets(ch, symbols: list[str] | None = None
                         ) -> dict[str, int]:  # pragma: no cover - db
     """How each company names its fiscal years: the label its XBRL gives its
     latest annual period, minus the calendar year that period ends in (early-
-    January ends counted to December). 0 for most; -1 for Target."""
+    January ends counted to December). 0 for most; -1 for Target.
+
+    Only a year filed soon after it ended: `fy` is the filing's own year, so a
+    prospectus stamps last year with this one. Quantinuum's 2025, filed in its
+    S-1 of December 2026, read as "fiscal 2026", and its $31-34M outlook for
+    2026 was refused as a year already over."""
     where = "AND symbol IN {s:Array(String)}" if symbols else ""
     rows = ch.query(
         "SELECT symbol, argMax(toInt32(fy) - toYear(period_end - 7), period_end) "
         "FROM financials_std FINAL "
-        f"WHERE field = 'revenue' AND period_type = 'annual' AND fy > 0 {where} GROUP BY symbol",
+        "WHERE field = 'revenue' AND period_type = 'annual' AND fy > 0 "
+        f"AND filed <= period_end + {_OWN_REPORT_DAYS} {where} GROUP BY symbol",
         parameters={"s": symbols} if symbols else None).result_rows
     return {s: int(v) for s, v in rows if v in (-1, 0, 1)}
 

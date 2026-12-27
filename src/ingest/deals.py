@@ -196,6 +196,9 @@ _ANNOUNCED = re.compile(r"previously\s+announced|Closing\s+Date", re.I)
 #: A completion stated outside Item 2.01 counts only in an item's opening:
 #: later, "completed its acquisition of" is history, not this filing's event.
 _COMPLETION_LEAD = 800
+#: Item 3.02 lists each issue of shares in turn, so its closing can follow
+#: another: IonQ's Skyloom paragraph comes after the University of Chicago's.
+_SHARES_LEAD = 2500
 #: "WDT will merge with and into Merger Sub" — the filer's own subsidiary
 #: absorbs the other party.
 _INTO_OUR_SUB = re.compile(r"merge\s+with\s+and\s+into\s+(?:the\s+)?Merger\s+Sub\b", re.I)
@@ -336,7 +339,7 @@ def parse_deal(text: str, filer: str = "") -> dict | None:
     # A closing reported for the shares it issued: IonQ's purchase of Skyloom
     # closed under Item 3.02 alone and stayed "announced".
     completed = item == "2.01" or (
-        item == "3.02" and bool((m := _BOUGHT.search(body[:_COMPLETION_LEAD]))
+        item == "3.02" and bool((m := _BOUGHT.search(body[:_SHARES_LEAD]))
                                 and _ANNOUNCED.search(body[max(0, m.start() - 120):m.end()])))
     if item is None:
         # A closing reported only beside the loan that paid for it: Viavi's
