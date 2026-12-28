@@ -144,3 +144,15 @@ def test_quarters_moved_to_another_tag_still_settle_it():
              _p("2012-04-01", "2012-06-30", 99, "10-Q", "2013-07-24"),
              _p("2012-07-01", "2012-09-30", 100, "10-Q", "2013-10-24")]
     assert _served("net_income", ProfitLoss=moved, NetIncomeLoss=_year(290, 420))[Q4] == 123
+
+
+def test_a_span_from_a_merger_inside_the_third_quarter():
+    """TKO dates 2023's loss from its merger, 12 September to December, beside
+    nine months to September: the last quarter is the loss after those."""
+    own = [_p("2012-01-01", "2012-09-30", -22, "10-Q", "2012-11-07"),
+           _p("2012-07-01", "2012-09-30", -22, "10-Q", "2012-11-07"),
+           _p("2012-01-01", "2012-12-31", -35, "10-K", "2013-02-27"),
+           _p("2012-09-12", "2012-12-31", -35, "10-K", "2013-02-27")]
+    before = [_p("2012-01-01", "2012-03-31", 88, "10-Q", "2013-05-08"),
+              _p("2012-04-01", "2012-06-30", 82, "10-Q", "2013-08-08")]
+    assert _served("net_income", ProfitLoss=before, NetIncomeLoss=own)[Q4] == -13
