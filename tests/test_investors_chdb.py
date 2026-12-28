@@ -28,7 +28,7 @@ class _Client:
 
     def query(self, sql, parameters=None):
         for k, v in (parameters or {}).items():
-            lit = "[" + ",".join(map(repr, v)) + "]" if isinstance(v, list) else f"'{v}'" if isinstance(v, (str, date)) else str(v)
+            lit = "[" + ",".join(f"'{x}'" if isinstance(x, date) else repr(x) for x in v) + "]" if isinstance(v, list) else f"'{v}'" if isinstance(v, (str, date)) else str(v)
             for kind in ("Array(UInt64)", "Array(String)", "Array(Date)", "UInt64", "UInt32", "Float64", "String", "Date"):
                 sql = sql.replace("{" + f"{k}:{kind}" + "}", f"toDate({lit})" if kind == "Date" else lit)
         r = json.loads(str(self.s.query(sql, "JSONCompact")))
