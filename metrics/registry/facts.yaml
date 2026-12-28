@@ -39,7 +39,18 @@
   # there is one stream (MARA), which is what `select: max` exists for.
   # Taking one tag in near-ties also keeps a year and its quarters on the
   # same concept, so the quarters add up to the year.
-  near_max: {tag: Revenues, within: 0.10}
+  #
+  # A power or gas producer's `Revenues` also carries its hedges, which can be
+  # losses: Talen's contracts brought $1,568M in Q1 2026 and its income statement
+  # shows $1,129M after $439M of hedging losses; Devon, Matador, Continental,
+  # Williams and Cheniere are the same. There `Revenues` is the total however far
+  # below it sits. `total_over` lets the filer prove it (normalize._is_the_total):
+  # by its own costs plus operating income, or by a `Revenues` that is above the
+  # contract tags in some periods, which one stream of them never is.
+  near_max:
+    tag: Revenues
+    within: 0.10
+    total_over: [RevenueFromContractWithCustomerExcludingAssessedTax, RevenueFromContractWithCustomerIncludingAssessedTax]
   # IFRS filers (20-F/40-F) use the `ifrs-full` taxonomy, where the top line is
   # simply `Revenue`. Cameco, Novartis, GSK and RELX had no revenue at all.
   ifrs: [Revenue, RevenueFromContractsWithCustomers]
@@ -396,6 +407,17 @@
     employees are paid in shares instead of cash, and the owners bear it as
     dilution. `ShareBasedCompensation` is the cash-flow line; the allocated
     expense is the income-statement disclosure some filers tag instead."
+
+- id: contract_liability_change
+  name: Change in Contract Liabilities
+  statement: cashflow
+  unit: currency
+  # The cash-flow statement's change in contract liabilities: positive when
+  # customers paid ahead of service. IREN's FY2026 operating cash flow was
+  # $1,842M of Microsoft's prepayment; the fair value's DCF sets the part
+  # beyond a normal share of revenue aside (equifolio-api fair_value.rs).
+  xbrl: [IncreaseDecreaseInContractWithCustomerLiability, IncreaseDecreaseInDeferredRevenue]
+  sign: as_reported
 
 - id: debt_repaid
   name: Long-term Debt Repaid

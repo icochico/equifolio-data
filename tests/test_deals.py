@@ -185,3 +185,32 @@ def test_a_closing_reported_only_for_the_shares_it_issued_is_completed():
         "dated as of November 6, 2025, by and among the Company, Skyloom, Saxophone Intermediary Sub "
         "Inc., a Delaware corporation and a wholly-owned subsidiary of the Company.", "IonQ, Inc.")
     assert (d["status"], d["role"], d["counterparty"]) == ("completed", "acquirer", "Skyloom Global Corp.")
+
+
+_TALEN = ("Introductory Note As previously announced on July 17, 2025, Talen Energy Corporation (the “Company”), "
+          "through its wholly owned subsidiary, Talen Generation, LLC (“Talen Generation”), entered into two purchase "
+          "and sale agreements (collectively, the “Purchase Agreements”) with affiliates of Caithness Energy, L.L.C., "
+          "pursuant to which Talen Generation agreed to purchase the (i) Freedom Generating Station for $1.46 billion "
+          "in cash (the “Freedom Acquisition”) and (ii) Guernsey Power Station for $2.33 billion in cash (the "
+          "“Guernsey Acquisition” and together with the Freedom Acquisition, the “Acquisitions”). On November 25, 2025 "
+          "(the “Closing Date”), the Company consummated the Acquisitions. Item 2.01. Completion of Acquisition or "
+          "Disposition of Assets. The disclosure set forth under the Introductory Note of this Report is incorporated "
+          "into this Item 2.01 by reference.")
+
+
+def test_two_purchases_consummated_through_a_subsidiary():
+    d = parse_deal(_TALEN, "Talen Energy Corp")
+    assert (d["status"], d["role"], d["form"]) == ("completed", "acquirer", "cash")
+    assert d["consideration"] == d["cash"] == 3.79e9
+    assert d["counterparty"] != "Talen Generation, LLC"  # its own subsidiary
+
+
+def test_shares_of_the_company_named_after_their_par_value():
+    d = parse_deal(
+        "Item 2.01. Completion of Acquisition or Disposition of Assets. Talen Energy Corporation (the “Company”) "
+        "entered into an Agreement and Plan of Merger pursuant to which the Company agreed to indirectly acquire all "
+        "of the equity interests of certain affiliates of ECP. The purchase price was $3.45 billion, comprised of (a) "
+        "approximately $2.55 billion in cash, and (b) 2,399,998 shares of common stock, par value $0.001 per share, "
+        "of the Company. On June 15, 2026, the Company consummated the Acquisition.", "Talen Energy Corp")
+    assert (d["status"], d["role"], d["form"]) == ("completed", "acquirer", "mixed")
+    assert (d["consideration"], d["cash"], d["shares_issued"]) == (3.45e9, 2.55e9, 2_399_998)

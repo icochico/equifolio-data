@@ -77,7 +77,9 @@ _PCT_SINGLE = re.compile(r"(?:around|approximately|about)?\s*" + _PCT, re.I)
 #: A table header naming the unit for amounts that carry none of their own.
 _HEADER_UNIT = re.compile(
     r"\((?:\$|us\$|usd)?\s*(?:in\s+)?(millions|billions|thousands)\)|\$\s*(millions|billions)"
-    r"|in\s+(millions|billions)", re.I)
+    r"|in\s+(millions|billions)"
+    # "(Millions of Dollars)" (Talen), "(Millions of Dollars Unless Otherwise Stated)"
+    r"|\((millions|billions|thousands)\s+of\s+(?:U\.?S\.?\s+)?dollars\b", re.I)
 
 # ── Metrics ──────────────────────────────────────────────────────────────────
 
@@ -177,6 +179,12 @@ _PERIODS = (
     ("y", re.compile(r"\b(?:full[\s-]+year|for\s+the\s+(?:fiscal\s+)?year)\b()", re.I)),
     # "2025 Financial Outlook", "its 2026 financial guidance"
     ("y", re.compile(r"\b(20\d\d)\s+(?:financial\s+)?(?:outlook|guidance)\b", re.I)),
+    # Talen's tables: "(Millions of Dollars) 2026E 2027E" over the columns, and
+    # "2025E Adjusted EBITDA" on the row. Not every "2025E": a segment's table
+    # (Albemarle) and a growth target (2025-2028E) carry one too.
+    ("y", re.compile(r"(?<=millions of dollars\) )(20\d\d)E\b", re.I)),
+    ("y", re.compile(r"(?<=millions of dollars\) 20\d\dE )(20\d\d)E\b", re.I)),
+    ("y", re.compile(r"\b(20\d\d)E\s+$")),
     # "with 2026 revenue expected to be in the range of" (Quantinuum): the year
     # straight before the label, where the text looked back over ends.
     ("y", re.compile(r"\b(20\d\d)\s+$", re.I)),
@@ -459,6 +467,14 @@ def _header_scale(text: str) -> float | None:
     return {"millions": 1e6, "billions": 1e9, "thousands": 1e3}[word]
 
 
+def _scaled_in_words(text: str) -> bool:
+    """Whether the nearest table header names its unit as "(Millions of Dollars)"."""
+    last = None
+    for last in _HEADER_UNIT.finditer(text):  # noqa: B007 - the last one is the nearest
+        pass
+    return bool(last and last.group(4))
+
+
 def _currency(printed: str) -> str:
     """The currency an amount was printed in: an ISO code, or "$" for a bare
     dollar sign and "¥" for a yen sign, which only the filer can resolve."""
@@ -602,6 +618,45 @@ def _clause_bounds(text: str, start: int, end: int) -> tuple[int, int]:
     return lo, hi
 
 
+#: Between two labels and their two figures: "2026 Adjusted EBITDA and Adjusted
+#: Free Cash Flow guidance ranges of $1,750 million - $2,050 million and $980
+#: million - $1,180 million, respectively". Guidance words only.
+_PAIR_LEAD = re.compile(r"\s+(?:guidance|outlook)(?:\s+ranges?)?\s+(?:of|to|at)\s+(?:between\s+)?", re.I)
+#: "In May, the Company issued revenue and Adjusted EBITDA guidance of ...": the
+#: year's guidance so far, told before the figure this release gives.
+_RETOLD = re.compile(r"\bin\s+(?:" + "|".join(_MONTHS) + r")\b(?:\s+20\d\d)?,", re.I)
+_PAIR_AND = re.compile(r"\s*,?\s+and\s+(?:between\s+)?", re.I)
+
+
+def _paired(text: str, lm: re.Match, metric: Metric) -> tuple | None:
+    """This label's figure in a sentence that gives two metrics and then two
+    ranges, "respectively": (value, end of the pair, start of its first label), or None. Read only where
+    both labels, both ranges and the word itself are there, so nothing is
+    paired by guess; a third metric or figure breaks the match."""
+    if metric.pct:
+        return None
+    for other in METRICS:
+        if other.key == metric.key or other.pct:
+            continue
+        ahead = re.match(r"\s+and\s+", text[lm.end():lm.end() + 10])
+        behind = re.search(r"(?:" + other.label.pattern + r")\s+and\s+$", text[max(0, lm.start() - 60):lm.start()], re.I)
+        if ahead and (ol := other.label.match(text, lm.end() + ahead.end())):
+            at, mine, start = ol.end(), 0, lm.start()
+        elif behind:
+            # Dated from before the first label: "2026 Adjusted EBITDA and Adjusted ...".
+            at, mine, start = lm.end(), 1, max(0, lm.start() - 60) + behind.start()
+        else:
+            continue
+        lead = _PAIR_LEAD.match(text, at)
+        first = _value_at(text, lead.end(), None) if lead else None
+        joint = _PAIR_AND.match(text, first[3]) if first else None
+        second = _value_at(text, joint.end(), None) if joint else None
+        if (second and first[0] != first[1] and second[0] != second[1]
+                and re.match(r"\s*,?\s*respectively\b", text[second[3]:second[3] + 20], re.I)):
+            return (first, second)[mine], second[3], start
+    return None
+
+
 def parse_release(text: str) -> list[dict]:
     """Every guided figure a release states, before dating and plausibility.
 
@@ -622,6 +677,21 @@ def parse_release(text: str) -> list[dict]:
             table_scale = _header_scale(back[-600:])
             values: list[tuple] = []
             unit = None
+            pair = _paired(text, lm, metric)
+            if pair:
+                v, end, first = pair
+                lo, hi = _clause_bounds(text, first, end)
+                if _RETOLD.search(text[lo:first]):
+                    continue
+                out.append({
+                    "metric": metric.key,
+                    "basis": "non-gaap" if metric.key != "revenue" and re.search(
+                        r"adjusted|non-?gaap", lm.group(), re.I) else "",
+                    "low": v[0], "high": v[1], "unit": v[2], "prior": None,
+                    "periods": list(reversed(periods_in(text[max(0, first - _LOOKBACK):first],
+                                                        max(0, first - _LOOKBACK)))),
+                    "evidence": text[max(lo, first - 120):max(hi, end)].strip()})
+                continue
             # Growth first: "net sales are expected to grow 3.0% to 3.75%" names
             # a rate, and the dollar reading must not reach past it to a later $.
             gm = _GROWTH_LEAD.match(text, after)
@@ -754,6 +824,11 @@ def parse_release(text: str) -> list[dict]:
             if ranged:
                 if not (_FORWARD.search(clause) or _FORWARD_HEADING.search(back[-_HEADING_SPAN:])):
                     continue
+            elif _scaled_in_words(back[-600:]) and not _value_at(text, start, None):
+                # "(Millions of Dollars)" heads whole statements: a lone figure
+                # under it is a result (Whirlpool's cash flow to date) or one
+                # column of low and high (Vistra's reconciliation).
+                continue
             else:
                 # A lone figure needs its own sentence to say it is expected,
                 # before the figure, and a sentence rather than a flattened

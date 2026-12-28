@@ -243,6 +243,53 @@ def test_a_year_and_its_quarters_stay_on_one_revenue_concept():
     assert quarters == year
 
 
+_QUARTERS = [("2025-01-01", "2025-03-31", "2025-05-08"), ("2025-04-01", "2025-06-30", "2025-08-07"),
+             ("2025-07-01", "2025-09-30", "2025-11-05"), ("2026-01-01", "2026-03-31", "2026-05-05"),
+             ("2026-04-01", "2026-06-30", "2026-08-05"), ("2026-07-01", "2026-09-30", "2026-11-03")]
+
+
+def _by_quarter(**tags) -> dict[str, float]:
+    """Revenue served per quarter end for a filer with these figures per quarter."""
+    cf = {"cik": 1622536, "facts": {"us-gaap": {tag: {"units": {"USD": [
+        {"start": s, "end": e, "fp": f"Q{(int(e[5:7]) + 2) // 3}", "fy": int(e[:4]), "form": "10-Q",
+         "filed": f, "val": v} for (s, e, f), v in zip(_QUARTERS, vals, strict=True)]}}
+        for tag, vals in tags.items()}}}
+    return {r["period_end"]: r["value"] for r in norm.standardize_company(cf)
+            if r["field"] == "revenue" and r["period_type"] == "quarterly"}
+
+
+_ASC606 = "RevenueFromContractWithCustomerExcludingAssessedTax"
+
+
+def test_a_total_with_hedging_losses_beats_its_larger_contract_revenue():
+    """Talen's Q1 2026: $1,568M from contracts, $1,129M of operating revenues
+    after its hedges. Its total is above the contracts in other quarters, which
+    a single stream never is."""
+    total = [630, 812, 500, 1129, 747, 1327]
+    got = _by_quarter(**{"Revenues": total, _ASC606: [409, 697, 300, 1568, 894, 1663]})
+    assert list(got.values()) == total
+
+
+def test_one_stream_under_the_total_tag_never_wins():
+    """Peoples Bancorp's shape: `Revenues` is a part, below in every quarter."""
+    contracts = [409, 697, 300, 1568, 894, 1663]
+    assert list(_by_quarter(**{"Revenues": [40, 60, 30, 900, 500, 900], _ASC606: contracts}).values()) == contracts
+
+
+def test_a_filers_own_costs_settle_which_revenue_is_the_total():
+    """Cannae's costs plus operating income give the contract tag, although its
+    `Revenues` is above it in several quarters."""
+    contracts, other = [400, 400, 400, 400, 400, 400], [500, 520, 510, 200, 210, 190]
+    got = _by_quarter(**{"Revenues": other, _ASC606: contracts,
+                         "CostsAndExpenses": [450] * 6, "OperatingIncomeLoss": [-50] * 6})
+    assert [got[e] for _s, e, _f in _QUARTERS[3:]] == [400, 400, 400]
+
+
+def test_a_fraction_of_the_contracts_is_not_a_total():
+    got = _by_quarter(**{"Revenues": [630, 812, 500, 1129, 747, 1], _ASC606: [409, 697, 300, 1568, 894, 1663]})
+    assert got["2026-09-30"] == 1663
+
+
 def test_select_max_does_not_reach_outside_the_registry_candidates():
     """Largest-of-the-candidates, not largest-on-the-page.
 
