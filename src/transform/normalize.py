@@ -1475,14 +1475,17 @@ def _years_dated_as_the_last_quarter(facts: dict) -> dict:
 def _nine_months_before(spans: list[tuple[dict, int | None]], start: str, end: str,
                         filed: str) -> float | None:
     """What a tag filed from `start` up to the last quarter's start at `end`,
-    in one figure or three quarters, as last known at `filed`."""
+    in one figure or three quarters, as last known at `filed`.
+
+    The one figure may end up to a month after `end`: TKO dates 2023's loss
+    from its merger on 12 September, and its nine months run to the 30th."""
     whole: dict | None = None
     quarters: dict[str, dict] = {}
     for p, days in spans:
         if not days or (p.get("filed") or "") > filed:
             continue
         if (240 <= days <= 300 and abs(_days_between(p["start"], start)) <= 7
-                and abs(_days_between(p["end"], end)) <= 7):
+                and -7 <= _days_between(end, p["end"]) <= 35):
             if whole is None or (p.get("filed") or "") >= (whole.get("filed") or ""):
                 whole = p
         elif (75 <= days <= 125 and _days_between(start, p["start"]) >= -7
