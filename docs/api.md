@@ -291,8 +291,8 @@ politicians with value, holdings and returns, the stocks they bought and sold
 together, and politicians' latest trades. Plan `internal` only: the returns use
 an internal-use price feed, and officials' reports may not be used commercially.
 
-- `GET /investors/ranking?horizon=ytd|1y|3y|5y&universe=all|known&copied=` ranks managers by the
-  return of their reported shares. `copied` holds each filing from 45 days after
+- `GET /investors/ranking?horizon=1q|6m|ytd|1y|3y|5y&universe=all|known&copied=` ranks managers by the
+  return of their reported shares, `from` one day `to` another. `1q` is the quarter the filings cover. `copied` holds each filing from 45 days after
   its quarter instead of from the quarter's last day.
 - `GET /investors/stock/{symbol}`: who of the 50 best managers over the last quarter, six months, one, three and five years and of
   the roster owns a stock, the share of their portfolio and what they did last quarter. All of a

@@ -82,6 +82,22 @@ def test_who_is_ranked(client):
     assert [r["copied"]["1y"] for r in api.ranking(client, "1y", "all", True, 1e9, 10)["rows"]] == [10, 2.5]
 
 
+def test_the_short_periods_are_read_off_the_curve(client):
+    for c in (1, 2, 3):
+        _summary(client, c, ret=5)
+    client.s.query("INSERT INTO eod_bars VALUES ('SPY','2026-06-24',100,100),('SPY','2026-06-30',100,100),('SPY','2026-09-30',105,105)")
+    client.s.query("INSERT INTO investor_curve VALUES (1,'2026-06-24',90,NULL),(1,'2026-06-30',100,50),(1,'2026-09-30',130,60),(1,'2026-12-24',99,70),"
+                   "(2,'2026-06-24',100,10),(2,'2026-06-30',100,NULL),(2,'2026-09-30',101,20),(2,'2026-12-24',150,30),(3,'2026-09-30',1,1),(3,'2026-12-24',9,9)")
+    got = api.ranking(client, "1q", "all", False, 1e9, 10)
+    assert [(r["cik"], round(r["return"])) for r in got["rows"]] == [(1, 30), (2, 1)] and got["ranked"] == 2
+    assert got["benchmark"] == pytest.approx(5) and got["beat_pct"] == 50 and (str(got["from"]), str(got["to"])) == ("2026-06-30", "2026-09-30")
+    half = api.ranking(client, "6m", "all", False, 1e9, 10)
+    assert [(r["cik"], round(r["return"])) for r in half["rows"]] == [(2, 50), (1, 10)] and half["benchmark"] == pytest.approx(10)
+    # Followed from the filings: only who can be followed on both days.
+    assert [(r["cik"], round(r["return"])) for r in api.ranking(client, "1q", "all", True, 1e9, 10)["rows"]] == [(1, 20)]
+    assert [r["return"] for r in api.ranking(client, "1y", "all", False, 1e9, 1)["rows"]] == [5]
+
+
 def test_the_well_known_are_ranked_whatever_their_size(client):
     _summary(client, 1067983, ret=9, value=3e11)
     _summary(client, 1, ret=20)

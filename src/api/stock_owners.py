@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from datetime import date, timedelta
 
-from src.api.investors import CHOOSY, HORIZONS, _all, _one, _photos, manager_field, tidy
+from src.api.investors import CHOOSY, _all, _photos, latest, manager_field, returns_over, spans_of, tidy
 from src.investors.roster import roster
 
 BEST = 50
@@ -117,36 +117,18 @@ def _officials(client, symbols: list[str]) -> list[dict]:
     return out
 
 
-def _spans(period: date, as_of: date) -> dict[str, tuple[date, date]]:
-    """The dates each ranking's return runs between. The last quarter is the one
-    the filings cover, so it is also the one their trades were made in."""
-    from src.investors.returns import half_year_back, years_back
-
-    before = date(period.year, period.month - 2, 1) - timedelta(days=1)
-    return {"1q": (before, period), "6m": (half_year_back(as_of), as_of)} | {f"{n}y": (years_back(as_of, n), as_of) for n in (1, 3, 5)}
-
-
-def _best(client, span: str, start: date, end: date) -> list[dict]:
-    """The best managers over a span: the summary has the years' returns, the
-    curve the others'. None where the curve was not drawn at its first day."""
+def _best(client, span: str, ends: tuple[date, date]) -> list[dict]:
     field, params = manager_field(LARGE)
-    cols = "holder_cik, name, period_end, prior_period, value, positions"
-    if span in HORIZONS:
-        return _all(client, f"SELECT {cols}, {HORIZONS[span]} AS ret FROM investor_summary WHERE ret IS NOT NULL AND {field} "
-                            f"ORDER BY ret DESC, holder_cik LIMIT {BEST}", **params)
-    return _all(client, f"SELECT {cols}, ret FROM investor_summary INNER JOIN (SELECT holder_cik, (maxIf(held, dt = {{b:Date}}) "
-                        "/ maxIf(held, dt = {a:Date}) - 1) * 100 AS ret FROM investor_curve WHERE dt = {a:Date} OR dt = {b:Date} "
-                        "GROUP BY holder_cik HAVING maxIf(held, dt = {a:Date}) > 0 AND maxIf(held, dt = {b:Date}) > 0) AS c USING (holder_cik) "
-                        f"WHERE {field} ORDER BY ret DESC, holder_cik LIMIT {BEST}", **params, a=start, b=end)
+    table, ret, dates = returns_over(span, ends)
+    return _all(client, f"SELECT holder_cik, name, period_end, prior_period, value, positions, {ret} AS ret FROM {table} "
+                        f"WHERE ret IS NOT NULL AND {field} ORDER BY ret DESC, holder_cik LIMIT {BEST}", **params, **dates)
 
 
 def owners(client, symbol: str) -> dict:
     """The best managers over each horizon with their stake, the well-known
     investors who hold it or sold it last quarter, and officials."""
     symbol = symbol.upper()
-    # While a quarter's filings are still arriving, the quarter most have filed for.
-    meta = _one(client, "SELECT period_end AS period, max(as_of) AS as_of FROM investor_summary GROUP BY period_end ORDER BY count() DESC LIMIT 1")
-    if not meta:
+    if not (meta := latest(client)):
         return {"symbol": symbol, "classes": [symbol], "period": None, "as_of": None, "choosy": CHOOSY, "best": None}
     period = meta["period"]
     symbols = _classes(client, symbol)
@@ -155,8 +137,8 @@ def owners(client, symbol: str) -> dict:
         return head | {"best": None}
     people = {p["ciks"][0]: p for p in roster() if p.get("ciks")}
     cols = "holder_cik, name, period_end, prior_period, value, positions"
-    spans = _spans(period, meta["as_of"])
-    best = {h: _best(client, h, *ends) for h, ends in spans.items()}
+    spans = {h: ends for h, ends in spans_of(period, meta["as_of"]).items() if h != "ytd"}
+    best = {h: _best(client, h, ends) for h, ends in spans.items()}
     # One who stopped filing holds we do not know what.
     popular = _all(client, f"SELECT {cols} FROM investor_summary WHERE holder_cik IN {{c:Array(UInt64)}} AND period_end >= {{p:Date}}",
                    c=list(people), p=period - timedelta(days=100))
