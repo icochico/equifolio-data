@@ -117,6 +117,29 @@ def _officials(client, symbols: list[str]) -> list[dict]:
     return out
 
 
+def _spans(period: date, as_of: date) -> dict[str, tuple[date, date]]:
+    """The dates each ranking's return runs between. The last quarter is the one
+    the filings cover, so it is also the one their trades were made in."""
+    from src.investors.returns import half_year_back, years_back
+
+    before = date(period.year, period.month - 2, 1) - timedelta(days=1)
+    return {"1q": (before, period), "6m": (half_year_back(as_of), as_of)} | {f"{n}y": (years_back(as_of, n), as_of) for n in (1, 3, 5)}
+
+
+def _best(client, span: str, start: date, end: date) -> list[dict]:
+    """The best managers over a span: the summary has the years' returns, the
+    curve the others'. None where the curve was not drawn at its first day."""
+    field, params = manager_field(LARGE)
+    cols = "holder_cik, name, period_end, prior_period, value, positions"
+    if span in HORIZONS:
+        return _all(client, f"SELECT {cols}, {HORIZONS[span]} AS ret FROM investor_summary WHERE ret IS NOT NULL AND {field} "
+                            f"ORDER BY ret DESC, holder_cik LIMIT {BEST}", **params)
+    return _all(client, f"SELECT {cols}, ret FROM investor_summary INNER JOIN (SELECT holder_cik, (maxIf(held, dt = {{b:Date}}) "
+                        "/ maxIf(held, dt = {a:Date}) - 1) * 100 AS ret FROM investor_curve WHERE dt = {a:Date} OR dt = {b:Date} "
+                        "GROUP BY holder_cik HAVING maxIf(held, dt = {a:Date}) > 0 AND maxIf(held, dt = {b:Date}) > 0) AS c USING (holder_cik) "
+                        f"WHERE {field} ORDER BY ret DESC, holder_cik LIMIT {BEST}", **params, a=start, b=end)
+
+
 def owners(client, symbol: str) -> dict:
     """The best managers over each horizon with their stake, the well-known
     investors who hold it or sold it last quarter, and officials."""
@@ -131,12 +154,9 @@ def owners(client, symbol: str) -> dict:
     if not (cusips := _cusips(client, symbols, period)):
         return head | {"best": None}
     people = {p["ciks"][0]: p for p in roster() if p.get("ciks")}
-    cols = "holder_cik, name, period_end, prior_period, value, positions, ret_1y, ret_3y, ret_5y"
-    cond = manager_field(LARGE)
-    best = {}
-    for h in ("1y", "3y", "5y"):
-        best[h] = _all(client, f"SELECT {cols} FROM investor_summary WHERE {HORIZONS[h]} IS NOT NULL AND {cond[0]} "
-                               f"ORDER BY {HORIZONS[h]} DESC LIMIT {BEST}", **cond[1])
+    cols = "holder_cik, name, period_end, prior_period, value, positions"
+    spans = _spans(period, meta["as_of"])
+    best = {h: _best(client, h, *ends) for h, ends in spans.items()}
     # One who stopped filing holds we do not know what.
     popular = _all(client, f"SELECT {cols} FROM investor_summary WHERE holder_cik IN {{c:Array(UInt64)}} AND period_end >= {{p:Date}}",
                    c=list(people), p=period - timedelta(days=100))
@@ -158,7 +178,8 @@ def owners(client, symbol: str) -> dict:
     face = _photos(client)
     return head | {
         "large": {"managers": large, "own": own},
-        "best": {h: [who(r) | {"rank": i, "return": r[HORIZONS[h]], "stake": stake.get(r["holder_cik"])} for i, r in enumerate(rows, 1)]
+        "spans": {h: {"from": a, "to": b} for h, (a, b) in spans.items()},
+        "best": {h: [who(r) | {"rank": i, "return": r["ret"], "stake": stake.get(r["holder_cik"])} for i, r in enumerate(rows, 1)]
                  for h, rows in best.items()},
         "popular": sorted((who(r) | {"photo": face.get(people[r["holder_cik"]]["slug"]), "positions": r["positions"], "stake": s}
                            for r in popular if (s := stake.get(r["holder_cik"]))), key=lambda x: (-x["stake"]["weight"], x["name"])),

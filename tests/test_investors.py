@@ -99,6 +99,14 @@ def test_the_grid_has_the_anchors_and_the_deadlines():
     assert {date(2025, 12, 24), date(2023, 12, 24), date(2021, 12, 24), date(2021, 11, 14), date(2025, 12, 31)} <= set(g)
 
 
+def test_half_a_year_back_is_a_real_day():
+    assert returns.half_year_back(date(2026, 12, 24)) == date(2026, 6, 24)
+    assert returns.half_year_back(date(2027, 1, 31)) == date(2026, 7, 31)
+    assert returns.half_year_back(date(2026, 8, 31)) == date(2026, 2, 28)
+    assert returns.half_year_back(date(2026, 6, 30)) == date(2025, 12, 30)
+    assert date(2026, 6, 24) in returns.grid(date(2021, 9, 30), date(2026, 12, 24))
+
+
 def test_drawdown():
     assert returns.drawdown(np.array([[100.0, 120.0, 90.0, 130.0]])).round(1).tolist() == [-25.0]
 
