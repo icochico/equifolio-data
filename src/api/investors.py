@@ -70,18 +70,47 @@ def _manager(r: dict, person: dict | None = None) -> dict:
             "drawdown": r["drawdown"], "top": _top(r["top"])}
 
 
-def benchmark(client, as_of: date) -> dict:
-    """The S&P 500 (SPY, dividends in) over the same dates."""
-    from src.investors.returns import years_back
+def latest(client) -> dict | None:
+    """The quarter most have filed for (a new one's filings arrive over six
+    weeks), and the day the returns run to."""
+    return _one(client, "SELECT period_end AS period, max(as_of) AS as_of FROM investor_summary GROUP BY period_end ORDER BY count() DESC LIMIT 1")
 
-    starts = {"ytd": date(as_of.year - 1, 12, 31), **{f"{n}y": years_back(as_of, n) for n in (1, 3, 5)}}
+
+def spans_of(period: date, as_of: date) -> dict[str, tuple[date, date]]:
+    """The dates each return runs between. The last quarter is the one the
+    filings cover, so it is also the one their trades were made in. Pure."""
+    from src.investors.returns import half_year_back, years_back
+
+    before = date(period.year, period.month - 2, 1) - timedelta(days=1)
+    return {"1q": (before, period), "6m": (half_year_back(as_of), as_of), "ytd": (date(as_of.year - 1, 12, 31), as_of),
+            **{f"{n}y": (years_back(as_of, n), as_of) for n in (1, 3, 5)}}
+
+
+def returns_over(span: str, ends: tuple[date, date], copied: bool = False) -> tuple[str, str, dict]:
+    """The table to rank from, its return column, and the query's parameters.
+    The summary has the years' returns; the others are read off the curve, for
+    those it is drawn for on both days."""
+    if span in HORIZONS:
+        return "investor_summary", HORIZONS[span] if not copied or span == "ytd" else f"copied_{span}", {}
+    line = "copied" if copied else "held"
+    return (f"investor_summary INNER JOIN (SELECT holder_cik, maxIf({line}, dt = {{first:Date}}) AS a, maxIf({line}, dt = {{last:Date}}) AS b, "
+            "(b / a - 1) * 100 AS over_span FROM investor_curve WHERE dt = {first:Date} OR dt = {last:Date} GROUP BY holder_cik "
+            "HAVING a > 0 AND b > 0) AS c USING (holder_cik)", "over_span", {"first": ends[0], "last": ends[1]})
+
+
+def benchmark(client, spans: dict[str, tuple[date, date]]) -> dict:
+    """The S&P 500 (SPY, dividends in) over the same dates."""
     out = {}
-    for k, d in starts.items():
+    for k, (d, as_of) in spans.items():
         r = client.query("SELECT (SELECT argMax(adj_close, dt) FROM eod_bars FINAL WHERE symbol = 'SPY' AND dt <= {b:Date}) / "
                          "argMax(adj_close, dt) FROM eod_bars FINAL WHERE symbol = 'SPY' AND dt <= {a:Date} AND dt > {a:Date} - 10",
                          parameters={"a": d, "b": as_of}).result_rows
         out[k] = (r[0][0] - 1) * 100 if r and r[0][0] else None
     return out
+
+
+def _years(as_of: date) -> dict[str, tuple[date, date]]:
+    return {k: v for k, v in spans_of(as_of.replace(month=12), as_of).items() if k in HORIZONS}
 
 
 def overview(client) -> dict:
@@ -106,7 +135,7 @@ def overview(client) -> dict:
             out.append(_manager(r, p) | look | {"stale": r["period_end"] < meta["period"] - timedelta(days=100)})
     out.sort(key=lambda x: (-(x["views"] or 0), x["name"]))
     return {"as_of": meta.get("as_of"), "period": meta.get("period"), "filers": meta.get("filers"),
-            "benchmark": benchmark(client, meta["as_of"]), "popular": out,
+            "benchmark": benchmark(client, _years(meta["as_of"])), "popular": out,
             "crowd": crowd(client, meta["period"], meta["as_of"]), "official_trades": _latest_trades(client, meta["as_of"])}
 
 
@@ -197,26 +226,30 @@ def manager_field(min_value: float) -> tuple[str, dict]:
 def ranking(client, horizon: str, universe: str, copied: bool, min_value: float, limit: int) -> dict:
     """The best returns over a horizon. `copied` ranks by what following the
     filings would have returned, bought the day each was due."""
-    col = HORIZONS[horizon] if not copied or horizon == "ytd" else f"copied_{horizon}"
+    now = latest(client)
+    ends = spans_of(now["period"], now["as_of"])[horizon] if now else (date.min, date.min)
+    table, col, dates = returns_over(horizon, ends, copied)
     known = {p["ciks"][0]: p for p in roster() if p.get("ciks")}
     field, params = ("period_end >= (SELECT max(period_end) FROM investor_summary) - 100 AND holder_cik IN {c:Array(UInt64)}",
                      {"c": list(known)}) if universe == "known" else manager_field(min_value)
+    params |= dates
     cond = f"{col} IS NOT NULL AND {field}"
-    n, median = client.query(f"SELECT count(), quantile(0.5)({col}) FROM investor_summary WHERE {cond}", parameters=params).result_rows[0]
-    rows = _all(client, f"SELECT {_SUMMARY} FROM investor_summary WHERE {cond} ORDER BY {col} DESC LIMIT {{n:UInt32}}", **params, n=limit)
+    n, median = client.query(f"SELECT count(), quantile(0.5)({col}) FROM {table} WHERE {cond}", parameters=params).result_rows[0]
+    rows = _all(client, f"SELECT {_SUMMARY}, {col} AS ret FROM {table} WHERE {cond} ORDER BY ret DESC, holder_cik LIMIT {{n:UInt32}}", **params, n=limit)
     beat = None
-    bench = benchmark(client, rows[0]["as_of"]) if rows else {}
+    bench = benchmark(client, {horizon: ends}) if rows else {}
     if rows and bench.get(horizon) is not None:
-        beat = client.query(f"SELECT countIf({col} > {{b:Float64}}) / count() * 100 FROM investor_summary WHERE {cond}",
+        beat = client.query(f"SELECT countIf({col} > {{b:Float64}}) / count() * 100 FROM {table} WHERE {cond}",
                             parameters=params | {"b": bench[horizon]}).result_rows[0][0]
     face = {r["slug"]: r for r in _all(client, "SELECT * FROM investor_people FINAL")}
     out = []
     for r in rows:
         p = known.get(r["holder_cik"])
         f = face.get(p["slug"], {}) if p else {}
-        out.append(_manager(r, p) | {"photo": {k: f[f"photo_{k}"] for k in ("url", "page", "credit", "license")} if f.get("photo_url") else None})
+        out.append(_manager(r, p) | {"return": r["ret"], "photo": {k: f[f"photo_{k}"] for k in ("url", "page", "credit", "license")} if f.get("photo_url") else None})
     return {"horizon": horizon, "universe": universe, "copied": copied, "ranked": n, "median": median if n else None, "beat_pct": beat,
-            "benchmark": bench.get(horizon), "as_of": rows[0]["as_of"] if rows else None, "rows": out}
+            "benchmark": bench.get(horizon), "as_of": rows[0]["as_of"] if rows else None,
+            "from": ends[0] if rows else None, "to": ends[1] if rows else None, "rows": out}
 
 
 # --- one manager ----------------------------------------------------------------
@@ -353,7 +386,7 @@ def detail(client, ident: str) -> dict | None:
         sectors[k] = sectors.get(k, 0) + w
     out = _manager(row, person) | {
         "photo": _photo(client, person), "as_of": row["as_of"], "first_period": row["first_period"], "covered": row["covered"],
-        "benchmark": benchmark(client, row["as_of"]), "quarters": recent, "holdings": holdings,
+        "benchmark": benchmark(client, _years(row["as_of"])), "quarters": recent, "holdings": holdings,
         "sectors": [{"sector": k, "weight": v} for k, v in sorted(sectors.items(), key=lambda x: -x[1])],
         "curve": _curve(client, ciks[0], row["as_of"]), "timeline": _timeline(pos, sec, ends),
         "options": _options(client, ciks[0], row["period_end"]),

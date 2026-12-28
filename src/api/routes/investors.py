@@ -48,12 +48,12 @@ def overview(plan: auth.Plan = Depends(require_plan), client=Depends(get_client)
 
 
 @router.get("/ranking")
-def ranking(horizon: str = Query("1y", pattern="^(ytd|1y|3y|5y)$"), universe: str = Query("all", pattern="^(all|known)$"),
+def ranking(horizon: str = Query("1y", pattern="^(1q|6m|ytd|1y|3y|5y)$"), universe: str = Query("all", pattern="^(all|known)$"),
             copied: bool = False, min_value: float = Query(1e9, ge=0), limit: int = Query(50, ge=1, le=200),
             plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
     """Managers by what the US shares they reported returned."""
     _allowed(plan)
-    return _cached(["investors-ranking", horizon, universe, copied, min_value, limit],
+    return _cached(["investors-ranking", "dated", horizon, universe, copied, min_value, limit],
                    lambda: _built(lambda: q.ranking(client, horizon, universe, copied, min_value, limit)), ttl=TTL)
 
 
