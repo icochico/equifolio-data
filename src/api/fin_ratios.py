@@ -22,7 +22,7 @@ from __future__ import annotations
 from datetime import date
 
 #: Flow fields: summed over four quarters for a trailing twelve months.
-FLOWS = ("revenue", "cost_of_revenue", "gross_profit", "operating_income", "net_income",
+FLOWS = ("revenue", "cost_of_revenue", "gross_profit", "operating_income", "net_income", "profit_loss",
          "pretax_income", "income_tax_expense", "interest_expense", "operating_expenses",
          "research_and_development", "selling_general_admin", "operating_cash_flow",
          "investing_cash_flow", "financing_cash_flow", "capex", "capitalized_software",
@@ -32,7 +32,7 @@ INSTANTS = ("total_assets", "total_liabilities", "current_assets", "current_liab
             "stockholders_equity", "cash_and_equivalents", "short_term_investments",
             "receivables", "inventory", "debt_current", "debt_noncurrent", "debt_total",
             "goodwill", "intangibles", "ppe_net", "deferred_revenue", "payables",
-            "shares_outstanding", "redeemable_noncontrolling_interest")
+            "shares_outstanding", "redeemable_noncontrolling_interest", "minority_interest")
 #: Fewer shares than this is a placeholder (a new holding company's nominal
 #: shares, FOX's 1), never the shares in issue. The engine's rule
 #: (metrics/engine/executors.MIN_LISTED_SHARES), which this module cannot import.
@@ -53,6 +53,23 @@ def _pct(a, b):
 
 def _ratio(a, b, digits: int = 2):
     return None if a is None or not b else round(a / b, digits)
+
+
+def whole_company(v: dict) -> dict:
+    """An Up-C's period with the whole company's income and equity in place of
+    Class A's part (executors.WHOLE_NET_INCOME, WHOLE_EQUITY): its revenue,
+    assets and market value are the whole company's. Quantinuum at 24 December
+    2026 read 37x book on Class A's $454M, 5.8x on the company's $2.92bn."""
+    out = dict(v)
+    whole = v.get("profit_loss")
+    if whole is None and None not in (v.get("pretax_income"), v.get("income_tax_expense")):
+        whole = v["pretax_income"] - v["income_tax_expense"]
+    if whole is not None:
+        out["net_income"] = whole
+    if v.get("stockholders_equity") is not None:
+        out["stockholders_equity"] = (v["stockholders_equity"] + (v.get("minority_interest") or 0)
+                                      + (v.get("redeemable_noncontrolling_interest") or 0))
+    return out
 
 
 def _share_growth(v: dict, prior: dict, minority_class: bool = False):
@@ -257,10 +274,16 @@ def _with_derived(flows: dict) -> dict:
             "free_cash_flow": fcf}
 
 
-def compute(periods: dict[str, dict], quarterly: bool, minority_class: bool = False) -> list[dict]:
+def compute(periods: dict[str, dict], quarterly: bool, minority_class: bool = False,
+            up_c: bool = False) -> list[dict]:
     """Every period's ratios, newest first. `periods` maps period end to the
     period's filed fields (income, balance and cash flow merged).
-    `minority_class`: the listed class is a minority of the shares (an Up-C)."""
+    `minority_class`: the listed class is a minority of the shares (an Up-C).
+    `up_c`: ratios are the whole company's (`whole_company`); the period's own
+    lines stay as filed."""
+    filed = periods
+    if up_c:
+        periods = {pe: whole_company(v) for pe, v in periods.items()}
     out = []
     for end in sorted(periods, reverse=True):
         v = periods[end]
@@ -276,7 +299,7 @@ def compute(periods: dict[str, dict], quarterly: bool, minority_class: bool = Fa
             prior_flows = _with_derived(dict(periods[prior_end]))
         # The period's own lines ride along, so a reader drawing it (a
         # revenue-to-profit flow, a capital-allocation split) needs nothing else.
-        row = {"period_end": end, **{f: v.get(f) for f in FLOWS},
+        row = {"period_end": end, **{f: filed[end].get(f) for f in FLOWS},
                "shares_diluted": v.get("shares_diluted"), "eps_diluted": v.get("eps_diluted"),
                **period_ratios(v, flows, prior, prior_flows, minority_class)}
         if quarterly:
@@ -285,13 +308,16 @@ def compute(periods: dict[str, dict], quarterly: bool, minority_class: bool = Fa
     return out
 
 
-def ttm(periods: dict[str, dict]) -> dict | None:
+def ttm(periods: dict[str, dict], up_c: bool = False) -> dict | None:
     """The latest trailing twelve months against the twelve before: flows, the
     balance sheet at its end, and their ratios. Needs four consecutive quarters;
     growth needs four more a year earlier."""
     if not periods:
         return None
     end = max(periods)
+    filed = trailing(periods, end)
+    if up_c:
+        periods = {pe: whole_company(v) for pe, v in periods.items()}
     t = trailing(periods, end)
     if t is None:
         return None
@@ -304,12 +330,12 @@ def ttm(periods: dict[str, dict]) -> dict | None:
     # EPS growth rate is left to the quarters themselves.
     row = period_ratios({**t, "eps_diluted": None}, t, prior_t, prior_t)
     return {"period_end": end, "quarters": t["ttm_quarters"],
-            **{f: t.get(f) for f in FLOWS}, **row}
+            **{f: filed.get(f) for f in FLOWS}, **row}
 
 
 def valuation(price: float | None, price_date: str | None, source: str | None,
               latest: dict | None, t: dict | None, adr_ratio: float | None = None,
-              multi_class: bool = False) -> dict | None:
+              multi_class: bool = False, up_c: bool = False) -> dict | None:
     """Market value and multiples at the latest close, on the latest filed
     share count and trailing twelve months.
 
@@ -325,6 +351,8 @@ def valuation(price: float | None, price_date: str | None, source: str | None,
     traded shares, so price x shares is the market value."""
     if not price or not latest:
         return None
+    if up_c:
+        latest, t = whole_company(latest), whole_company(t or {})
     cover = latest.get("shares_outstanding")
     cover = cover if cover and cover >= MIN_LISTED_SHARES else None
     diluted = latest.get("shares_diluted") or None

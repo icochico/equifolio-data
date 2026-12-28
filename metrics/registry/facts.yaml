@@ -98,6 +98,15 @@
   primary_concept: [ProfitLoss]
   notes: "NetIncomeLoss is attributable-to-parent; ProfitLoss includes NCI."
 
+- id: profit_loss
+  name: Net Income Including Noncontrolling Interests
+  statement: income
+  unit: currency
+  xbrl: [ProfitLoss]
+  ifrs: [ProfitLoss]
+  sign: as_reported
+  notes: "The whole company's income. Read for an Up-C, whose market value counts the partners' units (executors.UP_C_SQL)."
+
 - id: net_income_to_common
   name: Net Income Available to Common
   statement: income

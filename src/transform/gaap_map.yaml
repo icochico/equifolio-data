@@ -65,6 +65,15 @@
   ifrs_tags:
   - ProfitLossAttributableToOwnersOfParent
   - ProfitLoss
+- field: profit_loss
+  statement: income
+  unit: currency
+  sign: as_reported
+  taxonomy: us-gaap
+  tags:
+  - ProfitLoss
+  ifrs_tags:
+  - ProfitLoss
 - field: net_income_to_common
   statement: income
   unit: currency

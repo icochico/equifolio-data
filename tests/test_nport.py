@@ -339,3 +339,15 @@ def test_a_portfolio_split_over_two_reports_is_kept_whole():
     held, filings = _twice({"FILING_DATE": "27-AUG-2026"}, second_cusip="594918104")
     assert sorted(held["shares"].to_list()) == [22000.0, 23000.0]
     assert filings.height == 1
+
+
+def test_a_fund_that_files_twice_is_read_from_a_lazy_scan(monkeypatch):
+    """`ingest` scans the archive lazily. Every test passed loaded frames, and
+    the job failed on 27 December 2026: 'LazyFrame' has no attribute 'height'."""
+    def lazy(sub, info, held, ids, tickers, reg):
+        out = nport.holdings_frame(*(f.lazy() for f in (sub, info, held, ids)), tickers, reg.lazy())
+        return out.lazy().collect()
+
+    monkeypatch.setitem(globals(), "holdings_frame", lazy)
+    held, _ = _twice({"FILING_DATE": "27-AUG-2026"})
+    assert held["shares"].to_list() == [23000.0]

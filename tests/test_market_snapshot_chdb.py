@@ -43,7 +43,8 @@ _DDL = [
     "ingested_at DateTime DEFAULT now()) ENGINE=ReplacingMergeTree(ingested_at) ORDER BY (symbol, dt, kind)",
     # What security_lines reads to tell an issuer's common stock from its other lines.
     "CREATE TABLE company_profiles (symbol String, cik UInt32) ENGINE=MergeTree ORDER BY symbol",
-    "CREATE TABLE class_shares (symbol String, cik UInt64) ENGINE=MergeTree ORDER BY symbol",
+    "CREATE TABLE class_shares (symbol String, cik UInt64, shares Float64, total_shares Float64, "
+    "as_of Date) ENGINE=MergeTree ORDER BY symbol",
     "CREATE TABLE snap_13f_holder_counts (symbol String, period_end Date, n UInt64) "
     "ENGINE=MergeTree ORDER BY symbol",
 ]
@@ -109,9 +110,24 @@ def db():
             filed = (date.fromisoformat(pe) + timedelta(days=40)).isoformat()
             fin.append(f"('{sym}',1,'balance','{pe}','quarterly',2026,'Q',"
                        f"'redeemable_noncontrolling_interest',2.0109e9,'{filed}',1,now(),'','{filed}')")
+    for sym, cik, basic in (("QNT", 77, 36.807e6), ("DUAL", 78, 265e6), ("JV", 79, 38.55e6),
+                            ("ONEA", 80, 1e8)):
+        rows = [r.replace(f"('{sym}',1,", f"('{sym}',{cik},").replace("'stockholders_equity',5000000000.0", "'stockholders_equity',454.091e6")
+                for r in _company(sym, basic, -1e8, cover=265.816e6, basic=basic)]
+        fin += rows
+        for pe in _QUARTERS:
+            filed = (date.fromisoformat(pe) + timedelta(days=40)).isoformat()
+            fin.append(f"('{sym}',{cik},'balance','{pe}','quarterly',2026,'Q','minority_interest',"
+                       f"2465.745e6,'{filed}',1,now(),'','{filed}')")
     s.query("INSERT INTO financials_std VALUES " + ",".join(fin))
     s.query("INSERT INTO company_profiles VALUES ('SLNH', 64463), ('SLNHP', 64463), ('IEXCO', 1)")
-    s.query("INSERT INTO class_shares VALUES ('UPC', 9)")
+    s.query("INSERT INTO class_shares (symbol, cik) VALUES ('UPC', 9)")
+    # Quantinuum: 45.6M Class A of 265.8M shares, Class A's equity $454M beside
+    # the partners' $2,466M. DUAL counts both its classes in its basic shares.
+    s.query("INSERT INTO class_shares VALUES ('QNT', 77, 45.56e6, 265.816e6, '2026-08-10'), "
+            "('DUAL', 78, 45.56e6, 265.816e6, '2026-08-10'), "
+            "('JV', 79, 35.98e6, 41.35e6, '2026-08-10'), "
+            "('ONEA', 80, 1e8, 2e8, '2026-08-10'), ('ONEB', 80, 1e8, 2e8, '2026-08-10')")
     s.query("INSERT INTO snap_13f_holder_counts VALUES ('SLNH', '2026-06-30', 101), "
             "('SLNHP', '2026-06-30', 3)")
     s.query("INSERT INTO adr_ratios (symbol, ratio) VALUES ('ADR', 5)")
@@ -125,6 +141,8 @@ def db():
              f"('CONVERT','{D(1)}',12.72,12.72,12.72,12.72,100,12.72,'iex',now())",
              f"('MEZZ','{D(1)}',50,50,50,50,100,50,'iex',now())",
              f"('UPC','{D(1)}',50,50,50,50,100,50,'iex',now())",
+             f"('QNT','{D(1)}',64.01,64.01,64.01,64.01,100,64.01,'iex',now())",
+             f"('DUAL','{D(1)}',64.01,64.01,64.01,64.01,100,64.01,'iex',now())",
              f"('SLNH','{D(1)}',0.5465,0.5465,0.5465,0.5465,100,0.5465,'iex',now())",
              f"('SLNHP','{D(1)}',11,11,11,11,100,11,'iex',now())",
              # 20 days old: beyond 10 sessions
@@ -307,3 +325,19 @@ def test_a_class_iex_does_not_quote_is_priced_from_the_one_it_converts_into(db):
     finally:
         db.query("DELETE FROM eod_bars_iex WHERE symbol = 'BRK-B'")
         db.query("DELETE FROM price_marks WHERE symbol = 'BRK-A'")
+
+
+def test_an_up_c_is_priced_over_the_whole_companys_book(snap):
+    """Quantinuum, 24 December 2026: 265.816M shares of every class at $64.01
+    over Class A's $454M read 37x book; with the partners' $2,466M, 5.8x."""
+    assert snap["QNT"]["price_to_book"] == pytest.approx(265.816e6 * 64.01 / (454.091e6 + 2465.745e6))
+    # Both classes of a dual-class company are in its basic count and its equity.
+    assert snap["DUAL"]["price_to_book"] == pytest.approx(265.816e6 * 64.01 / 454.091e6)
+
+
+def test_a_joint_ventures_partner_does_not_make_an_up_c(db):
+    from metrics.engine.executors import UP_C_SQL
+    names = str(db.query(UP_C_SQL, "TabSeparated")).split()
+    # Watsco (JV) has restricted shares between its counts; ONEA and ONEB are
+    # both classes of one issuer, each traded.
+    assert names == ["QNT"]
