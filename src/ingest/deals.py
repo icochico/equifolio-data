@@ -146,7 +146,15 @@ def _patterns(names: tuple[str, ...]) -> dict[str, re.Pattern]:
         "acquires": re.compile(
             me + r"[”\")\s]*\s+entered\s+into\s+[^.]{0,160}?\bto\s+(?:acquire|purchase)\b"
             r"|" + me + r"\s+(?:has\s+|will\s+|agreed\s+to\s+|has\s+agreed\s+to\s+|completed\s+"
-            r"(?:its|the)\s+|consummated\s+(?:its|the)\s+)?(?:acquire[ds]?|acquisition\s+of|purchase[ds]?)\b",
+            r"(?:its|the)\s+|consummated\s+(?:its|the)\s+)?(?:(?:in)?directly\s+)?"
+            r"(?:acquire[ds]?|acquisition\s+of|purchase[ds]?)\b"
+            # "Talen Energy Corporation (the “Company”), through its wholly owned
+            # subsidiary, Talen Generation, LLC (“Talen Generation”), entered
+            # into two purchase and sale agreements ... pursuant to which Talen
+            # Generation agreed to purchase", then "the Company consummated the
+            # Acquisitions".
+            r"|" + me + r"[”\")\s]*,?\s+(?:consummated|completed)\s+the\s+(?:previously\s+announced\s+)?"
+            r"(?:\w+\s+)?Acquisitions?\b",
             re.I),
         # A subsidiary of the filer, defined by its role in the deal: "Orion
         # Merger Sub, Inc., ... a wholly owned subsidiary of Arxis", "Novanta
@@ -171,6 +179,9 @@ def _patterns(names: tuple[str, ...]) -> dict[str, re.Pattern]:
             r"(?:sell|sold|completed\s+"
             r"the\s+(?:sale|divestiture|disposition)\s+of|divest|dispose)", re.I),
         "shares_issued": re.compile(
+            # "2,399,998 shares of common stock, par value $0.001 per share, of the Company"
+            r"\b(?P<plain>\d[\d,]{5,})\s+shares\s+of\s+common\s+stock,\s+par\s+value\s+\$[\d.]+(?:\s+per\s+share)?,"
+            r"\s+of\s+" + me + r"\b|"
             r"aggregate\s+of\s+(?:approximately\s+)?(\d[\d,]{3,})\s+(?:newly\s+issued\s+)?shares\s+of\s+"
             + me + r"(?:’|')s\s+(?:Class\s+[A-Z]\s+)?(?:common|ordinary)\s+(?:stock|shares)", re.I),
         "stock_paid": re.compile(
@@ -227,6 +238,8 @@ _HEADLINE = re.compile(
 _CASH = re.compile(_MONEY + r"[^.;$]{0,40}?\bin\s+cash\b"
                    r"|\bcash\s+(?:consideration|payment|purchase\s+"
                    r"price)\s+of\s+(?:approximately\s+)?" + _MONEY, re.I)
+_EACH_CASH = re.compile(r"\bfor\s+(?:approximately\s+)?" + _MONEY
+                        + r"\s+in\s+cash\s*\(\s*(?:the\s+)?[“\"]([^”\"]{2,40}\bAcquisition)[”\"]", re.I)
 _CONTINGENT = re.compile(r"up\s+to\s+(?:an\s+additional\s+)?(?:[a-z\- ]+\s+)?(?:dollars\s+)?\(?"
                          + _MONEY + r"\)?[^.;]{0,60}?(?:contingent|milestone|earn-?out)", re.I)
 _PER_SHARE = re.compile(r"(?:right\s+to\s+receive|receive)\s+" + _MONEY
@@ -419,7 +432,10 @@ def parse_deal(text: str, filer: str = "") -> dict | None:
                         r"[^.]{0,40}?subsidiar\w+\s+of\s+(?:the\s+)?(?:Company|" + "|".join(
                             re.escape(n) for n in names_raw) + r")", body[m.end():m.end() + 120]):
             continue
-        if _FRAGMENT.search(name):
+        # "through its wholly owned subsidiary, Talen Generation, LLC (“Talen
+        # Generation”)": the filer's own side too.
+        if _FRAGMENT.search(name) or re.search(
+                r"\bits\s+(?:[\w-]+\s+){0,4}subsidiary,?\s*$", body[max(0, m.start(1) - 60):m.start(1)]):
             continue
         party = name
         break
@@ -431,9 +447,15 @@ def parse_deal(text: str, filer: str = "") -> dict | None:
     cash = next((v for m in _priced(_CASH, body)
                  if (v := _total(_amount(m.group(1) or m.group(3),
                                          m.group(2) or m.group(4))))), None)
+    # Two purchases closed in one filing, each with its own price: Talen paid
+    # "$1.46 billion in cash (the “Freedom Acquisition”)" and "$2.33 billion in
+    # cash (the “Guernsey Acquisition” ...)". The deal is both.
+    each = {m.group(3): _amount(m.group(1), m.group(2)) for m in _EACH_CASH.finditer(body)}
+    if head is None and len(each) > 1:
+        cash = _total(sum(each.values()))
     contingent = next((v for m in _CONTINGENT.finditer(body)
                        if (v := _total(_amount(m.group(1), m.group(2))))), None)
-    shares = next((float(m.group(1).replace(",", ""))
+    shares = next((float((m.group("plain") or m.group(2)).replace(",", ""))
                    for m in pats["shares_issued"].finditer(body)), None)
     per = _PER_SHARE.search(body) if role == "target" else None
     per_share = _amount(per.group(1) or per.group(3), per.group(2) or per.group(4)) if per else None
@@ -444,7 +466,7 @@ def parse_deal(text: str, filer: str = "") -> dict | None:
     # Fox's $14.1bn for Roku left out 144.5 million shares.
     if consideration is None and cash is not None and role != "target" and not pays_shares:
         consideration = cash
-    stock = bool(pats["stock_paid"].search(body)) or "3.02" in sec
+    stock = bool(pats["stock_paid"].search(body)) or "3.02" in sec or (role == "acquirer" and bool(shares))
     paid_cash = bool(_CASH_PAID.search(body))
     form = "mixed" if stock and paid_cash else "stock" if stock else "cash" if paid_cash else ""
 

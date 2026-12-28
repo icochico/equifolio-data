@@ -665,3 +665,52 @@ def test_a_year_first_filed_in_a_later_prospectus_does_not_name_the_fiscal_year(
 
     assert fiscal_year_offsets(Ch(), ["TGT", "QNT"]) == {"TGT": -1}
     assert "filed <= period_end + 135" in seen[0]
+
+
+def test_talens_table_in_millions_of_dollars_is_read_by_year():
+    """Talen's 3 November 2026 release. Its heading is "(Millions of Dollars)",
+    which was not read as a unit, so it had no guidance after 2024."""
+    got = rows("Reaffirming 2026 Guidance and Introducing 2027 Guidance (Millions of Dollars) 2026E 2027E "
+               "Adjusted EBITDA $2,050 - $2,200 $2,500 - $2,850 Adjusted Free Cash Flow $1,225 - $1,325 "
+               "$1,500 - $1,750 Upsize of SRP and ASR", "2026-11-03")
+    assert {(r["metric"], r["fiscal_year"], r["low"], r["high"]) for r in got} == {
+        ("adjusted_ebitda", 2026, 2050e6, 2200e6), ("adjusted_ebitda", 2027, 2500e6, 2850e6),
+        ("free_cash_flow", 2026, 1225e6, 1325e6), ("free_cash_flow", 2027, 1500e6, 1750e6)}
+
+
+def test_two_metrics_and_two_ranges_respectively():
+    """The year is the one before the first metric, not the title's."""
+    got = rows("Talen Reaffirms 2026 Guidance, and Introduces 2027 Guidance ▪ Reaffirming 2026 Adjusted EBITDA and "
+               "Adjusted Free Cash Flow guidance ranges to $2,050 million - $2,200 million and $1,225 million - "
+               "$1,325 million, respectively.", "2026-11-03")
+    assert {(r["metric"], r["fiscal_year"], r["low"], r["high"]) for r in got} == {
+        ("adjusted_ebitda", 2026, 2050e6, 2200e6), ("free_cash_flow", 2026, 1225e6, 1325e6)}
+
+
+def test_guidance_retold_from_an_earlier_month_is_not_this_releases():
+    assert rows("Full Year 2025 Guidance In May, the Company issued revenue and Adjusted EBITDA guidance of "
+                "$4.490 billion - $4.560 billion and $1.490 billion - $1.530 billion, respectively, for the "
+                "full year 2025.", "2025-11-05") == []
+
+
+def test_a_lone_figure_under_a_statement_in_millions_of_dollars_is_a_result():
+    assert rows("2026 Outlook (Millions of dollars) Cash provided by (used in) operating activities $ (827) "
+                "Free cash flow $ (896) $ (793) ~$300", "2026-08-05") == []
+
+
+def test_a_column_marked_as_an_estimate_names_its_year():
+    """Talen's November 2024 release: the title names 2025 last, above the 2024 table."""
+    got = rows("Raising and Narrowing 2024 Guidance; Reaffirming 2025 Guidance (Millions of Dollars) Range 2024E "
+               "Adjusted EBITDA $750 – $780 2024E Adjusted Free Cash Flow $265 – $285 (Millions of Dollars) Range "
+               "2025E Adjusted EBITDA $925 – $1,175 2025E Adjusted Free Cash Flow $395 – $595 Talen is raising",
+               "2024-11-14")
+    assert {(r["metric"], r["fiscal_year"], r["low"], r["high"]) for r in got} == {
+        ("adjusted_ebitda", 2024, 750e6, 780e6), ("adjusted_ebitda", 2025, 925e6, 1175e6),
+        ("free_cash_flow", 2024, 265e6, 285e6), ("free_cash_flow", 2025, 395e6, 595e6)}
+
+
+def test_the_column_year_holds_for_the_rows_below_it():
+    got = rows("Affirming and Narrowing 2025 Guidance; 2026 Outlook Unchanged (Millions of Dollars) 2025E Adjusted "
+               "EBITDA $975 - $1,125 Adjusted Free Cash Flow $450 - $540 Susquehanna Refueling Outage", "2025-05-08")
+    assert {(r["metric"], r["fiscal_year"], r["low"], r["high"]) for r in got} == {
+        ("adjusted_ebitda", 2025, 975e6, 1125e6), ("free_cash_flow", 2025, 450e6, 540e6)}

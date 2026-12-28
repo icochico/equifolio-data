@@ -1817,7 +1817,7 @@ def standardize_company(cf: dict, gmap: list[dict] | None = None, fx=None) -> li
     # A `near_max` tag within its margin of a filing's largest candidate wins
     # that filing's period (see revenue in metrics/registry/facts.yaml).
     leads = _near_max_leads(raw, {f["field"]: f["near_max"] for f in gmap
-                                  if f.get("near_max") and f["field"] in max_select})
+                                  if f.get("near_max") and f["field"] in max_select}, derived_rows)
 
     def _rank(r: dict) -> tuple:
         within = r["value"] if r["field"] in max_select else -r["tag_rank"]
@@ -3815,12 +3815,76 @@ def _from_balance_sheets(raw: list[dict]) -> list[dict]:
             or r["filed"] in sheets.get(r["period_end"], ())]
 
 
-def _near_max_leads(raw: list[dict], near: dict[str, dict]) -> set[int]:
+#: A total below this share of its own contracts is one stream under the
+#: total's tag, not a total with losses in it (Quest Patent: $1K beside $3.5M).
+_TOTAL_FLOOR = 0.1
+#: How often a total has to sit above the contract tags to be shown as one:
+#: this many periods, and this share of those that give both. Kopin's `Revenues`
+#: is one line of its sales that passed them in 6 periods of 50.
+_ABOVE_PERIODS, _ABOVE_SHARE = 3, 0.15
+
+
+def _is_the_total(raw: list[dict], derived_rows: list[dict], field: str, rule: dict) -> bool:
+    """Whether this filer's `rule["tag"]` is its total even where the tags in
+    `rule["total_over"]` are larger.
+
+    The filer's own statements settle it where they can: costs plus operating
+    income, or cost of revenue plus gross profit, give one of the two in more
+    periods than the other. (Cannae's give the contract tag, although its
+    `Revenues` is above it in half its periods.) Otherwise the total is above
+    its parts in some periods and below them in others, by the losses it
+    carries; a single stream filed under the total's tag never is above."""
+    over = set(rule.get("total_over") or ())
+    if not over:
+        return False
+    ours: dict[tuple, float] = {}
+    parts: dict[tuple, float] = {}
+    sums: dict[tuple, list[float]] = defaultdict(list)
+    cost, profit = {}, {}
+    for r in raw:
+        key = (r["period_end"], r["period_type"], r["filed"])
+        if r["field"] == field and r["tag"] == rule["tag"]:
+            ours[key] = r["value"]
+        elif r["field"] == field and r["tag"] in over:
+            parts[key] = max(r["value"], parts.get(key, r["value"]))
+        elif r["field"] == "cost_of_revenue":
+            cost[key] = r["value"]
+        elif r["field"] == "gross_profit":
+            profit[key] = r["value"]
+    for r in derived_rows:
+        if r["field"] == field and not r.get("arithmetic"):
+            sums[(r["period_end"], r["period_type"], r["filed"])].append(r["value"])
+    for key in cost.keys() & profit.keys():
+        sums[key].append(cost[key] + profit[key])
+
+    both = {k for k in ours.keys() & parts.keys() if parts[k] > 0}
+    below = {k for k in both if ours[k] < (1 - rule["within"]) * parts[k]}
+    if not below:
+        return False
+    for_ours = for_parts = 0
+    for k in below:
+        for total in sums.get(k, ()):
+            if abs(total - ours[k]) <= 0.005 * abs(ours[k]):
+                for_ours += 1
+            elif abs(total - parts[k]) <= 0.005 * parts[k]:
+                for_parts += 1
+    if for_ours or for_parts:
+        return for_ours > for_parts
+    periods = {k[:2] for k in both}
+    above = {k[:2] for k in both if ours[k] > 1.01 * parts[k]}
+    return len(above) >= _ABOVE_PERIODS and len(above) >= _ABOVE_SHARE * len(periods)
+
+
+def _near_max_leads(raw: list[dict], near: dict[str, dict],
+                    derived_rows: list[dict] = ()) -> set[int]:
     """ids of the rows a `near_max` rule lifts above the value ranking: per
     filing and period, the named tag where it is positive and within the
-    margin of the largest candidate."""
+    margin of the largest candidate, or, for a filer whose named tag is shown
+    to be its total (`_is_the_total`), wherever it is not a mere fraction."""
     if not near:
         return set()
+    margin = {field: 1 - _TOTAL_FLOOR if _is_the_total(raw, derived_rows, field, rule) else rule["within"]
+              for field, rule in near.items()}
     groups: dict[tuple, list[dict]] = defaultdict(list)
     for r in raw:
         if r["field"] in near:
@@ -3830,7 +3894,7 @@ def _near_max_leads(raw: list[dict], near: dict[str, dict]) -> set[int]:
         rule = near[field]
         top = max(r["value"] for r in rows)
         for r in rows:
-            if r["tag"] == rule["tag"] and 0 < r["value"] and r["value"] >= (1 - rule["within"]) * top:
+            if r["tag"] == rule["tag"] and 0 < r["value"] and r["value"] >= (1 - margin[field]) * top:
                 leads.add(id(r))
     return leads
 
