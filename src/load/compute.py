@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import sys
 import time
 
@@ -32,7 +33,16 @@ sys.path.insert(0, _ENGINE)
 import compile_sql as C  # noqa: E402
 import registry as R  # noqa: E402
 import scores as SC  # noqa: E402
-from executors import _EBIT, _NCI_EV, EXECUTORS, FCF, MIN_LISTED_SHARES  # noqa: E402
+from executors import (  # noqa: E402
+    _EBIT,
+    _NCI_EV,
+    EXECUTORS,
+    FCF,
+    MIN_LISTED_SHARES,
+    UP_C_SQL,
+    WHOLE_EQUITY,
+    WHOLE_NET_INCOME,
+)
 from plan import classify  # noqa: E402
 from price_executors import PRICE_EXECUTORS  # noqa: E402
 
@@ -371,6 +381,9 @@ def _facts_ttm_sql(reg: R.Registry) -> str:
             cols.append(f"    if(count({f}) OVER w4 = 4 AND {contiguous}, sum({f}) OVER w4, NULL) AS {f}")
         else:
             cols.append(f"    {f}")
+    cols.append(f"    if(count(whole_net_income) OVER w4 = 4 AND {contiguous}, "
+                "sum(whole_net_income) OVER w4, NULL) AS whole_net_income")
+    cols.append("    whole_equity")
     return ("SELECT symbol, period_end, 'ttm' AS period_type,\n" + ",\n".join(cols) + "\n"
             "FROM financials_q\n"
             "WINDOW w4 AS (PARTITION BY symbol ORDER BY period_end ROWS BETWEEN 3 PRECEDING AND CURRENT ROW)")
@@ -384,8 +397,15 @@ def _is_ttm(reg: R.Registry, mid: str) -> bool:
 
 def build_views(client, reg: R.Registry, symbols=None) -> None:
     """Base relations, optionally scoped to a symbol batch (bounded-memory compute)."""
-    client.command("CREATE OR REPLACE VIEW facts_wide AS "
-                   + share_classes.with_covers(client, _facts_wide_sql(reg, symbols)))
+    wide = share_classes.with_covers(client, _facts_wide_sql(reg, symbols))
+    # Named here, once: as a subquery in the view it was planned again by every
+    # metric read from it.
+    ups = ([r[0] for r in client.query(UP_C_SQL).result_rows]
+           if _has_table(client, "class_shares") else [])
+    ids = ", ".join(f"'{s}'" for s in sorted(ups) if symbols is None or s in set(symbols)) or "''"
+    whole = (f"{WHOLE_NET_INCOME.replace(UP_C_SQL, ids)} AS whole_net_income, "
+             f"{WHOLE_EQUITY.replace(UP_C_SQL, ids)} AS whole_equity")
+    client.command(f"CREATE OR REPLACE VIEW facts_wide AS SELECT *, {whole} FROM (\n{wide}\n)")
     client.command("CREATE OR REPLACE VIEW financials_q AS "
                    "SELECT * FROM facts_wide WHERE period_type = 'quarterly'")
     client.command("CREATE OR REPLACE VIEW financials_a AS "
@@ -421,7 +441,8 @@ _SNAP_Q_FIELDS = ["shares_diluted", "shares_basic", "debt_current", "debt_noncur
                   "eps_diluted", "revenue", "cost_of_revenue", "operating_income", "depreciation_amortization",
                   "pretax_income", "interest_expense", "nonoperating_income", "operating_cash_flow", "capex",
                   "capitalized_software",
-                  "dividends_paid", "net_income", "redeemable_noncontrolling_interest"]
+                  "dividends_paid", "net_income", "redeemable_noncontrolling_interest",
+                  "minority_interest"]
 
 
 #: Balance-sheet instants. A fiscal Q4's are filed only in the 10-K, as annual
@@ -429,7 +450,7 @@ _SNAP_Q_FIELDS = ["shares_diluted", "shares_basic", "debt_current", "debt_noncur
 #: snapshots carried no cash, so net debt counted as zero and EV as market cap
 #: (Aehr among them, $116M of cash unseen).
 _SNAP_INSTANTS = ("debt_current", "debt_noncurrent", "debt_total", "cash_and_equivalents",
-                  "short_term_investments", "redeemable_noncontrolling_interest",
+                  "short_term_investments", "redeemable_noncontrolling_interest", "minority_interest",
                   "stockholders_equity", "total_assets", "total_liabilities",
                   "retained_earnings", "current_assets", "current_liabilities")
 
@@ -541,7 +562,7 @@ def _quarterly_snapshot_sql(symbols=None) -> str:
         "    cash_and_equivalents, short_term_investments,\n"
         "    stockholders_equity, total_assets, total_liabilities, retained_earnings,\n"
         "    (current_assets - current_liabilities) AS working_capital,\n"
-        f"    {_NCI} AS nci_claims,\n"
+        f"    {_NCI} AS nci_claims, minority_interest,\n"
         f"{ttm}\n"
         "FROM (\n"
         # Visible when every figure it shows was: a period that borrows its
@@ -745,7 +766,7 @@ def _annual_year_sql(capable_sql: str, symbols=None) -> str:
         "    cash_and_equivalents, short_term_investments,\n"
         "    stockholders_equity, total_assets, total_liabilities, retained_earnings,\n"
         "    (current_assets - current_liabilities) AS working_capital,\n"
-        f"    {_NCI} AS nci_claims,\n"
+        f"    {_NCI} AS nci_claims, minority_interest,\n"
         f"{ttm}\n"
         "FROM (\n"
         "    SELECT symbol, period_end, min(field_filed) AS filed,\n"
@@ -823,6 +844,9 @@ def _ipo_balance_sql(symbols=None) -> str:
         "SELECT s.* REPLACE (a.ipo_date AS period_end, a.ipo_date AS filed,\n"
         f"    {cash} AS cash_and_equivalents, {sti} AS short_term_investments,\n"
         "    coalesce(a.equity, s.stockholders_equity) AS stockholders_equity,\n"
+        # The as-adjusted equity stands alone: the partners' part is the old
+        # balance's, and may be in the adjusted total already.
+        "    if(a.equity IS NULL, s.minority_interest, NULL) AS minority_interest,\n"
         "    coalesce(a.assets, s.total_assets) AS total_assets,\n"
         "    coalesce(a.liabilities, s.total_liabilities) AS total_liabilities,\n"
         f"    {gross_debt} - coalesce({cash}, 0) - coalesce({sti}, 0) AS net_debt)\n"
@@ -999,6 +1023,7 @@ def _insert_metric(mid: str, reg: R.Registry, producer: str, as_of: str,
         date, ptype = "period_end", "period_type"
     else:
         return None
+    sql = _on_whole_company(mid, sql)
     # A metric with a declared plausible range (Metric.valid_range) stores a
     # value outside it, or a non-finite one, as NaN: "not meaningful for this
     # period". Leaving the row out was not enough: every reader takes the
@@ -1040,7 +1065,22 @@ def without_class_shares(sql: str) -> str:
     in (a fresh environment): enterprise value adds every redeemable NCI
     claim, as it did before the Up-C test (executors._NCI_EV) read that table
     unconditionally and every EV and EV multiple failed."""
-    return sql.replace(_NCI_EV, "coalesce(f.nci_claims, 0)")
+    return sql.replace(_NCI_EV, "coalesce(f.nci_claims, 0)").replace(UP_C_SQL, "SELECT ''")
+
+
+#: Ratios of the whole company's income: an Up-C's are read on
+#: `whole_net_income` and `whole_equity` (build_views). Its revenue, assets and
+#: market value are the whole company's and its net income Class A's part
+#: alone: Quantinuum's trailing loss mixed whole-company quarters from before
+#: its IPO with Class A's after it, $135M of about $904M.
+_WHOLE_COMPANY = frozenset({"net_margin", "roe", "roa"})
+
+
+def _on_whole_company(mid: str, sql: str) -> str:
+    if mid not in _WHOLE_COMPANY:
+        return sql
+    sql = re.sub(r"\bnet_income\b", "whole_net_income", sql)
+    return re.sub(r"\bstockholders_equity\b", "whole_equity", sql)
 
 
 def _non_common_sql(client) -> str | None:

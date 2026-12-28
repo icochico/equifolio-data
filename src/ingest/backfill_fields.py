@@ -10,6 +10,10 @@ read, rewritten or deleted.
 
     python -m src.ingest.backfill_fields FIELD[,FIELD...] PARTITION
     python -m src.ingest.backfill_fields operating_lease_liability,minority_interest claims-20261012
+    python -m src.ingest.backfill_fields profit_loss whole-20261228 --bulk
+
+Older bronze partitions are packed away, so `--bulk` reads every company from
+the SEC's companyfacts archive (edgar.bulk_companyfacts) instead.
 
 Tickers come from the CIK-to-symbol pairs already in financials_std, so the new
 rows key on exactly the symbols the existing ones do.
@@ -36,9 +40,11 @@ def newest_bronze(root: Path) -> dict[str, Path]:
 
 def rows_for(path: Path, fields: set[str], tickers: list[str], fx=None) -> list[dict]:
     """Standardized rows for the named fields, one set per ticker the CIK carries."""
-    std = normalize.standardize_company(json.loads(path.read_text()), fx=fx)
-    keep = [r for r in std if r["field"] in fields]
-    cik = int(path.stem.replace("CIK", ""))
+    return rows_from(json.loads(path.read_text()), int(path.stem.replace("CIK", "")), fields, tickers, fx)
+
+
+def rows_from(facts: dict, cik: int, fields: set[str], tickers: list[str], fx=None) -> list[dict]:
+    keep = [r for r in normalize.standardize_company(facts, fx=fx) if r["field"] in fields]
     return [{**r, "symbol": t, "cik": cik} for t in tickers for r in keep]
 
 
@@ -78,13 +84,20 @@ def main() -> int:
             parts += 1
             rows = []
 
-    files = newest_bronze(root)
+    if "--bulk" in sys.argv[3:]:
+        from src.ingest.edgar import bulk_companyfacts
+
+        fetch = bulk_companyfacts(root)
+        files = {str(cik): None for cik in tickers}
+    else:
+        files = newest_bronze(root)
     for i, (cik, path) in enumerate(sorted(files.items()), 1):
         syms = tickers.get(int(cik))
         if not syms:
             continue
         try:
-            got = rows_for(path, fields, syms, fx=fx)
+            got = (rows_for(path, fields, syms, fx=fx) if path is not None
+                   else rows_from(fetch(int(cik)), int(cik), fields, syms, fx=fx))
         except Exception:  # noqa: BLE001 - one bad file must not stop the backfill
             continue
         if got:

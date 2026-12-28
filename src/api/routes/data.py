@@ -190,6 +190,8 @@ def explain(symbol: str, metric: str, dt: str | None = None, period: str | None 
     value_row = rows[0] if rows else None
 
     facts = lineage.fact_inputs(metric)
+    if value_row and metric in lineage.UP_C_FACTS and _is_up_c(client, symbol):
+        facts = [*facts, *lineage.UP_C_FACTS[metric]]
     fact_rows: list[tuple] = []
     if facts and value_row:
         at, grid = str(value_row[0]), value_row[2]
@@ -253,6 +255,16 @@ def metric_series(symbol: str, metric: str, period: str | None = None,
 _STATEMENTS = {"income": "income", "balance": "balance", "cashflow": "cashflow",
                "cash_flow": "cashflow", "cash-flow": "cashflow", "dei": "dei"}
 _PERIODS = {"quarterly", "annual"}
+
+
+def _is_up_c(client, symbol: str) -> bool:
+    try:
+        rows = _rows(client, *queries.up_c(symbol))
+    except Exception as exc:  # noqa: BLE001 - before the cover parser's first run
+        if not _table_missing(exc):
+            raise
+        return False
+    return bool(rows and rows[0][0])
 
 
 @router.get("/statements/{symbol}", response_model=models.StatementsResponse)
@@ -320,9 +332,11 @@ def ratios(symbol: str, period: str = "quarterly",
         if not _table_missing(exc):
             raise
         minority = []
+    minority_class = bool(minority and minority[0][0])
+    up_c = minority_class and _is_up_c(client, sym)
     rows = fin_ratios.compute(stmt_periods, quarterly=period == "quarterly",
-                              minority_class=bool(minority and minority[0][0]))
-    t = fin_ratios.ttm(stmt_periods) if period == "quarterly" else None
+                              minority_class=minority_class, up_c=up_c)
+    t = fin_ratios.ttm(stmt_periods, up_c=up_c) if period == "quarterly" else None
 
     latest = None
     if stmt_periods:
@@ -347,7 +361,7 @@ def ratios(symbol: str, period: str = "quarterly",
         multi = False
     valuation = fin_ratios.valuation(px, str(px_date) if px_date else None, px_source,
                                      latest, t, adr_ratio=adr[0][0] if adr else None,
-                                     multi_class=multi)
+                                     multi_class=multi, up_c=up_c)
     return {"symbol": sym, "period": period,
             "latest_period": max(stmt_periods) if stmt_periods else None,
             "periods": rows, "ttm": t, "valuation": valuation}

@@ -52,6 +52,16 @@ def fact_inputs(metric: str) -> list[str]:
     return [f for f in facts if not (f in seen or seen.add(f))]
 
 
+#: What an Up-C's figures read beside the metric's own facts: the whole
+#: company's income and the partners' part of its equity (executors.UP_C_SQL).
+UP_C_FACTS = {
+    "net_margin": ("profit_loss",),
+    "roa": ("profit_loss",),
+    "roe": ("profit_loss", "minority_interest", "redeemable_noncontrolling_interest"),
+    "price_to_book": ("minority_interest", "redeemable_noncontrolling_interest"),
+}
+
+
 def build_explanation(symbol: str, metric: str, value_row, fact_rows) -> dict:
     """Assemble the lineage payload.
 

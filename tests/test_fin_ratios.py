@@ -316,3 +316,23 @@ def test_a_cover_two_quarters_older_than_the_counts_gives_way_to_a_higher_basic_
     # A stale cover above the basic count (buybacks; a one-class basic) stands.
     latest.update(_count_end="2026-06-30", shares_basic=240e6, shares_diluted=240e6)
     assert fr.valuation(141.415, "2026-11-09", "iex", latest, {})["shares"] == 253016971
+
+
+def test_an_up_cs_ratios_are_the_whole_companys():
+    # Quantinuum, Q3 2026: Class A's part of a $117.851M loss is $18.9M.
+    q = {"2026-09-30": dict(revenue=9.5e6, net_income=-18.9e6, profit_loss=-117.851e6,
+                            total_assets=3.2e9, stockholders_equity=454.091e6,
+                            minority_interest=2465.745e6)}
+    row = fr.compute(q, quarterly=False, up_c=True)[0]
+    assert row["net_margin"] == pytest.approx(-117.851 / 9.5 * 100, abs=0.01)
+    assert row["net_income"] == -18.9e6       # the line itself stays as filed
+    assert q["2026-09-30"]["net_income"] == -18.9e6
+    assert fr.compute(q, quarterly=False)[0]["net_margin"] == pytest.approx(-18.9 / 9.5 * 100, abs=0.01)
+    latest = dict(q["2026-09-30"], shares_outstanding=265.816e6)
+    v = fr.valuation(64.01, "2026-12-24", "iex", latest, {}, multi_class=True, up_c=True)
+    assert v["price_to_book"] == pytest.approx(5.83, abs=0.01)
+
+
+def test_whole_company_without_the_filed_lines_keeps_the_parents():
+    assert fr.whole_company(dict(net_income=5.0, stockholders_equity=9.0)) == dict(
+        net_income=5.0, stockholders_equity=9.0)

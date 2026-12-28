@@ -1879,6 +1879,16 @@ def minority_class(symbol: str) -> tuple[str, dict]:
             "  GROUP BY symbol) WHERE m"), {"symbol": symbol.upper()}
 
 
+def up_c(symbol: str) -> tuple[str, dict]:
+    """Whether the company is an Up-C, whose market value counts the partners'
+    units and whose filed net income and equity are Class A's part
+    (executors.UP_C_SQL)."""
+    from metrics.engine.executors import UP_C_SQL
+
+    return (f"SELECT count() > 0 FROM ({UP_C_SQL}) WHERE symbol = {{symbol:String}}",
+            {"symbol": symbol.upper()})
+
+
 def events(symbol: str, limit: int = 25) -> tuple[str, dict]:
     """A company's 8-K material events, most recent first."""
     return ("SELECT filed, period, accepted_at, items, url, accession "

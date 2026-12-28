@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from src.api import auth, licensing
 from src.api import investors as q
+from src.api import stock_owners
 from src.api.deps import get_client, require_plan
 from src.api.routes.data import _cached, _table_missing
 
@@ -54,6 +55,14 @@ def ranking(horizon: str = Query("1y", pattern="^(ytd|1y|3y|5y)$"), universe: st
     _allowed(plan)
     return _cached(["investors-ranking", horizon, universe, copied, min_value, limit],
                    lambda: _built(lambda: q.ranking(client, horizon, universe, copied, min_value, limit)), ttl=TTL)
+
+
+@router.get("/stock/{symbol}")
+def owners(symbol: str = Path(pattern=r"^[A-Za-z0-9.\-]{1,12}$"), plan: auth.Plan = Depends(require_plan), client=Depends(get_client)):
+    """Which of the best managers and of the well-known investors own a stock."""
+    _allowed(plan)
+    symbol = symbol.upper()
+    return _cached(["stock-owners", symbol], lambda: _built(lambda: stock_owners.owners(client, symbol)), ttl=TTL)
 
 
 @router.get("/{ident}")

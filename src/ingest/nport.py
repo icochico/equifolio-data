@@ -210,13 +210,15 @@ def _standing(submission, funds, holdings=None):
                             .then(pl.col("fund_name")).otherwise(pl.lit("")).alias("_name"))
               .sort(["_filed", "_amends", "accession"], descending=True, nulls_last=True))
     key = ["fund_series_id", "_name", "period_end"]
-    repeats = ranked.filter(pl.len().over(key) > 1)
+    # The quarterly archive is scanned lazily; reading `.height` off that
+    # failed every run from 27 December 2026.
+    repeats = ranked.filter(pl.len().over(key) > 1).lazy().collect()
     dropped: set[str] = set()
     lines: dict[str, set] = {}
     if holdings is not None and repeats.height:
         cols = [c for c in ("ISSUER_NAME", "ISSUER_TITLE", "ISSUER_CUSIP") if c in holdings.collect_schema().names()]
         rows = holdings.filter(pl.col("ACCESSION_NUMBER").is_in(repeats["accession"].to_list()))
-        for acc, *line in rows.select("ACCESSION_NUMBER", *cols).iter_rows():
+        for acc, *line in rows.select("ACCESSION_NUMBER", *cols).lazy().collect().iter_rows():
             lines.setdefault(acc, set()).add(tuple(line))
     for group in repeats.partition_by(key, maintain_order=True):
         kept: list[str] = []

@@ -241,6 +241,36 @@ MINORITY_CLASS_SQL = (
 )
 
 
+#: Symbols of an Up-C: the public owns Class A, the founders or former parent
+#: own units of the operating company beside a Class B or C share without
+#: economic rights. The cover counts every class and the weighted basic count,
+#: which earnings per share divides by, only Class A. A dual-class company's
+#: basic count covers both classes (Meta: 2,552M weighted, 2,556M on the cover,
+#: 2,214M Class A), so the weighted count must lie within a third of the way
+#: from the listed classes to the full count. True ones sit at 0 to 0.26;
+#: Watsco, whose noncontrolling interest is Carrier's part of joint ventures
+#: and no unit of its own, at 0.48. An issuer's listed classes count together:
+#: Berkshire's A and B are the whole company.
+UP_C_SQL = (
+    "SELECT u.symbol FROM (SELECT symbol, sum(one) OVER (PARTITION BY who) AS listed, every FROM (\n"
+    "      SELECT symbol, if(any(cik) > 0, toString(any(cik)), symbol) AS who,\n"
+    "        argMax(shares, as_of) AS one, argMax(total_shares, as_of) AS every\n"
+    "      FROM class_shares GROUP BY symbol)) AS u\n"
+    "    INNER JOIN (SELECT symbol AS ws, argMax(value, (period_end, filed)) AS weighted\n"
+    "      FROM financials_std WHERE field = 'shares_basic' AND period_type = 'quarterly'\n"
+    "        AND value > 0 AND symbol IN (SELECT symbol FROM class_shares) GROUP BY symbol) AS w\n"
+    "    ON u.symbol = w.ws\n"
+    "    WHERE u.listed > 0 AND u.listed < 0.9 * u.every\n"
+    "      AND w.weighted - u.listed < (u.every - u.listed) / 3"
+)
+#: What an Up-C's ratios read for the whole company, beside facts_wide's
+#: columns (compute.build_views). For every other company they are the parent's.
+WHOLE_NET_INCOME = (f"if(symbol IN ({UP_C_SQL}), "
+                    "coalesce(profit_loss, pretax_income - income_tax_expense, net_income), net_income)")
+WHOLE_EQUITY = (f"if(symbol IN ({UP_C_SQL}), stockholders_equity + coalesce(minority_interest, 0)"
+                " + coalesce(redeemable_noncontrolling_interest, 0), stockholders_equity)")
+
+
 #: How close, in points, basic growth must come to the cover count's over the
 #: same year for the swing to basic to stand.
 SHARE_COVER_AGREEMENT = 10.0
@@ -904,6 +934,15 @@ _EV = (f"({_MC} + coalesce(f.net_debt, 0 - coalesce(f.cash_and_equivalents, 0)"
        f" - coalesce(f.short_term_investments, 0)) + {_NCI_EV})")  # enterprise value
 
 
+# Book value on the same owners as the market value. An Up-C's market value
+# counts every unit through the cover, its stockholders' equity is Class A's
+# part alone: Quantinuum's $17.0bn over $454M read 37x book, over the whole
+# company's $2.92bn 5.8x. The partners' part is the noncontrolling interest,
+# in or outside permanent equity.
+_BOOK = (f"(f.stockholders_equity + if(p.symbol IN ({UP_C_SQL}), "
+         "coalesce(f.minority_interest, 0) + coalesce(f.nci_claims, 0), 0))")
+
+
 #: A snapshot filed longer ago than this describes a company that has stopped
 #: filing. Advantest deregistered in 2015; priced on its fiscal 2015 statements
 #: its P/E read 349 and its P/S 123 against today's market cap.
@@ -927,7 +966,7 @@ _VALUATION = {
     "ev_ebitda": f"if(f.ttm_ebitda > 0, {_EV} / f.ttm_ebitda, NULL)",
     "ev_revenue": f"if(f.ttm_revenue > 0, {_EV} / f.ttm_revenue, NULL)",
     "price_to_sales": f"if(f.ttm_revenue > 0, {_MC} / f.ttm_revenue, NULL)",
-    "price_to_book": f"if(f.stockholders_equity > 0, {_MC} / f.stockholders_equity, NULL)",
+    "price_to_book": f"if({_BOOK} > 0, {_MC} / {_BOOK}, NULL)",
     "price_to_fcf": f"if(f.ttm_fcf > 0, {_MC} / f.ttm_fcf, NULL)",
     "fcf_yield": f"if({_MC} > 0, f.ttm_fcf / {_MC} * 100, NULL)",
     "dividend_yield": f"if({_MC} > 0, f.ttm_dividends / {_MC} * 100, NULL)",

@@ -45,7 +45,8 @@ _DDL = [
     "ingested_at DateTime DEFAULT now()) ENGINE=ReplacingMergeTree(ingested_at) ORDER BY symbol",
     "CREATE TABLE price_marks (symbol String, dt Date, close Float64, filers UInt32, "
     "spread Float64, source String) ENGINE=MergeTree ORDER BY (symbol, dt)",
-    "CREATE TABLE class_shares (symbol String, cik UInt64) ENGINE=MergeTree ORDER BY symbol",
+    "CREATE TABLE class_shares (symbol String, cik UInt64, shares Float64, total_shares Float64, "
+    "as_of Date) ENGINE=MergeTree ORDER BY symbol",
     "CREATE TABLE adr_ratios (symbol String, ratio Float64, ingested_at DateTime DEFAULT now()) "
     "ENGINE=ReplacingMergeTree(ingested_at) ORDER BY symbol",
 ]

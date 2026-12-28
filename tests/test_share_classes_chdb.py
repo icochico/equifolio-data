@@ -211,3 +211,32 @@ def test_the_page_audit_reads_a_class_b_figure_against_the_filing_s_class_a():
     filed = [{"field": "eps_diluted", "period_end": "2026-09-30", "period_type": "quarterly",
               "value": 14_826.0, "filed": "2026-11-02"}]
     assert D.replay([item], filed, basis)["e"]["verdict"] == "confirmed"
+
+
+def test_an_up_cs_margin_and_returns_are_the_whole_companys():
+    """Quantinuum: the listed class is 45.6M of 265.8M shares, its basic count
+    is that class alone, and its net income is Class A's part."""
+    s, ch = _session()
+    try:
+        s.query("INSERT INTO class_shares (symbol, cik, shares, total_shares, as_of, filed) VALUES "
+                f"('ONE', 1, 45.56e6, 265.816e6, '{END}', '{END}')")
+        rows = [f"('ONE', 1067983, '{st}', '{e}', 'quarterly', '{f}', {v}, '{e + timedelta(days=35)}')"
+                for e in ENDS for st, f, v in (("income", "shares_basic", 36.8e6),
+                                               ("income", "profit_loss", 3 * NI),
+                                               ("balance", "minority_interest", EQUITY))]
+        s.query("INSERT INTO financials_std (symbol, cik, statement, period_end, period_type, field, "
+                "value, filed) VALUES " + ", ".join(rows))
+        reg = C.R.load()
+        C.build_views(ch, reg)
+        got = {}
+        for mid, producer in (("net_margin", None), ("roe", "executor"), ("roa", "executor")):
+            producer = producer or C.classify(reg)[mid]["producer"]
+            sql = C._metric_select(mid, reg, producer, END.isoformat())
+            got[mid] = {r[0]: r[-1] for r in _table(s, f"SELECT * FROM ({sql}) ORDER BY dt")}
+        assert got["net_margin"]["ONE"] == pytest.approx(3 * NI / 95e9 * 100, rel=1e-4)
+        assert got["net_margin"]["BRK-B"] == pytest.approx(NI / 95e9 * 100, rel=1e-4)
+        assert got["roe"]["ONE"] == pytest.approx(12 * NI / (2 * EQUITY) * 100, rel=1e-4)
+        assert got["roe"]["BRK-B"] == pytest.approx(4 * NI / EQUITY * 100, rel=1e-4)
+        assert got["roa"]["ONE"] == pytest.approx(3 * got["roa"]["BRK-B"], rel=1e-4)
+    finally:
+        s.close()
