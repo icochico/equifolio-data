@@ -62,7 +62,7 @@ def owners(symbol: str = Path(pattern=r"^[A-Za-z0-9.\-]{1,12}$"), plan: auth.Pla
     """Which of the best managers and of the well-known investors own a stock."""
     _allowed(plan)
     symbol = symbol.upper()
-    return _cached(["stock-owners", symbol], lambda: _built(lambda: stock_owners.owners(client, symbol)), ttl=TTL)
+    return _cached(["stock-owners", "5 spans", symbol], lambda: _built(lambda: stock_owners.owners(client, symbol)), ttl=TTL)
 
 
 @router.get("/{ident}")

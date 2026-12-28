@@ -106,10 +106,17 @@ def years_back(d: date, n: int) -> date:
         return d.replace(year=d.year - n, day=28)
 
 
+def half_year_back(d: date) -> date:
+    """The same day six months earlier, or that month's last."""
+    y, m = (d.year, d.month - 6) if d.month > 6 else (d.year - 1, d.month + 6)
+    last = date(y + m // 12, m % 12 + 1, 1) - timedelta(days=1)
+    return min(last, last.replace(day=min(d.day, last.day)))
+
+
 def grid(first: date, as_of: date) -> list[date]:
     """The dates a curve is drawn at: month ends, filing deadlines, today, and
-    where the one, three and five year returns start."""
-    out = {as_of, *(d for n in (1, 3, 5) if (d := years_back(as_of, n)) >= first)}
+    where the six month and the one, three and five year returns start."""
+    out = {as_of, half_year_back(as_of), *(d for n in (1, 3, 5) if (d := years_back(as_of, n)) >= first)}
     d = date(first.year, first.month, 1)
     while d <= as_of:
         nxt = date(d.year + d.month // 12, d.month % 12 + 1, 1)
@@ -432,7 +439,8 @@ def _store(ch, dates, order, held, copy, summary, sec_rows, as_of) -> int:
     month_end = [i for i, d in enumerate(dates) if (d + timedelta(days=1)).day == 1 or i == len(dates) - 1]
     y = {n: years_back(as_of, n) for n in (1, 3, 5)}
     # The curve also has the days the returns are measured from, so the two agree.
-    drawn = [i for i, d in enumerate(dates) if i in set(month_end) or d in y.values()]
+    starts = {*y.values(), half_year_back(as_of)}
+    drawn = [i for i, d in enumerate(dates) if i in set(month_end) or d in starts]
     hh, dd = np.nonzero(np.isfinite(held[:, drawn]))
     k = np.array(drawn)[dd]
     curve = pl.DataFrame({"holder_cik": order[hh], "dt": [dates[i] for i in k], "held": held[hh, k],
