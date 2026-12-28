@@ -66,6 +66,17 @@ def test_who_owns_it_counts_every_class(stock):
     assert got["best"]["3y"] == [] and got["officials"] == []
 
 
+def test_the_short_spans_come_from_the_curve(stock):
+    rows = [(1, "2026-06-24", 100), (1, "2026-06-30", 100), (1, "2026-09-30", 130), (1, "2026-12-24", 110),
+            (2, "2026-06-24", 100), (2, "2026-06-30", 100), (2, "2026-09-30", 90), (2, "2026-12-24", 150),
+            (3, "2026-09-30", 100), (3, "2026-12-24", 900)]        # started in between: not measured
+    stock.s.query("INSERT INTO investor_curve VALUES " + ",".join(f"({c},'{d}',{v},NULL)" for c, d, v in rows))
+    got = stock_owners.owners(stock, "GOOGL")
+    assert [(r["id"], round(r["return"])) for r in got["best"]["1q"]] == [("cik-1", 30), ("cik-2", -10)]
+    assert [(r["id"], round(r["return"])) for r in got["best"]["6m"]] == [("cik-2", 50), ("cik-1", 10)]
+    assert {k: str(v) for k, v in got["spans"]["1q"].items()} == {"from": "2026-06-30", "to": "2026-09-30"}
+
+
 def test_a_new_quarters_first_filer_does_not_set_the_date(stock):
     _summary(stock, 9, ret=1, period="2026-12-31")
     got = stock_owners.owners(stock, "GOOGL")
