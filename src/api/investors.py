@@ -187,18 +187,21 @@ def _official(p: dict, r: dict) -> dict:
             "unread": {"rows": r["rows_unread"], "documents": r["unreadable"]}, "top": _top(r["top"])}
 
 
+def manager_field(min_value: float) -> tuple[str, dict]:
+    """The managers a ranking is made among: reporting now, large enough, and
+    neither a handful of stocks nor one."""
+    return (f"period_end >= (SELECT max(period_end) FROM investor_summary) - 100 AND value >= {{v:Float64}} "
+            f"AND min_positions >= {MIN_POSITIONS} AND tupleElement(top[1], 3) <= {MAX_TOP_WEIGHT}", {"v": min_value})
+
+
 def ranking(client, horizon: str, universe: str, copied: bool, min_value: float, limit: int) -> dict:
     """The best returns over a horizon. `copied` ranks by what following the
     filings would have returned, bought the day each was due."""
     col = HORIZONS[horizon] if not copied or horizon == "ytd" else f"copied_{horizon}"
     known = {p["ciks"][0]: p for p in roster() if p.get("ciks")}
-    cond = f"{col} IS NOT NULL AND period_end >= (SELECT max(period_end) FROM investor_summary) - 100"
-    if universe == "known":
-        cond += " AND holder_cik IN {c:Array(UInt64)}"
-    else:
-        cond += (f" AND value >= {{v:Float64}} AND min_positions >= {MIN_POSITIONS} "
-                 f"AND tupleElement(top[1], 3) <= {MAX_TOP_WEIGHT}")
-    params = {"c": list(known), "v": min_value}
+    field, params = ("period_end >= (SELECT max(period_end) FROM investor_summary) - 100 AND holder_cik IN {c:Array(UInt64)}",
+                     {"c": list(known)}) if universe == "known" else manager_field(min_value)
+    cond = f"{col} IS NOT NULL AND {field}"
     n, median = client.query(f"SELECT count(), quantile(0.5)({col}) FROM investor_summary WHERE {cond}", parameters=params).result_rows[0]
     rows = _all(client, f"SELECT {_SUMMARY} FROM investor_summary WHERE {cond} ORDER BY {col} DESC LIMIT {{n:UInt32}}", **params, n=limit)
     beat = None
@@ -361,6 +364,11 @@ def detail(client, ident: str) -> dict | None:
 
 def _gap(a: date, b: date) -> bool:
     return (b - a).days > 100
+
+
+def _photos(client) -> dict[str, dict]:
+    return {r["slug"]: {k: r[f"photo_{k}"] for k in ("url", "page", "credit", "license")}
+            for r in _all(client, "SELECT * FROM investor_people FINAL WHERE photo_url != ''")}
 
 
 def _photo(client, person: dict | None) -> dict | None:
